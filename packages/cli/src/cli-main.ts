@@ -22,7 +22,6 @@ import { UNINSTALL_USAGE, runUninstallCommand } from "./uninstall.ts";
 import { runAgentMcp } from "./uninstall-mcp.ts";
 import { createLoggedDockerAdapter, createLoggedMacToolRunner, createLoggedSetupBrowser, withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { startAfterExit } from "./uninstall-after-exit.ts";
-import { runCloudflared } from "./uninstall-receipt.ts";
 import { createInterface } from "node:readline/promises";
 import { discoverLaunchdLabels, runLaunchdListing } from "./uninstall-services.ts";
 import { MACHINE_RENAME_USAGE, runMachineRenameCommand } from "./machine-rename.ts";
@@ -428,7 +427,7 @@ async function runCli(): Promise<number> {
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
     github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
-    deleteTunnel: runCloudflared, progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
+    progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
   });
   if (argumentList[0] === "corpus") return runCorpusCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), signal: commandContext.signal,

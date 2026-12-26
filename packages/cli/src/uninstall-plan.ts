@@ -36,7 +36,6 @@ import { launcherKey } from "./launcher-source.ts";
 import { loginsInside, planState, retainedOwnership, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { AfterExitStart } from "./uninstall-after-exit.ts";
-import type { TunnelDelete } from "./uninstall-receipt.ts";
 import type { ToolRunner } from "./herdr-signing/mac-tools.ts";
 import { readHerdrSigning, type HerdrSigningPlan } from "./uninstall-herdr-signing.ts";
 import { mcpNotices, mcpSafeState, readMcp, removesMcp, type AgentMcpRemove, type McpPlan } from "./uninstall-mcp.ts";
@@ -67,8 +66,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   darwinPublisherTool?: DarwinConnectorInspectionOptions["runTool"];
   /** The checkout this CLI runs from, named as kept. */
   sourceCheckout?: string;
-  /** Only the CLI entry passes these; without `ask` agent CLIs are kept unless --remove-agent-clis, and without `deleteTunnel` a tunnel is named (CAI-3269). */
-  ask?: (question: string) => Promise<boolean>; deleteTunnel?: TunnelDelete;
+  /** Without `ask`, agent CLIs are kept unless --remove-agent-clis is passed. */
+  ask?: (question: string) => Promise<boolean>;
   /** Windows only: true when another process holds the file open; tests pass a fake (CAI-3724). */
   heldOpen?: (path: string) => Promise<boolean>;
   muxTools?: ToolRunner;
@@ -81,6 +80,7 @@ export type UninstallPlan = Readonly<{
   paths: ReturnType<typeof resolveHostInstallPaths>; record: InstallRecord;
   recordValid: boolean; nothingToRemove: boolean; services: UninstallService[]; files: string[]; keys: string[];
   cache: string[]; producerKeys: ProducerKeyLink[]; left: string[]; problems: string[];
+  cloudflare: readonly string[];
   /** From the config; the stray check runs before any file is removed, so a rerun after a refusal reads it again. */
   tunnelConfig: Pick<CairnConfig, "tunnel"> | undefined;
   /** Named state outside the record; only removed once every recorded artifact is accounted for. */
@@ -329,7 +329,7 @@ async function nameNarrowedFolders(records: string, state: StatePlan, left: stri
   }
 }
 
-async function planOffMachineNotices(inputs: Pick<ArtifactInputs, "paths" | "platform" | "config" | "deletion" | "record" | "proofs" | "standaloneCorpusHome">, recordValid: boolean): Promise<string[]> {
+async function planOffMachineNotices(inputs: Pick<ArtifactInputs, "paths" | "platform" | "config" | "deletion" | "record" | "proofs" | "standaloneCorpusHome">, recordValid: boolean) {
   const { paths, platform, config, deletion, record, proofs } = inputs;
   // keptProofs builds paths with this process's separators, as the named state does.
   const keptProducer = resolveSnapshotProducerPaths(paths, process.platform);
@@ -339,7 +339,7 @@ async function planOffMachineNotices(inputs: Pick<ArtifactInputs, "paths" | "pla
   const notices = await offMachineNotices({ cairnState: paths.cairnState, configDirectory: dirname(paths.configPath), platform, config, deletion,
     includeSnapshotKey: inputs.standaloneCorpusHome === undefined && ((recordValid && record.member === undefined && !unownedPair) || proofs.has(keptSnapshotKey)),
     snapshotPublicKey: keptProducer.publicKey, nodeId: deletion.nodeId, keptSnapshotKey: proofs.has(keptSnapshotKey) });
-  if (unownedPair) notices.push("Kept GitHub snapshot deploy key: Cairn did not make this pair.");
+  if (unownedPair) notices.lines.push("Kept GitHub snapshot deploy key: Cairn did not make this pair.");
   return notices;
 }
 
@@ -427,7 +427,7 @@ export function planReceiptOnlyUninstall(context: UninstallContext): UninstallPl
   const { protectedRoots } = loginRoots(context.environment, paths);
   return {
     receiptOnly: true, paths, record: { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null }, recordValid: false,
-    nothingToRemove: false, services: [], files: [], keys: [], cache: [], producerKeys: [], left: [], problems: [],
+    nothingToRemove: false, services: [], files: [], keys: [], cache: [], producerKeys: [], left: [], problems: [], cloudflare: [],
     tunnelConfig: undefined, state: { remove: [], kept: [], folders: [] }, protectedRoots: [...protectedRoots, paths.configPath, paths.cairnState],
     stateOnly: true, gateway: undefined, bootstrap: undefined, namedOnly: false, deployKeys: [],
     mcp: { readings: [], remove: undefined, unconfirmed: [] }, herdrSigning: { rollbacks: [], notices: [], unconfirmed: [] },
@@ -519,7 +519,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   const remoteUrl = publisher?.remoteUrl ?? setup.remote;
   const { corpus, proofs, held, deletion, notices } = await corpusInputs(context, paths, [config?.corpus?.authoringRoot, publisher?.canonical.authoringRoot, setup.authoringRoot],
     record, recordText === undefined ? undefined : config?.daemon.nodeId, remoteUrl, problems);
-  const left = await planOffMachineNotices({ paths, platform: context.platform, config, deletion, record, proofs, standaloneCorpusHome }, recordValid);
+  const { lines: left, cloudflare } = await planOffMachineNotices({ paths, platform: context.platform, config, deletion, record, proofs, standaloneCorpusHome }, recordValid);
   const mcp = await readMcp(context.environment, context.platform, paths.home, context.agentMcp, retained);
   const herdrSigning = await readHerdrSigning(paths.home, dirname(paths.configPath), context.environment.PATH, context.platform,
     external === undefined ? context.signingTools : undefined);
@@ -543,7 +543,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
-  return { ...withOutsideState(plan, mcp, herdrSigning, context.platform), retained, knownHosts, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
+  return { ...withOutsideState({ ...plan, cloudflare }, mcp, herdrSigning, context.platform), retained, knownHosts, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
     corpusRemote: listedRemote(proofs, deletion.remoteUrl) };
 }
 
@@ -749,7 +749,7 @@ async function nameUnverifiedArtifacts(inputs: ArtifactInputs, targets: Map<stri
   left.push(...nameBootstrap(inputs.bootstrap));
 }
 
-async function unverifiedRecordPlan(inputs: ArtifactInputs, targets: Map<string, ServiceTarget>, producer: ReturnType<typeof resolveSnapshotProducerPaths>, agents: string, status: "missing" | "invalid", context: UninstallContext, manager: ServiceManager, receiptPaths: readonly string[]): Promise<Omit<UninstallPlan, "mcp" | "herdrSigning">> {
+async function unverifiedRecordPlan(inputs: ArtifactInputs, targets: Map<string, ServiceTarget>, producer: ReturnType<typeof resolveSnapshotProducerPaths>, agents: string, status: "missing" | "invalid", context: UninstallContext, manager: ServiceManager, receiptPaths: readonly string[]): Promise<Omit<UninstallPlan, "mcp" | "herdrSigning" | "cloudflare">> {
   const { paths, record, platform, left, problems } = inputs;
   const { corpus, orphaned } = recordedCorpus(inputs);
   const material = status === "missing" ? { files: [], keys: [] } : await machineArtifacts(inputs, false, false);
@@ -788,7 +788,7 @@ function gatewayKeyNotice(inputs: ArtifactInputs): void {
   if (keys.some((path) => existsSync(path))) inputs.left.push(GATEWAY_KEY_NOTICE);
 }
 
-async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, producer: ReturnType<typeof resolveSnapshotProducerPaths>, snapshotRoots: readonly string[], context: UninstallContext): Promise<Omit<UninstallPlan, "mcp" | "herdrSigning">> {
+async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, producer: ReturnType<typeof resolveSnapshotProducerPaths>, snapshotRoots: readonly string[], context: UninstallContext): Promise<Omit<UninstallPlan, "mcp" | "herdrSigning" | "cloudflare">> {
   const { paths, record, left, problems } = inputs;
   const { services, retainedService } = await selectServices(inputs, manager, targets, join(paths.cairnState, "launchers"));
   const { registered: registeredProducers, setupJobs } = await unownedProducers(inputs, manager, producer, context);

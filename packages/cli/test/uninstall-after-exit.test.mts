@@ -211,7 +211,8 @@ void sharedTest("CAI-3187 win32: uninstall run through the launcher removes the 
   const output = fixture.output.join("\n");
   assert.ok(fixture.output.includes(`Removing ${run.tools} and ${run.bin} after this uninstall exits.`), output);
   assert.equal(/remove it after it exits|Nothing to remove/u.test(output), false, output);
-  assert.equal(fixture.output.filter(line => !line.startsWith("Command log: ")).at(-1), "Cairn uninstall completed.");
+  const completion = fixture.output.filter(line => !line.startsWith("Command log: ") && !line.startsWith("Delete this yourself: Cloudflare ")).at(-1);
+  assert.equal(completion, "Cairn uninstall completed.", output);
 }));
 
 void sharedTest("CAI-3187 win32: when the after-exit removal cannot start, both folders are named with their command and the run is incomplete", async () => sandbox(async (fixture) => {

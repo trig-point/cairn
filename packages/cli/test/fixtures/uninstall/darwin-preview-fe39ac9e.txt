@@ -1,9 +1,9 @@
-Cloudflare DNS record to delete: browser.<DOMAIN>, in the zone's DNS > Records.
-Cloudflare DNS record to delete: uplink.<DOMAIN>, in the zone's DNS > Records.
-Cloudflare Access application to delete: Cairn (browser.<DOMAIN>), in Zero Trust > Access > Applications.
 Kept <SCRATCH>/config/herdr: herdr's own folder, which herdr outside Cairn also uses. Remove it with: rm -rf '<SCRATCH>/config/herdr'
 GitHub deploy key to delete manually: cairn-uninstall-host-corpus (<PUBLIC_KEY>), repository tester/corpus, <GITHUB>/tester/corpus/settings/keys.
 Kept all other Git checkouts and agent logins.
+Delete this yourself: Cloudflare DNS record browser.<DOMAIN>, in the zone's DNS > Records.
+Delete this yourself: Cloudflare DNS record uplink.<DOMAIN>, in the zone's DNS > Records.
+Delete this yourself: Cloudflare Access application Cairn (browser.<DOMAIN>), in Zero Trust > Access > Applications.
 Kept <SCRATCH>/state/cairn/install-lock.db: shared setup or install lock.
 Would remove service cairn.connector.
 Would remove service cairn.herdr.

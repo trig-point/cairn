@@ -32,7 +32,7 @@ async function uninstall(home: string, between?: () => Promise<void>, claudeConf
   const base: ReplayBase = { protectedRoots: [join(home, ".codex")], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false,
     knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment: { HOME: home, ...claudeConfigDir === undefined ? {} : { CLAUDE_CONFIG_DIR: claudeConfigDir } }, platform: "darwin", print: (line) => output.push(line), launchd: undefined, docker: ABSENT_DOCKER, git: undefined,
-    userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   const plan = await planReplay(await loadReceipt({ HOME: home }, "darwin", undefined), base, context);
   await between?.();
   return { finished: await applyReplay(plan, base, context), output };

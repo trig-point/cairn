@@ -216,12 +216,10 @@ void test("CAI-3269: the replay removes what the receipt created, takes out only
   const tree = join(home, ".cairn-test", "tools");
   const bin = join(home, ".cairn-test", "bin");
   const theirs = join(home, ".cairn-test", "theirs");
-  const cloudflared = join(tree, "cloudflared");
-  for (const path of [join(tree, "node", "bin", "node"), join(tree, "clone", ".git", "HEAD"), join(bin, "cairn"), join(bin, "their-tool"), join(theirs, "file"), cloudflared,
+  for (const path of [join(tree, "node", "bin", "node"), join(tree, "clone", ".git", "HEAD"), join(bin, "cairn"), join(bin, "their-tool"), join(theirs, "file"),
     join(home, ".local", "bin", "claude")]) await put(path, "bytes\n");
   await put(join(home, ".zprofile"), `# theirs\n${PATH_LINE}\n`);
   const docker = new Set(["container:teamclaude", "volume:teamclaude-data"]);
-  const tunnels: string[][] = [];
   await record(fixture, { kind: "folder", path: tree }, "created");
   await record(fixture, { kind: "folder", path: bin }, "shared");
   await record(fixture, { kind: "file", path: join(bin, "cairn") }, "created");
@@ -230,20 +228,18 @@ void test("CAI-3269: the replay removes what the receipt created, takes out only
   await record(fixture, { kind: "docker", object: "container", name: "teamclaude" }, "created");
   await record(fixture, { kind: "docker", object: "volume", name: "teamclaude-data" }, "created");
   await record(fixture, { kind: "git-config", key: "credential.helper", value: "!gh auth git-credential" }, "shared");
-  await record(fixture, { kind: "remote", resource: "tunnel", name: "cairn-receipt-host", id: "tunnel-id", where: "Zero Trust > Networks > Tunnels", cloudflared }, "created");
   await record(fixture, { kind: "remote", resource: "dns-record", name: `browser.${domain}`, where: "the zone's DNS > Records" }, "created");
   await record(fixture, { kind: "agent-cli", cli: "claude", paths: [join(home, ".local", "bin", "claude")] }, "created");
   await record(fixture, { kind: "file", path: "/etc/cairn-outside" }, "created");
   const values = new Map([["credential.helper", ["!gh auth git-credential", "osxkeychain"]]]);
   const context = uninstallContext(fixture, { docker: fakeDocker(docker),
-    git: { checkEditable: () => Promise.resolve(), read: (key) => Promise.resolve([...values.get(key) ?? []]), replace: (key, next) => { values.set(key, [...next]); return Promise.resolve(); } },
-    deleteTunnel: (program, argumentsList) => { tunnels.push([program, ...argumentsList]); return Promise.resolve({ exitCode: 0, output: "" }); } });
+    git: { checkEditable: () => Promise.resolve(), read: (key) => Promise.resolve([...values.get(key) ?? []]), replace: (key, next) => { values.set(key, [...next]); return Promise.resolve(); } } });
 
   assert.equal(await runUninstallCommand([], context), 1);
   const preview = fixture.output.join("\n");
   for (const line of [`Would remove ${join(tree, "node")}.`, `Would remove ${join(bin, "cairn")}.`, "Would remove Docker container teamclaude.",
     `Would remove the line Cairn added to ${join(home, ".zprofile")}: ${PATH_LINE}`, "Would remove !gh auth git-credential from the Git setting credential.helper.",
-    "Would delete the Cloudflare tunnel cairn-receipt-host.", `Would keep the claude CLI that setup installed (${join(home, ".local", "bin", "claude")}); pass --remove-agent-clis to remove it.`,
+    `Would keep the claude CLI that setup installed (${join(home, ".local", "bin", "claude")}); pass --remove-agent-clis to remove it.`,
     "Left /etc/cairn-outside: the install receipt names it, but it is outside the folders Cairn writes to."]) assert.ok(preview.includes(line), `${line}\n${preview}`);
   assert.ok(await exists(join(tree, "node", "bin", "node")), "the preview changes nothing");
 
@@ -255,7 +251,6 @@ void test("CAI-3269: the replay removes what the receipt created, takes out only
   assert.equal(await readFile(join(home, ".zprofile"), "utf8"), "# theirs\n");
   assert.deepEqual([...docker], []);
   assert.deepEqual(values.get("credential.helper"), ["osxkeychain"]);
-  assert.deepEqual(tunnels, [[cloudflared, "tunnel", "delete", "--force", "tunnel-id"]]);
   assert.ok(run.includes(`Cloudflare DNS record browser.${domain}: delete it at the zone's DNS > Records.`), run);
   assert.ok(run.includes(`Kept the claude CLI that setup installed: ${join(home, ".local", "bin", "claude")}.`), run);
 }));
@@ -357,7 +352,7 @@ async function replayBare(home: string): Promise<boolean> {
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: () => undefined, launchd: undefined, docker: ABSENT_DOCKER, git: undefined,
-    userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   return applyReplay(await planReplay(loaded, base, context), base, context);
 }
 
@@ -382,7 +377,7 @@ for (const row of USER_ENVIRONMENT_CASES) void test(`CAI-5773: uninstall replays
   const printed: string[] = [];
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment, platform: "win32", print: (line) => printed.push(line), launchd: undefined, docker: ABSENT_DOCKER, git: undefined,
-    userPath: undefined, userEnvironment: change, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    userPath: undefined, userEnvironment: change, github: undefined, removeAgentClis: false, ask: undefined };
   assert.equal(await applyReplay(await planReplay(await loadReceipt(environment, "win32", undefined), base, context), base, context), row.replayed, printed.join("\n"));
   assert.equal(registry.values.get("HERDR_SOCKET_PATH"), row.after);
   assert.ok(printed.includes(row.line), printed.join("\n"));
@@ -446,7 +441,7 @@ void test("CAI-3269: a container the receipt names but that no longer carries Ca
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(objects, theirs),
-    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   assert.equal(await applyReplay(await planReplay(loaded, base, context), base, context), true, printed.join("\n"));
   assert.ok(theirs.has("container:teamclaude"));
   assert.deepEqual([...objects], []);
@@ -460,7 +455,7 @@ void test("CAI-6752: a volume only the receipt names is left without Cairn's lab
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(theirs, theirs),
-    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   const plan = await planReplay(loaded, base, context);
   assert.deepEqual(plan.named, ["Left Docker volume teamclaude-data: it does not carry Cairn's label. Remove it with: docker volume rm teamclaude-data"]);
   assert.equal(await applyReplay(plan, base, context), true, printed.join("\n"));
@@ -480,7 +475,7 @@ void test("a receipt replay names the endpoints in its preview and before it rem
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: geminiDocker,
-    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   const plan = await planReplay(loaded, base, context);
   const line = "Endpoints and their keys are deleted too: local.";
   assert.ok(previewReplay(plan, false).includes(line), previewReplay(plan, false).join("\n"));
@@ -495,7 +490,7 @@ void test("CAI-6555: a receipt that names a container and a volume that are gone
   const loaded = await loadReceipt({ HOME: home }, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: undefined, launchers: undefined };
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: fakeDocker(new Set()),
-    git: undefined, userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: false, ask: undefined, deletedTunnels: new Set() };
+    git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   const plan = await planReplay(loaded, base, context);
   assert.deepEqual(plan.docker, []);
   assert.equal(await applyReplay(plan, base, context), true, printed.join("\n"));
@@ -697,51 +692,6 @@ for (const scenario of scenarios) {
   }));
 }
 
-for (const [name, gone] of [["deleted by an earlier run that then stopped", "failed to delete tunnel: Tunnel tunnel-id has already been deleted"],
-  ["deleted by hand in the dashboard", "Tunnel tunnel-id has already been deleted"]] as const) {
-  void test(`CAI-3286 case 17: a tunnel already gone does not block the rerun, which deletes nothing more and finishes (${name})`, async () => bareHome(async (root, home) => {
-    await mkdir(join(root, "agents"));
-    const cloudflared = join(home, ".local", "share", "cairn", "tools", "cloudflared");
-    await put(cloudflared, "the bootstrap's cloudflared\n");
-    await writeReceipt(home, [{ kind: "remote", resource: "tunnel", name: "cairn-host", id: "tunnel-id", where: "Zero Trust > Networks > Tunnels", cloudflared, ownership: "created" }]);
-    const output: string[] = [];
-    const deleteTunnel = () => Promise.resolve({ exitCode: 1, output: `${gone}\n` });
-    assert.equal(await runUninstallCommand(["--yes"], bareUninstall(root, home, output, { deleteTunnel })), 0, output.join("\n"));
-    assert.ok(output.includes("The Cloudflare tunnel cairn-host was already deleted."), output.join("\n"));
-    assert.equal(output.some((line) => line.startsWith("Cloudflare tunnel cairn-host: delete it")), false, output.join("\n"));
-    assert.equal(await exists(join(home, ".local", "share", "cairn", "install-receipt.jsonl")), false, output.join("\n"));
-  }));
-}
-
-void test("CAI-3286 case 17: a tunnel cloudflared cannot find, purged or under another account, still stops uninstall with cloudflared kept", async () => bareHome(async (root, home) => {
-  await mkdir(join(root, "agents"));
-  const cloudflared = join(home, ".local", "share", "cairn", "tools", "cloudflared");
-  await put(cloudflared, "the bootstrap's cloudflared\n");
-  await writeReceipt(home, [{ kind: "remote", resource: "tunnel", name: "cairn-host", id: "tunnel-id", where: "Zero Trust > Networks > Tunnels", cloudflared, ownership: "created" }]);
-  const output: string[] = [];
-  const deleteTunnel = () => Promise.resolve({ exitCode: 1, output: "Can't get tunnel information. Please check tunnel id: tunnel-id: not found\n" });
-  assert.equal(await runUninstallCommand(["--yes"], bareUninstall(root, home, output, { deleteTunnel })), 1, output.join("\n"));
-  assert.equal(await exists(cloudflared), true, output.join("\n"));
-}));
-
-for (const deleteCode of [0, 1] as const) {
-  void test(`CAI-3286: a recorded tunnel is deleted with the bootstrap's cloudflared before uninstall removes it (delete exits ${String(deleteCode)})`, async () => bareHome(async (root, home) => {
-    await mkdir(join(root, "agents"));
-    const cloudflared = join(home, ".local", "share", "cairn", "tools", "cloudflared");
-    await put(cloudflared, "the bootstrap's cloudflared\n");
-    await writeReceipt(home, [{ kind: "remote", resource: "tunnel", name: "cairn-host", id: "tunnel-id", where: "Zero Trust > Networks > Tunnels", cloudflared, ownership: "created" }]);
-    const calls: { argumentsList: readonly string[]; present: boolean }[] = [];
-    const deleteTunnel = async (program: string, argumentsList: readonly string[]) => { calls.push({ argumentsList, present: await exists(program) }); return { exitCode: deleteCode, output: "" }; };
-    const output: string[] = [];
-    const code = await runUninstallCommand(["--yes"], bareUninstall(root, home, output, { deleteTunnel }));
-    assert.deepEqual(calls, [{ argumentsList: ["tunnel", "delete", "--force", "tunnel-id"], present: true }], output.join("\n"));
-    assert.equal(code, deleteCode, output.join("\n"));
-    assert.equal(await exists(join(home, ".local", "share", "cairn", "install-receipt.jsonl")), deleteCode !== 0, output.join("\n"));
-    // A failed delete stops before anything else goes, so the rerun still has the cloudflared it needs.
-    assert.equal(await exists(cloudflared), deleteCode !== 0, output.join("\n"));
-  }));
-}
-
 void test("CAI-3713: reinstall undo restores the profile and keeps preexisting PATH lines", async () => bareHome(async (root, home) => {
   const environment = { HOME: home, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
   const agent = posix.join(home, ".local", "bin");
@@ -754,7 +704,7 @@ void test("CAI-3713: reinstall undo restores the profile and keeps preexisting P
   for (const text of [standalone, combined]) await recordReceipt(environment, "darwin", "setup", { kind: "line", path: profile, text }, "shared");
   await recordReceipt(environment, "darwin", "bootstrap", { kind: "line", path: profile, text: combined }, "shared");
   const context: ReplayContext = { environment, platform: "darwin", print: () => undefined, launchd: undefined, docker: ABSENT_DOCKER, git: undefined,
-    userPath: undefined, github: undefined, deleteTunnel: undefined, removeAgentClis: true, ask: undefined, deletedTunnels: new Set() };
+    userPath: undefined, github: undefined, removeAgentClis: true, ask: undefined };
   const loaded = await loadReceipt(environment, "darwin", undefined);
   const base: ReplayBase = { protectedRoots: [], kept: [], planned: [], roots: [home], deletedKeyIds: [], corpusRemote: undefined, host: false, knownHostsLine: undefined, knownServices: [], bootstrapRoot: join(home, ".local", "share", "cairn"), launchers: undefined };
   const plan = await planReplay(loaded, base, context);

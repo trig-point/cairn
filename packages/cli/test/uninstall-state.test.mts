@@ -113,7 +113,7 @@ void test("CAI-3156: a Cairn folder holding files Cairn did not write is kept an
   await writeFile(join(folder, "operator-notes.txt"), "not Cairn's\n");
   const plan = await planState({ entries: [{ path: tree, kind: "tree" }], folders: [{ path: folder }], protectedRoots: [], kept: [] });
   assert.deepEqual(plan.remove, [tree]);
-  assert.deepEqual(plan.kept, [{ path: folder, reason: "it also holds files Cairn did not write" }]);
+  assert.deepEqual(plan.kept, [{ path: folder, reason: "files remain there" }]);
   await applyState(plan.remove, [], () => undefined);
   assert.equal(await readFile(join(folder, "operator-notes.txt"), "utf8"), "not Cairn's\n");
 });

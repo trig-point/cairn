@@ -56,7 +56,7 @@ async function recordedTunnels(cairnState: string, lines: string[]): Promise<{ t
     let intent: unknown;
     try { intent = JSON.parse(text); } catch { intent = undefined; }
     if (validIntent(intent)) tunnels.set(intent.name, intent.tunnelId);
-    else lines.push(`Cloudflare tunnel could not be determined from ${path}; delete the cairn-${node} tunnel in Zero Trust > Networks > Tunnels.`);
+    else lines.push(`Delete this yourself: Cloudflare tunnel cairn-${node} (ID unavailable from ${path}), in Zero Trust > Networks > Tunnels.`);
   }
   return { tunnels, fromSetup };
 }
@@ -71,18 +71,22 @@ async function credentialsLine(inputs: OffMachineInputs): Promise<string[]> {
 }
 
 /** What setup created on GitHub and Cloudflare, read before the local files that name those resources are removed. */
-export async function offMachineNotices(inputs: OffMachineInputs): Promise<string[]> {
+export async function offMachineNotices(inputs: OffMachineInputs): Promise<{ lines: string[]; cloudflare: string[] }> {
   const lines = await snapshotKeyLine(inputs);
-  const { tunnels, fromSetup } = await recordedTunnels(inputs.cairnState, lines);
+  const cloudflare: string[] = [];
+  const { tunnels, fromSetup } = await recordedTunnels(inputs.cairnState, cloudflare);
   const tunnel = inputs.config?.tunnel;
   if (tunnel?.id !== undefined) tunnels.set(tunnel.name, tunnel.id);
-  for (const [name, id] of tunnels) lines.push(`Cloudflare tunnel to delete: ${name}${id === undefined ? "" : ` (${id})`}, in Zero Trust > Networks > Tunnels.`);
+  for (const [name, id] of tunnels) cloudflare.push(`Delete this yourself: Cloudflare tunnel ${name}${id === undefined ? "" : ` (${id})`}, in Zero Trust > Networks > Tunnels.`);
   for (const hostname of [tunnel?.browserHostname, tunnel?.uplinkHostname, tunnel?.relayHostname, tunnel?.webhookHostname]) {
-    if (hostname !== undefined) lines.push(`Cloudflare DNS record to delete: ${hostname}, in the zone's DNS > Records.`);
+    if (hostname !== undefined) cloudflare.push(`Delete this yourself: Cloudflare DNS record ${hostname}, in the zone's DNS > Records.`);
   }
-  if (tunnel?.browserHostname !== undefined) lines.push(`Cloudflare Access application to delete: Cairn (${tunnel.browserHostname}), in Zero Trust > Access > Applications.`);
-  else if (tunnels.size > 0) lines.push("Cloudflare DNS records and Access application: their hostnames are not recorded here; delete the records that point at the tunnel and the Access application named Cairn (<browser hostname>).");
+  if (tunnel?.browserHostname !== undefined) cloudflare.push(`Delete this yourself: Cloudflare Access application Cairn (${tunnel.browserHostname}), in Zero Trust > Access > Applications.`);
+  else if (tunnels.size > 0) {
+    cloudflare.push("Delete this yourself: Cloudflare DNS records pointing to the tunnel, in the zone's DNS > Records.",
+      "Delete this yourself: Cloudflare Access application named Cairn (<browser hostname>), in Zero Trust > Access > Applications.");
+  }
   lines.push(...await credentialsLine(inputs));
   if (fromSetup) lines.push("Left the Cloudflare Zero Trust organization and its One-time PIN login: setup adds them only to an account that has none, and uninstall keeps them.");
-  return lines;
+  return { lines, cloudflare };
 }

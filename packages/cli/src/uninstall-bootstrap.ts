@@ -252,7 +252,7 @@ async function planWindowsPath(inputs: Inputs, plan: BootstrapPlan): Promise<voi
   } catch (error) { plan.remaining.push(`User Path unchecked under ${inputs.root}: ${error instanceof Error ? error.message : String(error)}.`); }
   for (const folder of inputs.agentFolders) try {
     for (const entry of await inputs.userPath.entriesInside(folder, false)) {
-      plan.named.push(`Kept ${entry} in your user Path: setup added it for the agent CLIs; remove it in Environment Variables if you remove them.`);
+      plan.named.push(`Kept ${entry} in your user Path: your agent CLIs are there.`);
     }
   } catch (error) { plan.remaining.push(`User Path unchecked under ${folder}: ${error instanceof Error ? error.message : String(error)}.`); }
 }

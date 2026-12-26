@@ -41,7 +41,7 @@ void test("CAI-3160 win32: uninstall takes Cairn's entries out of the user Path,
   fixture.output.length = 0;
   assert.equal(await runUninstallCommand(["--yes"], context), 0, fixture.output.join("\n"));
   assert.deepEqual(path, ["C:\\Other\\bin", agentEntry]);
-  assert.ok(fixture.output.includes(`Kept ${agentEntry} in your user Path: setup added it for the agent CLIs; remove it in Environment Variables if you remove them.`), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes(`Kept ${agentEntry} in your user Path: your agent CLIs are there.`), fixture.output.join("\n"));
   for (const entry of cairnEntries) assert.ok(fixture.output.includes(`Removed ${entry} from your user Path.`), fixture.output.join("\n"));
   fixture.output.length = 0;
   assert.equal(await runUninstallCommand(["--yes"], context), 0, fixture.output.join("\n"));

@@ -11,7 +11,6 @@ import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { setupProcessTree } from "./support/setup-process-tree.mts";
 import { uninstallCommandContext, withUninstallCommandContext } from "../src/uninstall-command.ts";
-import { runCloudflared } from "../src/uninstall-receipt.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { sandbox, scratchHome, uninstallContext, uninstall, windowsServices } from "./support/uninstall-fixture.mts";
 
@@ -95,13 +94,12 @@ void test("uninstall ends with its command log path or a reason no log was writt
 });
 
 void test("uninstall retries transient network results and refuses permanent results", { skip: process.platform === "win32" }, async () => scratchHome(async ({ root, environment }) => {
-  for (const [caller, transient, activeStep] of [["gh", true, false], ["gh", false, false], ["cloudflared", true, false], ["cloudflared", false, false], ["gh", true, true]] as const) {
+  for (const [caller, transient, activeStep] of [["gh", true, false], ["gh", false, false], ["gh", true, true]] as const) {
     const counter = join(root, `${caller}-${String(transient)}-${String(activeStep)}`); const log = `${counter}.jsonl`; const waits: number[] = [];
     const executable = join(root, caller);
     await writeFile(executable, `#!${process.execPath}\nconst fs=require('node:fs');const file=${JSON.stringify(counter)};const attempt=fs.existsSync(file)?2:1;fs.writeFileSync(file,String(attempt));if(attempt===1){process.stderr.write(${JSON.stringify(transient ? "connection reset" : "permission denied")});process.exitCode=1;}else console.log('deleted');`, { mode: 0o700 });
     const scope = { platform: process.platform, environment: { ...environment, PATH: root }, downloadDelay: (milliseconds: number) => { waits.push(milliseconds); return Promise.resolve(); } };
-    const run = () => withUninstallCommandContext(scope, async () => caller === "gh"
-      ? await signedInGithub(scope.environment)(["api", "test"]) : await runCloudflared(executable, ["tunnel", "delete", "--force", "test-id"]));
+    const run = () => withUninstallCommandContext(scope, () => signedInGithub(scope.environment)(["api", "test"]));
     const result = await withOutsideCommands(scope, () => activeStep
       ? withOutsideCommandStep({ signal: new AbortController().signal, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: new SteppedClock(), now: Date.now }, run)
       : run(), { path: log, recordReceipt: false });

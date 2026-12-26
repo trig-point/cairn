@@ -23,25 +23,40 @@ void test("CAI-3156: uninstall names the snapshot deploy key and the Cloudflare 
   await put(producer.key, "Cairn-created private key\n");
   await put(producer.publicKey, `${snapshotKey}\n`);
   await markSnapshotKey(producer.key);
-  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
-  for (const line of [
-    `GitHub deploy key to delete manually: cairn-${request.nodeId}-snapshot (${snapshotKey}), repository tester/corpus, https://${BACKUP_GITHUB_SSH_HOST}/tester/corpus/settings/keys.`,
-    `Cloudflare tunnel to delete: cairn-${request.nodeId} (${recordedTunnelId}), in Zero Trust > Networks > Tunnels.`,
-    `Cloudflare tunnel to delete: ${config.tunnel.name} (${tunnelId}), in Zero Trust > Networks > Tunnels.`,
-    `Cloudflare DNS record to delete: relay.${domain}, in the zone's DNS > Records.`,
-    `Cloudflare DNS record to delete: webhooks.${domain}, in the zone's DNS > Records.`,
-    `Cloudflare Access application to delete: Cairn (browser.${domain}), in Zero Trust > Access > Applications.`,
-  ]) assert.ok(fixture.output.includes(line), `${line}\n${fixture.output.join("\n")}`);
+  const cloudflare = [
+    `Delete this yourself: Cloudflare tunnel cairn-${request.nodeId} (${recordedTunnelId}), in Zero Trust > Networks > Tunnels.`,
+    `Delete this yourself: Cloudflare tunnel ${config.tunnel.name} (${tunnelId}), in Zero Trust > Networks > Tunnels.`,
+    `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`,
+    `Delete this yourself: Cloudflare DNS record uplink.${domain}, in the zone's DNS > Records.`,
+    `Delete this yourself: Cloudflare DNS record relay.${domain}, in the zone's DNS > Records.`,
+    `Delete this yourself: Cloudflare DNS record webhooks.${domain}, in the zone's DNS > Records.`,
+    `Delete this yourself: Cloudflare Access application Cairn (browser.${domain}), in Zero Trust > Access > Applications.`,
+  ];
+  const manualCloudflareLines = (lines: string[]) => lines.filter(line => line.startsWith("Delete this yourself: Cloudflare "));
+  const preview: string[] = [];
+  const context = { ...uninstallContext(fixture), ask: () => {
+    preview.push(...manualCloudflareLines(fixture.output));
+    return Promise.resolve(true);
+  } };
+  assert.equal(await runUninstallCommand([], context), 0, fixture.output.join("\n"));
+  assert.deepEqual(preview, cloudflare);
+  const completedAt = fixture.output.indexOf("Cairn uninstall completed.");
+  assert.ok(completedAt >= 0, fixture.output.join("\n"));
+  assert.deepEqual(manualCloudflareLines(fixture.output.slice(0, completedAt)), cloudflare);
+  assert.deepEqual(manualCloudflareLines(fixture.output.slice(completedAt + 1)), cloudflare);
+  assert.ok(fixture.output.includes(`GitHub deploy key to delete manually: cairn-${request.nodeId}-snapshot (${snapshotKey}), repository tester/corpus, https://${BACKUP_GITHUB_SSH_HOST}/tester/corpus/settings/keys.`), fixture.output.join("\n"));
   assert.ok(!fixture.output.join("\n").includes(secret));
   await assert.rejects(lstat(join(fixture.paths.cairnState, "setup-cloudflare")), { code: "ENOENT" });
 }));
 
-void test("CAI-3156: an unreadable tunnel intent is named as undetermined before it is removed, never skipped", async () => sandbox(async (fixture) => {
+void test("CAI-3156: uninstall names the Cloudflare tunnel after completion when its intent is unreadable", async () => sandbox(async (fixture) => {
   const intent = join(fixture.paths.cairnState, "setup-cloudflare", "lost-node", "intent.json");
   await put(intent, "{ not json");
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
-  const line = `Cloudflare tunnel could not be determined from ${intent}; delete the cairn-lost-node tunnel in Zero Trust > Networks > Tunnels.`;
-  assert.ok(fixture.output.includes(line), fixture.output.join("\n"));
+  const line = `Delete this yourself: Cloudflare tunnel cairn-lost-node (ID unavailable from ${intent}), in Zero Trust > Networks > Tunnels.`;
+  const completedAt = fixture.output.indexOf("Cairn uninstall completed.");
+  assert.ok(completedAt >= 0, fixture.output.join("\n"));
+  assert.ok(fixture.output.slice(completedAt + 1).includes(line), fixture.output.join("\n"));
   await assert.rejects(lstat(intent), { code: "ENOENT" });
 }));
 

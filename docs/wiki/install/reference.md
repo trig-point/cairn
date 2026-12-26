@@ -608,8 +608,6 @@ Cairn removes its services, config, setup answers, rollback copies, credentials,
 locks, caches and other state. On Windows, it disables and stops tasks before removing their launchers.
 It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
 
-It removes a recorded Cloudflare tunnel only when the receipt names its ID and an available
-cloudflared. If tunnel deletion fails, it stops before removing anything else.
 It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global
 Git credential helpers only if they haven't changed. It names protected files or edits it
 can't check and leaves them alone.
@@ -635,8 +633,9 @@ The output names each item it leaves and tells you how to remove it:
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
 - On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
-- Cloudflare DNS records, Access application, Zero Trust organization and One-time PIN login
-  stay. The tunnel stays unless uninstall says it deleted it.
+- Delete the Cloudflare tunnel, DNS records, and Access application in the Cloudflare dashboard.
+  Uninstall names them in the preview and again after it finishes. The Zero Trust organization
+  and One-time PIN login stay.
 
 ### Agent CLIs
 
