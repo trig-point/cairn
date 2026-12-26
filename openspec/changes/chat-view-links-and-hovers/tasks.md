@@ -111,7 +111,7 @@ Older tickets of the project, checked against the code on Dec 22 and placed in t
   The agents' own histories hold only the image's path. The host keeps a copy, capped at 2 GB, dropping the oldest message's images first; a full store never blocks a message. A setting leaves a machine out. Tests: saved before typing; refused to every other reader; uninstall removes the folder.
 - [ ] 5.17 Keep the reader's place when a message grows while the chat is hidden, a tool row opens, or Tool calls is switched (CAI-6736)
   Three small cases that 5.2 leaves; the next scroll already corrects them. Tests: one step for each case in the browser case of 5.2.
-- [ ] 5.18 Remove the setting that leaves a machine out of the kept images (CAI-6746)
+- [x] 5.18 Remove the setting that leaves a machine out of the kept images (CAI-6746)
   Nobody uses `sentImages.notKeptOn`: the operator keeps the images of every machine. About 40 lines, most of them removed. Tests: the cases for the setting go; "not kept" stays for a full or failing store.
 - [x] 5.19 A message that was just sent shows its images until the record replaces it (CAI-6749) (merged: #543)
   5.10 shows an image once the host has recorded it. Until then the browser's own copy is shown, which the composer releases too early today. Tests: the image is there from the send to the record, and the copy is released after it.
