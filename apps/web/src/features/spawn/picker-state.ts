@@ -113,6 +113,18 @@ export function resolvedRecentFolder(choice: RecentFolderChoice, response: Direc
     && "relativePath" in response ? choice.path : null;
 }
 
+export function checkingRecentFolder(choice: RecentFolderChoice | null, status: string | undefined): boolean {
+  return choice !== null && status === "pending";
+}
+
+export function spawnFolderValue(value: string, offered: readonly string[] = []): string {
+  return offered.includes(value) ? value : value.trim();
+}
+
+export function recentLanesLoading(pending: boolean, fetching: boolean): boolean {
+  return pending || fetching;
+}
+
 export function shouldOpenDirectoryPicker(
   resolveRequestId: string | null,
   pickerRequestId: string | null,

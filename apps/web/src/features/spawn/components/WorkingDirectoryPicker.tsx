@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { DirectoryListingMessage } from "@cairn/contract";
 import {
   asyncDataLoaderFeature,
@@ -23,13 +23,17 @@ import {
   folderFilterView,
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
+  checkingRecentFolder,
   currentRecentFolderChoice,
+  spawnFolderValue,
   resolvedRecentFolder,
   type RecentFolderChoice,
   visibleRecentFolders,
   type DirectoryPickerAction,
   type DirectoryPickerState,
 } from "../picker-state.ts";
+
+const RECENT_FOLDER_REPLY_LIMIT_MS = 15_000;
 
 type ResolveIntent = "validate" | "open" | "navigate" | "choose";
 
@@ -46,6 +50,7 @@ export function WorkingDirectoryPicker({
   machine,
   recentFolders = [],
   draftVersion,
+  onCheckingFolder,
   value,
   disabled,
   canBrowse = true,
@@ -57,6 +62,7 @@ export function WorkingDirectoryPicker({
   readonly machine: string;
   readonly recentFolders?: readonly string[];
   readonly draftVersion?: object;
+  readonly onCheckingFolder?: (checking: boolean) => void;
   readonly value: string;
   readonly disabled: boolean;
   readonly canBrowse?: boolean;
@@ -73,7 +79,22 @@ export function WorkingDirectoryPicker({
   const recentChoice = useRef<RecentFolderChoice | null>(null);
   const resolveState = useDirectoryResolution(resolveRequestId);
   const directoryState = useDirectoryState(machine, pickerState.currentPath);
+  useLayoutEffect(() => {
+    const choice = resolveIntent === "choose" && !disabled
+      ? currentRecentFolderChoice(recentChoice.current, machine, value, draftVersion, pickerState.awaitedRequestId)
+      : null;
+    onCheckingFolder?.(checkingRecentFolder(choice, resolveState?.kind));
+  }, [disabled, draftVersion, machine, onCheckingFolder, pickerState.awaitedRequestId, resolveIntent, resolveState, value]);
+  useLayoutEffect(() => () => onCheckingFolder?.(false), [onCheckingFolder]);
   useEffect(() => {
+    if (resolveIntent !== "choose" || resolveState?.kind !== "pending") return;
+    const timeout = window.setTimeout(() => {
+      setResolveRequestId(null);
+      dispatchPicker({ type: "await", requestId: null });
+    }, RECENT_FOLDER_REPLY_LIMIT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [resolveIntent, resolveRequestId, resolveState]);
+  useLayoutEffect(() => {
     if (resolveIntent === "choose") {
       const choice = currentRecentFolderChoice(recentChoice.current, machine, value, draftVersion, pickerState.awaitedRequestId);
       if (choice === null || disabled) {
@@ -124,7 +145,10 @@ export function WorkingDirectoryPicker({
 
   const requestResolve = (path: string, intent: ResolveIntent): string | null => {
     const requestId = directoryTransport.resolveDirectory?.(machine, path) ?? null;
-    if (intent === "choose") recentChoice.current = { machine, value, draftVersion, requestId, path };
+    if (intent === "choose") {
+      recentChoice.current = { machine, value, draftVersion, requestId, path };
+      onCheckingFolder?.(requestId !== null);
+    }
     setResolveIntent(intent);
     dispatchPicker({ type: "await", requestId: intent === "validate" ? null : requestId });
     setResolveRequestId(requestId);
@@ -133,7 +157,7 @@ export function WorkingDirectoryPicker({
 
   const resolveTypedPath = (): void => {
     if (machine.length === 0 || value.trim().length === 0) return;
-    requestResolve(value, "validate");
+    requestResolve(spawnFolderValue(value, recentFolders), "validate");
   };
 
   const openPicker = (): void => {
@@ -144,7 +168,7 @@ export function WorkingDirectoryPicker({
     }
     // Opening is a move, so it has to come before the request it would otherwise drop.
     dispatchPicker({ type: "open", path: DIRECTORY_TREE_ROOT_ID });
-    requestResolve(value, "open");
+    requestResolve(spawnFolderValue(value, recentFolders), "open");
   };
 
   const submitPathDraft = (): void => {

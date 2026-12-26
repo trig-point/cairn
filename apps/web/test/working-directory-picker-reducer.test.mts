@@ -14,6 +14,9 @@ import {
   initialDirectoryPickerState,
   resolvedRecentFolder,
   currentRecentFolderChoice,
+  checkingRecentFolder,
+  spawnFolderValue,
+  recentLanesLoading,
   visibleRecentFolders,
 } from "../src/features/spawn/picker-state.ts";
 
@@ -169,6 +172,7 @@ void test("a later draft edit or picker action drops the outstanding recent choi
     { action: "close", version: choice.draftVersion, value: "", request: directoryPickerReducer(pending, { type: "close" }).awaitedRequestId },
   ];
   assert.equal(currentRecentFolderChoice(choice, "box-a", "", choice.draftVersion, pending.awaitedRequestId), choice);
+  assert.equal(currentRecentFolderChoice(choice, "box-b", "", choice.draftVersion, pending.awaitedRequestId), null);
   for (const { action, version, value, request } of cases) {
     assert.equal(currentRecentFolderChoice(choice, "box-a", value, version, request), null, action);
   }
@@ -177,4 +181,31 @@ void test("a later draft edit or picker action drops the outstanding recent choi
 void test("a missing recent folder never fills the working directory", () => {
   const response = { type: "directory.resolved" as const, requestId: "request", nodeId: "box-a", reason: "not_found" as const };
   assert.equal(resolvedRecentFolder(choice, response), null);
+});
+
+void test("Start is blocked only while the current folder check is pending", () => {
+  const outcomes = [
+    { state: "pending", current: true, expected: true },
+    { state: "resolved", current: true, expected: false },
+    { state: "error", current: true, expected: false },
+    { state: "unknown", current: true, expected: false },
+    { state: "pending", current: false, expected: false },
+    { state: undefined, current: false, expected: false },
+  ] as const;
+  for (const { state, current, expected } of outcomes) {
+    assert.equal(checkingRecentFolder(current ? choice : null, state), expected);
+  }
+});
+
+void test("typed folders trim whitespace and offered folders keep their spelling", () => {
+  const offered = ["/work/ project "];
+  assert.equal(spawnFolderValue("/work/ project ", offered), "/work/ project ");
+  assert.equal(spawnFolderValue(" /typed ", offered), "/typed");
+  assert.equal(spawnFolderValue(" /typed "), "/typed");
+});
+
+void test("Recently closed locks the old rows during a refresh", () => {
+  assert.equal(recentLanesLoading(false, true), true);
+  assert.equal(recentLanesLoading(true, false), true);
+  assert.equal(recentLanesLoading(false, false), false);
 });

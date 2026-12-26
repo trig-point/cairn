@@ -33,6 +33,7 @@ import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "..
 import { availableAgentKinds, effortOptionsForKind, knownModelsForKind, usesGeminiModelEffort } from "../launchOptions.ts";
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
+import { spawnFolderValue } from "../picker-state.ts";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
 import { PastConversationsSelect } from "./PastConversationsSelect.tsx";
 import { RecentlyClosedLanes } from "./RecentlyClosedLanes.tsx";
@@ -105,12 +106,12 @@ function openSessionsOn(snapshot: FleetSnapshot, machine: string): ReadonlyMap<s
   )));
 }
 
-function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
+function normalizedSpawnDraft(draft: SpawnDraft, recentFolders: readonly string[]): SpawnDraft {
   return {
     machine: draft.machine.trim(),
     name: draft.name.trim(),
     kind: draft.kind.trim(),
-    workingDirectory: draft.workingDirectory,
+    workingDirectory: spawnFolderValue(draft.workingDirectory, recentFolders),
     parentAgentId: draft.parentAgentId,
     parentNodeId: draft.parentNodeId,
     model: draft.model.trim(),
@@ -476,8 +477,9 @@ function prepareSpawnDraft(
   machine: SpawnMachineOption | undefined,
   kindAvailable: boolean,
   bypass: BypassAvailability,
+  recentFolders: readonly string[] = [],
 ): SpawnDraft | string {
-  const normalized = normalizedSpawnDraft(draft);
+  const normalized = normalizedSpawnDraft(draft, recentFolders);
   if (normalized.name === "" || normalized.kind === "" || normalized.workingDirectory === "") {
     return "Enter a name, type, and working directory.";
   }
@@ -666,6 +668,8 @@ export function SpawnForm({
   const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
   const hasAction = hasPlacementAction(pendingRecord);
   const formLocked = isPending || hasAction;
+  const [checkingFolder, setCheckingFolder] = useState(false);
+  const recentFolders = recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents);
   const automatic = draft.machine === "";
   const isParentSelectionUnavailable = parentOptions.length === 0;
   const directoryUnavailableReason = automatic ? null : missingDirectoryCapability(selectedMachineOption?.feed);
@@ -744,8 +748,8 @@ export function SpawnForm({
 
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
     submitEvent.preventDefault();
-    if (formLocked) return;
-    const prepared = prepareSpawnDraft(draft, snapshot, selectedMachineOption, kindAvailable, bypass);
+    if (formLocked || checkingFolder) return;
+    const prepared = prepareSpawnDraft(draft, snapshot, selectedMachineOption, kindAvailable, bypass, recentFolders);
     if (typeof prepared === "string") {
       setLocalError(prepared);
       return;
@@ -758,6 +762,7 @@ export function SpawnForm({
   };
 
   const confirmBypass = (): void => {
+    if (checkingFolder) return;
     const machineFeed = snapshot.feeds.find((feed) => feed.machine === bypassToConfirm?.machine);
     if (!availableAgentKinds(machineFeed).some((kind) => kind === bypassToConfirm?.kind)) {
       setLocalError("Choose an installed agent type.");
@@ -851,7 +856,8 @@ export function SpawnForm({
           key={draft.machine}
           draftVersion={draft}
           machine={draft.machine}
-          recentFolders={recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents)}
+          recentFolders={recentFolders}
+          onCheckingFolder={setCheckingFolder}
           value={draft.workingDirectory}
           disabled={isPending}
           canBrowse={canBrowseDirectories}
@@ -938,6 +944,8 @@ export function SpawnForm({
         </fieldset>
         {hasAction ? (
           <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
+        ) : checkingFolder ? (
+          <><button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled>{submitLabel}</button><span role="status">Checking folder</span></>
         ) : bypassToConfirm === null ? (
           <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
             {submitLabel}

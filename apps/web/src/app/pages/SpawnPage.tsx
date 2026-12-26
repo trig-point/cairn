@@ -30,6 +30,7 @@ import {
 } from "../../features/fleet/index.ts";
 import { pinnedMachineNames } from "../../features/settings/index.ts";
 import { MachineFeedsStrip } from "../../shared/index.ts";
+import { recentLanesLoading } from "../../features/spawn/picker-state.ts";
 import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
 import { TerminalForm } from "../../features/spawn/components/TerminalForm.js";
 import { SpawnChoice } from "../../features/spawn/components/SpawnChoice.js";
@@ -204,7 +205,7 @@ export function SpawnPage(): React.JSX.Element {
               recentLanes={auth === null ? undefined : {
                 lanes: recentLanesQuery.data?.lanes,
                 folders: recentLanesQuery.isError ? undefined : recentLanesQuery.data?.folders,
-                isLoading: recentLanesQuery.isPending,
+                isLoading: recentLanesLoading(recentLanesQuery.isPending, recentLanesQuery.isFetching),
                 isError: recentLanesQuery.isError,
               }}
               templates={auth === null ? undefined : {
