@@ -1,8 +1,7 @@
-// A drive path or a \\server\share path, which never goes over `](`. It goes on over a space only when the spaced
-// name ends in a backslash before a letter or digit: a Markdown escape never does, so prose is not pulled in.
-const WINDOWS_PATH = /(?:(?<![A-Za-z0-9])[A-Za-z]:\\|(?<!\\)\\\\[^\\\s<>"|]+\\)(?:(?!\]\()[^\s<>"|])*(?:(?: +(?:(?!\]\()[^\\\s<>:"|?*])+)+(?=\\[\p{L}\p{N}])(?:(?!\]\()[^\s<>"|])*)*/gu;
-// What may follow an underscore that closes Markdown around a path, such as `__C:\dir\file__.`
-const CLOSING_UNDERSCORES = /^_*[)\]}.,;:!?*'`]*$/u;
+// A drive path or a \\server\share path. It ends at a space or before `](`, so prose and link syntax are never part of it.
+const WINDOWS_PATH = /(?:(?<![A-Za-z0-9])[A-Za-z]:|(?<!\\)\\\\(?:(?!\]\()[^\\\s<>"|])+)\\(?:(?!\]\()[^\s<>"|])*/gu;
+// Underscores that start a file or folder name, such as `__init__.py`; others may close Markdown around the path.
+const NAME_FOLLOWS = /^_*\.?[\p{L}\p{N}]/u;
 
 interface Token {
   readonly start: { readonly offset: number };
@@ -62,13 +61,14 @@ export function remarkWindowsPaths(this: unknown): void {
   const data = processor.data();
   (data.micromarkExtensions ??= []).push({
     text: {
-      // An underscore inside a path is a plain character, except one that may close emphasis around the path.
+      // An underscore inside a path is a plain character when a folder or the rest of a file name comes after it.
       [95]: {
         tokenize(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
           return (code) => {
             const { offset } = this.now();
             const path = pathAt(offset, offset);
-            if (path === undefined || CLOSING_UNDERSCORES.test(source.slice(offset, path[1]))) return nok(code);
+            const rest = path === undefined ? "" : source.slice(offset, path[1]);
+            if (!rest.includes("\\") && !NAME_FOLLOWS.test(rest)) return nok(code);
             effects.enter("data");
             effects.consume(code);
             effects.exit("data");

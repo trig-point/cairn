@@ -174,12 +174,16 @@ const WINDOWS_PATH_MESSAGES: ReadonlyArray<readonly [message: string, shown: str
   [`| ${String.raw`C:\work\|`} next |\n|---|`, String.raw`C:\work| next`],
   [String.raw`[C:\work\.cache](#top)`, String.raw`C:\work\.cache`],
   [String.raw`Share \\server\share\.hidden\_x is up`, String.raw`Share \\server\share\.hidden\_x is up`],
-  [String.raw`In C:\Program Files\Cairn\.cache now`, String.raw`In C:\Program Files\Cairn\.cache now`],
-  [String.raw`In C:\Program Files\über\.cache`, String.raw`In C:\Program Files\über\.cache`],
+  [String.raw`In C:\Program Files\Cairn\.cache now`, String.raw`In C:\Program Files\Cairn.cache now`],
+  [String.raw`In C:\Program Files\über\.cache`, String.raw`In C:\Program Files\über.cache`],
   [String.raw`In C:\Program Files\My App\.config now`, String.raw`In C:\Program Files\My App.config now`],
   [String.raw`Saved to C:\work\.cache and renamed max\_retries`, String.raw`Saved to C:\work\.cache and renamed max_retries`],
   [String.raw`In C:\repo\__tests__\a.ts and C:\repo\__init__.py`, String.raw`In C:\repo\__tests__\a.ts and C:\repo\__init__.py`],
   [String.raw`__C:\work\a__, then`, String.raw`C:\work\a, then`],
+  [String.raw`Edited C:\repo\app.ts, _not_ src\main.ts`, String.raw`Edited C:\repo\app.ts, not src\main.ts`],
+  [String.raw`__C:\repo\app.ts__ (see src\main.ts)`, String.raw`C:\repo\app.ts (see src\main.ts)`],
+  [String.raw`__C:\work__'s output`, String.raw`C:\work's output`],
+  [String.raw`Saved to C:\work\.cache. See docs\a\_b.md.`, String.raw`Saved to C:\work\.cache. See docs\a_b.md.`],
   [`\uFEFF${String.raw`\\server\share is up`}`, String.raw`\\server\share is up`],
   [String.raw`\*not bold\* C:\work\.cache and \*not bold\*`, String.raw`*not bold* C:\work\.cache and *not bold*`],
   [String.raw`**C:\work\.cache** (C:\work\_a).`, String.raw`C:\work\.cache (C:\work\_a).`],
@@ -197,7 +201,7 @@ void test("a local document path keeps its backslashes, bare or as a link's targ
   const path = String.raw`C:\work\.notes\_plan.md`;
   // Prose before a link never pulls the link's target into the path, so its escape still applies.
   const linked = String.raw`C:\a.txt is done, see [plan](docs\a\_b.md)`;
-  for (const [text, named] of [[`Read ${path} first`, path], [`[plan](${path})`, path], [linked, String.raw`docs\a_b.md`]] as const) {
+  for (const [text, named] of [[`Read ${path} first`, path], [`[plan](${path})`, path], [linked, String.raw`docs\a_b.md`], [String.raw`[\\build-server](docs\a\_b.md)`, String.raw`docs\a_b.md`]] as const) {
     const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, { text }));
     assert.equal([...markup.matchAll(/data-chat-path="([^"]*)"/gu)].at(-1)?.[1], named, text);
   }

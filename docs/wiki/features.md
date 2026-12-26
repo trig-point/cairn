@@ -28,9 +28,9 @@ shows the departure page.
   `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
 - A Windows path in a message, one that starts with a drive such as `C:\` or with `\\server\share`,
-  keeps its backslashes and the underscores in its folder names. After a folder name with a space,
-  a backslash before punctuation, as in `My App\.config`, is still hidden unless the path is in code.
-  Markdown's backslash escapes work outside paths.
+  keeps its backslashes and the underscores in its names. It ends at the first space: after a space in
+  `C:\Program Files\App\.config`, Markdown applies again and hides a backslash before punctuation. A path in
+  code is always shown whole.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
   (`Rewound here · messages above were abandoned`).
