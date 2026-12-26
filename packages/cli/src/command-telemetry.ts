@@ -1,11 +1,6 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
-import { parseEnv } from "node:util";
-import { resolveConfigFilePath } from "@cairn/contract/config";
 
 // The transport owns the deadline so Git and native DNS cannot keep the CLI alive.
 const transportSource = String.raw`
@@ -49,31 +44,7 @@ export async function emitHelperRun(componentName: string, started: bigint, exit
   await emitComponentRun("helper", componentName, started, exitCode, environment);
 }
 
-/** Same event and field names as the sidecar's browser outages, so both read together. */
-export async function emitHostOutage(startedAtMs: number, durationMs: number, environment: Readonly<NodeJS.ProcessEnv>): Promise<void> {
-  try {
-    const settings = await exporterSettings(environment);
-    await emitLogRecord("transport", "cairn.transport_drop", startedAtMs, [
-      stringAttribute("event.id", randomUUID()), stringAttribute("source", "host"),
-      stringAttribute("cause", "planned-restart"), stringAttribute("hop", "origin-to-sidecar"),
-      { key: "started_at_ms", value: { intValue: String(startedAtMs) } },
-      { key: "duration_ms", value: { intValue: String(durationMs) } },
-    ], { ...environment, ...settings });
-  } catch (error) { process.emitWarning(new Error("Host outage not recorded", { cause: error })); }
-}
-
-// The host keeps its Grafana settings beside its config, where the sidecar reads them too.
-async function exporterSettings(environment: Readonly<NodeJS.ProcessEnv>): Promise<NodeJS.Dict<string>> {
-  if (environment.OTEL_EXPORTER_OTLP_ENDPOINT && environment.OTEL_EXPORTER_OTLP_HEADERS) return {};
-  try {
-    return parseEnv(await readFile(join(dirname(resolveConfigFilePath(environment)), "grafana-cloud.env"), "utf8"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
-}
-
-const stringAttribute = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+export const stringAttribute = (key: string, stringValue: string) => ({ key, value: { stringValue } });
 type Attribute = ReturnType<typeof stringAttribute> | { key: string; value: { intValue: string } };
 
 async function emitComponentRun(componentKind: "command" | "helper", componentName: string, started: bigint, exitCode: number,
@@ -88,7 +59,7 @@ async function emitComponentRun(componentKind: "command" | "helper", componentNa
   await emitLogRecord(componentName, "cairn.component_run", Date.now(), attributes, environment);
 }
 
-async function emitLogRecord(scope: string, event: string, timeMs: number, fields: Attribute[],
+export async function emitLogRecord(scope: string, event: string, timeMs: number, fields: Attribute[],
   environment: Readonly<NodeJS.ProcessEnv>): Promise<void> {
   const endpoint = environment.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const configuredHeaders = environment.OTEL_EXPORTER_OTLP_HEADERS?.trim();

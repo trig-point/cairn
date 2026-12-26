@@ -22,8 +22,7 @@ import { describeLockRefusal, tryTakeRunLock } from "./backup/run-lock.ts";
 import { validInstallerNodeId } from "./admit-arguments.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 import type { AdmitContext } from "./install-shared-types.ts";
-import type { emitHostOutage } from "./command-telemetry.ts";
-import { hostOutage } from "./host-outage.ts";
+import { hostOutage, type emitHostOutage } from "./host-outage.ts";
 import { waitForRevokeCleanup } from "./revoke-cleanup.ts";
 
 export type RevokeOutcome = {
