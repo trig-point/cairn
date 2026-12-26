@@ -23,7 +23,7 @@ interface ListInput {
   readonly refresh: () => void;
   /** The reader opened the list. */
   readonly open: boolean;
-  /** The summary answers the selection, so its revisions are current; false while the selection's own read is in flight. */
+  /** The summary answers the selection, so its revisions are current; false while a kept page waits for the selection's read. */
   readonly selected: boolean;
 }
 
@@ -105,7 +105,7 @@ function useList<Row>(kind: ListKind, pick: (reply: SliceReply) => Page<Row> | n
   };
 }
 
-/** The two lists of one selected project; mount it keyed by project. `selected` is false while the project's last content waits for its read. */
+/** The two lists of one selected project; mount it keyed by project. `selected` is false while a kept page waits for the project's read. */
 export function useProjectLists(summary: SummaryDetail, directors: TrackedWorkPageRequest["directors"], readSlice: SliceReader, refresh: () => void, selected: boolean): Paging {
   const input = { summary, directors, readSlice, refresh };
   return { summary, completed: useList("completed", completedPage, input, selected), pullRequests: useList("pull-requests", pullRequestPage, input, selected) };

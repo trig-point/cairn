@@ -165,8 +165,6 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
   let latest: TrackedWorkShown | null = null;
   /** The projects read in this visit by item ID, no more than the rail lists. */
   const opened = new Map<string, OpenedProject>();
-  /** The project the host answers when the request names none. */
-  let defaultItemId: string | null = null;
   /** Whether the connected sidecar acknowledged the slices capability; each connection decides it again. */
   let slices = false;
   let pending: { requestId: string; request: string; summary: boolean; startedAt: number; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -194,7 +192,6 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
 
   function forgetPages(): void {
     latest = null;
-    defaultItemId = null;
     opened.clear();
   }
 
@@ -209,10 +206,9 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
   }
 
   function keepPage(page: TrackedWorkShown): void {
-    const { readAt, selection, request, rail } = page;
+    const { readAt, selection, rail } = page;
     const itemId = selection.kind === "project" ? selection.detail.itemId : selection.kind === "too-large" ? selection.itemId : null;
     latest = page;
-    if (request.project === null) defaultItemId = itemId;
     if (itemId !== null) opened.set(itemId, { readAt, selection });
     keepListed(rail);
   }
@@ -225,7 +221,8 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       return;
     }
     const request = JSON.parse(current) as TrackedWorkPageRequest;
-    const known = opened.get(request.project ?? defaultItemId ?? "");
+    // The host answers a request without a project with the rail's first row.
+    const known = opened.get(request.project ?? latest.rail[0]?.itemId ?? "");
     const page = known === undefined ? latest : { ...latest, ...known, request } as TrackedWorkShown;
     publish(connection === "connected" ? { kind: "ready", page, selecting: true } : { kind: "disconnected", last: page });
   }
@@ -365,6 +362,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     removal.resolve(removed);
     if (!removed) return;
     dropFromCache(removal.itemId);
+    if (lastPage()?.selection.kind === "none") showSelection();
     sendCurrent();
   }
 
@@ -455,8 +453,9 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     },
     readSlice: (request) => {
       const encoded = encodeTrackedWorkSliceRequest(request);
-      const selecting = reading.kind === "ready" && reading.selecting;
-      if (!active || connection !== "connected" || !slices || selecting || !encoded.ok) return Promise.resolve(failedSlice);
+      // The kept page names old revisions until the selection's read answers.
+      const outdated = reading.kind === "ready" ? reading.selecting : reading.kind !== "loading";
+      if (!active || connection !== "connected" || !slices || outdated || !encoded.ok) return Promise.resolve(failedSlice);
       const requestId = createClientRequestId(slicePrefix);
       const message: TrackedWorkSliceGetMessage = { type: "tracked-work.slice.get", requestId, version: "1", request: encoded.value };
       return new Promise<SliceReply>((resolve) => {

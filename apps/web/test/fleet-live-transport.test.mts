@@ -2002,6 +2002,29 @@ void test("CAI-5530: a slice read is refused while another selection is pending,
   assert.equal(tracked.sent.length, sent, "the page still showing the old project asks for nothing more");
 });
 
+void test("CAI-7088: a slice read is refused from a failed read or a disconnect until the project's read answers", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork(() => 0, true);
+  const summaryId = () => lastSent(tracked.sent, "tracked-work.summary.get").requestId;
+  const answer = () => tracked.deliver(JSON.stringify({ type: "tracked-work.summary.snapshot", requestId: summaryId(), summary: JSON.stringify({ ...summaryPage("tracker"), request: select(null) }) }));
+  const request = { directors: { scope: "all" }, project: "tracker", list: "completed", revision: COMPLETED_REVISION } as const;
+  const slicesSent = () => tracked.sent.filter((payload) => payload.includes('"tracked-work.slice.get"')).length;
+  const ask = () => { const before = slicesSent(); void tracked.reader.readSlice(request); return slicesSent() - before; };
+  answer();
+  assert.equal(ask(), 1, "the summary is current");
+  tracked.reader.refresh();
+  tracked.deliver(trackedError(summaryId(), "internal"));
+  tracked.reader.refresh();
+  assert.equal(ask(), 0, "read again after a failure");
+  answer();
+  assert.equal(ask(), 1);
+  tracked.disconnect();
+  tracked.connect(undefined, true);
+  assert.equal(ask(), 0, "read again after a reconnect");
+  answer();
+  assert.equal(ask(), 1);
+});
+
 void test("a changed selection keeps the shown page, drops the earlier reply and shows only the newer one", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();
@@ -2049,6 +2072,24 @@ void test("CAI-7088: a project read before shows its last content with its own r
   tracked.disconnect();
   tracked.reader.select(select(itemId));
   assert.deepEqual([tracked.reader.read().kind, shownOf(tracked.reader.read())], ["disconnected", again]);
+});
+
+void test("CAI-7088: a request without a project shows what is kept of the rail's first row, read by its own ID before, and of the next row once that one is removed", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const [first, second] = trackedWorkSamplePage().rail.map((entry) => entry.itemId);
+  assert.ok(first && second);
+  for (const project of [first, second]) {
+    tracked.reader.select(select(project));
+    tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage(project)));
+  }
+  tracked.reader.select(select(null));
+  assert.equal(shownOf(tracked.reader.read())?.project, first);
+  tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
+  const removal = tracked.reader.remove(first);
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true }));
+  await removal;
+  assert.equal(shownOf(tracked.reader.read())?.project, second);
 });
 
 void test("CAI-7088: a failed read of a new selection never passes the old project off as it, and selecting it again reads", (context) => {

@@ -78,6 +78,10 @@ function LinearAccessLink({ children }: { readonly children: string }): React.JS
     : <Link className={className} to="/settings" hash={LINEAR_ACCESS_ID}>{children}</Link>;
 }
 
+/** A page with no project beside a filled rail lost its project to a removal, so it answers no selection. */
+const hasAnswer = (page: TrackedWorkPage, selection: TrackedWorkPageRequest) =>
+  (page.selection.kind !== "none" || page.rail.length === 0) && answersSelection(page.request, selection);
+
 /** The line in place of a project: why the selected one has no content yet, or that there is none. */
 function noProjectLine(answers: boolean, shown: TrackedWorkPage["selection"]["kind"], statusLine: React.JSX.Element | null): React.JSX.Element {
   if (!answers) return statusLine ?? <p role="status" className="tracked-work__empty">{LOADING}</p>;
@@ -104,11 +108,13 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   const notSetUp = sectionsNotSetUp(page);
   const detail = page.selection.kind === "project" ? page.selection.detail : null;
   const tooLarge = page.selection.kind === "too-large" ? page.selection.itemId : null;
-  const answers = selection === undefined || answersSelection(page.request, selection);
-  const selectedId = answers ? detail?.itemId ?? tooLarge : selection.project;
+  const answers = selection === undefined || hasAnswer(page, selection);
+  // Without a project in the address the host answers with the rail's first row.
+  const selectedId = answers ? detail?.itemId ?? tooLarge : selection.project ?? page.rail[0]?.itemId;
   const entry = page.rail.find((railEntry) => railEntry.itemId === selectedId);
-  // A page kept through a failed read may lack a ticket the next read has, so the ticket waits for that read.
-  const ticketProps = { onOpenProjectTicket, arrival: selecting || status !== null ? undefined : arrival };
+  // A kept page may lack a ticket and names old list revisions, so both wait for the read that answers.
+  const current = !selecting && status === null;
+  const ticketProps = { onOpenProjectTicket, arrival: current ? arrival : undefined };
   const rail = (
     <>
       <ProjectRail page={page} selectedId={selectedId} onSelect={onSelectProject} onRemove={onRemove} />
@@ -120,7 +126,7 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
     : detail === null
       ? <ProjectView entry={entry} orchestrators={orchestrators} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} notSetUp={notSetUp} />
       : summary !== null && readSlice !== undefined
-        ? <PagedProject key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={!selecting} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...ticketProps} />
+        ? <PagedProject key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} summary={summary} directors={page.request.directors} readSlice={readSlice} refresh={onRefresh ?? noop} selected={current} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...ticketProps} />
         : <ProjectTabs key={detail.itemId} entry={entry} orchestrators={orchestrators} detail={detail} notSetUp={notSetUp} fleetAgents={fleetAgents} freeLanes={page.freeLanes} notes={projectNoteLines(detail, summary)} {...ticketProps} />;
   return (
     <Shell
