@@ -188,8 +188,9 @@ void test("CAI-6971: the board list is read at most once a minute, a failed read
 void test("CAI-6971: a read that ends while the page is hidden is followed by the next one after the page is shown again", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 0 });
   // Without a window the library takes itself for a server and sets no interval.
+  const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
-  context.after(() => { environmentManager.setIsServer(() => typeof window === "undefined"); focusManager.setFocused(undefined); });
+  context.after(() => { environmentManager.setIsServer(() => wasServer); focusManager.setFocused(undefined); });
   const replies: ((list: BoardList) => void)[] = [];
   const client = new QueryClient();
   const options = () => boardQueryOptions(() => new Promise((resolve) => { replies.push(resolve); }), "muse", true, focusManager.isFocused());
