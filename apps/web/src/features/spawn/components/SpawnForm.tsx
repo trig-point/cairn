@@ -14,6 +14,8 @@ import {
   resumesAtSessionSettings,
   draftFromTemplate,
   withSavedPaidKey,
+  isPaidKeyKind,
+  type PaidKeyKind,
   templateFromDraft,
   emptySpawnDraft,
   listSpawnMachineOptions,
@@ -74,13 +76,13 @@ export interface SpawnFormProps {
   readonly onSubmit?: (draft: SpawnDraft, previousRequestId?: string) => void;
   readonly onDiscard?: (requestId: string) => void;
   readonly onSaveTemplate?: ((template: SavedLaneTemplate) => void) | undefined;
-  /** The paid Claude keys in Settings; empty where the page cannot read them. */
+  /** The paid keys in Settings of the chosen kind; empty where the page cannot read them. */
   readonly paidKeys?: readonly string[] | undefined;
   readonly paidKeysUnread?: string | null | undefined;
   /** The paid keys in the rotation, which a start on the subscriptions can be billed to. */
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
   /** Called once Claude is the chosen agent, the only one the keys are read for. */
-  readonly onClaudeChosen?: (() => void) | undefined;
+  readonly onPaidKindChosen?: ((kind: PaidKeyKind) => void) | undefined;
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
@@ -636,13 +638,13 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   };
 }
 
-/** Shown for Claude alone. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
+/** Shown for the kinds that have paid keys. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
 function AccountField({ kind, held, saved, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
   kind: string;
   held: boolean;
   saved: Readonly<{ paidRecord?: unknown }> | undefined;
 }> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "switchedOn" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
-  if (kind !== "claude") return null;
+  if (!isPaidKeyKind(kind)) return null;
   return (
     <PaidKeyField paidKeys={paidKeys} switchedOn={switchedOn} unread={unread} value={value} disabled={disabled} onChange={onChange}
       locked={held || saved !== undefined} recordUnreadable={!held && saved?.paidRecord !== undefined} />
@@ -657,9 +659,9 @@ function draftOfRecord(record: SpawnRecord): SpawnDraft {
   return draft;
 }
 
-/** The resumed Claude conversation's row in the list that the picker reads. */
-function useResumedSession({ machine, workingDirectory, resumeSessionId }: SpawnDraft) {
-  const state = usePastConversations(machine, "claude", workingDirectory.trim());
+/** The resumed conversation's row in the list that the picker reads. */
+function useResumedSession({ machine, kind, workingDirectory, resumeSessionId }: SpawnDraft) {
+  const state = usePastConversations(machine, kind === "codex" ? "codex" : "claude", workingDirectory.trim());
   return { state, saved: state?.kind === "listed" ? state.listing.entries.find((entry) => entry.sessionId === resumeSessionId) : undefined };
 }
 
@@ -675,7 +677,7 @@ export function SpawnForm({
   paidKeys = [],
   paidKeysUnread = null,
   paidKeysSwitchedOn,
-  onClaudeChosen,
+  onPaidKindChosen,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
@@ -728,8 +730,8 @@ export function SpawnForm({
   const routeRefusal = routeView?.refusal ?? null;
   const resumed = useResumedSession(draft);
   useEffect(() => {
-    if (selectedAgentKind === "claude") onClaudeChosen?.();
-  }, [selectedAgentKind, onClaudeChosen]);
+    if (isPaidKeyKind(selectedAgentKind)) onPaidKindChosen?.(selectedAgentKind);
+  }, [selectedAgentKind, onPaidKindChosen]);
   const savedSession = resumed.saved;
   const readingSavedChoice = savedChoiceReading(resumed.state, machineListsSessions(selectedMachineOption?.feed),
     { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId, workingDirectory: draft.workingDirectory });

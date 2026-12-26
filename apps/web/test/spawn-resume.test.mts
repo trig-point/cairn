@@ -160,6 +160,8 @@ void test("a new start names the chosen paid key, keeps it through edits and nev
   const sent = (value: SpawnDraft) => (agentSpawnMessage(value, "request-1") as { paidKey?: string }).paidKey;
   assert.deepEqual([sent(paid), sent(edited), sent(draft), sent(updateSpawnDraft(paid, "kind", "codex")), sent(updateSpawnDraft(paid, "paidKey", null))],
     ["work", "work", undefined, undefined, undefined]);
+  const codex = updateSpawnDraft(updateSpawnDraft(draft, "kind", "codex"), "paidKey", "work");
+  assert.deepEqual([sent(codex), sent(updateSpawnDraft(codex, "kind", "claude"))], ["work", undefined], "a key of one provider is never sent for the other");
   const stored: string[] = [];
   writeSpawnDraft(paid, { getItem: () => null, setItem: (_key, value) => stored.push(value), removeItem: () => undefined });
   assert.equal("paidKey" in (JSON.parse(stored[0]!) as object), false);
@@ -177,17 +179,18 @@ void test("a resume drops the chosen key and sends the conversation's saved one"
 
 void test("a paid choice survives the route confirmation, and an offer without it is refused", () => {
   const errors: Error[] = [];
-  const answer = (paidKey: string | undefined) => {
+  const answer = (paidKey: string | undefined, kind = "claude") => {
     const store = new SpawnStateStore({ onProtocolError: (error) => errors.push(error) });
-    const message = store.prepareRequest(updateSpawnDraft(draft, "paidKey", "work"), "request-1") as AgentSpawnManagedMessage;
+    const message = store.prepareRequest(updateSpawnDraft(updateSpawnDraft(draft, "kind", kind), "paidKey", "work"), "request-1") as AgentSpawnManagedMessage;
     store.receive({ type: "agent.spawn.placement", requestId: "request-1", status: "confirm", offer: {
-      nodeId: "mac", startId: message.placement.startId, kind: "claude", route: { label: "Cairn gateway", revision: "a".repeat(64) },
+      nodeId: "mac", startId: message.placement.startId, kind: message.kind, route: { label: "Cairn gateway", revision: "a".repeat(64) },
       ...(paidKey === undefined ? {} : { paidKey }) } });
     return { store, status: store.get("request-1")?.status };
   };
   const offered = answer("work");
   const confirmed = offered.store.prepareRequest(draft, "request-2", "request-1") as AgentSpawnManagedMessage;
   assert.deepEqual([offered.status, confirmed.paidKey, confirmed.placement.confirmation?.paidKey], ["confirm", "work", "work"]);
+  assert.equal(answer("work", "codex").status, "confirm");
   assert.equal(answer(undefined).status, "unknown");
   assert.equal(errors.length, 1);
 });
@@ -208,30 +211,33 @@ void test("the account field offers the subscriptions and each paid key, and loc
 void test("the form resumes on the listed row's key, on the chosen one with no row, and waits while the list is read", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const row of ["listed on a key", "not listed", "being read"] as const) {
+    const rows = (["claude", "codex"] as const).flatMap((kind) => (["listed on a key", "not listed", "being read"] as const).map((row) => [kind, row] as const));
+    for (const [kind, row] of rows) {
       const page = await browser.newPage();
       page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
       await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
       await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-      await page.evaluate(async ({ origin, row, capability, listing }) => {
+      await page.evaluate(async ({ origin, kind, row, capability, listing }) => {
         const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
         const { args } = harness.Filled;
         const resumeSessionId = listing.entries[0]!.sessionId;
-        const initialDraft = { ...args.initialDraft, kind: "claude", model: "", effort: "", resumeSessionId };
+        const initialDraft = { ...args.initialDraft, kind, model: "", effort: "", resumeSessionId };
         const store = new harness.PastConversationsStore();
-        store.begin("sessions-1", initialDraft.machine, "claude", initialDraft.workingDirectory);
-        if (row !== "being read") store.receive({ ...listing, nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory,
+        store.begin("sessions-1", initialDraft.machine, kind, initialDraft.workingDirectory);
+        if (row !== "being read") store.receive({ ...listing, kind, nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory,
           entries: row === "listed on a key" ? [{ ...listing.entries[0]!, paidKey: "work" }] : [] });
         const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) =>
           ({ ...feed, actionCapabilities: [...feed.actionCapabilities ?? [], capability] })) };
         const container = document.createElement("div");
         document.body.append(container);
         const form = harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"],
+          onPaidKindChosen: (chosen: string) => { container.dataset.paidList = chosen; },
           onSubmit: (draft: { paidKey?: string }) => { document.title = `sent on ${draft.paidKey ?? "subscriptions"}`; } });
         harness.act(() => harness.createRoot(container).render(harness.createElement(harness.DirectoryProvider,
           { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store }, children: form })));
-      }, { origin: sharedWebTestServerUrl(), row, capability: SESSION_LIST_ACTION_CAPABILITY, listing: listed() });
+      }, { origin: sharedWebTestServerUrl(), kind, row, capability: SESSION_LIST_ACTION_CAPABILITY, listing: listed() });
       const submit = page.getByRole("button", { name: "spawn agent" });
+      assert.equal(await page.locator("[data-paid-list]").getAttribute("data-paid-list"), kind, row);
       if (row === "being read") {
         assert.equal(await submit.isDisabled(), true, row);
         assert.equal(await page.locator("#spawn-paid-key").isDisabled(), true, row);
@@ -328,6 +334,8 @@ void test("the start page offers only the paid keys of the list, and says why a 
   assert.deepEqual(pageModule.paidKeyChoices(listedRows, false), { paidKeys: ["work", "spare"], switchedOn: ["spare"], paidKeysUnread: null });
   assert.deepEqual(pageModule.paidKeyChoices(undefined, true), { paidKeys: undefined, switchedOn: undefined, paidKeysUnread: "request refused" });
   assert.match(pageModule.paidKeyChoices({ status: "unavailable", reason: "unreachable" }, false).paidKeysUnread ?? "", /\S/u);
+  // Codex's list holds names alone, and no subscription request can reach one of its keys.
+  assert.deepEqual(pageModule.paidKeyChoices({ status: "paid", names: ["work"] }, false), { paidKeys: ["work"], switchedOn: [], paidKeysUnread: null });
 });
 
 void test("a refusal is not carried into the next start", () => {
@@ -353,5 +361,6 @@ void test("a resume waits for the list that holds its saved key", () => {
     savedChoiceReading(read, true, resume), savedChoiceReading({ kind: "error", message: "gone" }, true, resume),
     savedChoiceReading(undefined, false, resume), savedChoiceReading(undefined, true, { kind: "claude", workingDirectory: "/srv/work/project" }),
     savedChoiceReading(undefined, true, { ...resume, workingDirectory: "" }),
-    savedChoiceReading(undefined, true, { ...resume, kind: "codex" })], [true, true, false, false, false, false, false, false]);
+    savedChoiceReading(undefined, true, { ...resume, kind: "codex" }), savedChoiceReading(undefined, true, { ...resume, kind: "muse" })],
+  [true, true, false, false, false, false, false, true, false]);
 });
