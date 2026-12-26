@@ -953,3 +953,65 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
     await page.close();
   }
 });
+
+void test("an open agent keeps its screen and draft while its machine is away", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry?node=orbit" });
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+    epochReason: "resubscribe", geometry, data: Buffer.from("last screen").toString("base64") });
+  const screen = page.locator(".xterm-rows").getByText("last screen");
+  await screen.waitFor();
+  const draft = page.locator("textarea:not(.xterm-helper-textarea)");
+  await draft.fill("saved draft");
+  await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
+  const notice = page.getByText("orbit is not connected", { exact: true }).first();
+  await notice.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await notice.isVisible(), true);
+  assert.equal(await screen.isVisible(), true);
+  assert.equal(await draft.inputValue(), "saved draft");
+  assert.equal(await draft.isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: /^(kill|stop agent)$/iu }).count(), 0);
+  await page.locator(".xterm-helper-textarea").press("A");
+  assert.deepEqual(await sentOf(page, "agent.keys"), []);
+  assert.equal(await page.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
+  assert.deepEqual(await sentOf(page, "agent.prompt"), []);
+  await page.close();
+});
+
+const qualifiedAgent = "/agents/session-invoice-retry?node=orbit&occurrence=occurrence-invoice-retry";
+
+void test("a page opened during a machine outage shows only the connection notice", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });
+  const notice = page.getByText("orbit is not connected", { exact: true }).first();
+  await notice.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await notice.isVisible(), true);
+  assert.equal(await page.locator(".xterm, textarea").count(), 0);
+  await page.close();
+});
+
+void test("an agent page waits for the list and then follows the returning launch", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });
+  await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }, true, true));
+  const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
+  await waiting.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await waiting.isVisible(), true);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, true, true));
+  await page.getByRole("tab", { name: "Terminal" }).or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Terminal" }).isVisible(), true);
+  await page.waitForFunction(() => window.terminalPage.agentRoute().includes("occurrence=occurrence-returned"));
+  await page.close();
+});
+
+void test("a complete list without the agent shows Agent not found", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });
+  await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }, false));
+  const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
+  await waiting.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await waiting.isVisible(), true);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, false));
+  await page.getByRole("region", { name: "Agent not found" }).waitFor();
+  await page.close();
+});
