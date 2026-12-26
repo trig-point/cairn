@@ -218,3 +218,22 @@ void test("the approval epoch is visible only to current operator connections", 
   assert.deepEqual(serverMessageForPeer(status, true), status);
   assert.equal("corpusApprovalEpoch" in serverMessageForPeer(status, false), false);
 });
+
+void test("every live operator gets the update command, by Access or by the host's passphrase, and no lane or automation does", () => {
+  const status = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update" } as const;
+  const operatorAccess = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER, assertion: "signed" };
+  const passphrase = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
+  const connections = {
+    access: { operatorAccess, accessRequired: true }, passphrase,
+    expired: { operatorAccess: { ...operatorAccess, expiresAt: 0 }, accessRequired: true },
+    automation: { ...passphrase, inputOrigin: "automation" }, lane: { ...passphrase, laneNodeId: "member" }, unsigned: {},
+  } as const;
+  const router = new MessageRouter({ dispositions: {} as never, nodeIdDefault: "host", onConnectionOpen: (context) => { context.send(status); } });
+  const received = Object.entries(connections).map(([name, connection]) => {
+    const socket = new FrameSocket();
+    router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ...connection });
+    return [name, socket.frames.map((frame) => frame.type === "agent.feed.status" && frame.updateCommand)];
+  });
+  router.close();
+  assert.deepEqual(Object.fromEntries(received), { access: ["sh update"], passphrase: ["sh update"], expired: [undefined], automation: [undefined], lane: [undefined], unsigned: [undefined] });
+});

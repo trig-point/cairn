@@ -426,7 +426,7 @@ async function assertLaterScheduledReviewSetup(context: import("node:test").Test
     const notices: string[] = [];
     const runtime = { check: (request: MemberInstallRequest, incoming: AbortSignal) => { requests.push(request); return checkSetupMember(request, installContext, incoming); },
       install: (request: MemberInstallRequest) => runMemberInstall(request, installContext) } as unknown as SetupMemberRuntime;
-    const install = setupMemberSteps({ print: line => notices.push(line), interactive: false, adopted, runtime: () => runtime }).find(step => step.id === "member-install")!;
+    const install = setupMemberSteps({ print: line => notices.push(line), adopted, runtime: () => runtime }).find(step => step.id === "member-install")!;
     return { install, requests, notices: () => notices.filter(line => line.startsWith("Scheduled reviews")) };
   };
   const plainRerun = async (answers: SetupAnswers, previous: SetupAnswers) => {

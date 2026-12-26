@@ -4,12 +4,15 @@ import type { MemberInstallRequest } from "./member-install-types.ts";
 import { parseEffectiveMemberConfigText } from "./member-config-render.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
-import { SETUP_RESTART_STEP_CEILING_MS } from "./setup-restart-ceiling.ts";
+import { gatewayCeiling, hasLocalGateway, installCeiling } from "./setup-restart-ceiling.ts";
 import { createSetupReadinessSteps, setupReadinessSelection } from "./setup-readiness.ts";
-import { createSetupGatewaySignIn } from "./setup-gateway-sign-in.ts";
+import { ADD_ACCOUNTS_WITH } from "./model-gateway-record.ts";
+import { herdrResumeLines } from "./install-herdr-lanes.ts";
+import { OLD_HERDR_NOT_RESTARTED } from "./member-install-services.ts";
+import type { InstallOutcome } from "./install-types.ts";
 import { createSetupMemberRuntime, type SetupMemberRuntime } from "./setup-member-runtime.ts";
-import type { SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
-import { HumanStepRequired } from "./setup-handoffs.ts";
+import { createGatewayRefusals, type SetupRuntimeChoice } from "./setup-gateway-runtime.ts";
+import { HumanStepRequired, type SetupHandoffs } from "./setup-handoffs.ts";
 import { SetupStepFailed, setupCommandName, setupInstallFailure } from "./setup-types.ts";
 
 // Old snapshot trees reach tens of gigabytes, so removal needs longer than the default step ceiling.
@@ -40,7 +43,6 @@ async function installedReviewSettings(environment: SetupContext<SetupAnswers>["
 
 export function setupMemberSteps(options: {
   print: (line: string) => void;
-  interactive: boolean;
   bootstrap?: boolean;
   printAdmitLine?: boolean;
   /** Consent to restart Herdr; setup sets the install request's field from it. */
@@ -49,32 +51,55 @@ export function setupMemberSteps(options: {
   takeOverHerdr?: boolean;
   /** Set right after a connector handoff: the member must already be whole, so setup never installs or mints over it. */
   adopted?: boolean;
-  suspendQuestions?: () => () => void;
 } & SetupRuntimeChoice<SetupMemberRuntime>): SetupStep<SetupAnswers>[] {
-  const runtime = options.runtime ?? (context => createSetupMemberRuntime({ ...context, docker: options.docker }, options.interactive));
+  const runtime = options.runtime ?? (context => createSetupMemberRuntime({ ...context, docker: options.docker }, options.bootstrap));
   const requestFor = (answers: SetupAnswers): MemberInstallRequest => ({ ...setupMemberRequest(answers, options.adopted === true),
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
     ...(options.takeOverHerdr === true ? { takeOverHerdr: true } : {}),
   });
   const applies = ({ answers }: SetupContext<SetupAnswers>) => answers.role === "member";
-  const gateway = createSetupGatewaySignIn<SetupAnswers>({ ...options,
-    print: line => {
-      options.print(line);
-      if (line.startsWith("cairn admit ")) options.print("Run the admit line on the host.");
+  const print = (line: string) => {
+    // Setup names its own next step for accounts.
+    if (!line.includes(ADD_ACCOUNTS_WITH)) options.print(line);
+    if (line.startsWith("cairn admit ")) options.print("Run the admit line on the host.");
+  };
+  const runInstall = async (context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal): Promise<InstallOutcome> => {
+    signal.throwIfAborted();
+    const result = await runtime(context).install(requestFor(context.answers), signal, print, handoffs.waitOnPerson?.bind(handoffs));
+    herdrResumeLines(result.herdrResume).forEach(options.print);
+    context.herdrResume?.push(...result.herdrResume ?? []);
+    // A cancel hides the step's result, and this one says Herdr is down.
+    if (signal.aborted && result.status === "refused" && result.reason.includes(OLD_HERDR_NOT_RESTARTED)) options.print(result.reason);
+    signal.throwIfAborted();
+    return result;
+  };
+  const restarts = options.restartHerdr === true || options.takeOverHerdr === true;
+  const refusals = createGatewayRefusals();
+  const gateway: SetupStep<SetupAnswers> = {
+    id: "member-gateway", applies: context => applies(context) && hasLocalGateway(context), actionCeilingMs: context => gatewayCeiling(context, restarts),
+    check: async (context, signal) => {
+      refusals.requireNone(context);
+      return await runtime(context).gateway?.check(signal) ?? { state: "unknown", reason: "Cannot check gateway readiness." };
     },
-    applies: context => applies(context) && context.answers.nodeId === context.answers.destination.modelGatewayMachine,
-    check: (context, signal) => runtime(context).check(requestFor(context.answers), signal),
-    accounts: async (context, signal) => await runtime(context).readGatewayAccounts?.(signal) ?? { state: "absent" },
-    install: (context, signal, print, handoffs) => runtime(context).install(requestFor(context.answers), signal, print, handoffs?.waitOnPerson?.bind(handoffs)),
-  });
+    action: async (context, handoffs, signal) => {
+      const local = runtime(context).gateway;
+      if (local === undefined) throw new SetupStepFailed("Cannot check gateway readiness.");
+      await local.finish(async () => {
+        try {
+          const outcome = await runInstall(context, handoffs, signal);
+          if (outcome.status !== "written") throw setupInstallFailure(outcome, setupCommandName(context.platform, options.bootstrap));
+        } catch (error) { throw refusals.keep(context, error, "Member install did not finish."); }
+      }, signal);
+    },
+  };
   const readiness = createSetupReadinessSteps<SetupAnswers>(setupReadinessSelection)
     .map(step => ({ ...step, applies: (context: SetupContext<SetupAnswers>) => applies(context) && step.applies(context) }));
   // A check runs again after the action, so each named line prints once per setup run.
   const printed = new Set<string>();
   const once = (line: string) => { if (!printed.has(line)) { printed.add(line); options.print(line); } };
   const install: SetupStep<SetupAnswers> = {
-    id: "member-install", applies, ...(options.takeOverHerdr === true ? { finishesAfterCancel: true as const } : {}), ...(options.restartHerdr === true || options.takeOverHerdr === true ? { actionCeilingMs: () => SETUP_RESTART_STEP_CEILING_MS } : {}),
+    id: "member-install", applies, ...(options.takeOverHerdr === true ? { finishesAfterCancel: true as const } : {}), actionCeilingMs: context => installCeiling(context, restarts),
     check: async (context, signal) => {
       const result = await runtime(context).check(requestFor(context.answers), signal);
       if (result.state !== "done-and-ours") return result;
@@ -99,7 +124,7 @@ export function setupMemberSteps(options: {
       if (before.state === "conflicting" || before.state === "unknown") throw new Error(before.reason);
       if (options.adopted === true) throw new SetupStepFailed("Adopted connector is not ready.");
       const instruction = `Run the admit line on ${context.answers.destination.hostNodeId}.`;
-      let outcome = await gateway.run(context, signal, handoffs);
+      let outcome = await runInstall(context, handoffs, signal);
       const command = setupCommandName(context.platform, options.bootstrap);
       if (outcome.status === "refused" && outcome.admissionKind === "join-stopped") {
         throw new HumanStepRequired(`Rerun ${command}${options.bootstrap ? " with" : ""} --print-admit-line.`);
@@ -111,9 +136,8 @@ export function setupMemberSteps(options: {
         if (options.printAdmitLine !== true) throw new HumanStepRequired(`Approve this machine in the web app, then rerun ${command}.`);
         const wait = () => handoffs.human(instruction, () => member.admission(request, signal));
         await (member.withAdmissionWait?.(request, signal, wait) ?? wait());
-        outcome = await gateway.run(context, signal, handoffs);
+        outcome = await runInstall(context, handoffs, signal);
       }
-      if (!options.interactive && outcome.status === "refused" && outcome.gatewayKind === "sign-in-required") throw new HumanStepRequired("Sign in to the model gateway in a terminal.");
       if (outcome.status !== "written") throw setupInstallFailure(outcome, command);
     },
   };
@@ -127,5 +151,5 @@ export function setupMemberSteps(options: {
     check: context => runtime(context).legacySnapshots(once),
     action: (context, _handoffs, signal) => runtime(context).removeLegacySnapshots(signal, options.print),
   };
-  return [...readiness, install, gateway.step, corpus, legacy];
+  return [...readiness, install, gateway, corpus, legacy];
 }

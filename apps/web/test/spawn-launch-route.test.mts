@@ -265,7 +265,7 @@ void test("a Gemini preview names the gateway or the own sign-in", () => {
 void test("a resumed Gemini conversation is neither previewed nor refused by the machine's route", () => {
   const snapshot = snapshotWith({
     agentCliPresence: { codex: "present", gemini: "present" },
-    launchRoutes: { gemini: { route: "unusable", reason: "mode-unreadable" }, codex: { route: "configured", label: "codex-lb pool" } },
+    launchRoutes: { gemini: { route: "unusable", reason: "kinds-unreadable" }, codex: { route: "configured", label: "codex-lb pool" } },
   });
   const resumed = (kind: string): string => renderToStaticMarkup(createElement(spawnFormModule.SpawnForm, {
     snapshot,
@@ -283,6 +283,6 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
   const view = (reason: string): LaunchRouteView | null =>
     launchRouteView("gemini", macFeed(snapshotWith({ launchRoutes: { gemini: { route: "unusable", reason } } })));
 
-  assert.equal(view("mode-unreadable")?.route.value, "Unusable: Provider mode cannot be read.");
-  assert.equal(view("mode-unreadable")?.refusal, "Provider mode cannot be read.");
+  assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
+  assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
 });

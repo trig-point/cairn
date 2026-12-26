@@ -74,3 +74,7 @@
 - 2026-12-25 | 2.28 | added | split | Fourth part of 2.22: waits for the two setup changes in the same files
 - 2026-12-25 | 2.22 | dependency | split | Keeps the page with the button, after its four parts
 - 2026-12-25 | 5.15 | added | operator | The operator wants search back without the folders of agents
+- 2026-12-25 | 2.29 | added | split | First part of 2.22: the terminal box moves without a visible change
+- 2026-12-25 | 2.22 | dependency | split | Waits for its first part
+- 2026-12-25 | 6.18 | added | operator | The operator found more than half a million folders left by test runs
+- 2026-12-25 | 10.15 | added | missed | A paid key alone counts as a sign-in in the terminal command

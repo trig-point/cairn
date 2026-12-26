@@ -6,6 +6,7 @@ import test from "node:test";
 import fc from "fast-check";
 import type { TranscriptItem } from "@cairn/contract/fleet";
 import { CAIRN_CODEX_SESSION_LINE } from "../src/codex-thread.ts";
+import { transcriptMask } from "../src/transcript/mask.ts";
 import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 
 const SESSION_ID = "00000000-0000-4000-8000-00000000abcd";
@@ -365,6 +366,7 @@ void test("model comparison: paged and followed reads at any page size match one
   await mkdir(join(projectDirectory, SESSION_ID, "tool-results"), { recursive: true });
   const sessionPath = join(projectDirectory, `${SESSION_ID}.jsonl`);
   const newReader = (recordPageLimit: number): ClaudeTranscriptReader => new ClaudeTranscriptReader({
+    openMask: transcriptMask([]),
     claudeHome,
     inlineClipBytes: 32_768,
     onDiagnostic: () => undefined,

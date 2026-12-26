@@ -472,25 +472,6 @@ void test("on a Windows host the gateway CA folder is made private at each start
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-void test("a restated acknowledgment carries the Gemini mode saved since the hello", () =>
-  withBoundedUplinkFixture(async register => {
-    let mode: "cli" | "api" = "cli";
-    const registry = new RevocableMachineRegistry();
-    registry.applySnapshot({ generation: 1, revokedHashes: [],
-      admitted: [{ nodeId: CLIENT.nodeId, credentialGeneration: 1, secretHash: machineSecretHash(CLIENT.secret) }] });
-    const server = await startUplink(register, { bindHost: "127.0.0.1", port: 0, verifier: registry,
-      helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS, geminiModeFor: () => mode });
-    const leg = await openRawLeg(server.address().port, CLIENT, baseHello, register);
-    return { server, leg, save: () => { mode = "api"; } };
-  }, async ({ server, leg, save }) => {
-    const modes = () => leg.received.flatMap(frame => frame.type === "connector.hello.ack" ? [frame.geminiMode] : []);
-    assert.deepEqual(modes(), ["cli"]);
-    save();
-    server.restateHelloAcks();
-    await waitForUplinkCondition(() => modes().length === 2, "the restated acknowledgment");
-    assert.deepEqual(modes(), ["cli", "api"]);
-  }));
-
 void test("a member's Gemini none report stays visible under a fleet gateway", () =>
   withBoundedUplinkFixture(async register => {
     const gateway = { mode: "gateway", relayUrl: "ws://127.0.0.1", gatewayNodeId: "gateway" } as const;

@@ -509,7 +509,8 @@ const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
 /** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
 export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "route-missing": "Gateway route missing.",
-  "mode-unreadable": "Provider mode cannot be read.",
+  "choice-unknown": "Fleet gateway choice is not known.",
+  "kinds-unreadable": "Gateway agent kinds are unreadable.",
   "route-mismatch": "Gateway route does not match fleet mode.",
   "record-pending": "Fleet mode change pending.",
   "record-unreadable": "Fleet mode record unreadable.",
@@ -2030,8 +2031,6 @@ export type ConnectorHelloAckFrame = Readonly<{
   incarnation?: string;
   /** The fleet's model gateway choice. Absent means the host did not say, never own logins. */
   modelGateway?: FleetModelGateway;
-  /** The saved Providers mode for Gemini; absent from a host that has no Providers settings. */
-  geminiMode?: FleetGeminiMode;
   /** The host config's corpus.canonicalNodeId; absent when the host has no corpus (CAI-2771). */
   canonicalCorpusNodeId?: string;
 }>;
@@ -2043,8 +2042,6 @@ export type ConnectorHelloAckFrame = Readonly<{
 type FleetModelGateway =
   | Readonly<{ mode: "own-logins" }>
   | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[] }>;
-
-export type FleetGeminiMode = "cli" | "api" | "unreadable";
 
 export type MemberLaunchVersions = Readonly<{ fence: number; claudeVersion: string; codexVersion: string }>;
 
@@ -4049,7 +4046,6 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     fence: requiredNonNegativeInteger(record, "fence"),
     ...(record.incarnation === undefined ? {} : { incarnation: requiredString(record, "incarnation") }),
     ...(modelGateway === undefined ? {} : { modelGateway }),
-    ...geminiModeField(record),
     ...(canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId }),
   };
 }
@@ -5636,13 +5632,6 @@ function directorRoleField(record: Record<string, unknown>): { directorRole?: tr
 
 function geminiKindField(record: Record<string, unknown>): { geminiKind?: true } {
   return record.geminiKind === true ? { geminiKind: true } : {};
-}
-
-/** A mode this build cannot read must refuse a start, never pass for the default. */
-function geminiModeField(record: Record<string, unknown>): { geminiMode?: FleetGeminiMode } {
-  const mode = record.geminiMode;
-  if (mode === undefined) return {};
-  return { geminiMode: mode === "cli" || mode === "api" ? mode : "unreadable" };
 }
 
 function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {

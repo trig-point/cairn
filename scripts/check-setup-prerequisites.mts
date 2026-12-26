@@ -51,7 +51,7 @@ if (process.argv.includes("--check")) {
     const login = name === "git" ? undefined : await tool(name, name === "codex" ? ["login", "status"] : ["auth", "status"]);
     console.log(`BASELINE ${name} present=${version.status === 0} direct-cli-sign-in-at-rest-before-restore=${login === undefined ? "n/a" : login.status === 0} version=${version.stdout?.trim().split(/\r?\n/u)[0] ?? "unavailable"}`);
   }
-  console.log("Gateway sign-ins: checked separately by setup after restore");
+  console.log("Gateway containers and key: checked separately by setup after restore");
   const directory = mkdtempSync(join(tmpdir(), "cairn-prerequisites-"));
   try {
     const bin = join(directory, "bin"); mkdirSync(bin);

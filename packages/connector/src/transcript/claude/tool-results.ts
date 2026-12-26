@@ -10,13 +10,10 @@
 import { constants as fileConstants } from "node:fs";
 import { open as openFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { utf8PrefixOf } from "../indexed-paging.ts";
 
 const TOOL_RESULTS_DIRECTORY_NAME = "tool-results";
 // Longer than any path a filesystem accepts, so a longer one is refused before it reaches the filesystem.
 const MAX_STORED_PATH_BYTES = 4096;
-// A UTF-8 character is at most 4 bytes, so 3 extra bytes finish the character the clip lands in.
-const UTF8_CHARACTER_TAIL_BYTES = 3;
 
 export type ClaudeToolResultsFileSystem = Readonly<{
   realpath: typeof realpath;
@@ -24,12 +21,7 @@ export type ClaudeToolResultsFileSystem = Readonly<{
 }>;
 
 type StoredOutputRead =
-  | Readonly<{ kind: "read"; text: string; totalBytes: number }>
-  | Readonly<{ kind: "outside" }>
-  | Readonly<{ kind: "unreadable" }>;
-
-type StoredBytesRead =
-  | Readonly<{ kind: "read"; bytes: Buffer; totalBytes: number }>
+  | Readonly<{ kind: "read"; text: string }>
   | Readonly<{ kind: "outside" }>
   | Readonly<{ kind: "unreadable" }>;
 
@@ -54,20 +46,12 @@ export class ClaudeToolResults {
   }
 
   /**
-   * Up to maxBytes of the stored output, cut on a character boundary, with the file's whole size.
+   * The whole stored output, because a part of it could start or end inside a key.
    * `outside` means the real path is not directly inside one of this session's tool-results directories.
    */
-  public async read(storedPath: string, maxBytes: number): Promise<StoredOutputRead> {
-    const stored = await this.readBytes(storedPath, 0, maxBytes + UTF8_CHARACTER_TAIL_BYTES);
-    return stored.kind === "read"
-      ? { kind: "read", text: utf8PrefixOf(stored.bytes, maxBytes), totalBytes: stored.totalBytes }
-      : stored;
-  }
-
-  /** Up to maxBytes of the stored output from a byte offset, through the same confinement as read. */
-  public async readBytes(storedPath: string, offset: number, maxBytes: number): Promise<StoredBytesRead> {
+  public async read(storedPath: string): Promise<StoredOutputRead> {
     const confined = await this.confinedRealPath(storedPath);
-    return typeof confined === "string" ? await this.readConfined(confined, offset, maxBytes) : confined;
+    return typeof confined === "string" ? await this.readConfined(confined) : confined;
   }
 
   private async confinedRealPath(storedPath: string): Promise<string | Readonly<{ kind: "outside" | "unreadable" }>> {
@@ -95,7 +79,7 @@ export class ClaudeToolResults {
     return realFilePath;
   }
 
-  private async readConfined(realFilePath: string, offset: number, maxBytes: number): Promise<StoredBytesRead> {
+  private async readConfined(realFilePath: string): Promise<StoredOutputRead> {
     let fileHandle: Awaited<ReturnType<typeof openFile>>;
     try {
       // O_NOFOLLOW is undefined on Windows, where realpath has already resolved every link.
@@ -108,19 +92,7 @@ export class ClaudeToolResults {
       if (!fileStats.isFile()) {
         return { kind: "unreadable" };
       }
-      const totalBytes = fileStats.size;
-      const wanted = Math.max(0, Math.min(totalBytes - offset, maxBytes));
-      const buffer = Buffer.alloc(wanted);
-      let bytesRead = 0;
-      while (bytesRead < wanted) {
-        const result = await fileHandle.read(buffer, bytesRead, wanted - bytesRead, offset + bytesRead);
-        if (result.bytesRead === 0) {
-          break;
-        }
-        bytesRead += result.bytesRead;
-      }
-      // The file's own size, so an offset past it is refused rather than answered as the end.
-      return { kind: "read", bytes: buffer.subarray(0, bytesRead), totalBytes };
+      return { kind: "read", text: await fileHandle.readFile("utf8") };
     } catch {
       return { kind: "unreadable" };
     } finally {

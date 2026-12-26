@@ -1,4 +1,5 @@
 import { pinnedOccurrenceView, type PinnedOccurrenceView } from "../../features/spawn/index.ts";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { FleetSnapshot, SessionAgentRow } from "../../shared/fleet/model.ts";
 import { resolveAgentRoute } from "../../shared/fleet/replacement.ts";
 import { agentRouteSearch, selectionForRow, type AgentSelection } from "../../shared/fleet/selection.ts";
@@ -120,7 +121,7 @@ export function forgetRememberedAgent(storage = browserSessionStorage()): void {
 function rosterSettled(snapshot: FleetSnapshot, machine: string | undefined): boolean {
   return snapshot.transport.state === "live"
     && machine !== undefined
-    && snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live");
+    && machineRosterComplete(snapshot, machine);
 }
 
 function notFound(target: AgentsViewTarget, snapshot: FleetSnapshot, machine: string | undefined): AgentsViewResolution {

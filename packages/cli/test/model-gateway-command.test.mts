@@ -75,7 +75,7 @@ void test("Gateway usage refuses wildcard Node tracing in the real CLI", async (
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-void test("A2 command refuses member gateway-only retry before Docker work", async () => {
+void test("CAI-6887 the sign-in command runs on a member that has the gateways", async () => {
   const directory = await mkdtemp(join(tmpdir(), "gateway-command-"));
   try {
     attempt = { kind: "held", lock: { release: () => undefined } };
@@ -85,15 +85,14 @@ void test("A2 command refuses member gateway-only retry before Docker work", asy
       member: { nodeId: "member-node", reviewResearchHostNodeId: "research-node", uplinkUrl: "ws://fixture", credentialPath: "/fixture", adopted: false },
       modelGateway: { publicCaPath: "/fixture/ca.pem", resources: [{ kind: "volume", name: "fixture-data", created: true }] } });
     const output: string[] = [];
-    installerCalls = 0;
-    assert.equal(await runModelGatewayLoginCommand(["login"], { environment, platform: "darwin", print: (line) => output.push(line), warn: () => undefined,
-      adapter: { run: () => { throw new Error("Docker must not run"); }, hostPath: (path) => Promise.resolve(path), commandPrefix: "docker" } }), 1);
-    assert.deepEqual(output, [`Retry: ${memberGatewayRerunCommand("member-node")}`]);
-    output.length = 0;
+    installerCalls = 0; installerPersists = true;
+    assert.equal(await runModelGatewayLoginCommand(["login"], { environment, platform: "darwin", print: (line) => output.push(line), warn: () => undefined, adapter: ABSENT_DOCKER }), 0);
+    installerPersists = false;
+    assert.deepEqual([installerCalls, output], [1, []]);
     assert.equal(await runModelGatewayLoginCommand(["login", "gemini"], { environment, platform: "darwin",
       print: line => output.push(line), adapter: ABSENT_DOCKER }), 1);
     assert.deepEqual(output, ["Gemini gateway is not installed."]);
-    assert.equal(installerCalls, 0);
+    assert.equal(installerCalls, 1);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -137,10 +136,5 @@ void test("gateway login stops on a refused or unconfirmed install record write"
     const failure = outcome + ": move at " + recordPath;
     assert.deepEqual(output, outcome === "confirmed-refused" ? [failure, "Retry: cairn model-gateway login"] : [failure]);
     if (outcome === "confirmed-refused") assert.equal(await readFile(recordPath, "utf8"), prior);
-    installerPersists = true;
-    try {
-      await assert.rejects(runModelGatewayLoginCommand(["login"], { environment, platform: process.platform, print: () => assert.fail("setup prints the step reason"),
-        adapter: ABSENT_DOCKER, writeOperations: refusePublication(recordPath, outcome), propagatePublicationFailure: true }), { outcome, message: failure });
-    } finally { installerPersists = false; }
   }
 });

@@ -19,6 +19,7 @@ import {
 } from "@cairn/herdr-client";
 import { FleetConnector } from "../src/connector.ts";
 import { acquireNodeLock } from "../src/actions/node-lock.ts";
+import { transcriptMask } from "../src/transcript/mask.ts";
 import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 import type { CodexAppServerCall } from "../src/transcript/codex/app-server.ts";
 import { CodexTranscriptReader } from "../src/transcript/codex/mapping.ts";
@@ -139,8 +140,9 @@ async function run(configPath: string, claudeHome: string, codexFixturePath: str
     daemonClient,
     transcript: {
       readers: {
-        claude: new ClaudeTranscriptReader({ claudeHome, inlineClipBytes, replyFrameBytes, onDiagnostic }),
+        claude: new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome, inlineClipBytes, replyFrameBytes, onDiagnostic }),
         codex: new CodexTranscriptReader({
+          openMask: transcriptMask([]),
           server: { call: fixtureThread(codexEntries) },
           threadListed: () => Promise.resolve(true),
           onDiagnostic,
