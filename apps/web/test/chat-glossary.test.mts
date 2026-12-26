@@ -1392,6 +1392,14 @@ void test("pasting and dropping on either agent view adds unsent images without 
         return event.defaultPrevented;
       }, { type, name, bytes: [...bytes], text })
     );
+    await page.getByRole("button", { name: "kill", exact: true }).click();
+    const confirmation = page.getByRole("alertdialog", { name: "Kill confirmation" });
+    await confirmation.getByRole("heading").click();
+    assert.equal(await dispatch("body", "paste", "behind-dialog.png"), false);
+    assert.equal(await dispatch("[data-terminal-view]", "drop", "behind-dialog.png"), false);
+    assert.equal(await page.locator("[data-prompt-attachments]").count(), 0);
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await confirmation.waitFor({ state: "detached" });
     assert.equal(await dispatch("[data-terminal-view]", "dragover", "drag.png"), true);
     assert.equal(await dispatch("[data-terminal-view]", "paste", "", PNG, "plain"), false);
     assert.equal(await dispatch("[data-terminal-view]", "paste", "mixed.png", PNG, "mixed"), false);
@@ -1400,6 +1408,8 @@ void test("pasting and dropping on either agent view adds unsent images without 
     for (const view of ["terminal", "chat"] as const) {
       const tab = page.getByRole("tab", { name: view === "terminal" ? "Terminal" : "Chat" });
       await tab.click();
+      assert.equal(await dispatch(`[data-view-tab='${view}']`, "paste", "tab.png"), true);
+      await page.getByRole("button", { name: "Remove tab.png" }).click();
       const pasteTarget = view === "terminal" ? "[data-terminal-view] [tabindex='0']" : "body";
       const focused = page.locator(pasteTarget);
       if (view === "terminal") await focused.focus();

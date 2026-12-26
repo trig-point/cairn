@@ -110,6 +110,10 @@ export interface ComposerImages extends PromptAttachmentsControl {
 
 const ATTACHMENT_VIEWS = "[data-terminal-view]:not([inert]), [data-chat-view]:not([hidden])";
 
+function modalIsOpen(): boolean {
+  return document.querySelector('dialog:modal, [aria-modal="true"]:not([hidden]):not([data-state="closed"])') !== null;
+}
+
 function useViewImageEvents(pageRef: RefObject<HTMLDivElement | null>, handlers: Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop">): void {
   useEffect(() => {
     const page = pageRef.current;
@@ -118,20 +122,20 @@ function useViewImageEvents(pageRef: RefObject<HTMLDivElement | null>, handlers:
     const paste = (event: ClipboardEvent): void => {
       const target = event.target;
       if (event.defaultPrevented || !(target instanceof Element)
-        || event.clipboardData?.getData("text/plain") !== "") return;
+        || event.clipboardData?.getData("text/plain") !== "" || modalIsOpen()) return;
       const bodyPaste = target === document.body && page.querySelector(ATTACHMENT_VIEWS) !== null;
       const viewPaste = page.contains(target) && (inView(event)
-        || target.closest('[data-view-tab="chat"][aria-selected="true"]') !== null);
+        || target.closest('[data-view-tab][aria-selected="true"]') !== null);
       if (bodyPaste || viewPaste) {
         handlers.onPaste(event);
         if (event.defaultPrevented) event.stopPropagation();
       }
     };
     const dragOver = (event: DragEvent): void => {
-      if (inView(event)) handlers.onDragOver(event);
+      if (inView(event) && !modalIsOpen()) handlers.onDragOver(event);
     };
     const drop = (event: DragEvent): void => {
-      if (inView(event)) handlers.onDrop(event);
+      if (inView(event) && !modalIsOpen()) handlers.onDrop(event);
     };
     // Capture paste before the terminal consumes it in xterm.
     document.addEventListener("paste", paste, true);

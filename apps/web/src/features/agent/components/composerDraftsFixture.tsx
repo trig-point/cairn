@@ -182,6 +182,7 @@ function ComposerDraftsPage(): React.JSX.Element {
   });
   const [openAgentId, setOpenAgentId] = useState<string | null>(agentA.id);
   const [promptUnavailable, setPromptUnavailable] = useState(false);
+  const [confirmingKill, setConfirmingKill] = useState(false);
   const [sends, setSends] = useState<readonly string[]>([]);
   const [records, setRecords] = useState<ReadonlyMap<string, readonly RecentSend[]>>(new Map());
   const source = useFixtureSource(snapshot);
@@ -212,6 +213,9 @@ function ComposerDraftsPage(): React.JSX.Element {
           <AgentSurface
             agent={openAgent}
             attachmentsAvailable
+            {...(confirmingKill ? { killState: "confirming" as const, killEvidence: { lastOutputAge: "1s", parent: "fixture", boundedWaitSeconds: 10 } } : {})}
+            onKillRequest={() => setConfirmingKill(true)}
+            onKillCancel={() => setConfirmingKill(false)}
             promptUnavailableReason={promptUnavailable ? "Open the queued question first" : undefined}
             currentUser="operator"
             leaseOwner="operator"
