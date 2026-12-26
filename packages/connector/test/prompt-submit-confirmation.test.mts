@@ -369,6 +369,19 @@ void test("a held image draft blocks both a report and a slash command", hang, a
   assert.equal(world.daemon.methods().includes("agent.prompt"), false);
 });
 
+void test("a closed pane forgets its held images before its ID is reused", hang, async () => {
+  const world = promptWorld(new FailedPaste("claude", [BEFORE_SCREEN, HELD_SCREEN]), { imagePaths: [IMAGE_PATH, SECOND_IMAGE_PATH] });
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  world.executor.receive({ type: "connector.action.request", requestId: "close", nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
+    fence: 3, daemonGeneration: 7, action: "pane.close", payload: { paneId: PANE_ID } }, world.link);
+  await settle();
+  assert.equal((JSON.parse(world.frames.at(-1)!) as ConnectorActionReplyFrame).outcome, "ok");
+  world.executor.receive({ type: "connector.action.request", requestId: "reused", nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
+    fence: 3, daemonGeneration: 7, action: "agent.prompt", payload: { paneId: PANE_ID, text: "New session" } }, world.link);
+  await settle();
+  assert.equal((JSON.parse(world.frames.at(-1)!) as ConnectorActionReplyFrame).outcome, "ok");
+});
+
 void test("another input cannot press Enter between the two image pastes", hang, async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

@@ -677,7 +677,7 @@ void test("a session command checks the live pane at the write and preserves eve
   assert.equal(idle.promptWritesWithConnect, true);
   assert.deepEqual(idle.calls.find(({ method }) => method === "agent.prompt")?.params, { target: PANE_ID, text: SESSION_COMMAND });
   assert.deepEqual(idle.methods(), ["agent.get", "pane.read", "agent.prompt", "pane.read"]);
-  for (const name of ["bash-permission-prompt", "claude-single-question-plain", "slash-autocomplete", "idle-draft-ansi", "queued-while-busy", "turn-running-ansi"]) {
+  for (const name of ["bash-permission-prompt", "claude-single-question-plain", "slash-autocomplete", "idle-draft-ansi", "image-prompt-held", "queued-while-busy", "turn-running-ansi"]) {
     const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
     daemon.status = "idle";
     daemon.atPromptConnect = () => { daemon.screen = fixture(name); };

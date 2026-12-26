@@ -398,6 +398,7 @@ export type ActionExecutorOptions = Readonly<{
   environment?: NodeJS.ProcessEnv;
   /** Panes whose terminal was read for typing, valued by daemon generation and terminal; the owner drops ended panes. */
   checkedTerminals?: Map<string, string>;
+  panesWithImageDrafts?: Set<string>;
   clock?: MonotonicClock;
   /** Stamps the resize log lines; the monotonic clock above has no calendar meaning. */
   wallClock?: () => Date;
@@ -1118,6 +1119,7 @@ export class ActionExecutor {
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
     this.checkedTerminals = options.checkedTerminals ?? new Map<string, string>();
+    this.panesWithImageDrafts = options.panesWithImageDrafts ?? new Set<string>();
     this.clock = options.clock ?? monotonicNowMs;
     this.wallClock = options.wallClock ?? (() => new Date());
     const resolution = START_TIME_RESOLUTION_MS.posix;
@@ -1482,7 +1484,7 @@ export class ActionExecutor {
   }
 
   private readonly imagePromptPanes = new Map<string, PendingAction>();
-  private readonly panesWithImageDrafts = new Set<string>();
+  private readonly panesWithImageDrafts: Set<string>;
 
   private async execute(entry: PendingAction): Promise<ActionResult> {
     switch (entry.request.action) {
@@ -2095,6 +2097,7 @@ export class ActionExecutor {
     for (const paneId of paneIds) {
       this.codexLaunches.delete(paneId);
       this.checkedTerminals.delete(paneId);
+      this.panesWithImageDrafts.delete(paneId);
       this.resumePanes.delete(paneId);
     }
     try { this.profileBindings(entry)?.forgetProfiles([...paneIds]); }
