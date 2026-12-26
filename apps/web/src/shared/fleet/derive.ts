@@ -2,6 +2,7 @@ import {
   type AgentRow,
   type DepartedAgent,
   type FleetSnapshot,
+  type MachineFeed,
   type NeedsYouItem,
   type SessionAgentRow,
 } from "./model.ts";
@@ -14,6 +15,10 @@ import {
 
 function feedsByMachine(snapshot: FleetSnapshot): Map<string, FleetSnapshot["feeds"][number]> {
   return new Map(snapshot.feeds.map((machineFeed) => [machineFeed.machine, machineFeed]));
+}
+
+export function machineNamesFromFeeds(feeds: readonly MachineFeed[]): ReadonlyMap<string, string> {
+  return new Map(feeds.map((feed) => [feed.machine, feed.machineName ?? feed.machine]));
 }
 
 export function applyFeeds(snapshot: FleetSnapshot): FleetSnapshot {

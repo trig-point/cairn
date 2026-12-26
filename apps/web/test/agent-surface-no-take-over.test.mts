@@ -49,3 +49,41 @@ void test("the question form takes an answer from a tab that does not hold the a
     assert.doesNotMatch(markup, /answer unavailable/u, storyName);
   }
 });
+
+void test("the launch line shows the machine name and updates when it changes", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const render = (name: string) => renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...props, machineNames: new Map([[props.agent.machine, name]]),
+  }));
+  assert.match(render("Build host"), /data-agent-launch=""[^>]*>Build host ·/u);
+  assert.match(render("New host"), /data-agent-launch=""[^>]*>New host ·/u);
+});
+
+void test("the launch line falls back to the node ID when the machine has no name", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineNames: new Map() }));
+  assert.match(markup, /data-agent-launch=""[^>]*>orbit ·/u);
+});
+
+void test("a shared machine name leaves the node ID visible", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const machineNames = new Map([[props.agent.machine, "Build host"], ["other-node", "Build host"]]);
+  const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineNames }));
+  assert.match(markup, /data-agent-launch=""[^>]*>Build host \[orbit\] ·/u);
+});
+
+void test("lineage shows the name of the remote parent's machine", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const agent = { ...props.agent, parentRef: { kind: "name" as const, node: "parent-node", name: "parent-orch" } };
+  const machineNames = new Map([["parent-node", "Parent host"]]);
+  const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent, machineNames }));
+  assert.match(markup, /data-agent-lineage=""[^>]*>under parent-orch \(Parent host\)/u);
+});
+
+void test("the degraded feed tooltip shows the machine name", () => {
+  const props = surfaceStories.LeaseYours.args;
+  const machineFeed = { ...props.machineFeed, feed: "dropped" as const };
+  const machineNames = new Map([[machineFeed.machine, "Build host"]]);
+  const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineFeed, machineNames }));
+  assert.match(markup, /title="Build host feed dropped[^"]*">Machine feed dropped/u);
+});
