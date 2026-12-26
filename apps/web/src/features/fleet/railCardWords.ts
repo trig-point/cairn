@@ -49,7 +49,10 @@ export function laneLineParts(
   marks: readonly LinePart[] = [],
   stuck: LinePart | undefined = undefined,
 ): readonly LinePart[] {
-  const words = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director").map(countedWord);
+  const words = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director")
+    // A lane not yet confirmed after a reconnect may have finished, so it is not counted as live.
+    .filter((lane) => lane.rosterPending !== true || countedWord(lane) !== "live")
+    .map(countedWord);
   const known = [...leadingWords, ...countedWords];
   const ordered = [...leadingWords, ...countedWords, ...new Set(words.filter((word) => !known.includes(word)))];
   const counts = ordered.flatMap((word): LinePart[] => {

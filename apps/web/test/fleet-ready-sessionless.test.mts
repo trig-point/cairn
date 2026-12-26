@@ -63,7 +63,7 @@ interface Reading {
   readonly chip: string;
   readonly activity: string;
   readonly title: string | undefined;
-  readonly rollup: { readonly starting: number; readonly idle: number; readonly live: number };
+  readonly rollup: { readonly starting: number; readonly idle: number; readonly live: number; readonly running?: number };
   readonly header: string;
   readonly headerNote: string;
   readonly stuck: boolean;
@@ -146,7 +146,7 @@ const combinations: readonly Combination[] = [
       chip: "running",
       activity: "no session",
       title: "starting, no session yet",
-      rollup: { starting: 0, idle: 0, live: 1 },
+      rollup: { starting: 0, idle: 0, live: 0, running: 1 },
       header: "running",
       headerNote: "idle time unavailable",
       stuck: false,
@@ -162,7 +162,7 @@ const combinations: readonly Combination[] = [
       chip: "running",
       activity: "no session",
       title: "starting, no session yet",
-      rollup: { starting: 0, idle: 0, live: 1 },
+      rollup: { starting: 0, idle: 0, live: 0, running: 1 },
       header: "running",
       headerNote: "idle time unavailable",
       stuck: false,
@@ -229,10 +229,11 @@ function narrowWord(row: AgentRow): string {
   return /class="state status--[\w-]+"[^>]*>([^<]*)<\/span>/u.exec(markup)?.[1] ?? "";
 }
 
-function rollupOf(row: AgentRow): { starting: number; idle: number; live: number } {
+function rollupOf(row: AgentRow): Reading["rollup"] {
   const parts = laneLineParts([row]);
   const count = (word: string): number => parts.some((part) => part.key === word) ? 1 : 0;
-  return { starting: count("starting"), idle: count("idle"), live: count("live") };
+  const running = count("running");
+  return { starting: count("starting"), idle: count("idle"), live: count("live"), ...(running === 0 ? {} : { running }) };
 }
 
 function headerReading(row: AgentRow): { header: string; note: string } {

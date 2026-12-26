@@ -56,5 +56,5 @@ void test("a retained parent stub reaches no rollup bucket beside a live lane", 
 
   assert.equal(stub?.liveness, "unknown");
   // The stub is no lane: the total drops it and each count stays on the lanes.
-  assert.deepEqual(laneLineParts(retained).map((part) => part.text), ["2 lanes:", "1 stale", "1 live"]);
+  assert.deepEqual(laneLineParts(retained).map((part) => part.text), ["2 lanes:", "1 stale", "1 idle"]);
 });

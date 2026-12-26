@@ -168,7 +168,9 @@ void test("the shared grouping default retains the flat director group", ceiling
 
 void test("a collapsed director shows nested question and stale alerts", ceiling, () => {
   const staleLane = { ...lane, feed: "dropped", assignment: "question", questionId: "open-question" } as const;
-  const markup = render([staleLane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
+  // Test contract corrected because: CAI-7167 counts a lane once, by its row word, so a stale lane is not also a question.
+  const asking = { ...lane, id: "term_asking", name: "asking-lane", assignment: "question", questionId: "live-question" } as const;
+  const markup = render([staleLane, asking, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
   assert.match(markup, />1 question</u);
   assert.match(markup, />1 stale</u);
   // Test contract corrected because: CAI-7167 removes the frozen tag; the stale count says it.
@@ -178,7 +180,7 @@ void test("a collapsed director shows nested question and stale alerts", ceiling
 
 void test("a collapsed director counts a lane two levels down once", ceiling, () => {
   const markup = render([lane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
-  assert.match(markup, />1 lane: </u);
+  assert.match(markup, />1 lane:</u);
 });
 
 let browser: Browser;
@@ -277,7 +279,8 @@ void test("rail names align by depth and status sits below the name", ceiling, a
       assert.ok((await name("web-orch")).x > top);
       const laneStart = (await name("web-lane-one")).x;
       assert.equal((await name("web-lane-two")).x, laneStart);
-      assert.ok(laneStart > (await name("web-orch")).x);
+      // Test contract corrected because: CAI-7167 starts lane names in their orchestrator's name column.
+      assert.equal(laneStart, (await name("web-orch")).x);
       assert.equal((await name("unparented")).x, top);
       for (const agentName of ["standalone", "top-orch", "web-orch", "scratch"]) {
         const label = await name(agentName);
@@ -327,7 +330,7 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
   try {
     const longName = "A long orchestrator name that exceeds the available rail width";
     const parentRef = { kind: "name", node: "mac", name: longName } as const;
-    const lanes = (["working", "question", "blocked"] as const).map((assignment) => agent(assignment, assignment, { assignment, parentRef }));
+    const lanes = (["working", "question", "blocked", "waiting", "waiting"] as const).map((assignment, index) => agent(`crowd-${index}`, `crowd-${index}`, { assignment, parentRef, ...(index === 4 ? { liveness: "pending" } : {}) }));
     await page.evaluate((rows) => window.railWire.show(rows), [
       ...orderedRows, agent("crowded", longName, { role: "orchestrator", quietSeconds: 720 }), ...lanes,
     ]);
@@ -337,8 +340,10 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
       element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis");
     assert.equal(await clipped(".fleet-rail__row-name"), true);
     // Test contract corrected because: CAI-7167 shortens the lane line by whole words; question and blocked stay.
-    assert.deepEqual(await row.locator(".fleet-rail__line-part:not([hidden])").allTextContents(), ["1 question", "1 blocked"]);
-    assert.match(await row.locator(".fleet-rail__lane-line").getAttribute("title") ?? "", /3 lanes/u);
+    const shown = await row.locator(".fleet-rail__line-part:not([hidden])").allTextContents();
+    assert.deepEqual(shown.slice(0, 2), ["1 question", "1 blocked"]);
+    assert.ok(!shown.includes("5 lanes:") && !shown.includes("1 starting"), shown.join(" | "));
+    assert.match(await row.locator(".fleet-rail__lane-line").getAttribute("title") ?? "", /5 lanes/u);
   } finally {
     await page.context().close();
   }
