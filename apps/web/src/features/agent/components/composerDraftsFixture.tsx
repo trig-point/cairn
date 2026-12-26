@@ -215,7 +215,13 @@ function ComposerDraftsPage(): React.JSX.Element {
             leaseState={leaseState}
             machineFeed={machineFeed}
             sends={paneRecords}
-            terminal={{ frameState: "attached", droppedOutput: false, paneContent: <div>terminal</div>, protocolError: null }}
+            terminal={{
+              frameState: "attached",
+              droppedOutput: false,
+              paneContent: <div tabIndex={0}>terminal</div>,
+              protocolError: null,
+              chat: { tabLabel: "Chat", initialView: "terminal", render: () => <div>Fixture chat</div> },
+            }}
             onSendPrompt={(prompt, attachments) => {
               setSends((previous) => [...previous, `${openAgent.name}:${prompt}:${String(attachments?.length ?? 0)} images`]);
               const requestId = `fixture-${openAgent.paneId}-${String(paneRecords.length + 1)}`;

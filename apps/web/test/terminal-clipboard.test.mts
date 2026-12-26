@@ -38,7 +38,7 @@ interface ClipboardHarness {
   readonly diagnostics: string[];
   readonly namedKeys: string[];
   readonly pressKey: (key: string, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean }) => { forwarded: boolean; defaultPrevented: boolean };
-  readonly dispatchPaste: (text: string) => Event;
+  readonly dispatchPaste: (text: string, files?: readonly File[]) => Event;
   readonly dispose: () => void;
 }
 
@@ -107,10 +107,10 @@ function createClipboardHarness(options: {
       }
       return { forwarded: keyHandler(keyEvent), defaultPrevented };
     },
-    dispatchPaste: (text) => {
+    dispatchPaste: (text, files = []) => {
       const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
       Object.defineProperty(pasteEvent, "clipboardData", {
-        value: { getData: (format: string) => (format === "text/plain" ? text : "") },
+        value: { files, getData: (format: string) => (format === "text/plain" ? text : "") },
       });
       host.dispatchEvent(pasteEvent);
       return pasteEvent;
@@ -124,6 +124,15 @@ void test("a paste event on the terminal sends one bracketed paste and stops xte
   const pasteEvent = harness.dispatchPaste("answer one\nanswer two");
   assert.deepEqual(harness.pastes, [`${pasteStart}answer one\ranswer two${pasteEnd}`]);
   assert.equal(pasteEvent.defaultPrevented, true);
+});
+
+void test("a plain terminal sends text from a mixed clipboard and ignores an image on its own", () => {
+  const harness = createClipboardHarness({});
+  const image = new File(["image bytes"], "example.png", { type: "image/png" });
+  harness.dispatchPaste("", [image]);
+  assert.deepEqual(harness.pastes, []);
+  harness.dispatchPaste("keep this", [image]);
+  assert.deepEqual(harness.pastes, [`${pasteStart}keep this${pasteEnd}`]);
 });
 
 void test("Ctrl+Shift+C copies the selection and keeps the chord from xterm and the browser", () => {

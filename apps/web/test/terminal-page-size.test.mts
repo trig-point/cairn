@@ -7,6 +7,25 @@ import { answerAttach, answerResize, attachedPage, emit, mountTerminalPage, nthS
 
 launchBrowser();
 
+void test("a file dropped on a plain terminal cannot replace the page", async () => {
+  const page = await attachedPage();
+  try {
+    const before = await typedOf(page);
+    const cancelled = await page.locator(".xterm").evaluate((terminal) => [terminal, document.body].map((target) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["image"], "example.png", { type: "image/png" }));
+      const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer });
+      target.dispatchEvent(drop);
+      return drop.defaultPrevented;
+    }));
+    assert.deepEqual(cancelled, [true, true]);
+    assert.deepEqual(await typedOf(page), before);
+    assert.equal(await page.locator("[data-prompt-attachments]").count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
 void test("a terminal page attaches by its ID with no size, then sends its size once", async () => {
   const page = await mountTerminalPage();
   await page.evaluate((row) => window.terminalPage.list(row), ROW);

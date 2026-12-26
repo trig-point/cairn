@@ -52,8 +52,11 @@ the images.
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
 - **Attach image** adds PNG or JPEG images to the prompt, up to 4 per prompt, 16 MB each and
-  32 MB in all. Each thumbnail has a **Remove** button. A machine that can't take images yet says
-  `This machine can't take images yet.`
+  32 MB in all. You can also drop an image onto an agent's Terminal or Chat view, or paste it
+  there from a clipboard containing only an image. In Terminal view, pasted text goes to the
+  terminal even if the clipboard also contains an image. The images wait beside the message
+  box until you send. Each thumbnail has a **Remove** button. A machine that can't take images
+  yet says `This machine can't take images yet.`
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`

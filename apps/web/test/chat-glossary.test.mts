@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { corpusDocumentHref, SENT_IMAGE_PATH_PREFIX, type LinearTeamKeysResponse, type SentImage } from "@cairn/contract";
+import { corpusDocumentHref, promptAttachmentProblemText, SENT_IMAGE_PATH_PREFIX, type LinearTeamKeysResponse, type SentImage } from "@cairn/contract";
 import test, { after, before, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
@@ -1365,5 +1365,56 @@ void test("a refused prompt has its images back in the composer, with previews t
     assert.equal(await page.locator("textarea").inputValue(), "Look.");
   } finally {
     await context.close();
+  }
+});
+
+void test("pasting and dropping on either agent view adds unsent images without moving focus", async () => {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      harness.mountComposerDraftsFixture(host);
+    }, sharedWebTestServerUrl());
+    const dispatch = (selector: string, type: "paste" | "drop", name: string, bytes = PNG, text = ""): Promise<boolean> => (
+      page.locator(selector).evaluate((target, { type, name, bytes, text }) => {
+        const transfer = new DataTransfer();
+        if (name !== "") transfer.items.add(new File([new Uint8Array(bytes)], name, { type: "image/png" }));
+        if (text !== "") transfer.setData("text/plain", text);
+        const event = type === "paste"
+          ? new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: transfer })
+          : new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer });
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+      }, { type, name, bytes: [...bytes], text })
+    );
+    assert.equal(await dispatch("[data-terminal-view]", "paste", "", PNG, "plain"), false);
+    assert.equal(await dispatch("[data-terminal-view]", "paste", "mixed.png", PNG, "mixed"), false);
+    assert.equal(await dispatch("[data-terminal-view]", "drop", "wrong.png", Buffer.from("wrong")), true);
+    await page.getByText(promptAttachmentProblemText("type"), { exact: true }).first().waitFor();
+    for (const view of ["terminal", "chat"] as const) {
+      const tab = page.getByRole("tab", { name: view === "terminal" ? "Terminal" : "Chat" });
+      await tab.click();
+      const pasteTarget = view === "terminal" ? "[data-terminal-view] [tabindex='0']" : "[data-view-tab='chat']";
+      const focused = page.locator(pasteTarget);
+      await focused.focus();
+      for (const type of ["paste", "drop"] as const) {
+        const name = `${view}-${type}.png`;
+        const target = type === "paste" ? pasteTarget : `[data-${view}-view]`;
+        assert.equal(await dispatch(target, type, name), true, `${view} ${type} is handled`);
+        await page.getByRole("img", { name, exact: true }).waitFor();
+      }
+      assert.equal(await focused.evaluate((element) => document.activeElement === element), true);
+    }
+    assert.equal(await dispatch("[data-chat-view]", "drop", "extra.png"), true);
+    await page.getByText(promptAttachmentProblemText("count"), { exact: true }).first().waitFor();
+    assert.equal(await page.getByRole("list", { name: "Attached images" }).getByRole("img").count(), 4);
+    assert.equal(await page.locator("[data-story-sends]").textContent(), "");
+  } finally {
+    await page.close();
   }
 });
