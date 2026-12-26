@@ -41,8 +41,10 @@ function LayoutFixture({ epochReason }: { readonly epochReason?: "overflow" }): 
 
 function MountedTerminalFixture({
   initialFontSize = DEFAULT_TERMINAL_FONT_SIZE,
+  initialOutput,
 }: {
   readonly initialFontSize?: TerminalFontSize;
+  readonly initialOutput?: string;
 }): React.JSX.Element {
   const terminalAdapterRef = useRef<TerminalAdapter | undefined>(undefined);
   const currentFontSizeRef = useRef(initialFontSize);
@@ -74,7 +76,8 @@ function MountedTerminalFixture({
       undefined,
       setMeasuredGeometry,
     );
-  }, []);
+    if (initialOutput !== undefined) terminalAdapterRef.current.write(new TextEncoder().encode(initialOutput));
+  }, [initialOutput]);
 
   const paneContent = (
     <TerminalPaneContent
@@ -104,7 +107,7 @@ export const WithResetReason: Story = {
 };
 
 export const MeasuredTerminal: Story = {
-  render: () => <MountedTerminalFixture />,
+  render: () => <MountedTerminalFixture initialOutput="Sample terminal output" />,
 };
 
 export const SmallestText: Story = {

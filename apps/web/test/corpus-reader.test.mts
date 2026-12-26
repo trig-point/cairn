@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type RequestListener } from "node:http";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { WEB_CONTENT_SECURITY_POLICY } from "@cairn/contract/web-content-policy";
 import test, { before } from "node:test";
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -14,9 +20,10 @@ import type {
   CorpusInboxTransport,
 } from "../src/features/corpus/inbox-state.ts";
 import type * as LinkedDocumentModule from "../src/features/corpus/linked-document.ts";
-import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { listeningPort, WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { corpusScriptedFeedStatus } from "./corpus-scripted-server.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { closeStaticServer, serveStaticRequest } from "./support/static-server.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 
 interface CorpusListingFixture {
@@ -574,4 +581,189 @@ void test("a link that could not be looked for asks again when the machine comes
       ["machine-back", "read: Opening new-choice"], ["not-found", "inbox: Opening new-choice"], ["listed", text],
     ],
   });
+});
+
+async function startPolicyTestServer(handler: RequestListener) {
+  const server = createServer(handler).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { origin: `http://127.0.0.1:${listeningPort(server)}`, close: () => closeStaticServer(server) };
+}
+
+declare global {
+  interface Window {
+    policyViolations?: string[];
+  }
+}
+
+async function recordPolicyViolations(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const violations: string[] = [];
+    window.policyViolations = violations;
+    document.addEventListener("securitypolicyviolation", (event) => {
+      violations.push(`${event.effectiveDirective} ${event.blockedURI}`);
+    });
+  });
+}
+
+async function readPolicyViolations(page: Page): Promise<string[]> {
+  return page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (window.policyViolations === undefined) {
+        reject(new Error("CSP violation listener was not installed"));
+      } else {
+        resolve(window.policyViolations);
+      }
+    }));
+  }));
+}
+
+void test("the policy blocks an external image and script", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const requests: string[] = [];
+  const external = await startPolicyTestServer((request, response) => {
+    requests.push(request.url ?? "");
+    if (request.url === "/marker.js") {
+      response.writeHead(200, { "content-type": "text/javascript" });
+      response.end('document.documentElement.dataset.scriptMarker = "ran";');
+    } else {
+      response.writeHead(200, { "content-type": "image/svg+xml" });
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    }
+  });
+  context.after(external.close);
+  const document = await startPolicyTestServer((request, response) => {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    if (request.url === "/enforce") response.setHeader("content-security-policy", WEB_CONTENT_SECURITY_POLICY);
+    response.end(`<!doctype html><img src="${external.origin}/pixel.svg"><script src="${external.origin}/marker.js"></script>`);
+  });
+  context.after(document.close);
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await recordPolicyViolations(page);
+  await page.goto(document.origin + "/control");
+  assert.deepEqual([...requests].sort(), ["/marker.js", "/pixel.svg"]);
+  assert.equal(await page.locator("html").getAttribute("data-script-marker"), "ran");
+  assert.equal(await page.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth), 1);
+
+  requests.length = 0;
+  await page.goto(document.origin + "/enforce");
+  assert.deepEqual(requests, []);
+  assert.equal(await page.locator("html").getAttribute("data-script-marker"), null);
+  assert.equal(await page.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth), 0);
+  assert.deepEqual((await readPolicyViolations(page)).sort(), [
+    `img-src ${external.origin}/pixel.svg`,
+    `script-src-elem ${external.origin}/marker.js`,
+  ]);
+});
+
+void test("the app theme, chart, terminal and code work under the policy", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const dist = fileURLToPath(new URL("../dist/", import.meta.url));
+  const built = await startPolicyTestServer((request, response) => {
+    if (request.url === "/") response.setHeader("content-security-policy", WEB_CONTENT_SECURITY_POLICY);
+    void serveStaticRequest(request, response, dist).catch((error: unknown) => response.destroy(
+      error instanceof Error ? error : new Error(String(error)),
+    ));
+  });
+  context.after(built.close);
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage({ colorScheme: "light" });
+  await recordPolicyViolations(page);
+  await page.addInitScript(() => localStorage.setItem("cairn.ui.theme", "dark"));
+
+  const moduleRequest = "**/assets/index-*.js";
+  await page.route(moduleRequest, (route) => route.abort());
+  await page.goto(built.origin);
+  const initializer = page.locator('head script[src="/theme-prepaint.js"]');
+  assert.equal(await initializer.count(), 1);
+  assert.equal(await initializer.getAttribute("type"), null);
+  assert.equal(await initializer.getAttribute("async"), null);
+  assert.equal(await initializer.getAttribute("defer"), null);
+  assert.equal(await page.locator("script:not([src])").count(), 0);
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute("content"), "#131315");
+
+  const systemPage = await browser.newPage({ colorScheme: "dark" });
+  await recordPolicyViolations(systemPage);
+  await systemPage.route(moduleRequest, (route) => route.abort());
+  await systemPage.goto(built.origin);
+  assert.equal(await systemPage.locator("html").getAttribute("data-theme"), null);
+  assert.equal(await systemPage.locator('meta[name="theme-color"]').getAttribute("content"), "#131315");
+  await systemPage.unroute(moduleRequest);
+  await systemPage.reload();
+  await systemPage.locator("#root > *").first().waitFor();
+  const mermaidAsset = (await readdir(join(dist, "assets"))).find((name) => name.startsWith("mermaid.core-") && name.endsWith(".js"));
+  assert.ok(mermaidAsset, "built Mermaid module");
+  const elkResponse = systemPage.waitForResponse((response) =>
+    new URL(response.url()).pathname.startsWith("/assets/elk-") && response.ok(),
+  );
+  const chartRendered = systemPage.evaluate(async (modulePath) => {
+    const { default: mermaid } = await import(modulePath) as typeof import("mermaid");
+    mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+    const { svg } = await mermaid.render("sample-chart", [
+      "---", "config:", "  layout: elk", "---", "flowchart TD", "  First --> Second",
+    ].join("\n"));
+    const chart = document.body.appendChild(document.createElement("div"));
+    chart.innerHTML = svg;
+    return chart.querySelectorAll("svg .node").length;
+  }, "/assets/" + mermaidAsset);
+  const [, nodes] = await Promise.all([elkResponse, chartRendered]);
+  assert.equal(nodes, 2);
+  assert.deepEqual(await readPolicyViolations(systemPage), []);
+
+  const origin = sharedWebTestServerUrl();
+  await page.route(origin + "/csp-compatibility", (route) => route.fulfill({
+    contentType: "text/html",
+    headers: { "content-security-policy": WEB_CONTENT_SECURITY_POLICY },
+    body: "<!doctype html><title>Compatibility fixture</title>",
+  }));
+  await page.goto(origin + "/csp-compatibility");
+  await page.evaluate(async (base) => {
+    const reader = await import(base + "/corpus-reader-browser-harness.js") as ReaderHarness;
+    reader.mountCorpusReader(document.body.appendChild(document.createElement("div")), "docs/sample.md",
+      ["```ts", "const answer = 42;", "```"].join("\n"));
+
+  }, origin);
+  assert.equal((await page.locator("pre code.language-ts").innerText()).trimEnd(), "const answer = 42;");
+  await page.evaluate(async (base) => {
+    const react = await import(base + "/kill-confirmation-hook-harness.js") as {
+      createElement: typeof createElement;
+      createRoot: typeof import("react-dom/client").createRoot;
+    };
+    const terminal = await import(base + "/src/features/terminal/TerminalPane.stories.tsx") as {
+      MeasuredTerminal: { render: ComponentType };
+    };
+    react.createRoot(document.body.appendChild(document.createElement("div"))).render(
+      react.createElement(terminal.MeasuredTerminal.render),
+    );
+    const { default: DiagramCanvas } = await import(base + "/src/shared/diagram/DiagramCanvas.tsx") as
+      typeof import("../src/shared/diagram/DiagramCanvas.tsx");
+    const { layeredPreset } = await import(base + "/src/shared/diagram/model.ts") as
+      typeof import("../src/shared/diagram/model.ts");
+    const canvasHost = document.body.appendChild(document.createElement("div"));
+    canvasHost.style.height = "400px";
+    react.createRoot(canvasHost).render(react.createElement(DiagramCanvas, {
+      label: "Sample layout",
+      nodes: [
+        { id: "start", label: "Start node", ariaLabel: "Start node" },
+        { id: "end", label: "End node", ariaLabel: "End node" },
+      ],
+      edges: [{ id: "edge", source: "start", target: "end" }],
+      preset: layeredPreset,
+      onOpen: () => undefined,
+    }));
+  }, origin);
+  const canvas = page.getByRole("group", { name: "Sample layout" });
+  const start = canvas.getByText("Start node");
+  const end = canvas.getByText("End node");
+  await end.waitFor();
+  const startBox = await start.boundingBox();
+  const endBox = await end.boundingBox();
+  assert.ok(startBox && endBox && endBox.x > startBox.x);
+  const pane = page.locator("[data-terminal-shell][data-measured-columns]");
+  await pane.locator(".xterm-rows").getByText("Sample terminal output").waitFor();
+  await pane.waitFor();
+  const columns = await pane.getAttribute("data-measured-columns");
+  await pane.evaluate((element: HTMLElement) => { element.style.width = "900px"; });
+  await pane.locator(`xpath=self::*[@data-measured-columns != '${columns}']`).waitFor();
 });
