@@ -30,7 +30,8 @@ type SiteRole =
   | "environment probe into the throwaway workspace it created, never an agent's pane"
   | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
   | "operator's permission switch under the session lease, typed only at an empty input box"
-  | "operator's permission switch under the session lease, one Escape per question";
+  | "operator's permission switch under the session lease, one Escape per question"
+  | "the checked empty shell's input line dropped before a resume's first text, no Enter";
 
 /**
  * Written by hand from the approach's pinned lines (input/index.ts 815, 999, 1003, 1203, 1308, 1369;
@@ -116,6 +117,12 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/sidecar/src/restart/remote-port.ts :: sendText :: this.#write :: pane.input":
     "sidecar to connector forwarder",
+  // Test contract corrected because: CAI-7069 drops whatever a person left on the shell's input line, so
+  // that Enter runs only the resume's own line: the end of a paste, then Ctrl+C, after a read shows no child.
+  "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_text":
+    "the checked empty shell's input line dropped before a resume's first text, no Enter",
+  "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_keys":
+    "the checked empty shell's input line dropped before a resume's first text, no Enter",
   "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
     "environment probe into the throwaway workspace it created, never an agent's pane",
   "packages/connector/src/environment-probe.ts :: observeWindows :: this.call :: pane.send_input": "environment probe into the throwaway workspace it created, never an agent's pane",

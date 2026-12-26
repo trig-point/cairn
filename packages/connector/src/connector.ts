@@ -518,6 +518,10 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
   };
 }
 
+function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId) };
+}
+
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass"> {
   return options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass };
 }
@@ -854,8 +858,7 @@ export class FleetConnector {
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
           cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
-          ...(options.livePermissionMode === undefined ? {}
-            : { claudePermissionMode: async (sessionId: string) => await options.livePermissionMode!.claude(sessionId) }),
+          ...livePermissionOptions(options),
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,

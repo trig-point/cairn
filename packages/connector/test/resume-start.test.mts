@@ -113,6 +113,13 @@ class ResumeDaemon {
     this.log = log;
   }
 
+  /** Keys and text sent to a pane are kept; anything else is a request this daemon does not serve. */
+  private keyed(method: string, params: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> {
+    if (method !== "pane.send_text" && method !== "pane.send_keys") return Promise.reject(new Error(`unexpected ${method}`));
+    this.keys.push([method, params.text ?? params.keys]);
+    return Promise.resolve({ type: "ok" });
+  }
+
   public async request(
     _nodeId: string,
     method: string,
@@ -152,10 +159,6 @@ class ResumeDaemon {
       this.prompts.push(params);
       return { type: "agent_prompted", agent: { agent: "agy" } };
     }
-    if (method === "pane.send_text" || method === "pane.send_keys") {
-      this.keys.push([method, params.text ?? params.keys]);
-      return { type: "ok" };
-    }
     if (method === "pane.process_info") return this.processInfo();
     if (method === "workspace.create") {
       this.workspaceEnvironment = params.env;
@@ -171,9 +174,7 @@ class ResumeDaemon {
       else await this.runShellSetup(String(params.text));
       return { type: "ok" };
     }
-    if (method !== "agent.start") {
-      return Promise.reject(new Error(`unexpected ${method}`));
-    }
+    if (method !== "agent.start") return await this.keyed(method, params);
     if (this.refuseStartBeforeWrite) {
       return Promise.reject(new HerdrDaemonClientError("feed-unavailable", "generation moved before the write"));
     }

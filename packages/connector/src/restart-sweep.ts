@@ -374,7 +374,15 @@ export class RestartSweep {
     // The check takes long enough for the records to have moved.
     const store = missing.size === 0 && this.switchStarts === undefined ? undefined : await this.readWritten();
     if (epoch !== this.epoch || (store !== undefined && store.kind !== "ok")) return;
-    for (const record of store?.records ?? []) {
+    if (!await this.restoreMissing(store?.records ?? [], missing, restoreOff, lists, epoch)) return;
+    this.worked = true;
+    await this.switchStarts?.pass(store?.records ?? [], lists, epoch);
+  }
+
+  /** False where the connection changed under it. */
+  private async restoreMissing(records: readonly AgentIdentityRecord[], missing: Map<string, MissingAgent>, restoreOff: boolean,
+    lists: RestartLists, epoch: number): Promise<boolean> {
+    for (const record of records) {
       const entry = missing.get(record.cairnAgentId);
       if (entry === undefined) continue;
       // A dropped mark leaves nothing to start from, and must not stop the agents after it.
@@ -391,12 +399,11 @@ export class RestartSweep {
         missing.set(record.cairnAgentId, { reason: WAITING_REASON });
         continue;
       }
-      const found = await this.consider(record, entry, store!.records, lists, epoch);
-      if (epoch !== this.epoch) return;
+      const found = await this.consider(record, entry, records, lists, epoch);
+      if (epoch !== this.epoch) return false;
       this.report(found);
     }
-    this.worked = true;
-    await this.switchStarts?.pass(store?.records ?? [], lists, epoch);
+    return true;
   }
 
   /** The agents proved back, forgotten, or whose pane a person closed. False where this pass must stop. */
@@ -629,17 +636,21 @@ export class RestartSweep {
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
     if (pane.cwd !== place.cwd) return reason("another folder");
-    // A switch names its own mode, so it needs no saved settings.
-    if (record.lastName === undefined || !isValidAgentName(record.lastName) || (saved === undefined && record.launchSettings === undefined)) {
-      return reason("no name or settings recorded");
-    }
-    if ((saved ?? record.launchSettings!).permissionMode === "bypass" && !this.options.allowBypass) return reason("bypass not allowed");
+    const unfit = this.settingsReason(record, saved);
+    if (unfit !== undefined) return reason(unfit);
     try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }
     catch (error) {
       this.logOnce(`restart sweep: pane ${pane.paneId}: pinned Claude profile`, error);
       return reason("pinned profile");
     }
     return { kind: "candidate", pane, folder, shut: folders.slice(0, folders.indexOf(folder)) };
+  }
+
+  private settingsReason({ lastName, launchSettings }: AgentIdentityRecord, saved: SavedSwitch | undefined): RestartReason | undefined {
+    // A switch names its own mode, so it needs no saved settings.
+    const mode = (saved ?? launchSettings)?.permissionMode;
+    if (lastName === undefined || !isValidAgentName(lastName) || mode === undefined) return "no name or settings recorded";
+    return mode === "bypass" && !this.options.allowBypass ? "bypass not allowed" : undefined;
   }
 
   private async geminiReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {

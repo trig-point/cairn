@@ -962,6 +962,12 @@ function startRefusal(cause: StartRefusalCause): ActionRefusalError {
   return new ActionRefusalError("launch-precondition-failed", cause, cause);
 }
 
+/** A saved switch names its own key, null for none; any other resume of Cairn's names its last launch's. */
+function resumedPaidKey({ target, ranHere, settings }: LocalResumeAttempt): string | undefined {
+  if (target.paidKey !== undefined) return target.paidKey ?? undefined;
+  return ranHere === true ? settings?.paidKey : undefined;
+}
+
 export class ActionExecutor {
   private readonly startAttempts: StartAttempts | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
@@ -4629,9 +4635,7 @@ export class ActionExecutor {
     }
     const local = this.localResumes.get(requestId);
     // A resume Cairn makes by itself has no person choosing: it names the key of this agent's own last launch.
-    const saved = local?.target.paidKey;
-    const named = local === undefined ? paidKey : saved !== undefined ? saved ?? undefined
-      : local.ranHere === true ? local.settings?.paidKey : undefined;
+    const named = local === undefined ? paidKey : resumedPaidKey(local);
     let account: LaunchAccount;
     try {
       account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named, this.unreadCodexFile(kind));

@@ -90,7 +90,10 @@ export class HerdrRun {
     for (const terminals of this.dismissed.values()) {
       for (const terminalId of terminals) if (!agents.some((agent) => agent.terminal_id === terminalId)) terminals.delete(terminalId);
     }
-    if (records === undefined || this.missing !== undefined) return;
+    if (records !== undefined && this.missing === undefined) this.fixMissing(panes, records);
+  }
+
+  private fixMissing(panes: readonly ListedPane[], records: readonly AgentIdentityRecord[]): void {
     this.missing = new Map();
     // Herdr 0.9.5 restores every pane before it answers, so a home can only come from this first list.
     for (const { cairnAgentId, attached, lastBoundPaneId, lastBoundTerminalId, switch: saved } of records) {
