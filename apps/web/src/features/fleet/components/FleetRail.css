@@ -177,7 +177,8 @@
 }
 
 .fleet-rail__row:focus-visible,
-.fleet-rail__group-toggle:focus-visible {
+.fleet-rail__group-toggle:focus-visible,
+[data-rail-drop="group"] > .fleet-rail__named-group {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
