@@ -509,3 +509,27 @@ void test("a request whose frame cannot be sent is rejected, ends the guardian a
     process.off("unhandledRejection", record);
   }
 });
+
+const OFFER = Buffer.concat([readyPayload(10_000), Buffer.alloc(12)]);
+OFFER.writeUInt32LE(4_003, 20);
+OFFER.writeBigUInt64LE(444n, 24);
+/** Opens a native target whose guardian says everything after the permit in one go. */
+function openAnsweringPermit(answer: (guardian: FakeGuardian) => void): Promise<AtomicSession> {
+  const guardian = new FakeGuardian({ runId: RUN, ready: OFFER });
+  const send = guardian.send.bind(guardian);
+  guardian.send = (frame) => { send(frame); if (frame.kind === "permit") { answer(guardian); guardian.exit(0); } };
+  return openAtomicSession({ runId: RUN, budget: BUDGET, target: { executable: "C:\\tool.exe", args: [], cwd: "C:\\" }, beforeResume() {} }, guardian);
+}
+
+void test("a program that was resumed and had ended when Node read both messages gives its clean receipt", ceiling, async () => {
+  const session = await openAnsweringPermit((guardian) => { guardian.push("resumed", OFFER); wind(guardian); });
+  await session.ended;
+  assert.equal((await session.close()).cleanup, true);
+});
+
+void test("a permit whose resume message is lost stays a failed start and carries the verified receipt", ceiling, async () => {
+  const error = await failure(openAnsweringPermit((guardian) => wind(guardian)));
+  assert.ok(error instanceof AtomicSessionError);
+  assert.deepEqual([error.evidence.cleanup, error.evidence.failure, (error.cause as AtomicOpenError).reason],
+    [true, "The session was cancelled or broke its protocol", "launch"]);
+});

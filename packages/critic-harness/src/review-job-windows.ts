@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
 import { AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
@@ -17,8 +18,13 @@ type ReviewJob = {
   capture(streams: Pick<WindowsJobTool, "stdout" | "stderr">, fail: (error: unknown) => void): void;
 };
 
-type ReviewJobResult = { code: number | null; started: boolean; failure: unknown } &
-  ({ drained: true } | { drained: false; unverified: string });
+/** Told when a job's receipt was lost but its processes are gone, so no catch on the way up can hide it. */
+export const receiptWatch = new AsyncLocalStorage<(words: string) => void>();
+
+type ReviewJobResult = { code: number | null; started: boolean; failure: unknown;
+  /** Set without a verified receipt, as of the moment the session ended. */
+  ended?: Readonly<{ late: boolean; aborted: boolean }> } &
+  ({ drained: true; lost?: string } | { drained: false; unverified: string });
 
 // Our own words and yes or no only: these reach seat reasons, so no error text may pass through.
 function unverified(words: string): { drained: false; unverified: string } {
@@ -35,6 +41,12 @@ function receiptWords(failure: unknown, ownTimeOver: boolean): string {
     `guardianExitedClean ${said(seen.guardianExitedClean)}`, `streamsDrained ${said(seen.streamsDrained)}`,
     `pathAbsentBeforeAck ${said(seen.pathAbsentBeforeAck)}`, `pathAbsentAfterExit ${said(seen.pathAbsentAfterExit)}`,
     `terminalAcknowledged ${said(seen.terminalAcknowledged)}`, `ownTimeOver ${said(ownTimeOver)}`].join(", ");
+}
+
+function lostReceipt(words: string): { drained: true; lost: string } {
+  process.stderr.write(`Review job receipt lost: ${words}\n`);
+  receiptWatch.getStore()?.(words);
+  return { drained: true, lost: words };
 }
 
 function reviewTarget(command: string, args: readonly string[]) {
@@ -54,14 +66,17 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
       return { code: null, started: false, failure: cause, ...unverified("outcome record failed") };
     }
   }
+  const now = options.now ?? Date.now;
+  let ended: ReviewJobResult["ended"];
+  const sessionOver = () => ended ??= { late: now() >= options.deadline, aborted: signal.aborted };
   let tool: WindowsJobTool;
   try {
     signal.throwIfAborted();
     options.checkLaunch?.();
     const target = reviewTarget(options.command, options.args);
-    const runMs = Math.floor(options.deadline - (options.now ?? Date.now)());
+    const runMs = Math.floor(options.deadline - now());
     if (!(runMs >= 1)) throw new DOMException("Windows review job budget expired", "TimeoutError");
-    tool = start({ ...target, cwd: options.cwd, env: options.env ?? process.env, runMs, signal,
+    tool = start({ ...target, cwd: options.cwd, env: options.env ?? process.env, runMs, signal, ended: sessionOver,
       beforeResume(identity, stopping) {
         signal.throwIfAborted();
         stopping.throwIfAborted();
@@ -93,15 +108,18 @@ export async function runWindowsReviewJob(options: ReviewJob, signal: AbortSigna
     return true;
   }, () => false);
   const [exit, resumed] = await Promise.all([tool.exited, started, output]);
-  const words = () => receiptWords(exit.failure, (options.now ?? Date.now)() >= options.deadline);
+  const end = exit.cleanup ? undefined : sessionOver();
+  const words = () => receiptWords(exit.failure, end?.late === true);
   if (!recorded) {
     // Nothing was recorded, so nothing is held, but an unproven job is still worth its line.
-    if (!exit.cleanup) unverified(words());
-    return refused(exit.failure);
+    const unproven = exit.cleanup ? undefined : unverified(words());
+    const result = refused(exit.failure);
+    return unproven && exit.gone === false ? { ...result, ...unproven } : result;
   }
   const workerFailed = exit.cleanup && exit.receipt !== undefined && exit.failure instanceof Error
     && "evidence" in exit.failure && exit.failure.evidence === exit.receipt
     && "outcome" in exit.failure && exit.failure.outcome === "worker-failed";
-  return { code: resumed ? exit.workerExit ?? null : null, started: resumed, ...(exit.cleanup === true ? { drained: true } : unverified(words())),
+  const drain = exit.cleanup ? { drained: true as const } : exit.gone ? lostReceipt(words()) : unverified(words());
+  return { code: resumed ? exit.workerExit ?? null : null, started: resumed, ...drain, ...(end && { ended: end }),
     failure: failure ?? (workerFailed ? undefined : (exit.workerExit === 0 ? undefined : inputFailure) ?? exit.failure) };
 }

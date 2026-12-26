@@ -215,7 +215,7 @@ function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccoun
   return {
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
-    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
     ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
   };
 }
@@ -487,10 +487,11 @@ export async function buildConnector(
   let resetServer: Awaited<ReturnType<typeof startSettingsResetServer>> | undefined;
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
+  const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const claudeSettingsFiles = new ClaudeSettingsFiles({
     routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     onDiagnostic,
-    ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
   });
   claudeSettingsFiles.recover();
   const launchRouteTable = new LaunchRouteTable(connectorConfig.agentRoutes);
@@ -602,6 +603,7 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const connector = new FleetConnector({
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
     machineName: () => {

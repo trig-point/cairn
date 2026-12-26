@@ -4,7 +4,7 @@ import { PassThrough, Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { AtomicSessionError, type AtomicReceiptFacts } from "@cairn/host-service";
 import type { WindowsJobToolOptions } from "@cairn/host-service/windows-job-tool";
-import { runWindowsReviewJob } from "../src/review-job-windows.ts";
+import { receiptWatch, runWindowsReviewJob } from "../src/review-job-windows.ts";
 import { runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
 
 void test("Windows review job distinguishes a rejected permit, a clean exit and unverified drain", async () => {
@@ -158,7 +158,7 @@ void test("Windows CLI seat drains the native job and captures output through ad
 });
 
 async function unprovenJob(context: TestContext, failure: unknown, record: (pid: number | undefined) => void = () => {},
-  { offered = true, endedAt = 100 } = {}) {
+  { offered = true, endedAt = 100, gone = undefined as boolean | undefined } = {}) {
   const lines: string[] = [];
   context.mock.method(process.stderr, "write", (line: string) => { lines.push(line); return true; });
   const signal = new AbortController().signal;
@@ -179,11 +179,17 @@ async function unprovenJob(context: TestContext, failure: unknown, record: (pid:
       now = endedAt;
       stdout.end();
       stderr.end();
-      return { workerExit: undefined, cleanup: false, receipt: undefined, failure };
+      if (gone !== undefined) {
+        // The look for the processes runs past the job's time; the end was decided before it.
+        options.ended?.();
+        now = 600;
+      }
+      return { workerExit: undefined, cleanup: false, receipt: undefined, failure, ...(gone !== undefined && { gone }) };
     });
     return { stdout, stderr, stdin, started, exited, channel: undefined, stop() {} };
   });
   context.mock.restoreAll();
+  if (gone !== undefined) return { words: result.drained ? result.lost : result.unverified, lines, drained: result.drained };
   return { words: result.drained ? undefined : result.unverified, lines };
 }
 
@@ -240,4 +246,18 @@ void test("Windows seat and preparation reasons carry why the exit is unverified
   await assert.rejects(runReviewPreparation({ ...command, limit: 100, unverifiedDrain }, context.signal, preparing),
     { message: "Review preparation exit unverified: outcome record failed" });
   assert.deepEqual(told.slice(1), ["round outcome record failed", "outcome record failed"]);
+});
+
+void test("a lost receipt is the job's own failure only when its processes are shown gone", async context => {
+  const words = "outcome no receipt; ownTimeOver no";
+  const rows = [
+    ["gone", { gone: true }, true, `Review job receipt lost: ${words}\n`, [words]],
+    ["still running", { gone: false }, false, `Review job exit unverified: ${words}\n`, []],
+    ["still running before its start was recorded", { gone: false, offered: false }, false, `Review job exit unverified: ${words}\n`, []],
+  ] as const;
+  for (const [name, seen, drained, line, watched] of rows) {
+    const told: string[] = [];
+    const result = await receiptWatch.run(said => told.push(said), () => unprovenJob(context, new Error("fixture"), undefined, seen));
+    assert.deepEqual([result, told], [{ words, lines: [line], drained }, watched], name);
+  }
 });

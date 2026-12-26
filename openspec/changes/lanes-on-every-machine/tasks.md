@@ -443,7 +443,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Checked together with 12.11.
 - [x] 12.13 CAI-3851 On Windows, stopping a Claude lane ends claude.exe and its PowerShell
   - The code is merged. One live stop on member-b with a look at its processes closes it.
-- [ ] 12.14 CAI-3171 A finished lane's scratch files, worktree and Docker objects are removed from the Windows host
+- [x] 12.14 CAI-3171 A finished lane's scratch files, worktree and Docker objects are removed from the Windows host
   - Holds CAI-3168.
 - [ ] 12.15 CAI-6180 `cairn lane start --standalone --resume` clears a saved parent link
   - `cairn lane set-parent --clear` does it by hand. #486 was closed without a merge; the ticket says why.
@@ -547,17 +547,26 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Split from 12.69, which makes the saved Providers mode decide the route.
 - [x] 12.78 CAI-7018 A Gemini permission switch asks the conversation which route it is on, not the machine
   - Split from 12.69, whose patch was too large to review.
-- [ ] 12.79 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 12.71)
+- [x] 12.79 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 12.71)
   - The first half of 12.66, split for its size. The approach gate of 12.66 covers it.
 - [x] 12.80 CAI-7030 The install says "is back" only for agents Cairn restarted itself, not for ones Herdr restores when its config can't be edited (depends on: 12.6)
-- [ ] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
+- [x] 12.81 CAI-7031 After Herdr restarts on Windows, attached Codex agents come back too (depends on: 12.6, 12.32)
   - 12.32 left Windows out because Codex's hook trust could not be read there. New starts can read it since 4.9.
 - [x] 12.82 CAI-7032 agent-config: herdr-reap keeps the pane of an agent that has not come back after a restart (depends on: 12.6)
   - Closing that pane would take the agent off the list of 12.33, with its resume command.
-- [ ] 12.83 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
+- [x] 12.83 CAI-7035 A lane start waits until the pane's shell is back at its prompt after Cairn's setup line
   - On the host Mac a slow prompt hook makes Herdr refuse the start as busy, and each new try types the line again.
-- [ ] 12.84 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 12.82)
+- [x] 12.84 CAI-7037 agent-config: the hourly sync installs herdr-reap too (depends on: 12.82)
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
+- [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
+- [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
+- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93)
+- [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
+- [ ] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90)
+- [ ] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73)
+- [ ] 12.91 CAI-7067 The row shows an open permission switch, with Start and Cancel when the agent does not come back (depends on: 12.90)
+- [ ] 12.92 CAI-7068 A Gemini agent's permission switch is saved first too, so it comes back when it ends late (depends on: 12.87, 12.66)
+- [ ] 12.93 CAI-7069 The agent's own machine starts an agent again from its saved permission switch, once and in the same pane, whatever ended it (depends on: 12.90)
 
 ## Keel
 
@@ -809,7 +818,16 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.81", "ticket": "CAI-7031", "noPr": null, "dependsOn": ["12.6", "12.32"], "complexity": "judgment", "gate": "none" },
     { "task": "12.82", "ticket": "CAI-7032", "noPr": null, "dependsOn": ["12.6"], "complexity": "standard", "gate": "none" },
     { "task": "12.83", "ticket": "CAI-7035", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" }
+    { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
+    { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
+    { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
+    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" },
+    { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
+    { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
+    { "task": "12.92", "ticket": "CAI-7068", "noPr": null, "dependsOn": ["12.87", "12.66"], "complexity": "standard", "gate": "none" },
+    { "task": "12.93", "ticket": "CAI-7069", "noPr": null, "dependsOn": ["12.90"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

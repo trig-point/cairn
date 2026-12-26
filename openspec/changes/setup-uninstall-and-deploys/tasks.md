@@ -53,8 +53,13 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
 - [ ] 2.20 CAI-6959 With --restart-herdr, an update moves a Herdr that Cairn manages to the version the release wants, and its agents come back (depends on: 2.18)
 - [ ] 2.21 CAI-6972 The Windows guide says how to set up Docker in WSL for a gateway, and setup names what is missing there instead of only Docker Desktop
-- [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23)
-- [ ] 2.23 CAI-6993 A connected machine reports its operating system, and the host remembers it together with the machine's last Cairn build
+- [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23, 2.27, 2.28)
+- [x] 2.23 CAI-6993 A connected machine reports its operating system, and the host remembers it together with the machine's last Cairn build
+- [x] 2.24 CAI-7065 The next Cairn release is v0.26.0, and a higher version in package.json sets the next release number
+- [ ] 2.25 CAI-7072 A command started on a machine shows as running when only the start's reply was lost, so the operator can type in its terminal
+- [ ] 2.26 CAI-7073 The host builds the update command for an out-of-date machine's own system and sends it in the machine's status
+- [ ] 2.27 CAI-7075 The host runs one update on a machine after the operator's click and keeps its result, also when the page reloads or the machine reconnects (depends on: 2.25, 2.26)
+- [ ] 2.28 CAI-7074 An update asks none of the saved questions again when it is started with the new installer option (depends on: 2.26, 10.13, 10.9)
 
 ## 3. Setup and install say what is wrong
 
@@ -166,7 +171,7 @@ Most were found by reading code, a few were seen once. Nobody works on these unt
 Each waits for the trigger on its ticket.
 
 - [x] 8.1 CAI-6163 When a person chose Claude or Codex in setup and later cannot sign in to it, setup lets them drop that agent and continue, instead of failing the run and leaving a manual uninstall; canceled in Linear, replaced by 10.7
-- [ ] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release (depends on: 8.9)
+- [x] 8.2 CAI-6034 The Releases page shows only real releases: builds of single commits move into one shared "Builds" pre-release (depends on: 8.9)
 - [ ] 8.3 CAI-4294 Spec: a planned host restart holds fleet work and resumes it afterwards
 - [ ] 8.4 CAI-4221 Move the host role to another machine in an existing fleet
 - [ ] 8.5 CAI-3200 cairn uninstall on a Linux member removes its systemd user units and the state the member install wrote
@@ -177,21 +182,21 @@ Each waits for the trigger on its ticket.
 
 ## 9. Tickets of the AWS install route
 
-The nightly install runs moved to test machines at home. These tickets are canceled when the AWS route is retired (CAI-6029).
+The nightly install runs moved to test machines at home. The AWS route is retired (CAI-6029), and these tickets are canceled.
 
-- [ ] 9.1 CAI-4735 The per-run AWS Windows Install controller core exists switched off: resumable host steps, write-ahead control records and owned-resource recovery
-- [ ] 9.2 CAI-4742 The prospective per-run AWS Windows stack, runner document and prereq checks exist as reviewed source, apart from the live bytes setup compares
-- [ ] 9.3 CAI-4739 An inert guard outside the Install queue bounds a lost per-run AWS Windows controller and sweeps only that attempt's owned resources (depends on: 9.1)
-- [ ] 9.4 CAI-4738 The per-run AWS Windows guest serves an install runner then an uninstall runner, each bound to its own instance, stage and attempt, switched off (depends on: 9.1)
-- [ ] 9.5 CAI-4786 The per-run AWS Windows Install controller recovers owned resources after a crash, switched off: takeover saved durably, pruning only on terminal command proof (depends on: 9.1)
-- [ ] 9.6 CAI-4582 An opt-in Install run launches the per-run AWS Windows machine, exports its evidence, and terminates it (depends on: 9.2, 9.3, 9.4, 9.1)
-- [ ] 9.7 CAI-4569 The Windows host route uses the per-run AWS instance (depends on: 9.6)
-- [ ] 9.8 CAI-4574 The Windows uninstall stage runs on its own from an installed Windows image (depends on: 9.7)
-- [ ] 9.9 CAI-4640 A guided script removes the AWS setup for the Windows Install route without touching a live run (depends on: 9.6)
-- [ ] 9.10 CAI-4597 When no Windows machine can be selected, the Windows Install result says so (WINDOWS_ROUTE_UNAVAILABLE) instead of only "not tested (machine-ready)"
-- [ ] 9.11 CAI-4459 Installed journeys run on the Mac test host with the AWS Windows member
-- [ ] 9.12 CAI-4091 Cloud install runs keep failure captures on the runner and copy raw captures to a private store, with no PowerShell Direct
-- [ ] 9.13 CAI-4090 The cloud preflight checks the Windows machine against the contract and stops as "harness blocked" naming the failed item
+- [x] 9.1 CAI-4735 The per-run AWS Windows Install controller core exists switched off: resumable host steps, write-ahead control records and owned-resource recovery; canceled in Linear
+- [x] 9.2 CAI-4742 The prospective per-run AWS Windows stack, runner document and prereq checks exist as reviewed source, apart from the live bytes setup compares; canceled in Linear
+- [x] 9.3 CAI-4739 An inert guard outside the Install queue bounds a lost per-run AWS Windows controller and sweeps only that attempt's owned resources (depends on: 9.1); canceled in Linear
+- [x] 9.4 CAI-4738 The per-run AWS Windows guest serves an install runner then an uninstall runner, each bound to its own instance, stage and attempt, switched off (depends on: 9.1); canceled in Linear
+- [x] 9.5 CAI-4786 The per-run AWS Windows Install controller recovers owned resources after a crash, switched off: takeover saved durably, pruning only on terminal command proof (depends on: 9.1); canceled in Linear
+- [x] 9.6 CAI-4582 An opt-in Install run launches the per-run AWS Windows machine, exports its evidence, and terminates it (depends on: 9.2, 9.3, 9.4, 9.1); canceled in Linear
+- [x] 9.7 CAI-4569 The Windows host route uses the per-run AWS instance (depends on: 9.6); canceled in Linear
+- [x] 9.8 CAI-4574 The Windows uninstall stage runs on its own from an installed Windows image (depends on: 9.7); canceled in Linear
+- [x] 9.9 CAI-4640 A guided script removes the AWS setup for the Windows Install route without touching a live run (depends on: 9.6); canceled in Linear
+- [x] 9.10 CAI-4597 When no Windows machine can be selected, the Windows Install result says so (WINDOWS_ROUTE_UNAVAILABLE) instead of only "not tested (machine-ready)"; canceled in Linear
+- [x] 9.11 CAI-4459 Installed journeys run on the Mac test host with the AWS Windows member; canceled in Linear
+- [x] 9.12 CAI-4091 Cloud install runs keep failure captures on the runner and copy raw captures to a private store, with no PowerShell Direct; canceled in Linear
+- [x] 9.13 CAI-4090 The cloud preflight checks the Windows machine against the contract and stops as "harness blocked" naming the failed item; canceled in Linear
 
 ## 10. Setup without a Claude or Codex sign-in
 
@@ -242,9 +247,14 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.18", "ticket": "CAI-6947", "noPr": null, "dependsOn": ["2.17"], "complexity": "judgment", "gate": "none" },
     { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.20", "ticket": "CAI-6959", "noPr": null, "dependsOn": ["2.18"], "waitsFor": "A release is to bring a Herdr version other than 0.9.5.", "complexity": "judgment", "gate": "none" },
-    { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
-    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["2.23"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["2.23", "2.27", "2.28"], "complexity": "judgment", "gate": "none" },
     { "task": "2.23", "ticket": "CAI-6993", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.24", "ticket": "CAI-7065", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.25", "ticket": "CAI-7072", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.26", "ticket": "CAI-7073", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.27", "ticket": "CAI-7075", "noPr": null, "dependsOn": ["2.25", "2.26"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.28", "ticket": "CAI-7074", "noPr": null, "dependsOn": ["2.26", "10.13", "10.9"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -255,8 +265,8 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "3.8", "ticket": "CAI-6760", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.9", "ticket": "CAI-6771", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.10", "ticket": "CAI-6863", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "3.11", "ticket": "CAI-7042", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is not merged.", "complexity": "mechanical", "gate": "none" },
-    { "task": "3.12", "ticket": "CAI-7045", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is not merged.", "complexity": "standard", "gate": "none" },
+    { "task": "3.11", "ticket": "CAI-7042", "noPr": null, "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "3.12", "ticket": "CAI-7045", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-6638", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-4021", "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-5245", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "standard", "gate": "none" },
@@ -322,8 +332,8 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
     { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "waitsFor": "Every fleet machine runs a build that contains CAI-6034, and an install run has passed on such a build.", "complexity": "standard", "gate": "none" },
     { "task": "8.9", "ticket": "CAI-7013", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
-    { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
+    { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4739", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-4738", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-4786", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
@@ -331,10 +341,10 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "9.7", "ticket": "CAI-4569", "noPr": null, "dependsOn": ["9.6"], "complexity": "standard", "gate": "none" },
     { "task": "9.8", "ticket": "CAI-4574", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-4640", "noPr": null, "dependsOn": ["9.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.10", "ticket": "CAI-4597", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": null, "gate": "none" },
-    { "task": "9.11", "ticket": "CAI-4459", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "judgment", "gate": "none" },
-    { "task": "9.12", "ticket": "CAI-4091", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" },
-    { "task": "9.13", "ticket": "CAI-4090", "noPr": null, "dependsOn": [], "waitsFor": "CAI-6029 retires the AWS route and closes this ticket.", "complexity": "standard", "gate": "none" },
+    { "task": "9.10", "ticket": "CAI-4597", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
+    { "task": "9.11", "ticket": "CAI-4459", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.12", "ticket": "CAI-4091", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.13", "ticket": "CAI-4090", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-6877", "noPr": "SPIKE", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.2", "ticket": "CAI-6881", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.3", "ticket": "CAI-6882", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },

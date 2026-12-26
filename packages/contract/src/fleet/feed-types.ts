@@ -73,6 +73,8 @@ export type RawAgentSnapshot = Readonly<{
   // it works, and on older daemons.
   completion_seq?: number;
   cwd?: string | null;
+  /** The folder of the agent's own process; `cwd` is the pane shell's. Herdr gives none on Windows. */
+  foreground_cwd?: string | null;
   name?: string | null;
   restored_name?: string;
   parent_agent_id?: string | null;
@@ -90,8 +92,10 @@ export type RawAgentSnapshot = Readonly<{
   cairn_agent_id_status?: RawCairnAgentIdStatus;
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
-  /** The paid key the Claude in this pane bills, read from the pane's open proxy port. */
+  /** The paid key this pane's conversation is recorded on, whether or not its proxy port works. */
   paid_key?: string;
+  /** The files that say whether the pane runs on a paid key could not be read. */
+  paid_record?: "unreadable";
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";
   live_permission_mode?: LivePermissionMode;

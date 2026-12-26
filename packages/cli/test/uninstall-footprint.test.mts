@@ -233,20 +233,20 @@ for (const platform of ["darwin", "win32"] as const) void sharedTest(`CAI-3197 $
   }
 }));
 
-void sharedTest("uninstall removes the architecture store beside a configured state file and leaves its neighbours", async () => sandbox(async (fixture) => {
+void sharedTest("uninstall removes the stores beside a configured state file and leaves their neighbours", async () => sandbox(async (fixture) => {
   const hostConfig = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { sidecar?: { fleet?: { statePath?: string } } };
   const statePath = join(fixture.root, "elsewhere", "fleet.json");
   assert.ok(hostConfig.sidecar?.fleet, "the host config names a fleet");
   hostConfig.sidecar.fleet.statePath = statePath;
   await put(fixture.paths.configPath, JSON.stringify(hostConfig));
-  const store = config.resolveArchitectureStorePath(statePath);
+  const stores = [config.resolveArchitectureStorePath(statePath), config.resolveMachineReportsPath(statePath)];
   const { runLockPath } = config.resolveFleetStateLockPaths(statePath);
-  const owned = [store, `${store}.123.00000000-0000-4000-8000-000000000000.tmp`, runLockPath, `${runLockPath}-journal`, `${runLockPath}.holder.json`, `${runLockPath}.holder.db`];
-  const neighbour = `${store}.backup`;
-  for (const path of [...owned, neighbour]) await put(path, "{}");
+  const owned = [...stores, ...stores.map((store) => `${store}.123.00000000-0000-4000-8000-000000000000.tmp`), runLockPath, `${runLockPath}-journal`, `${runLockPath}.holder.json`, `${runLockPath}.holder.db`];
+  const neighbours = stores.map((store) => `${store}.backup`);
+  for (const path of [...owned, ...neighbours]) await put(path, "{}");
   assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
   for (const path of owned) await assert.rejects(lstat(path), { code: "ENOENT" }, path);
-  assert.equal(await readFile(neighbour, "utf8"), "{}");
+  for (const neighbour of neighbours) assert.equal(await readFile(neighbour, "utf8"), "{}");
 }));
 
 void sharedTest("uninstall removes the setup check folder under a configured spawn root and nothing else there", async () => sandbox(async (fixture) => {

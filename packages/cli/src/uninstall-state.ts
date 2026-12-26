@@ -16,7 +16,7 @@ type StateFolder = Readonly<{ path: string }>;
 export type StateLayout = Readonly<{ entries: readonly StateEntry[]; folders: readonly StateFolder[]; protectedRoots: readonly string[]; kept: readonly KeptPath[]; removedLater?: readonly string[];
   platform?: NodeJS.Platform; afterExit?: AfterExitRemoval | undefined; retained?: RetainedOwnership | undefined; releasedWithLock?: readonly string[]; removedEarlier?: readonly string[] }>;
 /** `removable` paths get a removal command in the output; a folder that also holds other files never does. */
-export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean }>;
+export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean; /** Kept only until this Docker volume is gone. */ volume?: string }>;
 /** `folders` are the planned paths that were empty Cairn folders; they are only ever removed with rmdir. */
 export type StatePlan = Readonly<{ remove: string[]; kept: KeptPath[]; folders: string[]; afterExit?: AfterExitRemoval | undefined }>;
 

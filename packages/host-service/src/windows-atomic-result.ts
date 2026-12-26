@@ -122,6 +122,13 @@ export class AtomicSessionError extends Error {
 
 const NOTHING_SEEN: AtomicObservations = { guardianExitedClean: false, supervisorSignaled: false, pathAbsentBeforeAck: undefined, pathAbsentAfterExit: undefined, streamsDrained: undefined, terminalAcknowledged: false };
 
+/** A refused start always throws with the cleanup evidence, a verified one included, so the caller's error cannot replace it. */
+export async function refuseStart(finished: Promise<AtomicResult>, cause: unknown): Promise<never> {
+  const result = await finished.catch(() => atomicResult(undefined, NOTHING_SEEN, "0"));
+  throw new AtomicSessionError(result.outcome !== "success" ? result
+    : { outcome: "fault", exitCode: 1, receipt: { ...result.receipt, failure: FAILURES.fault } }, cause);
+}
+
 export type AtomicCloser = Readonly<{ close(operationError?: unknown): Promise<AtomicReceiptFacts> }>;
 
 /**

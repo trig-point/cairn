@@ -18,13 +18,21 @@ export function defaultMachineName(osHostname: string, nodeId: string): string {
   return shortName.success ? shortName.data : nodeId;
 }
 
+const machineOsSchema = z.enum(["darwin", "linux", "win32"]);
+export type MachineOs = z.infer<typeof machineOsSchema>;
+/** A system Cairn does not know counts as not reported, never as another one. */
+export function reportedOs(value: unknown): Readonly<{ os?: MachineOs }> {
+  const os = machineOsSchema.safeParse(value);
+  return os.success ? { os: os.data } : {};
+}
+
 export const connectorJoinSchema = z.strictObject({
   type: z.literal("connector.join"),
   protocolVersion: z.literal(JOIN_PROTOCOL_VERSIONS[0]),
   nodeId: z.string().refine(validInstallerNodeId),
   machineName: machineNameSchema,
   machineLabel: machineNameSchema.optional(),
-  os: z.enum(["darwin", "linux", "win32"]),
+  os: machineOsSchema,
 });
 export const connectorJoinPendingSchema = z.strictObject({
   type: z.literal("connector.join.pending"),
