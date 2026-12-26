@@ -8,7 +8,7 @@ import { markFolders } from "./agent-identity-binder.ts";
 import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
 
 /** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
-export type SwitchStore = Readonly<{
+type SwitchStore = Readonly<{
   herdrSession: string;
   read(): Promise<AgentIdentityStoreRead>;
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>) => Promise<SaveSwitchOutcome>;
