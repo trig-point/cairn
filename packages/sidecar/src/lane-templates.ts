@@ -3,6 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   LANE_TEMPLATES_PATH,
   LaneTemplateError,
+  laneTemplateDeleteSchema,
+  laneTemplateRenameSchema,
   parseLaneTemplatesText,
   savedLaneTemplateSchema,
   toSavedLaneTemplates,
@@ -70,27 +72,59 @@ async function serve(
     const templates = toSavedLaneTemplates(await readTemplateMap(filePath));
     return live() ? reply(response, 200, { templates }) : reply(response, 403, { error: "Operator sign-in required" });
   }
-  if (request.method !== "POST") return reply(response, 405, { error: "Method not allowed" });
+  if (request.method !== "POST" && request.method !== "PATCH" && request.method !== "DELETE") {
+    return reply(response, 405, { error: "Method not allowed" });
+  }
   const origin = request.headers.origin;
   if (origin === undefined || !config.allowedOrigins.some((allowed) => canonicalBrowserOrigin(allowed) === origin)) {
     return reply(response, 403, { error: "Lane template save refused" });
   }
-  const parsed = savedLaneTemplateSchema.safeParse(await readSettingsJson(request));
-  if (!parsed.success) return reply(response, 400, { error: "Invalid template" });
-  const { id, ...fields } = parsed.data;
-  let entry: LaneTemplate | undefined;
-  try {
-    entry = parseLaneTemplatesText(JSON.stringify({ [id]: fields }), "request").get(id);
-  } catch (error: unknown) {
-    if (error instanceof LaneTemplateError) return reply(response, 400, { error: "Invalid template" });
-    throw error;
-  }
-  if (entry === undefined) return reply(response, 400, { error: "Invalid template" });
-  const saved = entry;
+  const change = templateChange(request.method, await readSettingsJson(request));
+  if (change === undefined) return reply(response, 400, { error: "Invalid template" });
   await serialize(async () => {
-    const next = new Map(await readTemplateMap(filePath)).set(id, saved);
+    const next = change(await readTemplateMap(filePath));
     if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
+    if ("status" in next) return reply(response, next.status, { error: next.error });
     await writeConfigFileAtomically(filePath, `${JSON.stringify(Object.fromEntries(next), null, 2)}\n`, { replaceExisting: true });
     reply(response, 200, { templates: toSavedLaneTemplates(next) });
   });
+}
+
+type TemplateChange = (current: ReadonlyMap<string, LaneTemplate>) =>
+  ReadonlyMap<string, LaneTemplate> | Readonly<{ status: 404 | 409; error: string }>;
+
+/** A stored entry under this ID, or undefined when the file could not hold it. */
+function storableEntry(id: string, fields: object): LaneTemplate | undefined {
+  try {
+    return parseLaneTemplatesText(JSON.stringify({ [id]: fields }), "request").get(id);
+  } catch (error: unknown) {
+    if (error instanceof LaneTemplateError) return undefined;
+    throw error;
+  }
+}
+
+/** Undefined when the request body is not one this method accepts. */
+function templateChange(method: "POST" | "PATCH" | "DELETE", body: unknown): TemplateChange | undefined {
+  if (method === "DELETE") {
+    const parsed = laneTemplateDeleteSchema.safeParse(body);
+    // Another tab may have deleted it first, which leaves what was asked for.
+    return parsed.success ? (current) => new Map([...current].filter(([id]) => id !== parsed.data.id)) : undefined;
+  }
+  if (method === "PATCH") {
+    const parsed = laneTemplateRenameSchema.safeParse(body);
+    if (!parsed.success) return undefined;
+    const { id, to } = parsed.data;
+    // Any stored entry proves the new ID alone is one the file can hold.
+    if (storableEntry(to, { kind: "codex" }) === undefined) return undefined;
+    return (current) => {
+      if (!current.has(id)) return { status: 404, error: "Template not found" };
+      if (to !== id && current.has(to)) return { status: 409, error: "Name already in use" };
+      return new Map([...current].map(([key, entry]) => [key === id ? to : key, entry]));
+    };
+  }
+  const parsed = savedLaneTemplateSchema.safeParse(body);
+  if (!parsed.success) return undefined;
+  const { id, ...fields } = parsed.data;
+  const saved = storableEntry(id, fields);
+  return saved === undefined ? undefined : (current) => new Map(current).set(id, saved);
 }

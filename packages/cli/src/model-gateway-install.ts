@@ -24,7 +24,7 @@ import { installWait, type InstallProgress } from "./install-progress.ts";
 import { removeContainer, removeVolume } from "./uninstall-docker.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
-import { desktopPasteFiles, readPastedValue, type PasteFiles } from "./setup-handoffs.ts";
+import { desktopPasteFiles, readPastedValue, WindowsPasteCancelled, type PasteFiles } from "./setup-handoffs.ts";
 import { readHiddenPassword } from "./herdr-signing/password.ts";
 import { publicSetupFailureReason, SetupCancelled } from "./setup-types.ts";
 import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
@@ -444,9 +444,12 @@ export async function installModelGateway(inputs: Readonly<{
     const problem = openGatewayMove(inputs.record.modelGateway) ? GATEWAY_MOVE_OPEN : await installModelGatewayResources({ ...inputs, clock, healthPolling });
     exitCode = problem === undefined ? 0 : 1;
     return problem;
+  } catch (error) {
+    if (error instanceof WindowsPasteCancelled) exitCode = 130;
+    throw error;
   } finally {
     // The report is best effort and must not replace the install's own error.
-    if (exitCode !== 0) await Promise.allSettled([reportGeminiNotRunning(inputs)]);
+    if (exitCode === 1) await Promise.allSettled([reportGeminiNotRunning(inputs)]);
     try { await inputs.telemetry?.(started, exitCode); } catch { /* Telemetry cannot fail installation. */ }
   }
 }
@@ -1060,8 +1063,13 @@ async function withLoginHelper(inputs: ModelGatewayResourceInputs, plan: ModelGa
   if ("reason" in helper) return helper.reason;
   let removalProblem: string | undefined;
   let problem: string | undefined;
-  try { problem = await work(helper.id); }
-  finally { removalProblem = await removeLoginHelper(uncancelled(inputs), plan, helper.id); }
+  let returned = false;
+  try { problem = await work(helper.id); returned = true; }
+  finally {
+    removalProblem = await removeLoginHelper(uncancelled(inputs), plan, helper.id);
+    // A thrown error carries no reason back, so a helper that stays is named here.
+    if (!returned && removalProblem !== undefined) inputs.print(removalProblem);
+  }
   return problem ?? removalProblem;
 }
 
@@ -1130,6 +1138,7 @@ async function configureTeamClaudeCompanyWithRetry(inputs: ModelGatewayResourceI
     const problem = await configureTeamClaudeCompany(inputs, containerId, reload, signal);
     return problem === undefined ? undefined : companyAccountRetry(inputs, problem);
   } catch (error) {
+    if (error instanceof WindowsPasteCancelled) throw error;
     if (isAbortError(error) || signal.aborted || error instanceof SetupCancelled) {
       companyAccountRetry(inputs, "Company account setup cancelled.");
     }
@@ -1359,14 +1368,19 @@ async function signInPersonally(inputs: ModelGatewayResourceInputs, plan: ModelG
   for (const name of STOP_SIGNALS) process.on(name, onInterrupt);
   let start: Awaited<ReturnType<typeof startOwedServer>> = { started: false };
   let problem: string | undefined;
+  let cancelled: WindowsPasteCancelled | undefined;
   try { problem = await stopAndSignIn(inputs, plan, serverId, interruption.signal); }
-  finally {
+  catch (error) {
+    if (!(error instanceof WindowsPasteCancelled)) throw error;
+    cancelled = error;
+  } finally {
     try { if (serverId !== undefined) start = await startOwedServer(uncancelled(inputs), plan, serverId); }
     finally { for (const name of STOP_SIGNALS) process.removeListener(name, onInterrupt); }
   }
   // A login container still in the record is removed by the next run, which needs the mark to come back here.
   const helperLeft = findResource(inputs.record, "container", plan.teamClaudeLogin.name) !== undefined;
   if (start.started && !helperLeft) await recordFinished(inputs, "claude");
+  if (cancelled !== undefined) throw cancelled;
   if (problem !== undefined || start.problem !== undefined) return problem ?? start.problem;
   if (serverId === undefined) return undefined;
   const unhealthy = await installWait(inputs, "waiting for model gateway", inputs.clock ?? admissionClock,
@@ -1387,7 +1401,10 @@ async function stopAndSignIn(inputs: ModelGatewayResourceInputs, plan: ModelGate
     if (stopped === ACCOUNT_USABLE) return undefined;
     if (stopped !== undefined) return companyAccountRetry(inputs, stopped);
     return await withLoginHelper(inputs, plan, helperId => attemptTeamClaudeLogins(inputs, plan, helperId, signal));
-  } catch (error) { return afterLoginError(error, () => teamClaudeLoginIncomplete(inputs)); }
+  } catch (error) {
+    if (error instanceof WindowsPasteCancelled) throw error;
+    return afterLoginError(error, () => teamClaudeLoginIncomplete(inputs));
+  }
 }
 
 async function attemptTeamClaudeLogins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, loginContainerId: string, signal: AbortSignal): Promise<string | undefined> {
@@ -1396,7 +1413,10 @@ async function attemptTeamClaudeLogins(inputs: ModelGatewayResourceInputs, plan:
   for (let attempt = 1; attempt <= GATEWAY_LOGIN_ATTEMPTS; attempt += 1) {
     signal.throwIfAborted();
     inputs.print("Signing in to TeamClaude.");
-    const result = await runTeamClaudeLogin(inputs, plan, loginContainerId, signal).catch((error: unknown) => { if (isAbortError(error)) throw error; return undefined; });
+    const result = await runTeamClaudeLogin(inputs, plan, loginContainerId, signal).catch((error: unknown) => {
+      if (isAbortError(error) || error instanceof WindowsPasteCancelled) throw error;
+      return undefined;
+    });
     if (result?.cleanupFailed) break;
     const account = result?.exitCode === 0 && !signal.aborted
       ? await installWait(waiting, "checking TeamClaude account", clock, () => inspectTeamClaudeAccountState(inputs.adapter, loginContainerId, inputs.clock)) : undefined;
@@ -1428,6 +1448,7 @@ async function runTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: Mode
   const deadline = new AbortController();
   const stopped = AbortSignal.any([signal, deadline.signal]);
   let cancelDeadline: (() => void) | undefined;
+  let cancelled: WindowsPasteCancelled | undefined;
   const pending = { stdout: "", stderr: "" };
   let shownAddress = false;
   const output = (chunk: string, stream: "stdout" | "stderr"): void => {
@@ -1448,12 +1469,19 @@ async function runTeamClaudeLogin(inputs: ModelGatewayResourceInputs, plan: Mode
   };
   try {
     const result = await inputs.adapter.runWithInput!(["exec", "--user", "1000:1000", "-i", containerId, "teamclaude", "login", "--token"], async (stop) => {
-      const code = await pastedTeamClaudeCode(inputs, files, stop);
+      const code = await pastedTeamClaudeCode(inputs, files, stop).catch((error: unknown) => {
+        if (error instanceof WindowsPasteCancelled) {
+          cancelled = error;
+          deadline.abort();
+        }
+        throw error;
+      });
       stop.throwIfAborted();
       inputs.print("Checking TeamClaude code.");
       cancelDeadline = (inputs.clock ?? admissionClock).schedule(() => deadline.abort(), TEAMCLAUDE_CODE_ACCEPTANCE_MILLISECONDS);
       return code;
     }, stopped, output).catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: publicSetupFailureReason(error, "TeamClaude sign-in did not finish.") }));
+    if (cancelled !== undefined) throw cancelled;
     if (!stopped.aborted && result.exitCode === 0) return result;
     // Killing docker exec does not guarantee its process inside the helper has ended.
     const cleaned = await stopTeamClaudeLogin(inputs, plan, containerId);
@@ -1500,7 +1528,7 @@ async function readCompanyKey(inputs: ModelGatewayResourceInputs, signal: AbortS
       } }, value => { key = value.toString("utf8"); return Promise.resolve(); });
     if (read) return key;
     signal.throwIfAborted();
-    inputs.print("The editor did not open.");
+    if (files.openEditor !== undefined) inputs.print("The editor did not open.");
   }
   for (let attempt = 0; attempt < remaining; attempt += 1) {
     signal.throwIfAborted();
@@ -1529,10 +1557,10 @@ function pastedTeamClaudeCode(inputs: ModelGatewayResourceInputs, files: PasteFi
   }).then(read => {
     if (read) return code;
     signal.throwIfAborted();
-    inputs.print("The editor did not open.");
+    if (files.openEditor !== undefined) inputs.print("The editor did not open.");
     return (inputs.readCode ?? readHiddenCode)(prompt, signal).then(value => value.trim());
   }).catch((error: unknown) => {
-    if (!signal.aborted) inputs.print(publicSetupFailureReason(error, "The code could not be read."));
+    if (!signal.aborted && !(error instanceof WindowsPasteCancelled)) inputs.print(publicSetupFailureReason(error, "The code could not be read."));
     throw error;
   });
 }

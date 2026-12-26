@@ -120,6 +120,10 @@
   justify-content: space-between;
 }
 
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) {
+  --fleet-rail-leading-slot: 0px;
+}
+
 .fleet-rail__foot-line {
   margin: 0;
 }
@@ -195,7 +199,17 @@
 
 .fleet-rail__group-row,
 .fleet-rail__lane-row {
-  padding: var(--spacing-1) var(--spacing-2);
+  padding: calc(var(--spacing-1) / 2) var(--spacing-2);
+  padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)));
+}
+
+.fleet-rail__lane-tree--unparented {
+  --fleet-rail-leading-slot: calc(var(--fleet-rail-control-size) + var(--spacing-2) - var(--group-box-lanes-start));
+}
+
+/* A standalone member has no group border beside its name. */
+.fleet-rail__unit:not(:has(> .fleet-rail__group)) {
+  --fleet-rail-leading-slot: calc(var(--fleet-rail-control-size) + var(--spacing-2) + 1px);
 }
 
 /* Square corners keep the hairline straight to the row's edges. */
@@ -219,7 +233,7 @@
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: var(--spacing-1) var(--spacing-2);
+  column-gap: var(--spacing-2);
 }
 
 .fleet-rail__stuck-row {
@@ -239,26 +253,28 @@
 .fleet-rail__row-primary,
 .fleet-rail__row-meta {
   min-width: 0;
-  flex-wrap: wrap;
+  flex-basis: 100%;
 }
 
 .fleet-rail__row-meta {
-  justify-content: flex-end;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-/* Wrapping keeps long status text inside the row; right-aligned nowrap text overflows. */
+.fleet-rail__row-name,
+.fleet-rail__row-status,
+.fleet-rail__summary,
+.fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .fleet-rail__row-status {
-  display: inline-flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: baseline;
-  gap: var(--spacing-1);
-}
-
-.fleet-rail__row-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  flex: 0 0 auto;
+  max-inline-size: 100%;
 }
 
 .fleet-rail__bypass-mark {
@@ -271,7 +287,6 @@
 
 /* The name gives the mark its room: a second line would make the row higher. */
 .fleet-rail__row-primary:has(.one-shot-mark) {
-  flex: 1 1 0;
   flex-wrap: nowrap;
 }
 
@@ -283,7 +298,6 @@
 }
 
 .fleet-rail__stuck-copy {
-  flex-basis: 100%;
   color: var(--color-caution);
   font-size: var(--step--1);
 }
@@ -312,14 +326,13 @@
 }
 
 .fleet-rail__summary {
-  flex-basis: 100%;
-  flex-wrap: wrap;
+  flex: 1 1 0;
   color: var(--color-ink-3);
   font-size: var(--step--1);
 }
 
 .fleet-rail__summary-part + .fleet-rail__summary-part::before {
-  content: "·";
+  content: " ·";
   margin-right: var(--spacing-2);
 }
 
@@ -331,6 +344,9 @@
 }
 
 .fleet-rail__group-toggle {
+  inline-size: var(--fleet-rail-control-size);
+  block-size: var(--fleet-rail-control-size);
+  order: -1;
   flex: none;
   align-self: flex-start;
   border: 0;
@@ -403,7 +419,7 @@
   width: 100%;
   justify-content: space-between;
   align-items: baseline;
-  gap: var(--spacing-2);
+  column-gap: var(--spacing-2);
   flex-wrap: wrap;
 }
 
@@ -445,30 +461,6 @@
   outline-offset: -2px;
 }
 
-.fleet-rail--narrow .fleet-rail__row-primary {
-  flex: 1 1 0;
-  flex-wrap: nowrap;
-}
-
-.fleet-rail--narrow .fleet-rail__row-meta {
-  flex: none;
-}
-
-.fleet-rail--narrow .fleet-rail__row-name {
-  flex: 1 1 auto;
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Keyboard focus is the only place a truncated name must reveal itself without a pointer. */
-.fleet-rail--narrow .fleet-rail__row:focus-visible .fleet-rail__row-name {
-  overflow: visible;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
 .fleet-rail--narrow .fleet-rail__lane-tree {
   --group-box-guide-x: 7px;
   --group-box-lanes-start: 8px;
@@ -484,8 +476,20 @@
   font-size: var(--step--1);
 }
 
-.fleet-rail__named-group-row .fleet-rail__row-primary {
-  min-width: 0;
+.fleet-rail__row-primary:has(> .fleet-rail__group-disclosure) {
+  position: relative;
+}
+
+.fleet-rail__row-primary > .fleet-rail__group-disclosure {
+  position: absolute;
+  inset-inline-end: calc(100% + var(--spacing-2));
+  inline-size: var(--fleet-rail-control-size);
+  align-self: center;
+  text-align: center;
+}
+
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) .fleet-rail__row-primary > .fleet-rail__group-disclosure {
+  display: none;
 }
 
 .fleet-rail__needs-you-badge {
@@ -574,11 +578,6 @@
   .fleet-rail__row :is(input, textarea) {
     -webkit-user-select: text;
     user-select: text;
-  }
-
-  /* The chevron leads, as on a named group, so every Row menu button ends the row. */
-  .fleet-rail__group-header > .fleet-rail__group-toggle {
-    order: -1;
   }
 }
 
