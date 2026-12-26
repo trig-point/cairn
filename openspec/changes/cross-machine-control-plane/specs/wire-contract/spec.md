@@ -102,6 +102,15 @@ wiring remains in the connector and web action tasks. The status carries `termin
 machine whose terminals can be listed. When the operator's sign-in ends, a subscribed terminal list
 gets one `unauthorized` error and no more lists.
 
+The status MAY carry `updateCommand`: the text that brings the machine named by `nodeId` to the host's
+own Cairn build, written for that machine's shell. The host alone builds it, and only for the
+operator's connections; a lane's status never has it. It is present only when the machine is behind the
+host or its last update failed, the machine is not the host, its reported system is `darwin` or
+`win32`, and the host's release names its own build and download address. The rule is the same for a live, a
+refused and an offline machine. A refused machine is behind when its connector's protocol version is
+lower than the host's. An offline machine that has not connected since the host started is behind when its saved
+build is a full commit other than the host's. Absence means there is nothing to run, and no reason is sent.
+
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of
 them appears at the reply root or inside `reason`, so sensitive details never cross the refusal

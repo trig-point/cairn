@@ -2165,6 +2165,7 @@ export type AgentFeedStatusMessage = {
       };
     };
   } | undefined;
+  updateCommand?: string | undefined;
   fleetDefaultsSource?: {
     state: "ready" | "missing" | "unreadable" | "malformed";
     version: string | null;

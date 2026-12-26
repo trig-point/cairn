@@ -213,8 +213,11 @@ void test(`a non-browser connection naming the operator is refused; the operator
 });
 }
 
-void test("the approval epoch is visible only to current operator connections", () => {
+void test("the approval epoch and the update command are visible only to current operator connections", () => {
   const status = { type: "agent.feed.status", status: "feed-available", nodeId: "canonical", corpusApprovalEpoch: "current" } as const;
   assert.deepEqual(serverMessageForPeer(status, true), status);
   assert.equal("corpusApprovalEpoch" in serverMessageForPeer(status, false), false);
+  const outOfDate = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update" } as const;
+  assert.deepEqual(serverMessageForPeer(outOfDate, true), outOfDate);
+  assert.deepEqual(serverMessageForPeer(outOfDate, false), { type: "agent.feed.status", status: "feed-available", nodeId: "member" });
 });

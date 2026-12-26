@@ -12,7 +12,7 @@ import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -151,6 +151,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
+    release?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "releaseBuild" | "bootstrapUrl">;
   }): Promise<World> {
   const releases: Array<() => void | Promise<void>> = [];
   const register = (release: () => void | Promise<void>): void => {
@@ -212,7 +213,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
-  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing,
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
@@ -2004,4 +2005,51 @@ void test("profile replace refuses expired operator approval and a changed head 
   assert.equal(refused.status, 409);
   assert.equal((await profileReply(refused)).error, "Profile head changed");
   assert.deepEqual(await readFile(approvedPath), priorBytes);
+}));
+
+void test("the operator's status of an out-of-date machine carries its update command, and a lane's never does", (context) => withSharedPowerShell(async () => {
+  const build = "a".repeat(40);
+  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}.tar.gz`;
+  const world = await startWorld(context, { sharedAuthor: true }, { release: { releaseBuild: build, bootstrapUrl } });
+  const harness = (release: string, generation: number): HarnessReport => ({
+    cairn: { status: "read", value: { version: "0.1.0", build: release, generation } },
+    claudeConfig: { status: "unknown", reason: "not-tracked" }, claudeCode: { status: "unknown", reason: "not-installed" },
+    codex: { status: "unknown", reason: "not-installed" }, codexConfig: { status: "unknown", reason: "not-tracked" },
+    routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
+  });
+  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
+  const operator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const lane = await openLane(world);
+  const statusFor = ({ messages }: { messages: ServerMessage[] }, node = OTHER_NODE_ID) => messages
+    .filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === node).at(-1);
+  for (const { socket } of [operator, lane]) socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  const dial = async (hello: object) => {
+    const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
+    member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32", ...hello }));
+    return member;
+  };
+  const both = (reached: (status: ReturnType<typeof statusFor>) => boolean, what: string) =>
+    waitFor(() => reached(statusFor(operator)) && reached(statusFor(lane)), what);
+  const check = (offered: boolean, state: string) => {
+    const command = statusFor(operator)?.updateCommand;
+    if (offered) assert.ok(command?.includes(`'${bootstrapUrl}'`) && command.includes("install.ps1"), `${state}: ${command}`);
+    else assert.equal(command, undefined, state);
+    assert.equal(statusFor(lane)?.updateCommand, undefined, `${state}, lane`);
+  };
+
+  await dial({ protocolVersion: CONNECTOR_PROTOCOL_VERSION_MIN - 1, build: "b".repeat(40) });
+  await both((status) => status?.unavailable === "version-mismatch", "the refused machine");
+  check(true, "refused");
+  const older = await dial({ build: "b".repeat(40), harness: harness("b".repeat(40), 8) });
+  older.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  await both((status) => status?.harness?.drift.cairn.state === "behind" && status.status === "feed-available", "the machine behind");
+  check(true, "behind");
+  assert.equal(statusFor(operator, LANE_NODE_ID)?.updateCommand, undefined, "the host");
+  older.terminate();
+  await both((status) => status?.unavailable === "offline", "the machine offline");
+  check(true, "offline");
+  const updated = await dial({ build, harness: harness(build, 9) });
+  updated.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  await both((status) => status?.harness?.drift.cairn.state === "current" && status.status === "feed-available", "the updated machine");
+  check(false, "updated");
 }));
