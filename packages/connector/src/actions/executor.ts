@@ -2268,31 +2268,37 @@ export class ActionExecutor {
     const answer = (rows: readonly string[]): AcceptedActionResult => ({ accepted: true, inputLine: inputLineRows(rows) });
     let shown = clearLine.rows;
     let pressed = false;
-    for (;;) {
-      try {
+    try {
+      for (;;) {
         await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok", undefined, {
           writeWithConnect: true,
           beforeWrite: async () => {
-            const agent = await this.paneAgent(entry, paneId, { readOnly: true });
-            if (classifyPaneAgent(agent) !== "claude" || !sameClaudeOccupant(agent, { paneId, sessionId: clearLine.sessionId, terminalId })) {
-              throw new ActionRefusalError("not-found", "Agent session changed");
-            }
+            await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId });
             const line = await this.inputLineOf(entry, paneId);
             if (line.state === "unclear") throw new ActionRefusalError("prompt-composer-unconfirmed", "Input line unreadable");
             const rows = line.state === "text" ? line.rows : [];
             if (rows.length === 0 || !sameRows(rows, shown)) throw new InputLineStands(rows);
           },
         });
-      } catch (error: unknown) {
-        if (error instanceof InputLineStands) return answer(error.rows);
-        // A refusal says nothing was typed, which stops being true with the first key.
-        if (pressed && error instanceof ActionRefusalError) throw new Error("Clear line stopped after a key", { cause: error });
-        throw error;
+        pressed = true;
+        const after = await this.inputLineAfterPress(entry, paneId, shown);
+        // Another occupant's rows, or its empty box, say nothing about the line that was cleared.
+        await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId });
+        if (!gotShorter(shown, after) || !this.hasTimeToClear(entry)) return answer(after);
+        shown = after;
       }
-      pressed = true;
-      const after = await this.inputLineAfterPress(entry, paneId, shown);
-      if (!gotShorter(shown, after) || !this.hasTimeToClear(entry)) return answer(after);
-      shown = after;
+    } catch (error: unknown) {
+      if (error instanceof InputLineStands) return answer(error.rows);
+      // Anything else would say nothing was typed, which stops being true with the first key.
+      if (pressed) throw new Error("Clear line stopped after a key", { cause: error });
+      throw error;
+    }
+  }
+
+  private async requireClearTarget(entry: PendingAction, target: ClaudeOccupant & Readonly<{ terminalId: string }>): Promise<void> {
+    const agent = await this.paneAgent(entry, target.paneId, { readOnly: true });
+    if (classifyPaneAgent(agent) !== "claude" || !sameClaudeOccupant(agent, target)) {
+      throw new ActionRefusalError("not-found", "Agent session changed");
     }
   }
 
@@ -2309,7 +2315,12 @@ export class ActionExecutor {
   /** Reads until the line differs from before the key, for as long as a redraw takes. */
   private async inputLineAfterPress(entry: PendingAction, paneId: string, before: readonly string[]): Promise<readonly string[]> {
     for (let reads = 1; ; reads += 1) {
-      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      const pauseStarted = this.clock();
+      try {
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      } finally {
+        entry.executionDurationMs += Math.max(0, this.clock() - pauseStarted);
+      }
       const line = await this.inputLineOf(entry, paneId);
       const rows = line.state === "text" ? line.rows : [];
       const last = reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry);

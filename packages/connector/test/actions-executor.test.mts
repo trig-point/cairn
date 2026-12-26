@@ -6682,10 +6682,10 @@ const claudeHolder = (sessionId: string): FakeDaemonScript => ({ result: { agent
 } } });
 const screenRead = (rows: readonly string[]): FakeDaemonScript => ({ result: { read: { text: boxScreen(rows) } } });
 /** One press: the look before the key, the key, and the reads after it. */
-const press = (before: readonly string[], ...after: (readonly string[])[]) => ({ before, after });
+const press = (before: readonly string[], ...after: (readonly string[])[]) => ({ before, after, session: "session-a", afterSession: "session-a" });
 const clearLineCases: readonly Readonly<{
-  title: string; presses: readonly { before: readonly string[]; after: (readonly string[])[] }[]; keys: number;
-  session?: string; budgetMs?: number; lost?: true; unread?: true; result?: unknown; outcome?: string; code?: string; shown?: readonly string[];
+  title: string; presses: readonly ReturnType<typeof press>[]; keys: number;
+  budgetMs?: number; failedRead?: Error; unread?: true; result?: unknown; outcome?: string; code?: string; shown?: readonly string[];
 }>[] = [
   { title: "Clear line empties a wrapped row with four Ctrl+U", keys: 4, result: { rows: [] }, presses: [
     press(SHOWN, SHOWN.slice(0, 2)), press(SHOWN.slice(0, 2), [SHOWN[0]!, ""]),
@@ -6700,21 +6700,28 @@ const clearLineCases: readonly Readonly<{
     press(SHOWN, SHOWN.slice(0, 2))] },
   { title: "Clear line says tooLong for rows that do not fit", keys: 0, result: { tooLong: true }, presses: [
     press(Array.from({ length: 201 }, (_, index) => `row ${String(index)}`))] },
-  { title: "Clear line is unknown when the connection is lost after a key", keys: 1, lost: true, outcome: "unknown", presses: [press(SHOWN)] },
-  { title: "Clear line refuses another session", keys: 0, session: "session-new", outcome: "refused", code: "not-found", presses: [press(SHOWN)] },
+  { title: "Clear line is unknown when the connection is lost after a key", keys: 1, failedRead: new HerdrDaemonClientError("transport", "socket closed"), outcome: "unknown", presses: [press(SHOWN)] },
+  { title: "Clear line is unknown when the pane is gone after a key", keys: 1, outcome: "unknown", presses: [press(SHOWN)],
+    failedRead: new HerdrDaemonResponseError("pane_not_found", "gone") },
+  { title: "Clear line is unknown when the session changes between keys", keys: 1, outcome: "unknown", presses: [
+    press(SHOWN, SHOWN.slice(0, 2)), { ...press(SHOWN.slice(0, 2)), session: "session-new" }] },
+  { title: "Clear line is unknown when another session holds the pane after a key", keys: 1, outcome: "unknown", presses: [
+    { ...press(SHOWN, [""]), afterSession: "session-new" }] },
+  { title: "Clear line refuses another session", keys: 0, outcome: "refused", code: "not-found", presses: [{ ...press(SHOWN), session: "session-new" }] },
   { title: "Clear line refuses an unreadable screen", keys: 0, unread: true, outcome: "refused", code: "prompt-composer-unconfirmed", presses: [press(SHOWN)] },
 ];
 
 for (const scenario of clearLineCases) {
   void test(scenario.title, async () => {
     const client = new FakeDaemonClient();
-    for (const { before, after } of scenario.presses) {
-      client.enqueue("agent.get", claudeHolder(scenario.session ?? "session-a"));
+    for (const { before, after, session, afterSession } of scenario.presses) {
+      client.enqueue("agent.get", claudeHolder(session));
       client.enqueue("pane.read", scenario.unread === true ? { result: { read: { text: "no box here" } } } : screenRead(before));
       client.enqueue("pane.send_keys", { result: { type: "ok" } });
       for (const rows of after) client.enqueue("pane.read", screenRead(rows));
+      if (after.length > 0) client.enqueue("agent.get", claudeHolder(afterSession));
     }
-    if (scenario.lost === true) client.enqueue("pane.read", { error: new HerdrDaemonClientError("transport", "socket closed") });
+    if (scenario.failedRead !== undefined) client.enqueue("pane.read", { error: scenario.failedRead });
     const clock = new FakeClock();
     const diagnostics: [message: string, error?: unknown][] = [];
     const world = actionWorld(client, { clock, diagnosticCalls: diagnostics, timer: (callback, delayMs) => {
@@ -6729,7 +6736,12 @@ for (const scenario of clearLineCases) {
     const reply = replies(world.link)[0];
     assert.equal(reply?.outcome, scenario.outcome ?? "ok");
     if (scenario.code !== undefined) assert.deepEqual(refusalReason(world.link), { code: scenario.code });
-    if (scenario.result !== undefined) assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: scenario.result });
+    if (scenario.result !== undefined) {
+      assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: scenario.result });
+      // The waits for Claude's redraw are execution time, not the connection's.
+      const pauses = scenario.presses.reduce((sum, { after }) => sum + after.length, 0);
+      assert.equal(reply?.outcome === "ok" ? reply.executionDurationMs ?? 0 : undefined, pauses * 100);
+    }
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => call.params), Array.from({ length: scenario.keys }, () => ({ pane_id: "pane-a", keys: ["ctrl+u"] })));
     assert.doesNotMatch(inspect(diagnostics, { depth: 8 }), /SECRET/u);

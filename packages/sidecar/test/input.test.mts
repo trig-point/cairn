@@ -311,6 +311,9 @@ for (const { title, origin, answer, expected, sends } of [
     answer: () => Promise.resolve({ rows: [] }), expected: { type: "error", code: "validation-failed", message: "Not sent" } },
   { title: "a Clear line with no reading back is unknown", origin: "operator", sends: 1,
     answer: () => Promise.resolve(), expected: { type: "error", code: "delivery-unconfirmed", message: "Clear unconfirmed" } },
+  { title: "a refused Clear line keeps its own words", origin: "operator", sends: 1,
+    answer: () => Promise.reject(Object.assign(new Error("Input line unreadable"), { nothingTyped: true })),
+    expected: { type: "error", code: "internal", message: "Input line unreadable" } },
   { title: "a failed Clear line names no row", origin: "operator", sends: 1,
     answer: () => Promise.reject(new Error("SECRET draft")), expected: { type: "error", code: "internal", message: "Clear unconfirmed" } },
 ] as const) {

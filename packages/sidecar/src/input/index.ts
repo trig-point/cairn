@@ -1467,7 +1467,8 @@ export class SessionInputHandler {
       const rejectedAdmission = admissionVerdictFromFailure(failure);
       if (rejectedAdmission !== undefined) return createAdmissionError(requestId, validator.inputAdmission, rejectedAdmission);
       const code = routerCodeFromFailure(failure);
-      return createError(requestId, code ?? "internal", failure instanceof Error && code !== undefined ? failure.message : "Clear unconfirmed");
+      // Only a refusal that typed nothing has words of its own; any other failure may follow a key.
+      return createError(requestId, code ?? "internal", provesNothingTyped(failure) && failure instanceof Error ? failure.message : "Clear unconfirmed");
     }
   }
 
