@@ -11,7 +11,7 @@ export type ClaudeImagePrompt = Readonly<{
 export type PromptBaseline = Readonly<{
   /** The composer showed nothing the operator typed, so a matching draft can only be this send. */
   composerEmpty: boolean;
-  composerReady: boolean;
+  composerReading: ComposerReading;
   composerHasImages: boolean;
   imageNumbers: ReadonlySet<number>;
 }>;
@@ -51,12 +51,12 @@ export function promptBaseline(screen: string): PromptBaseline {
   const lines = raw.map((line) => styledCharacters(line)?.map(({ character }) => character).join("").trimEnd() ?? "");
   const composer = composerOf(lines);
   const content = composer?.contentLines.join("\n").trim() ?? "";
-  const composerReady = readComposer(lines.join("\n")) === "ready";
+  const composerReading = readComposer(lines.join("\n"));
   const composerEmpty = composer !== undefined
-    && composerReady
+    && composerReading === "ready"
     && composer.contentLines.length === 1
     && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
-  return { composerEmpty, composerReady, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
+  return { composerEmpty, composerReading, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
     imageNumbers: new Set(imageNumbersIn(withoutWhitespace(lines.join("")))) };
 }
 

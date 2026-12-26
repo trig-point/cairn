@@ -2834,7 +2834,7 @@ export class ActionExecutor {
     const { paneId } = payload;
     const baseline = await this.promptBaselineOf(entry, paneId);
     this.refuseHeldImageDraft(baseline?.composerHasImages);
-    if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
+    if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError(baseline?.composerReading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", "Claude input line is unavailable");
     const imagePaths = result.attachmentPaths ?? [];
     const imageNumbers = await this.pasteClaudeImages(entry, occupant, imagePaths, baseline);
     if (imageNumbers === undefined) return { ...result, submission: "held" };
@@ -2898,7 +2898,7 @@ export class ActionExecutor {
         if (!sameClaudeOccupant(await this.paneAgent(entry, paneId, { readOnly: true }), occupant)) return false;
         const screen = await this.promptBaselineOf(entry, paneId);
         if (screen?.composerEmpty) return true;
-        if (!screen?.composerReady || clears === maxClears
+        if (screen?.composerReading !== "ready" || clears === maxClears
           || entry.deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS) return false;
         await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok");
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
