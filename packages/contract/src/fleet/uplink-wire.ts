@@ -13,7 +13,7 @@ import { MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsReplyFrameSchema, laneAttemp
 import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
-import { machineNameSchema } from "./join.ts";
+import { machineNameSchema, reportedOs, type MachineOs } from "./join.ts";
 import { AGENT_COMMANDS, type AgentCommandName } from "../agent-command.ts";
 import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
@@ -268,6 +268,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.sessions.tokens",
   "agent.restarts",
   "agent.settings.read",
+  "agent.paid-model.read",
   "agent.command.proof",
   "gateway.key.issue",
   "gateway.key.store",
@@ -508,7 +509,8 @@ const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
 /** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
 export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "route-missing": "Gateway route missing.",
-  "mode-unreadable": "Provider mode cannot be read.",
+  "choice-unknown": "Fleet gateway choice is not known.",
+  "kinds-unreadable": "Gateway agent kinds are unreadable.",
   "route-mismatch": "Gateway route does not match fleet mode.",
   "record-pending": "Fleet mode change pending.",
   "record-unreadable": "Fleet mode record unreadable.",
@@ -527,6 +529,7 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "herdr-native-restore-unverified": "Herdr still restores agents itself.",
   "herdr-config-unverified": "Herdr's restore setting could not be checked.",
   "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+  "pane-shell-unsupported": "This pane's shell can't run the Gemini launcher.",
   "missing-route-key": "Gateway route missing.",
   "unknown-route-key": GEMINI_UNEXPLAINED_REFUSAL,
   "bad-label": GEMINI_UNEXPLAINED_REFUSAL,
@@ -558,6 +561,14 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
+  "A paid Codex key needs this machine's Gemini gateway route.",
+  "A paid Codex agent needs a model and a recorded session.",
+  "This paid agent's session could not be recorded.",
+  "A paid Codex agent cannot use a pinned profile.",
+  "A paid Codex agent needs its launch route.",
+  "This paid key does not serve that model.", "The paid key's model list could not be read.",
+  "This Codex session ran on a paid key that has no record.",
+  "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -1154,7 +1165,8 @@ export type TerminalRunReadActionPayload = Readonly<{ paneId: string; expectedTe
 export type TerminalRunActionPayload = TerminalRunReadActionPayload & Readonly<{ folder: string; command: string }>;
 /** `sent: false` names a shell that has no line; nothing was typed. */
 export type TerminalRunActionResult = Readonly<{ sent: true }> | Readonly<{ sent: false; shell: string }>;
-export type TerminalRunReadActionResult = Readonly<{ ended: false }> | Readonly<{ ended: true; exitCode: number; output: string }>;
+/** Absent `startSeen` never means "not started": the start marker may have scrolled out of this read. */
+export type TerminalRunReadActionResult = Readonly<{ ended: false; startSeen?: true }> | Readonly<{ ended: true; exitCode: number; output: string }>;
 /** The longest command: the longest line measured to arrive whole. */
 export const TERMINAL_RUN_COMMAND_CHARACTERS = 4_000;
 export const TERMINAL_RUN_OUTPUT_BYTES = 4_096;
@@ -1184,6 +1196,9 @@ type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
 export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
+export type AgentPaidModelReadActionPayload = Readonly<{ name: string; model: string }>;
+/** Whether a paid key serves a model. Only a served one comes with the route a start on that key must take. */
+export type AgentPaidModelReadResult = Readonly<{ answer: "served"; route: ManagedRoute } | { answer: "not-served" | "unreadable" }>;
 
 /** One agent that was running and is not back; `command` resumes it by hand on its own machine. */
 export type AgentNotBack = Readonly<{
@@ -1416,6 +1431,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.sessions.tokens"; payload: AgentSessionsTokensActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
+  | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
   | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
@@ -1529,6 +1545,7 @@ type SessionListEntry = Readonly<{
   profileStatus?: ClaudeResumeProfileStatus;
   /** The paid key a resume of this conversation bills. */
   paidKey?: string;
+  paidRecord?: "unreadable";
 }>;
 
 /**
@@ -1861,6 +1878,7 @@ type UplinkSuccessfulActionReply =
       outcome: "ok";
       result: AgentSettingsReadResult;
     }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "agent.paid-model.read"; outcome: "ok"; result: AgentPaidModelReadResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.command.proof";
       outcome: "ok";
@@ -1910,6 +1928,8 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
+  /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
+  os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
   /**
    * Present when this connector persists and re-emits a parent's node, allowing the sidecar to
@@ -2011,8 +2031,6 @@ export type ConnectorHelloAckFrame = Readonly<{
   incarnation?: string;
   /** The fleet's model gateway choice. Absent means the host did not say, never own logins. */
   modelGateway?: FleetModelGateway;
-  /** The saved Providers mode for Gemini; absent from a host that has no Providers settings. */
-  geminiMode?: FleetGeminiMode;
   /** The host config's corpus.canonicalNodeId; absent when the host has no corpus (CAI-2771). */
   canonicalCorpusNodeId?: string;
 }>;
@@ -2024,8 +2042,6 @@ export type ConnectorHelloAckFrame = Readonly<{
 type FleetModelGateway =
   | Readonly<{ mode: "own-logins" }>
   | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[] }>;
-
-export type FleetGeminiMode = "cli" | "api" | "unreadable";
 
 export type MemberLaunchVersions = Readonly<{ fence: number; claudeVersion: string; codexVersion: string }>;
 
@@ -2624,7 +2640,7 @@ function parseTerminalRunResult(value: unknown): TerminalRunActionResult {
 
 function parseTerminalRunReadResult(value: unknown): TerminalRunReadActionResult {
   const result = asRecord(value, "Uplink terminal.run.read result");
-  if (!requiredBoolean(result, "ended")) return { ended: false };
+  if (!requiredBoolean(result, "ended")) return result.startSeen === true ? { ended: false, startSeen: true } : { ended: false };
   const { exitCode, output } = result;
   if (typeof exitCode !== "number" || exitCode !== (exitCode | 0)) throw new UplinkWireError("Uplink terminal.run.read exitCode must be a 32-bit integer");
   if (typeof output !== "string" || new TextEncoder().encode(output).length > TERMINAL_RUN_OUTPUT_BYTES) {
@@ -3330,6 +3346,19 @@ function parseAgentSettingsReadResult(value: unknown): AgentSettingsReadResult {
     ...(effortAuto === undefined ? {} : { effortAuto }) };
 }
 
+function parseAgentPaidModelReadPayload(value: unknown): AgentPaidModelReadActionPayload {
+  const payload = asRecord(value, "Uplink agent.paid-model.read payload");
+  return { name: paidKeyName.parse(payload.name), model: requiredString(payload, "model") };
+}
+
+function parseAgentPaidModelReadResult(value: unknown): AgentPaidModelReadResult {
+  const context = "Uplink agent.paid-model.read result";
+  const result = asRecord(value, context);
+  const answer = oneOf(result, "answer", ["served", "not-served", "unreadable"] as const, context);
+  if (answer === "served") return { answer, route: managedRouteSchema.parse(result.route) };
+  return { answer };
+}
+
 export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
   const context = "Uplink agent.restarts result";
   const result = asRecord(value, context);
@@ -3599,7 +3628,8 @@ function parseAgentSessionsListResult(value: unknown): AgentSessionsListActionRe
     if (profileStatus === undefined && entry.profileStatus !== undefined) throw new UplinkWireError("Unknown Claude profile status");
     return { sessionId: requiredString(entry, "sessionId"), title: requiredString(entry, "title"), lastActiveAt,
       ...(profileStatus === undefined ? {} : { profileStatus }),
-      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }) };
+      ...(entry.paidKey === undefined ? {} : { paidKey: requiredString(entry, "paidKey") }),
+      ...(entry.paidRecord === "unreadable" ? { paidRecord: "unreadable" as const } : {}) };
   });
   return {
     entries,
@@ -3827,6 +3857,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
     case "agent.settings.read":
       return { ...base, action, payload: parseAgentSettingsReadPayload(record.payload) };
+    case "agent.paid-model.read":
+      return { ...base, action, payload: parseAgentPaidModelReadPayload(record.payload) };
     case "agent.command.proof":
       return { ...base, action, payload: parseAgentCommandProofPayload(record.payload) };
     case "gateway.key.issue": {
@@ -4014,7 +4046,6 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     fence: requiredNonNegativeInteger(record, "fence"),
     ...(record.incarnation === undefined ? {} : { incarnation: requiredString(record, "incarnation") }),
     ...(modelGateway === undefined ? {} : { modelGateway }),
-    ...geminiModeField(record),
     ...(canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId }),
   };
 }
@@ -5416,6 +5447,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentSettingsReadResult(record.result),
         ...replyTiming,
       };
+    case "agent.paid-model.read":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome: "ok",
+        result: parseAgentPaidModelReadResult(record.result),
+        ...replyTiming,
+      };
     case "agent.command.proof":
       return {
         type: "connector.action.reply",
@@ -5594,13 +5634,6 @@ function geminiKindField(record: Record<string, unknown>): { geminiKind?: true }
   return record.geminiKind === true ? { geminiKind: true } : {};
 }
 
-/** A mode this build cannot read must refuse a start, never pass for the default. */
-function geminiModeField(record: Record<string, unknown>): { geminiMode?: FleetGeminiMode } {
-  const mode = record.geminiMode;
-  if (mode === undefined) return {};
-  return { geminiMode: mode === "cli" || mode === "api" ? mode : "unreadable" };
-}
-
 function startRouteField(result: Record<string, unknown>): Pick<AgentStartActionResult, "route"> {
   const route = result.route;
   if (route === undefined) return {};
@@ -5652,6 +5685,7 @@ function parseHelloFrame(
     ...promptHelloFlags(record),
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
+    ...reportedOs(record.os),
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
@@ -5693,10 +5727,11 @@ function parentSetHelloFlag(value: unknown): true {
 export type ConnectorHelloVersion = Readonly<{
   protocolVersion: number;
   build: string;
+  os?: MachineOs;
 }>;
 
 /**
- * Only the version and build of a hello, read without the full parse: a connector on another
+ * Only the version, build and system of a hello, read without the full parse: a connector on another
  * protocol version may send a hello this build cannot parse, and it must still be named as a
  * mismatch rather than refused as malformed. Undefined for anything that is not such a hello.
  */
@@ -5723,7 +5758,7 @@ export function readConnectorHelloVersion(text: string): ConnectorHelloVersion |
   const build = record.build === undefined
     ? RELEASE_BUILD_NOT_REPORTED
     : (isReleaseBuild(record.build) ? record.build : RELEASE_BUILD_UNREADABLE);
-  return { protocolVersion, build };
+  return { protocolVersion, build, ...reportedOs(record.os) };
 }
 
 function heartbeatReviewFields(

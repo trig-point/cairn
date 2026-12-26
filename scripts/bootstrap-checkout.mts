@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { REPOSITORY, archiveName, checksumLine, publicKeys } from "./archive-names.mts";
+import { RELEASE_DOWNLOADS, archiveName, buildPlaces, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
@@ -13,11 +13,12 @@ import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, rec
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>;
 type DownloadFetch = (url: URL, options: RequestInit) => Promise<Response>;
 type LauncherOptions = Readonly<{ checkout: string; node: string; git: string }>;
-/** `downloads` is the public download base URL; without it the archive comes from the private GitHub release. */
-export type BootstrapOptions = Readonly<{ ref?: string; setupArguments: string[]; launcherOnly?: LauncherOptions; cliOnly?: true; downloads?: string }>;
+/** `downloads` is the public download base URL; only a launcher-only run downloads nothing. */
+export type BootstrapOptions = Readonly<{ ref?: string; setupArguments: string[]; cliOnly?: true }
+  & ({ launcherOnly: LauncherOptions; downloads?: undefined } | { launcherOnly?: undefined; downloads: string })>;
 export type ReceiptEnvironment = Readonly<{ HOME?: string; LOCALAPPDATA?: string; USERPROFILE?: string; XDG_STATE_HOME?: string }>;
 type CheckoutRuntime = ReceiptRuntime & Readonly<{
-  source: string; home: string; tools: string; node: string; platform: string; gh?: string; git?: string; environment?: ReceiptEnvironment;
+  source: string; home: string; tools: string; node: string; platform: string; git?: string; environment?: ReceiptEnvironment;
   setupRole?: "host" | "member";
   run: Run; say: (text: string) => void; log?: (line: string) => void; now?: () => number; signal?: AbortSignal;
   print?: (text: string) => void; fetch?: DownloadFetch;
@@ -59,17 +60,15 @@ async function recordBootstrapPath(runtime: ReceiptRuntime, kind: "folder" | "fi
 
 export function parseBootstrapArguments(argumentsList: string[], publicDownloads?: string, callerDirectory = process.cwd()): BootstrapOptions {
   if (argumentsList[0] === "--cli-only") {
-    const options = parseSetupArguments(argumentsList.slice(1), callerDirectory);
+    const options = parseSetupArguments(argumentsList.slice(1), callerDirectory, publicDownloads);
     if (options.setupArguments.length !== 0) throw new Error("--cli-only does not run setup.");
-    return { ...options, cliOnly: true, downloads: options.downloads ?? downloadsBase(publicDownloads ?? readDownloadsDefault()) };
+    return { ...options, cliOnly: true };
   }
   if (argumentsList.includes("--launcher-only")) return parseLauncherArguments(argumentsList, callerDirectory);
-  const options = parseSetupArguments(argumentsList, callerDirectory);
-  return options.downloads === undefined && options.ref === undefined
-    ? { ...options, downloads: downloadsBase(publicDownloads ?? readDownloadsDefault()) } : options;
+  return parseSetupArguments(argumentsList, callerDirectory, publicDownloads);
 }
 
-function parseSetupArguments(argumentsList: string[], callerDirectory: string): BootstrapOptions {
+function parseSetupArguments(argumentsList: string[], callerDirectory: string, publicDownloads?: string) {
   let ref: string | undefined;
   let downloads: string | undefined;
   const setupArguments: string[] = [];
@@ -90,7 +89,7 @@ function parseSetupArguments(argumentsList: string[], callerDirectory: string): 
     } else if (option === "--downloads") downloads = downloadsBase(value);
     else setupArguments.push(option, option === "--answers" || option === "--cloudflare-token-file" ? resolve(callerDirectory, value) : value);
   }
-  return { ...ref === undefined ? {} : { ref }, setupArguments, ...downloads === undefined ? {} : { downloads } };
+  return { ...ref === undefined ? {} : { ref }, setupArguments, downloads: downloads ?? downloadsBase(publicDownloads ?? readDownloadsDefault(ref)) };
 }
 
 function requireOptionValue(option: string, value: string | undefined): string {
@@ -98,8 +97,11 @@ function requireOptionValue(option: string, value: string | undefined): string {
   return value;
 }
 
-function readDownloadsDefault(): string {
-  try { return readFileSync(new URL("./bootstrap-downloads-url.txt", import.meta.url), "utf8").trim(); }
+/** The base a bundle was packed with. A source checkout has none, so a named commit comes from the public releases. */
+function readDownloadsDefault(ref: string | undefined): string {
+  const packed = new URL("./bootstrap-downloads-url.txt", import.meta.url);
+  if (ref !== undefined && !existsSync(packed)) return RELEASE_DOWNLOADS;
+  try { return readFileSync(packed, "utf8").trim(); }
   catch (cause) { throw new Error("Source checkout: pass --downloads <url> or --ref <sha>.", { cause }); }
 }
 
@@ -210,12 +212,7 @@ export async function selectCheckout(runtime: CheckoutRuntime, options: Bootstra
   mkdirSync(stage, { mode: 0o700 });
   const recovery = { preserveRetired: false };
   try {
-    await checkoutStage(runtime, "download", `Downloading Cairn ${head.slice(0, 8)}.`, async () => {
-      if (options.downloads === undefined) {
-        await checkPrivateRelease(runtime, head, name);
-        await downloadPrivateRelease(runtime, head, name, stage);
-      } else await downloadPublic(runtime, options.downloads, head, stage);
-    });
+    await checkoutStage(runtime, "download", `Downloading Cairn ${head.slice(0, 8)}.`, () => downloadPublic(runtime, options.downloads, head, stage));
     const archive = join(stage, name);
     await checkoutStage(runtime, "checksum", "Checking the download.", () => { verifyChecksum(archive, name); });
     const unpacked = join(stage, `cairn-${head}`);
@@ -242,26 +239,6 @@ export async function selectCheckout(runtime: CheckoutRuntime, options: Bootstra
   } finally { if (!recovery.preserveRetired) rmSync(stage, { recursive: true, force: true }); }
 }
 
-async function checkPrivateRelease(runtime: CheckoutRuntime, head: string, name: string): Promise<void> {
-  const release = await runtime.run(runtime.gh ?? "gh", ["release", "view", `build-${head}`, "--repo", REPOSITORY, "--json", "assets"], false, 30_000);
-  if (release.code !== 0) {
-    if (/release not found|HTTP 404|Not Found/iu.test(release.output)) throw new Error("No archive for this commit. Download the current copy and run again.");
-    throw new Error("Cannot check the Cairn archive. Check GitHub sign-in and the network, then run again.");
-  }
-  let assets: { name: string }[];
-  try { assets = (JSON.parse(release.output) as { assets: { name: string }[] }).assets; }
-  catch { throw new Error("Cannot check the Cairn archive. Check GitHub sign-in and the network, then run again."); }
-  if (![name, `${name}.sha256`].every(expected => assets.some(asset => asset.name === expected))) {
-    throw new Error("No archive for this commit. Download the current copy and run again.");
-  }
-}
-
-async function downloadPrivateRelease(runtime: CheckoutRuntime, head: string, name: string, stage: string): Promise<void> {
-  const download = await runtime.run(runtime.gh ?? "gh", ["release", "download", `build-${head}`, "--repo", REPOSITORY,
-    "--pattern", name, "--pattern", `${name}.sha256`, "--dir", stage], false, 600_000);
-  if (download.code !== 0) throw new Error("Cannot download the Cairn archive. Check the network and run again.");
-}
-
 /** Fetches the checksum, then the archive, from the publisher's public URLs; neither is trusted until verifyChecksum runs. */
 const MAX_DOWNLOAD_REDIRECTS = 5;
 const DOWNLOAD_REDIRECT_STATUSES = [301, 302, 303, 307, 308];
@@ -281,12 +258,22 @@ export async function fetchDownload(url: string, signal: AbortSignal, read: Down
 }
 
 async function downloadPublic(runtime: CheckoutRuntime, base: string, head: string, stage: string): Promise<void> {
-  const keys = publicKeys(head);
-  for (const key of [keys.checksum, keys.archive]) {
+  const fetchKey = async (key: string): Promise<{ url: string; response: Response; failed: (error: unknown) => Error }> => {
     const url = `${base}/${key}`;
     const signal = AbortSignal.any([AbortSignal.timeout(600_000), ...runtime.signal === undefined ? [] : [runtime.signal]]);
     const failed = (error: unknown): Error => new Error(`Cannot download ${url}: ${networkReason(error)}`, { cause: error });
-    const response = await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); });
+    return { url, failed, response: await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); }) };
+  };
+  const [place, ...older] = buildPlaces(base, head);
+  let keys = publicKeys(head, place), checksum = await fetchKey(keys.checksum);
+  for (const next of older) {
+    if (checksum.response.status !== 404) break;
+    await checksum.response.body?.cancel();
+    keys = publicKeys(head, next);
+    checksum = await fetchKey(keys.checksum);
+  }
+  for (const key of [keys.checksum, keys.archive]) {
+    const { url, response, failed } = key === keys.checksum ? checksum : await fetchKey(key);
     if (!response.ok || response.body === null) {
       // An unread error body holds its socket open, which keeps the bootstrap alive after it reports the error.
       await response.body?.cancel();
@@ -503,9 +490,9 @@ async function persistPath(runtime: CheckoutRuntime, bin: string, cliOnly: boole
     const nonce = randomBytes(12).toString("hex");
     const nodeProof = `--import=data:text/javascript,${encodeURIComponent(`console.log('${nonce}<' + process.execPath + '>${nonce}')`)}`;
     const connector = cliOnly ? "''" : '"$(command -v cairn-connector)"';
-    const proof = await command(runtime, shell, ["-l", "-i", "-c", `printf '\\n${nonce}<%s|%s|%s>${nonce}\\n' "$(command -v cairn)" ${connector} ${runtime.gh === undefined ? "''" : '"$(command -v gh)"'}; NODE_OPTIONS=${quoteShell(nodeProof)} cairn --help`]);
+    const proof = await command(runtime, shell, ["-l", "-i", "-c", `printf '\\n${nonce}<%s|%s>${nonce}\\n' "$(command -v cairn)" ${connector}; NODE_OPTIONS=${quoteShell(nodeProof)} cairn --help`]);
     const rows = proof.split("\n");
-    if (rows.filter((row) => row === `${nonce}<${join(bin, "cairn")}|${cliOnly ? "" : join(bin, "cairn-connector")}|${runtime.gh ?? ""}>${nonce}`).length !== 1
+    if (rows.filter((row) => row === `${nonce}<${join(bin, "cairn")}|${cliOnly ? "" : join(bin, "cairn-connector")}>${nonce}`).length !== 1
       || rows.filter((row) => row === `${nonce}<${runtime.node}>${nonce}`).length !== 1) throw new Error("The login shell cannot resolve the Cairn tools.");
   }
 }
@@ -527,7 +514,7 @@ async function updateProfile(runtime: CheckoutRuntime, bin: string): Promise<str
   const profile = names.map((name) => join(directory, name)).find(pathExists) ?? join(directory, names[0]!);
   if (pathExists(profile) && lstatSync(profile).isSymbolicLink()) throw new Error(`Conflicting profile symlink: ${profile}`);
   const text = pathExists(profile) ? readFileSync(profile, "utf8") : "";
-  const directories = [...new Set([bin, dirname(runtime.node), ...(runtime.gh === undefined ? [] : [dirname(runtime.gh)])])];
+  const directories = [...new Set([bin, dirname(runtime.node)])];
   const line = `export PATH=${directories.map(quoteShell).join(":")}:"$PATH"`;
   if (!text.split("\n").includes(line)) {
     await recordBootstrapWrite(runtime, { kind: "line", path: profile, text: line }, "shared");
@@ -647,7 +634,7 @@ export async function prepareCheckout(runtime: CheckoutRuntime, options: Bootstr
   if (launcherOnly !== undefined) {
     runtime = { ...runtime, source: launcherOnly.checkout, node: launcherOnly.node, git: launcherOnly.git };
   }
-  if (![runtime.source, runtime.home, runtime.tools, runtime.node, ...(runtime.gh === undefined ? [] : [runtime.gh])].every((path) => isAbsolute(path))) throw new Error("Bootstrap paths must be absolute.");
+  if (![runtime.source, runtime.home, runtime.tools, runtime.node].every((path) => isAbsolute(path))) throw new Error("Bootstrap paths must be absolute.");
   const gitExecutable = runtime.git ?? (await command(runtime, runtime.platform === "win32" ? "where.exe" : "/usr/bin/which", ["git"])).split(/\r?\n/u)[0];
   if (gitExecutable === undefined || !isAbsolute(gitExecutable)) throw new Error("Cannot locate Git.");
   const gitVersion = await runtime.run(gitExecutable, ["--version"], false, 30_000);

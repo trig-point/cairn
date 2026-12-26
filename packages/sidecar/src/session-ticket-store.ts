@@ -19,8 +19,8 @@ export type SessionTicketRow = Readonly<{
   nodeId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading; firstSeenMs: number; lastSeenMs: number;
 }>;
 export type SessionTicketRows = Readonly<{ kind: "read"; rows: readonly SessionTicketRow[] }> | Readonly<{ kind: "unavailable" }>;
-/** `open` says that the session was still on the ticket when its machine was last heard. */
-export type TicketSessions = Readonly<{ kind: "read"; sessions: readonly Readonly<{ key: string; nodeId: string; open: boolean }>[] }> | Readonly<{ kind: "unavailable" }>;
+/** `open` says that the session was still on the ticket when its machine was last heard. `lastSeenMs` may lag by `lastSeenLagMs`. */
+export type TicketSessions = Readonly<{ kind: "read"; sessions: readonly Readonly<{ key: string; nodeId: string; open: boolean; lastSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }>;
 type SessionTicketStoreOptions = Readonly<{ path: string; onDiagnostic?: ((message: string, error: unknown) => void) | undefined }>;
 
 type Sighting = Readonly<{ nodeId: string; agentId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading }>;
@@ -125,7 +125,7 @@ export class SessionTicketStore {
     if (rows === undefined) return { kind: "unavailable" };
     const lastHeard = new Map<string, number>();
     for (const { nodeId, lastSeenMs } of [...this.#bySession.values(), ...this.#byAgent.values()]) lastHeard.set(nodeId, Math.max(lastSeenMs, lastHeard.get(nodeId) ?? 0));
-    return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0) })) };
+    return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0), lastSeenMs: row.lastSeenMs })) };
   }
 
   #wasOpen(row: Row, lastHeardMs: number): boolean {

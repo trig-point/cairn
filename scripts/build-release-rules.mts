@@ -3,7 +3,7 @@
 export type BuildRelease = Readonly<{ tag: string; createdAt: string; author: string }>;
 
 /** Only releases this workflow publishes: a full-SHA build tag created with the workflow's GITHUB_TOKEN. */
-const WORKFLOW_AUTHOR = "github-actions[bot]";
+export const WORKFLOW_AUTHOR = "github-actions[bot]";
 export function isWorkflowBuild(release: BuildRelease): boolean {
   return /^build-[0-9a-f]{40}$/u.test(release.tag) && release.author === WORKFLOW_AUTHOR;
 }

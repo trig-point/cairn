@@ -1,7 +1,11 @@
+import { Deadline } from "@cairn/herdr-client";
+import { runGeminiStarter } from "../src/gemini-starter.ts";
 import { geminiRefusal } from "../src/gemini-refusal.ts";
 import { GEMINI_GATEWAY_REFUSALS, type GeminiGatewayRefusalReason } from "@cairn/contract/fleet";
 import { paneProbeFields } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { renameSync, promises as fsPromises } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import { inspect } from "node:util";
 import type { ProcessTableRead } from "../src/process-table.ts";
@@ -204,6 +208,10 @@ class FakeDaemonClient implements ActionDaemonRequestClient {
     this.scripts.clear();
   }
 
+  public drop(method: string): void {
+    this.scripts.delete(method);
+  }
+
   public enqueue(method: string, script: FakeDaemonScript): void {
     const methodScripts = this.scripts.get(method) ?? [];
     methodScripts.push(script);
@@ -284,8 +292,8 @@ type ActionWorld = Readonly<{
   setCurrentLink(link: ActionControlLink | undefined): void;
 }>;
 
-function geminiModeOption(geminiMode: ActionExecutorOptions["geminiMode"]): Pick<ActionExecutorOptions, "geminiMode"> {
-  return geminiMode === undefined ? {} : { geminiMode };
+function newGeminiStartOption(newGeminiStart: ActionExecutorOptions["newGeminiStart"]): Pick<ActionExecutorOptions, "newGeminiStart"> {
+  return newGeminiStart === undefined ? {} : { newGeminiStart };
 }
 
 function actionWorld(
@@ -311,7 +319,7 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
-    geminiMode?: ActionExecutorOptions["geminiMode"];
+    newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
     workspaceEnvironment?: ActionExecutorOptions["workspaceEnvironment"];
@@ -327,6 +335,7 @@ function actionWorld(
     startAttempts?: ActionExecutorOptions["startAttempts"];
     unroutedGemini?: ActionExecutorOptions["unroutedGemini"];
     startProcessReader?: ActionExecutorOptions["startProcessReader"];
+    windowsPrivacy?: ActionExecutorOptions["windowsPrivacy"];
     sessionLister?: ActionExecutorOptions["sessionLister"];
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
@@ -376,7 +385,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
-    ...geminiModeOption(options.geminiMode),
+    ...newGeminiStartOption(options.newGeminiStart),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
@@ -386,6 +395,7 @@ function actionWorld(
     ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
     ...(options.startAttempts === undefined ? {} : { startAttempts: options.startAttempts }),
     startProcessReader: options.startProcessReader,
+    windowsPrivacy: options.windowsPrivacy,
     unroutedGemini: options.unroutedGemini,
     ...(options.observesProfileEpoch === undefined ? {} : { observesProfileEpoch: options.observesProfileEpoch }),
     ...(options.refreshProfileEpoch === undefined ? {} : { refreshProfileEpoch: options.refreshProfileEpoch }),
@@ -500,6 +510,37 @@ const crossDriveSkip = (scenario: string) => process.platform === "win32" && sce
 for (const scenario of fallbackScenarios) {
   void test(`fallback start: ${scenario}`, { skip: crossDriveSkip(scenario) }, context => proveProbedStart(context, scenario));
 }
+
+void test("a pinned Codex start waits for the shell after its pane probe", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-pinned-wait-"));
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const attempt = { id: "attempt", terminalId: "term-a" };
+  const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" };
+  store.consumeCreate(attempt.id, DAEMON_GENERATION);
+  store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+  const client = new FakeDaemonClient();
+  const pinned = preparePinnedStart(client, store, root, pane);
+  client.enqueue("agent.list", { result: { agents: [] } });
+  for (let read = 0; read < 8; read++) {
+    client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  }
+  let readsAtLaunch: number | undefined;
+  const reads = () => client.calls.filter(call => call.method === "pane.process_info").length;
+  client.enqueue("pane.send_input", { result: {}, afterAdmission: () => { readsAtLaunch = reads(); } });
+  const world = actionWorld(client, { platform: "darwin", startAttempts: store, ...pinned.options, ...sampledClock(),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined }, isAdmittedLink: () => true,
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+  world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "codex", args: [],
+    workingDirectory: root, attempt, ...pinned.payload }, "pinned-wait"), world.link);
+  await until(() => readsAtLaunch !== undefined || replies(world.link).length > 0, context.signal);
+  // One reading before the probe, two of the quiet window after it, one for the launch itself.
+  assert.ok(readsAtLaunch !== undefined && readsAtLaunch >= 4, `${readsAtLaunch} readings; ${JSON.stringify(refusalReason(world.link))}`);
+});
 
 void test("marked start refuses an occupied pane with an idle shell", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
@@ -664,13 +705,18 @@ async function proveProbedStart(context: TestContext, scenario: typeof fallbackS
     await checkScriptRefusalReplay(world, store, attempt.id, admitted);
     return;
   }
-  for (let sample = 0; sample < (scenario === "fish" ? 0 : samples); sample++) {
-    assert.equal(started(), 0, "agent.start ran before the shell settled");
+  await stepUntilStarted(world, started, scenario === "fish" ? 0 : samples);
+  assert.deepEqual([started(), replies(world.link)[0]?.outcome], [1, "ok"]);
+}
+
+/** A typed line is followed by at least one sample interval of quiet shell, unless no step is allowed. */
+async function stepUntilStarted(world: ActionWorld, started: () => number, steps: number): Promise<void> {
+  if (steps > 0) assert.equal(started(), 0, "agent.start ran before the shell settled");
+  for (let sample = 0; sample < steps && started() === 0; sample++) {
     world.clock.advance(READINESS_SAMPLE_INTERVAL_MS);
     world.clock.runDueTimers();
     await flushActionWork();
   }
-  assert.deepEqual([started(), replies(world.link)[0]?.outcome], [1, "ok"]);
 }
 
 async function checkScriptRefusalReplay(world: ActionWorld, store: StartAttempts, attemptId: string, admitted: boolean): Promise<void> {
@@ -696,7 +742,9 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
     store.consumeCreate(attempt.id, DAEMON_GENERATION);
     store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
     const client = new FakeDaemonClient();
-    for (let read = 0; read < 2; read++) {
+    // Two readings of the wait for the shell go without a pane check of their own.
+    for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    for (let read = 0; read < 3; read++) {
       client.enqueue("pane.get", { result: { pane } });
       client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
     }
@@ -715,7 +763,7 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       launcher = readFileSync(path, "utf8");
     } });
     const diagnostics: string[] = [];
-    const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics,
+    const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, ...sampledClock(),
       fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
       isAdmittedLink: () => true,
       launchClock: { readLaunchProcessClockMs: () => Promise.resolve(scenario === "clock unavailable" ? undefined : 0) },
@@ -733,6 +781,83 @@ for (const scenario of ["clock unavailable", "terminal unread"] as const) {
       const sample = diagnostics.find(line => line.includes("phase=sample"));
       assert.match(sample ?? "", /observation="terminal-unread"/u);
       assert.match(launcher, /^export CAIRN_AGENT_KIND='lane'; unset CLAUDE_CODE_AUTO_COMPACT_WINDOW$/mu);
+    }
+  });
+}
+
+const launchForeground = (pid: number, name: string, ...beside: number[]) => ({ shell_pid: 4242, foreground_process_group_id: pid,
+  foreground_processes: [{ pid, name }, ...beside.map(child => ({ pid: child, name: "sleep" }))] });
+
+// Each row ends on a reading of the claimed launcher's stranger, 999; a start that gave up earlier names another pid.
+for (const [name, before, claimed] of [
+  ["a forked shell without argv", [launchForeground(5001, "zsh")], false],
+  ["a hook's subshell beside the shell", [launchForeground(4242, "zsh", 5002)], false],
+  ["a hook's program in its own group", [launchForeground(5003, "sleep")], false],
+  ["a claim that lands while the shell is read", [launchForeground(4242, "zsh")], true],
+  ["a launcher nothing claims before the deadline", [], false],
+] as const) {
+  void test(`marked start waits past ${name}`, {
+    skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+  }, async context => {
+    const root = mkdtempSync(join(tmpdir(), "cairn-launch-wait-"));
+    const store = new StartAttempts(root, NODE_ID);
+    context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    const attempt = { id: "attempt", terminalId: "term-a" };
+    const pane = { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" };
+    store.consumeCreate(attempt.id, DAEMON_GENERATION);
+    store.bind(attempt.id, DAEMON_GENERATION, { paneId: pane.pane_id, terminalId: attempt.terminalId, workspaceId: pane.workspace_id });
+    const client = new FakeDaemonClient();
+    for (let read = 0; read < 5; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+    for (let read = 0; read < 5; read++) client.enqueue("pane.get", { result: { pane } });
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      const path = /'([^']+[\\/]path)'/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("Missing executable probe");
+      writeFileSync(path, paneProbeFields(process.execPath, root).join("\0"));
+    } });
+    let script = "";
+    let owner = "";
+    client.enqueue("pane.send_input", { result: {}, afterAdmission: () => {
+      const sent = client.calls.findLast(call => call.method === "pane.send_input");
+      script = readFileSync(/'([^']+\/launch)'$/u.exec(String(sent?.params.text))?.[1] ?? assert.fail("missing launcher script"), "utf8");
+      owner = /\/bin\/ln "\$candidate" '([^']+)'/u.exec(script)?.[1] ?? assert.fail("missing claim line");
+      // The readings of the wait for the shell that are left over are dropped, so the launch's own come next.
+      client.drop("pane.process_info");
+      for (const info of before) {
+        client.enqueue("pane.process_info", { result: processInfoResult(info),
+          ...(claimed ? { afterAdmission: () => { writeFileSync(owner, "5150"); } } : {}) });
+      }
+      if (before.length === 0) {
+        for (let read = 0; read < 200; read++) client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(5001, "zsh")) });
+        return;
+      }
+      client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(999, "other")),
+        afterAdmission: () => { writeFileSync(owner, "5150"); } });
+      // The reading after the claim is the one that ends the wait.
+      client.enqueue("pane.process_info", { result: processInfoResult(launchForeground(999, "other")) });
+    } });
+    const diagnostics: string[] = [];
+    const clock = new FakeClock();
+    const world = actionWorld(client, { platform: "darwin", startAttempts: store, diagnostics, clock,
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= READINESS_SAMPLE_INTERVAL_MS) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined }, isAdmittedLink: () => true,
+      launchClock: { readLaunchProcessClockMs: () => Promise.resolve(0) },
+      startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }) });
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "lane", kind: "claude",
+      args: [], workingDirectory: root, attempt }, "launch-wait"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    const sample = diagnostics.find(line => line.includes("phase=sample")) ?? "";
+    assert.match(sample, before.length === 0 ? /"foregroundPid":5001/u : /"foregroundPid":999/u, diagnostics.join("\n"));
+    assert.ok(!diagnostics.some(line => line.includes("read_error")), diagnostics.join("\n"));
+    if (before.length > 0) assert.ok(clock.nowMs < 5_000, `${clock.nowMs} ms`);
+    if (before.length === 0) {
+      assert.ok(clock.nowMs >= 5_000, `${clock.nowMs} ms`);
+      // The typed script claims by linking its file to the owner path, which fails once that path is taken or gone.
+      assert.ok(existsSync(owner) || !existsSync(dirname(owner)), "the launcher can still claim");
     }
   });
 }
@@ -868,6 +993,18 @@ void test("a PowerShell fallback whose winner has another ending keeps the promp
 
 const nativeGitHubPane = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 
+/** A fake clock that steps itself through shell samples, so a wait for an idle shell needs no hand stepping. */
+function sampledClock(): Readonly<{ clock: FakeClock; timer: ActionTimer }> {
+  const clock = new FakeClock();
+  return { clock, timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs > 50 && delayMs <= READINESS_SAMPLE_INTERVAL_MS) {
+      setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    }
+    return cancel;
+  } };
+}
+
 function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   read?: NonNullable<ActionExecutorOptions["processTable"]>["read"], cwd?: string, budgetMs = MAX_BUDGET_MILLISECONDS, refusalCause = false,
   diagnostics: string[] = []) {
@@ -879,7 +1016,12 @@ function windowsGitHubStart(directory: string, shell: string, shellPid = 4242,
   client.enqueue("pane.send_input", { deferAdmission: true });
   client.enqueue("agent.start", { result: { agent: pane } });
   client.enqueue("agent.list", { result: { agents: [] } });
-  const world = actionWorld(client, { platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
+  // A POSIX start waits for its shell after the setup line; these are more readings than that wait takes.
+  for (let sample = 0; shell === "-zsh" && sample <= MAX_WINDOW_SAMPLES; sample++) {
+    client.enqueue("pane.process_info", { result: processInfoResult({ ...process, foreground_process_group_id: shellPid }) });
+    client.enqueue("pane.get", { result: { pane } });
+  }
+  const world = actionWorld(client, { ...(shell === "-zsh" ? sampledClock() : {}), platform: shell === "-zsh" ? "darwin" : "win32", diagnostics, maxBudgetMilliseconds: Math.max(MAX_BUDGET_MILLISECONDS, budgetMs), sessionLister: {
     list: () => assert.fail("Unexpected session list"), find: () => Promise.resolve(true),
   }, identities: {
     herdrSession: "default", read: () => Promise.resolve({ kind: "unreadable", reason: "fixture" }),
@@ -1021,7 +1163,10 @@ for (const [system, shell, scenario] of [
     await stepUntilReply();
     if (scenario === "confirms after 4 s") {
       assert.equal(replies(world.link)[0]?.outcome, "ok");
-      return assert.deepEqual(setupLines(), [`GitHub lane shell setup confirmed after ${world.clock.nowMs} ms`]);
+      // The logged time is the setup's own; a POSIX start then waits for a quiet shell.
+      const settled = system === "macOS" ? READINESS_SAMPLE_INTERVAL_MS : 0;
+      const logged = Number(/^GitHub lane shell setup confirmed after (\d+) ms$/u.exec(setupLines().join())?.[1]);
+      return assert.ok(logged >= 5_000 && logged <= world.clock.nowMs - settled, `${setupLines().join()}; done at ${world.clock.nowMs}`);
     }
     assert.deepEqual(setupLines(), [`GitHub lane shell setup refused after ${world.clock.nowMs} ms: GitHub lane shell did not confirm setup.`]);
     assert.partialDeepStrictEqual(parseConnectorFrame(world.link.frames[0]!),
@@ -4545,7 +4690,6 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
     { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
-    { label: "win32", result: current, payload: { attempt }, platform: "win32" as const, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
     { label: "restore changed", result: { ...current, verify: () => Promise.resolve("Herdr still restores agents itself." as const) },
@@ -4562,7 +4706,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
       let admitted = true;
       client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" } },
         afterAdmission: () => { admitted = row.admitted ?? true; } });
-      const world = actionWorld(client, { launchRoute: () => row.result, startAttempts: store, platform: row.platform ?? "darwin",
+      const world = actionWorld(client, { launchRoute: () => row.result, startAttempts: store, platform: "darwin",
         fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
         githubLane: { supportsStartRefusalCause: () => true },
         isAdmittedLink: () => admitted,
@@ -5844,7 +5988,8 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   const client = new FakeDaemonClient();
   const pinned = preparePinnedStart(client, store, root, pane, { sessionId, digest });
   for (let read = 0; read < 6; read++) client.enqueue("pane.get", { result: { pane } });
-  for (let read = 0; read < 2; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
+  // Two more readings for the wait for the shell after the pane probe.
+  for (let read = 0; read < 4; read++) client.enqueue("pane.process_info", { result: processInfoResult(shellAloneProcessInfo()) });
   client.enqueue("agent.list", { result: { agents: [] } });
   client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: pane.workspace_id, label: pinned.payload.profileHandoff.marker }] } });
   let launched = "";
@@ -5858,7 +6003,7 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   const profile = await pinned.options.verifySpawnProfile();
   const diagnostics: string[] = [];
   const world = actionWorld(client, { ...pinned.options, diagnostics, platform: "darwin", startAttempts: store, isAdmittedLink: () => true,
-    refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
+    ...sampledClock(), refreshProfileEpoch: () => Promise.resolve(true), observesProfileEpoch: () => true, codexResumeIsLegacy: () => Promise.resolve(false),
     sessionLister: { find: () => Promise.resolve(true), list: () => assert.fail("a resume lists no sessions") },
     verifySpawnProfile: () => Promise.resolve({ ...profile, resumeFlags: saved }),
     identities: { ...pinned.options.identities, relaunch: () => Promise.resolve({ kind: "relaunched", previous: { herdrSession: "default" } }),
@@ -5921,21 +6066,29 @@ void test("a Claude account change reaches the Claude port and not codex-lb", as
   assert.deepEqual(asked, ["remove"]);
 });
 
-void test("the saved Gemini mode picks a new start's route and leaves a conversation on its own", async () => {
+void test("the gateway's state picks a new start's route and leaves a conversation on its own", async () => {
   const gatewayAsked: (boolean | undefined)[] = [];
   const resumed = "22222222-2222-4222-8222-222222222222";
+  const served = { route: "gateway" } as const;
+  const own = { route: "own-sign-in" } as const;
+  const unknown = { route: "refused", reason: "choice-unknown" } as const;
+  const gateway = { label: "Gemini gateway", revision: "fixture" };
   const rows = [
-    { mode: "api", asked: true }, { mode: "cli", asked: false }, { mode: undefined, asked: false },
-    { mode: "api", asked: false, resumeSessionId: resumed },
-    { mode: "unreadable", asked: undefined, cause: "Provider mode cannot be read." },
+    { start: served, asked: true }, { start: own, asked: false },
+    { start: served, asked: false, resumeSessionId: resumed, conversation: "own-login" },
+    { start: own, asked: true, resumeSessionId: resumed, conversation: "gateway" },
+    { start: unknown, asked: undefined, cause: "Fleet gateway choice is not known." },
+    { start: served, asked: undefined, expectedRoute: { label: "Own login", revision: "fixture" }, cause: "Gemini gateway route changed" },
+    { start: own, asked: true, expectedRoute: gateway, cause: undefined },
   ] as const;
   for (const [index, row] of rows.entries()) {
     const client = new FakeDaemonClient();
     client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: "term-a", workspace_id: "work-a" } } });
     const before = gatewayAsked.length;
+    const conversation = "conversation" in row ? row.conversation : "own-login";
     const world = actionWorld(client, {
-      geminiMode: () => row.mode,
-      startAttempts: { geminiConversationRoute: () => "own-login", geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
+      newGeminiStart: () => row.start,
+      startAttempts: { geminiConversationRoute: () => conversation, geminiFolderDecides: () => false, hasGeminiGatewayLane: () => false } as unknown as StartAttempts,
       launchRoute: (_account, _kind, _paneId, _waitMs, _folder, _managed, requireGateway) => {
         gatewayAsked.push(requireGateway);
         return { accepted: false, reason: "route stop" };
@@ -5943,10 +6096,11 @@ void test("the saved Gemini mode picks a new start's route and leaves a conversa
       githubLane: { supportsStartRefusalCause: () => true },
     });
     world.executor.receive(actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "gemini", args: [],
-      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}) }, `mode-${index}`), world.link);
+      ...("resumeSessionId" in row ? { resumeSessionId: row.resumeSessionId } : {}),
+      ...("expectedRoute" in row ? { expectedRoute: row.expectedRoute } : {}) }, `route-${index}`), world.link);
     await until(() => replies(world.link).length > 0);
     assert.deepEqual(gatewayAsked.slice(before), row.asked === undefined ? [] : [row.asked], String(index));
-    if ("cause" in row) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
+    if ("cause" in row && row.cause !== undefined) assert.equal((refusalReason(world.link) as { cause?: string } | undefined)?.cause, row.cause);
   }
 });
 
@@ -6025,4 +6179,264 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
   assert.equal(readFileSync(settings, "utf8"), JSON.stringify({ modelProvider: "gemini" }));
 
   assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
+});
+
+/** A Windows pane whose typed line runs the real starter, with this Node standing in for agy. */
+function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void,
+  protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); },
+  also: Readonly<{ prefix?: string; laneCommands?: boolean; running?: string; diagnostics?: string[]; recordLate?: boolean;
+    startsAfterMs?: number; proofMs?: number; slowStartReads?: number }> = {}) {
+  const root = mkdtempSync(join(tmpdir(), also.prefix ?? "cairn-gemini-windows-"));
+  const previous = process.env.CAIRN_AGY_PATH;
+  process.env.CAIRN_AGY_PATH = process.execPath;
+  const store = new StartAttempts(root, NODE_ID);
+  context.after(() => {
+    if (previous === undefined) delete process.env.CAIRN_AGY_PATH;
+    else process.env.CAIRN_AGY_PATH = previous;
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const pane = { pane_id: "pane-a", workspace_id: "work-a", terminal_id: "term-a", cwd: root };
+  const launches = join(root, "gemini-windows");
+  const typed: string[] = [];
+  let ran: { argv: string[]; record: { processId: number; clockBeforeStartMs: number } } | undefined;
+  let processReads = 0;
+  const shell = { pid: 4242, name: shellName };
+  const front = also.running === undefined ? shell : { pid: 4343, name: also.running };
+  let hidden: string | undefined;
+  let agyReads = 0;
+  let slowStartReads = also.slowStartReads ?? 0;
+  let writeLimitMs: number | undefined;
+  const foreground = () => ran === undefined
+    ? { shell_pid: shell.pid, foreground_process_group_id: front.pid, foreground_processes: [front] }
+    : { shell_pid: shell.pid, foreground_process_group_id: ran.record.processId,
+      foreground_processes: [{ pid: ran.record.processId, name: "agy.exe", argv: ran.argv }] };
+  const launch = async (line: string) => {
+    const argumentsFile = /'([^']+\.args\.json)'$/u.exec(line)?.[1] ?? assert.fail(line);
+    const request = JSON.parse(readFileSync(argumentsFile, "utf8")) as { executable: string; args: string[] };
+    await runGeminiStarter(argumentsFile, process.env, () => {});
+    ran = { argv: [request.executable, ...request.args],
+      record: JSON.parse(readFileSync(argumentsFile.replace(/args\.json$/u, "record.json"), "utf8")) as { processId: number; clockBeforeStartMs: number } };
+    // agy shows in the pane before its starter has written the record.
+    if (also.recordLate === true) {
+      hidden = argumentsFile.replace(/args\.json$/u, "record.json");
+      renameSync(hidden, `${hidden}.held`);
+    }
+  };
+  let shellOnlyReads = 0;
+  let launching: Promise<void> | undefined;
+  let child: string | undefined;
+  const client = new FakeDaemonClient();
+  const clock = new FakeClock();
+  client.request = async (_node, method, params, _type, options = {}) => {
+    if (method === "pane.send_input") {
+      if (sendFails) throw new Error("the connection to Herdr is gone");
+      await options.beforeWrite?.();
+      assert.equal(options.admission?.admit().kind ?? "ok", "ok");
+      typed.push(String(params.text));
+      options.onAdmitted?.(DAEMON_GENERATION);
+      writeLimitMs = options.deadline?.remainingMs();
+      if (instead === undefined) launching = launch(typed.at(-1)!);
+      else instead();
+      return {};
+    }
+    if (method === "pane.get") return { pane };
+    if (method === "agent.list") return { agents: [] };
+    // One read sees only the shell, as before the starter has run.
+    if (ran !== undefined || (launching !== undefined && processReads++ > 0)) await launching;
+    else if (launching !== undefined && shellOnlyReads++ === 0) clock.advance(also.startsAfterMs ?? 0);
+    const result = processInfoResult(foreground());
+    // The record lands after the read that first saw agy.
+    // Late enough that a proof made without waiting for the record finds none.
+    if (ran !== undefined && hidden !== undefined && ++agyReads === 3) { const path = hidden; hidden = undefined; queueMicrotask(() => renameSync(`${path}.held`, path)); }
+    return result;
+  };
+  const world = actionWorld(client, {
+    platform: "win32", startAttempts: store, isAdmittedLink: () => true, clock,
+    // Longer than the sampling window, so that the window is what a slow start meets.
+    maxBudgetMilliseconds: 60_000,
+    // A poll steps the clock only once the launch has run, so a slow child never spends the deadline.
+    timer: (callback, delayMs) => {
+      if (delayMs > 50) return clock.timer(callback, delayMs);
+      void Promise.resolve(launching).then(() => setImmediate(() => { clock.advance(delayMs); callback(); }));
+      return () => {};
+    },
+    windowsPrivacy: { fileIsPrivate: () => { clock.advance(also.proofMs ?? 0); return Promise.resolve(true); },
+      makePrivateDirectory: path => { protect(path); return Promise.resolve(true); } },
+    ...(also.diagnostics === undefined ? {} : { diagnostics: also.diagnostics }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
+    launchClock: { readLaunchProcessClockMs: () => Promise.resolve(1) },
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined),
+      // A start time past its read limit comes back as none.
+      readStartedAtMs: pid => Promise.resolve(pid === shell.pid ? 1
+        : slowStartReads-- > 0 ? undefined : ran?.record.clockBeforeStartMs ?? 1) }),
+    githubLane: { supportsStartRefusalCause: () => true,
+      ...(also.laneCommands === true ? { githubLaneCommands: join(root, "lane-commands") } : {}), processTable: { platform: "windows", identityPlatform: "windows",
+      maxBufferBytes: 1_000_000, read: () => Promise.resolve({ kind: "ok", durationMs: 1, rows: [
+        { kind: "valid", pid: 5, parentPid: 1, startedAtMs: 1, state: undefined, basename: "herdr.exe" },
+        { kind: "valid", pid: shell.pid, parentPid: 5, startedAtMs: 2, state: undefined, basename: shellName },
+        ...(child === undefined ? [] : [{ kind: "valid" as const, pid: 50, parentPid: shell.pid, startedAtMs: 3, state: undefined, basename: child }])] }) } },
+    launchRoute: () => ({ accepted: true, flags: ["--no-server"], childEnv: geminiChildEnvironment("http://127.0.0.1:18470"),
+      managedRoute: { label: "Gemini gateway", revision: "fixture" }, verify: () => Promise.resolve(undefined) }),
+  });
+  const run = async () => {
+    world.executor.receive(actionRequest("agent.start", { paneId: pane.pane_id, name: "gemini-lane", kind: "gemini", args: [] }, "gemini-windows-start", 60_000),
+      world.link);
+    while (replies(world.link).length === 0) await new Promise(setImmediate);
+    return world.link.frames.map(frame => JSON.parse(frame) as { outcome?: string; reason?: { cause?: string } }).at(-1)!;
+  };
+  const begin = (name: string) => { child = name; };
+  /** What the next connector does as it opens its records. */
+  const restart = () => {
+    const next = new StartAttempts(root, NODE_ID);
+    next.hasGeminiGatewayLane(pane.pane_id);
+    next.close();
+  };
+  return { restart, world, typed, run, begin, writeLimit: () => writeLimitMs, sampled: () => ran !== undefined,
+    left: () => existsSync(launches) ? readdirSync(launches) : [] };
+}
+
+const windowsStarts = { skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+
+void test("a Windows Gemini launch types the launcher's line and samples the process of its record", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "powershell.exe");
+  const reply = await run();
+  assert.equal(typed.length, 1, JSON.stringify(reply));
+  assert.match(typed[0]!, /^& '[^']*node\.exe' '[^']*gemini-starter\.ts' '[^']*\.args\.json'$/u);
+  assert.ok(left().some(name => name.endsWith(".record.json.started")));
+});
+
+void test("a Windows Gemini launch whose files can't be prepared is refused by name", windowsStarts, async context => {
+  // The folder is reported protected and is not there, so the launch's files can be neither listed nor written.
+  const { typed, run } = windowsGeminiStart(context, "powershell.exe", false, undefined, () => {});
+  const reply = await run();
+  assert.equal(reply.reason?.cause, "Gemini gateway marked launch unavailable", JSON.stringify(reply));
+  assert.deepEqual(typed, []);
+});
+
+void test("a Windows pane whose shell can't be quoted gets a named refusal and nothing is typed", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "bash.exe");
+  const reply = await run();
+  assert.equal(reply.reason?.cause, GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"], JSON.stringify(reply));
+  assert.deepEqual(typed, []);
+  assert.deepEqual(left(), []);
+});
+
+void test("a Windows Gemini launch whose line is never sent leaves nothing to run", windowsStarts, async context => {
+  const { typed, run, left } = windowsGeminiStart(context, "powershell.exe", true);
+  await run();
+  assert.deepEqual(typed, []);
+  assert.deepEqual(left(), []);
+});
+
+/** Waits for the sample that follows the write, which logs a line only when it proves nothing. */
+async function sampleOutcome(also: NonNullable<Parameters<typeof windowsGeminiStart>[5]>, context: TestContext) {
+  const diagnostics: string[] = [];
+  const launch = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { ...also, diagnostics });
+  let sample!: Promise<unknown>;
+  const real = launch.world.executor["sampleMarkedStart"].bind(launch.world.executor);
+  launch.world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => { const found = real(...args); sample = found; return found; };
+  await launch.run();
+  return { ...launch, proven: await sample !== undefined, diagnostics };
+}
+
+void test("a Windows start that takes longer than the POSIX five seconds is still proven", windowsStarts, async context => {
+  const { proven, diagnostics } = await sampleOutcome({ startsAfterMs: 6_000 }, context);
+  assert.equal(proven, true, diagnostics.join("\n"));
+});
+
+void test("a Windows proof that lands after the sampling window does not count", windowsStarts, async context => {
+  const { proven } = await sampleOutcome({ proofMs: 20_000 }, context);
+  assert.equal(proven, false);
+});
+
+void test("a Windows agy seen before its record is written is waited for", windowsStarts, async context => {
+  const { proven, diagnostics } = await sampleOutcome({ recordLate: true }, context);
+  assert.equal(proven, true, diagnostics.join("\n"));
+});
+
+void test("a Windows record that can't be looked at is waited for and said", windowsStarts, async context => {
+  const look = fsPromises.stat;
+  let blocked = 0;
+  const held = context.mock.method(fsPromises, "stat", async (path: string) => {
+    if (path.endsWith(".record.json") && blocked++ === 0) throw Object.assign(new Error("held"), { code: "EPERM" });
+    return await look(path);
+  });
+  syncBuiltinESMExports();
+  context.after(() => { held.mock.restore(); syncBuiltinESMExports(); });
+  const { proven, diagnostics } = await sampleOutcome({}, context);
+  assert.equal(proven, true, diagnostics.join("\n"));
+  assert.ok(diagnostics.some(line => line.includes("Gemini launch record could not be read")), diagnostics.join("\n"));
+});
+
+void test("a Windows refusal for the pane's shell or path comes before the lane setup types", windowsStarts, async context => {
+  for (const [shell, prefix] of [["bash.exe", "cairn-gemini-windows-"], ["cmd.exe", "cairn-gemini-100%-"]] as const) {
+    const { typed, run } = windowsGeminiStart(context, shell, false, undefined, undefined, { laneCommands: true, prefix });
+    const reply = await run();
+    assert.equal(reply.reason?.cause, GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"], shell);
+    assert.deepEqual(typed, [], shell);
+  }
+});
+
+void test("a Windows pane that runs a program is refused as busy, not as an unsupported shell", windowsStarts, async context => {
+  const { typed, run } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { running: "python.exe" });
+  const reply = await run();
+  assert.equal((reply.reason as { code?: string } | undefined)?.code, "busy", JSON.stringify(reply));
+  assert.deepEqual(typed, []);
+});
+
+void test("the write of a Windows Gemini line has the lane setup's time for its process table read", windowsStarts, async context => {
+  const { run, writeLimit } = windowsGeminiStart(context, "powershell.exe");
+  await run();
+  assert.ok((writeLimit() ?? 0) > 2_000, String(writeLimit()));
+});
+
+void test("one unreadable start time of a Windows Gemini launch is read again inside the window", windowsStarts, async context => {
+  const { world, run, sampled } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined, { slowStartReads: 1 });
+  let sample!: Promise<unknown>;
+  const real = world.executor["sampleMarkedStart"].bind(world.executor);
+  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => (sample = real(...args));
+  await run();
+  assert.notEqual(await sample, undefined);
+  assert.equal(sampled(), true);
+});
+
+void test("the running Herdr is identified within what the action has left", windowsStarts, async context => {
+  const { world, run } = windowsGeminiStart(context, "powershell.exe");
+  let identified!: number;
+  let sample!: Promise<unknown>;
+  const read = world.executor["readWindowsHerdrIdentity"].bind(world.executor);
+  world.executor["readWindowsHerdrIdentity"] = (generation: number, paneId: string, deadline: Deadline, signal?: AbortSignal) => {
+    identified = deadline.remainingMs();
+    return read(generation, paneId, deadline, signal);
+  };
+  const real = world.executor["sampleMarkedStart"].bind(world.executor);
+  world.executor["sampleMarkedStart"] = (...args: Parameters<typeof real>) => {
+    // The action has one second left when the launch is proven.
+    args[5] = Deadline.after(1_000, world.clock.clock);
+    return (sample = real(...args));
+  };
+  await run();
+  await sample;
+  assert.ok(identified <= 1_000, String(identified));
+});
+
+void test("a Windows gateway terminal is released only when the shell has no child", windowsStarts, async context => {
+  const { world, begin } = windowsGeminiStart(context, "powershell.exe");
+  const ended = () => world.executor["agyHasEnded"]({ request: actionRequest("agent.start", {}, "release"), link: world.link,
+    abort: new AbortController(), deadline: Deadline.after(2_000, world.clock.clock), executionDurationMs: 0 } as never, "pane-a");
+  world.executor["assertRunnable"] = () => {};
+  assert.equal(await ended(), true);
+  // The starter is the shell's child. agy is below it, and Herdr lists neither.
+  begin("node.exe");
+  assert.equal(await ended(), false);
+});
+
+void test("a restart cancels a Windows launch of the connector's own whose line never ran", windowsStarts, async context => {
+  let atRestart: string[] = [];
+  // The next connector opens the records as the line reaches the shell, before anything has run it.
+  const { typed, run, left, restart } = windowsGeminiStart(context, "powershell.exe", false, () => { restart(); atRestart = left(); });
+  await run();
+  assert.equal(typed.length, 1);
+  assert.deepEqual(atRestart, []);
 });

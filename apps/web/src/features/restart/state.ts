@@ -1,3 +1,4 @@
+import type { AgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseKey } from "../lease/index.ts";
 import type {
   AgentPermissionMode,
@@ -23,6 +24,8 @@ export interface RestartRecord extends RestartTarget {
   readonly agentKind: SupportedAgentKind | undefined;
   /** Kept for the rail's notice once the agent's own row has gone. */
   readonly agentName: string;
+  /** The agent ran on a paid key, so no line that resumes it by hand: that would bill the subscriptions. */
+  readonly paid?: true;
   readonly status: RestartStatus;
   readonly requestId?: string;
   readonly outcome?: AgentRestartOutcome;
@@ -91,6 +94,33 @@ function failureWords(errorCode: RestartRecord["errorCode"]): string {
   }
 }
 
+/** A row whose key is named, or cannot be read, never gets a resume-by-hand line. */
+function onPaidKey(subject: Readonly<{ paidKey?: string | undefined; paidRecord?: "unreadable" | undefined }> | undefined): boolean {
+  return subject?.paidKey !== undefined || subject?.paidRecord !== undefined;
+}
+
+export interface RestartSubject {
+  readonly machine: string;
+  readonly id: string;
+  readonly occurrenceId?: string | undefined;
+  readonly sessionId: string | null;
+  readonly agentKind?: SupportedAgentKind | undefined;
+  readonly name: string;
+  readonly paidKey: string | undefined;
+  readonly paidRecord: "unreadable" | undefined;
+}
+
+/** What a switch needs from a fleet row. The paid fields are required keys, so no hand-off can leave one out. */
+export function restartSubjectOf(row: AgentRow): RestartSubject {
+  return { machine: row.machine, id: row.id, occurrenceId: row.occurrenceId, sessionId: row.sessionId, agentKind: row.agentKind,
+    name: row.name, paidKey: row.paidKey, paidRecord: row.paidRecord };
+}
+
+export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
+  lease: LeaseKey): void {
+  store.begin(target, permissionMode, subject.agentKind, subject.name, lease, onPaidKey(subject));
+}
+
 /** The one short label beside the row, or null while there is nothing to say. */
 export function restartNotice(record: RestartRecord | undefined): string | null {
   if (record === undefined) {
@@ -123,6 +153,9 @@ export function restartDetail(record: RestartRecord | undefined): string | undef
   }
   if (record.sessionId === undefined) {
     return undefined;
+  }
+  if (record.paid === true && (record.outcome === "start-failed" || record.outcome === "start-unconfirmed" || record.outcome === "stop-timeout")) {
+    return record.outcome === "start-failed" ? "Paid conversation: resume it in Cairn Web" : "If it is not running: resume it in Cairn Web";
   }
   const command = record.agentKind === "gemini" ? "agy --conversation" : "claude --resume";
   if (record.outcome === "start-failed") {
@@ -175,11 +208,13 @@ export class RestartStateStore {
     agentKind: SupportedAgentKind | undefined,
     agentName: string,
     lease?: LeaseKey,
+    paid?: boolean,
   ): boolean {
     if (restartInFlight(this.get(target))) {
       return false;
     }
-    this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming", ...(lease === undefined ? {} : { lease }) });
+    this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",
+      ...(lease === undefined ? {} : { lease }), ...(paid === true ? { paid } : {}) });
     return true;
   }
 

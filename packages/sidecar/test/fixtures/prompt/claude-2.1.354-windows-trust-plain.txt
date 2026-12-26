@@ -1,0 +1,11 @@
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ C:\fixture\operator\project
+
+ Files here can run code without asking. Learn more: (link removed)
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel

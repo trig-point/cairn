@@ -108,6 +108,18 @@ function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string
   }
   if (retryGateway) options.print(`${options.bootstrap ? "Rerun" : "Run"} ${setupCommandName(options.platform, options.bootstrap)} to continue.`);
 }
+/** Setup's last line about the gateway. Settings is named only once the web address works. */
+function gatewayClosingLine(part: RunnablePart | undefined, answers: SetupAnswers, previous: SetupAnswers | undefined): string | undefined {
+  if (part === "agents") return undefined;
+  const machine = answers.destination.modelGatewayMachine;
+  if (answers.role === "member") {
+    const address = answers.destination.browserOrigin;
+    return machine === answers.nodeId ? `Gateways ready. Add accounts in Settings${address === undefined ? " on the host." : `: ${address}/settings`}` : undefined;
+  }
+  if (machine === null) return part === undefined && previous?.role === "host" ? "No model gateway. To add one: cairn setup --add-gateway" : undefined;
+  if (part === "install") return machine === answers.nodeId ? "Gateways installed. Next: cairn setup connect" : undefined;
+  return `Gateways ready. Add accounts in Settings: https://${answers.cloudflare!.browserHostname}/settings`;
+}
 function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void): void {
   if (exitCode !== 0 || part === "connect") return;
   if (answers.role === "member") { if (part !== "agents") { print("To finish, run this on the host:"); print(`cairn setup check --machine ${answers.nodeId}`); } return; }
@@ -244,7 +256,7 @@ function hostPart(step: SetupStep<SetupAnswers>): PartStep<SetupAnswers> {
   return { part, step };
 }
 /** The plain list is every step in today's order; the install part runs the host install without Cloudflare values. */
-function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, flow: ReturnType<typeof cloudflareSetupFlow>, interactive: boolean, suspendQuestions: () => () => void, printJoin: (answers: SetupAnswers) => void, legacySetup: LegacySetup): PartStep<SetupAnswers>[] {
+function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, flow: ReturnType<typeof cloudflareSetupFlow>, printJoin: (answers: SetupAnswers) => void, legacySetup: LegacySetup): PartStep<SetupAnswers>[] {
   const tools = createSetupToolSteps<SetupAnswers>(selected => selected, undefined, undefined,
     { restartHerdr: options.restartHerdr === true, print: options.print }).map(tag("install"));
   const host = { print: options.print, printJoin, legacySetup, docker: options.docker, hostInstallArguments: options.hostInstallArguments ?? flow.hostInstallArguments, ...(flow.repair === undefined ? {} : { repairCloudflare: flow.repair }),
@@ -254,7 +266,7 @@ function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupA
     tag("install")(setupHostConfigStep(host)), ...setupHostCorpusSteps(options.print, legacySetup).map(tag("install")), ...setupHostSteps(host).map(hostPart),
     ...setupMcpSteps().map(tag("agents"))];
   // A member has no connect part; its Cloudflare steps never apply.
-  return [tag("install")(setupProbeDirectoryStep()), ...tools, ...setupMemberSteps({ print: options.print, docker: options.docker, interactive, suspendQuestions,
+  return [tag("install")(setupProbeDirectoryStep()), ...tools, ...setupMemberSteps({ print: options.print, docker: options.docker,
     bootstrap: options.bootstrap === true,
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}), ...(options.adopted === undefined ? {} : { adopted: true }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
@@ -506,7 +518,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const cloudQuestions = part === undefined || part === "connect" ? cloudflare.questions(options, handoffs) : undefined;
     let succeeded = false;
     let retryGateway = false;
-    let gatewayHint = false;
+    let gatewayLine: string | undefined;
     const herdrResume: HerdrResumeIssue[] = [];
     try {
     const selection = options.adopted !== undefined ? { answers: options.adopted, confirmed: true, machineName: undefined } : await withOutsideCommands(options,
@@ -529,7 +541,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const plannedWebhookRoute: PlannedWebhookRoute = (context) => planSetupWebhookRoute({ ...context, docker: options.docker }, setupWebhookRouteRequest(context.answers), legacySetup);
     const flow = cloudflareSetupFlow({ answers, environment: options.environment, platform: options.platform, readiness: cloudflare, beforeWrite, plannedWebhookRoute, ...(setupTiming === undefined ? {} : { timing: setupTiming }) });
     const printJoin = setupJoinPrinter(options.print);
-    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, interactive, suspendQuestions, printJoin, legacySetup), options, legacySetup);
+    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, printJoin, legacySetup), options, legacySetup);
     const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined), ...steps], {
       answers, herdrResume, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
@@ -541,11 +553,11 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
-    gatewayHint = succeeded && part === undefined && previous?.role === "host" && answers.role === "host" && answers.destination.modelGatewayMachine === null;
+    gatewayLine = succeeded ? gatewayClosingLine(part, answers, previous) : undefined;
     return exitCode;
     } finally {
       printSetupCleanup(cloudflare.dispose(succeeded, setupCommandName(options.platform, options.bootstrap, "setup")), options, retryGateway);
-      if (gatewayHint) options.print("No model gateway. To add one: cairn setup --add-gateway");
+      if (gatewayLine !== undefined) options.print(gatewayLine);
       printLeftOut(herdrResume, options.print);
     }
 }

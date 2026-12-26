@@ -292,7 +292,6 @@ serves `/healthz`, `/ws`, `/lane-counts`, `/fleet-occupancy` and the web build, 
 - `input`: keystrokes and prompts.
 - `lease`: who may type. See [session-lease.md](session-lease.md).
 - `pane-recent`: a pane's recent rows.
-- `provider-settings.ts`: the Providers settings (`/settings/providers`).
 - `rail-groups.ts`: the fleet rail's named groups, stored on the host.
 - `parent`: setting a lane's parent after it started (`cairn lane set-parent`). `cairn lane parent` prints who the agent in this pane is under now.
 - `ticket`: changing the ticket a running lane shows on in Tracked Work (`cairn lane set-ticket`).

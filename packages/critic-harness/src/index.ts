@@ -21,7 +21,7 @@ export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, 
 export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
 export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
-export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, signedInReviewSeatPins } from "./seat-signed-in.ts";
+export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, signedInReviewSeatPins } from "./seat-signed-in.ts";
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
 export type { ClaudeGatewayRoute, CodexGatewayRoute } from "./seat-cli-profile.ts";
 export type { PaidReviewPermit, PaidReviewWindow } from "./review-admission/paid-admission.ts";
@@ -60,3 +60,4 @@ export type { FindingJudgment, JudgeFinding, JudgeIdentity, JudgeModelScorer, Ju
 export { fetchPinnedReview, launchReviewRound, ReviewFetchRefusal } from "./review-round-launcher.ts";
 export type { PinnedReviewFetch } from "./review-round-launcher.ts";
 export type { RecordedReviewFiles, ReviewRoundDirectory, ReviewRoundLaunch, ReviewRoundLaunchResult } from "./review-round-launcher.ts";
+export { receiptWatch } from "./review-job-windows.ts";

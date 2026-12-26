@@ -1,0 +1,179 @@
+import { execFile } from "node:child_process";
+import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { isResumeSessionId } from "@cairn/contract";
+import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
+
+const run = promisify(execFile);
+
+/** The conversation a running agy holds the lock of. `unknown` covers a failed reading and two locks. */
+export type HeldConversation = Readonly<{ conversation: string }> | "none" | "unknown";
+
+export interface GeminiLockOptions {
+  readonly geminiHome?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly lsofPath?: string;
+  readonly procRoot?: string;
+  readonly timeoutMs?: number;
+  readonly onDiagnostic?: (message: string, error: unknown) => void;
+}
+
+export function geminiPresenceFolder(geminiHome = join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH)): string {
+  return join(geminiHome, "presence");
+}
+
+/**
+ * The only reading of which conversation an agy is in. An old lock file stays on disk, so only a
+ * file the process holds open counts, never the file's existence.
+ */
+export async function readHeldConversations(
+  pids: readonly number[],
+  options: GeminiLockOptions = {},
+): Promise<ReadonlyMap<number, HeldConversation>> {
+  const platform = options.platform ?? process.platform;
+  if (pids.length === 0) return new Map();
+  if (platform !== "darwin" && platform !== "linux") return new Map(pids.map((pid) => [pid, "unknown"]));
+  const folder = geminiPresenceFolder(options.geminiHome);
+  // The system names an open file by its real path.
+  const real = await realpath(folder).catch((error: NodeJS.ErrnoException) => {
+    // No agy has made the folder yet.
+    if (error.code === "ENOENT") return folder;
+    throw error;
+  });
+  const open = platform === "linux" ? await openFilesFromProc(pids, options) : await openFilesFromLsof(pids, options);
+  return new Map(pids.map((pid) => {
+    const files = open.get(pid);
+    return [pid, files === undefined ? "unknown" : heldIn(files, real)];
+  }));
+}
+
+/**
+ * Whether anyone holds this conversation's lock, suspended or outside Herdr; undefined where it cannot
+ * be told. The caller's own children are left out: they are the connector's readers, not an agent.
+ */
+export async function readLockHeld(conversation: string, options: GeminiLockOptions = {}): Promise<boolean | undefined> {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin" && platform !== "linux") return undefined;
+  try {
+    let file: string;
+    try {
+      file = await realpath(join(geminiPresenceFolder(options.geminiHome), `${conversation}.lock`));
+    } catch (error: unknown) {
+      // No lock file, so nobody is in that conversation. A missing lsof is no such answer.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    return platform === "linux" ? await heldInProc(file, options) : await heldByLsof(file, options);
+  } catch (error: unknown) {
+    options.onDiagnostic?.("Gemini conversation lock not read.", error);
+    return undefined;
+  }
+}
+
+async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
+  let output: string;
+  try {
+    ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-FpR", "--", file], {
+      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
+    }));
+  } catch (error: unknown) {
+    // Exit 1 with nothing printed means no process has the file open.
+    const { code, stdout, stderr } = error as { code?: unknown; stdout?: string; stderr?: string };
+    if (code !== 1 || stderr !== "" || stdout !== "") throw error;
+    return false;
+  }
+  return output.split(/^p/mu).slice(1).some((record) => Number(/^R(\d+)$/mu.exec(record)?.[1]) !== process.pid);
+}
+
+const gone = (error: unknown) => ["ENOENT", "ESRCH"].includes(String((error as NodeJS.ErrnoException).code));
+
+async function heldInProc(file: string, options: GeminiLockOptions): Promise<boolean> {
+  const root = options.procRoot ?? "/proc";
+  for (const pid of (await readdir(root)).filter((name) => /^\d+$/u.test(name))) {
+    try {
+      if (await processHolds(join(root, pid), file)) return true;
+    } catch (error: unknown) {
+      if (gone(error)) continue;
+      // sd-pam and ssh-agent hide their files from their own user. Only a hidden agy could hold the lock.
+      if (!["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code))) throw error;
+      if ((await readFile(join(root, pid, "comm"), "utf8")).trim() === "agy") throw error;
+    }
+  }
+  return false;
+}
+
+async function processHolds(folder: string, file: string): Promise<boolean> {
+  // Another user's processes cannot be read, and cannot be in this user's conversation.
+  if ((await stat(folder)).uid !== process.getuid?.()) return false;
+  for (const entry of await readdir(join(folder, "fd"))) {
+    const target = await readlink(join(folder, "fd", entry)).catch((error: unknown) => {
+      if (gone(error)) return undefined;
+      throw error;
+    });
+    if (target !== file) continue;
+    const status = await readFile(join(folder, "status"), "utf8");
+    if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== process.pid) return true;
+  }
+  return false;
+}
+
+function heldIn(files: readonly string[], folder: string): HeldConversation {
+  const held = new Set<string>();
+  for (const file of files) {
+    if (dirname(file) !== folder || !file.endsWith(".lock")) continue;
+    held.add(basename(file, ".lock"));
+  }
+  const [conversation, second] = held;
+  if (conversation === undefined) return "none";
+  return second === undefined && isResumeSessionId(conversation) ? { conversation } : "unknown";
+}
+
+/** A pid left out of the answer was not read. */
+async function openFilesFromProc(pids: readonly number[], options: GeminiLockOptions): Promise<Map<number, string[]>> {
+  const open = new Map<number, string[]>();
+  for (const pid of pids) {
+    const folder = join(options.procRoot ?? "/proc", String(pid), "fd");
+    try {
+      const files: string[] = [];
+      for (const entry of await readdir(folder)) {
+        // A descriptor closed since the listing has no target.
+        const target = await readlink(join(folder, entry)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return undefined;
+          throw error;
+        });
+        if (target !== undefined) files.push(target);
+      }
+      open.set(pid, files);
+    } catch (error: unknown) {
+      options.onDiagnostic?.("Gemini conversation lock not read.", error);
+    }
+  }
+  return open;
+}
+
+async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOptions): Promise<Map<number, string[]>> {
+  let output: string;
+  try {
+    ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-p", pids.join(","), "-Fpn"], {
+      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", maxBuffer: 4 * 1_048_576,
+      env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
+    }));
+  } catch (error: unknown) {
+    // lsof exits 1 when one of the pids has gone, and still lists the others without a complaint.
+    const { code, stdout, stderr } = error as { code?: unknown; stdout?: string; stderr?: string };
+    if (code !== 1 || stderr !== "" || stdout === undefined) {
+      options.onDiagnostic?.("Gemini conversation lock not read.", error);
+      return new Map();
+    }
+    output = stdout;
+  }
+  const open = new Map<number, string[]>();
+  let files: string[] | undefined;
+  for (const line of output.split("\n")) {
+    if (line.startsWith("p")) open.set(Number(line.slice(1)), files = []);
+    else if (line.startsWith("n")) files?.push(line.slice(1));
+  }
+  return open;
+}

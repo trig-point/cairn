@@ -2,26 +2,13 @@
 
 The requirements on key storage, key revocation, saved policy and readiness are not scheduled. See "Not scheduled" in the proposal.
 
-### Requirement: Operators choose a mode for each provider
+### Requirement: Settings offers no mode choice
 
-The operator-only Providers section SHALL show Claude, Codex, Muse and Antigravity. Each row SHALL show the saved enabled state and CLI or API mode, as well as the route, billing and readiness. Settings SHALL save modes in `provider-modes.json` beside the host install lock. Managed launch SHALL read the mode from that file independently of deployed config, browser state and keys. The sidecar SHALL authorize updates, check revisions and acknowledge only durable writes. The enabled switch SHALL stay read-only until the live deployment enforces provider policy.
+The operator-only Providers section SHALL hold provider accounts, keys and endpoints and SHALL offer no CLI or API choice. No saved mode SHALL decide a launch route. A `provider-modes.json` file left on a host SHALL NOT be read or changed.
 
-#### Scenario: A choice follows the operator across browsers
-- **WHEN** the operator saves a mode or enabled state and opens Settings in another browser
-- **THEN** the second browser shows the saved choice and the other providers keep their states
-
-#### Scenario: A stale update is refused
-- **WHEN** a write uses a stale revision or cannot commit durably
-- **THEN** the server reports the failure and keeps the previous confirmed policy effective when readable
-
-#### Scenario: The selector ships before mode enforcement
-- **WHEN** a version with the selector alone reads an absent mode
-- **THEN** it shows CLI and leaves the fleet's current launch behavior in effect
-
-#### Scenario: Setup seeds modes
-- **WHEN** a new install initializes provider policy
-- **THEN** it saves CLI for Claude, Codex and Muse and API for Antigravity
-- **AND** an upgrade preserves explicit choices and verified incumbent routes
+#### Scenario: The operator opens Providers
+- **WHEN** the operator opens Settings
+- **THEN** Providers shows the accounts and keys with no CLI or API choice
 
 ### Requirement: Settings saves provider API keys on the gateway host
 
@@ -73,6 +60,16 @@ A Claude agent's port to a paid key SHALL be open only while the conversation op
 - **WHEN** somebody opens it there with `/resume` and sends a prompt or a shell command
 - **THEN** nothing reaches the paid key, the conversation is not recorded as a paid one, and one line says what to do
 - **AND** `/clear` opens the port again for a new conversation
+
+A paid Codex agent SHALL reach its key through one port of the machine, which passes only a model request whose model name carries that key's prefix, and that key's models in the model list. Its conversation SHALL be on the list before its pane is made. A Codex resume follows the list and the session file, which is looked for in the Codex home of the resumed agent. A file says paid when its provider is the paid one or its last model has a `paid-<name>/` prefix. With a key named in the list, the resume uses that key. With a list that can be read and holds no entry, it is refused when the file says paid, and otherwise goes on as before; a file that is not found or cannot be read leaves one log line without content. With a list that cannot be read, it goes on only when the file says not paid.
+
+#### Scenario: A paid Codex agent picks another key's model
+- **WHEN** a request names a model of another paid key, or a model with no prefix
+- **THEN** the port refuses it and nothing reaches the balancer
+
+#### Scenario: Neither the list nor the session file can be read
+- **WHEN** a Codex conversation is resumed
+- **THEN** the resume is refused with a reason of its own
 
 #### Scenario: A paid conversation moves to another machine
 - **WHEN** the other machine cannot confirm the record

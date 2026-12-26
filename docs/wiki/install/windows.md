@@ -26,6 +26,7 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 & {
   $ErrorActionPreference = 'Stop'
   $bundle = (Get-ChildItem -Filter 'cairn-bootstrap-*.tar.gz' | Sort-Object LastWriteTime | Select-Object -Last 1).Name
+  if (-not $bundle) { throw 'No installer bundle here. Open PowerShell in the folder that holds both files.' }
   $sum = "$bundle.sha256", "$bundle.sha256.txt" | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
   if (-not $sum) { throw "Missing checksum file $bundle.sha256" }
   $expected = (Get-Content -LiteralPath $sum -Raw).Split(' ')[0]
@@ -38,6 +39,10 @@ If checking or unpacking fails, see [Download and unpack problems](troubleshooti
 
 [downloads]: https://github.com/trig-point/cairn/releases/latest
 
+## Sign in to your agents
+
+On every machine, install each agent you will choose in setup and sign in to it with `claude auth login` or `codex login`. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
+
 ## Host
 
 Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window open in that folder, run:
@@ -46,16 +51,16 @@ Double-click `install.cmd` in the unpacked folder. Or, in the PowerShell window 
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new PowerShell window in the bundle folder, check that each tool runs there (`claude --version`), and rerun the script. If `claude` is not found, add `%USERPROFILE%\.local\bin` to your user PATH first; its installer does not. It asks `Use these answers? [Y/n]` to reuse the saved choices. The winget commands in that list are suggestions.
 
 After downloading and verifying the archive, it prints the Cairn commit it installed and starts setup. Setup opens a file in Notepad for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 
 1. The Windows OpenSSH Client. If it's missing, setup says `Install Windows OpenSSH Client`. Add it from Optional features in Settings, and setup goes on once it sees it.
 2. Docker, only if this machine runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. If Docker runs inside WSL, setup adds the WSL task it needs itself.
-3. The host install. If this machine runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a Notepad file the same way.
-4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+3. The host install. If this machine runs the gateway, setup starts it here and asks for no account.
+4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If this machine runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
-Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. Once every member has joined, run the [final check](final-check.md).
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this machine runs the gateway, setup then says where to [add accounts](reference.md#gateway-sign-in). The installer can print more lines after that. Once every member has joined, run the [final check](final-check.md).
 
 At the end, setup prints the join address once: `On each member, run the install script with --join <uplink hostname>`, using the uplink hostname you chose for [Cloudflare](cloudflare.md). If the model gateway is on a member, setup prints this before waiting for that member. Once the installer finishes successfully, open a new PowerShell window to use `cairn`.
 
@@ -74,7 +79,8 @@ The bootstrap asks for your permanent node ID (`Node ID (permanent)?`) and which
 1. The Windows OpenSSH Client, the same as on the host.
 2. Docker, if this machine runs the gateway, the same as on the host.
 3. Browser approval: Setup prints `Approve this machine at <origin>`, then `Code: <comparison code>`. Open that address, sign in, and approve the machine whose code matches the one on this screen. Setup waits up to ten minutes for you to approve, then carries on. No secret or code is copied between machines. If setup prints `Approve this machine in the host's Cairn web app.`, open the host's web address and match the code there.
-4. [Gateway sign-in](reference.md#gateway-sign-in), if this machine runs the gateway.
+
+If this machine runs the gateway, setup starts it, asks for no account, and waits up to three minutes for its key. At the end it says where to [add accounts](reference.md#gateway-sign-in).
 
 Setup then reads the [corpus](corpus.md) once through the host to check that it can. Once every member is done, run the [final check](final-check.md) on the host.
 
@@ -88,7 +94,7 @@ For a host without browser access, press Ctrl+C on the member if setup is alread
 
 The install sets `HERDR_SOCKET_PATH` in your user environment variables, so a Herdr command such as `herdr agent list` reaches Cairn's Herdr from a new PowerShell window, a new SSH session or a scheduled task. It is set only for the user who ran the install. It also sets `HERDR_CONFIG_PATH` to the file Cairn's Herdr reads, `%USERPROFILE%\.config\herdr\config.toml`, so a `herdr config` command edits that file; everything below applies to both variables.
 
-Windows that were already open keep their old environment. New windows get the variable once Windows Explorer restarts: restart it from Task Manager. Signing out also works, but it stops the Herdr running on your desktop.
+Windows that were already open keep their old environment. A new window usually has the variable. If it doesn't, restart Windows Explorer from Task Manager. Signing out also works, but it stops the Herdr running on your desktop.
 
 If `HERDR_SOCKET_PATH` already held a value Cairn did not set, the install leaves it and prints `HERDR_SOCKET_PATH kept: Cairn did not set it`. Uninstall removes the variable only if it still holds the value Cairn set. If you go back to an older Cairn release, the variable stays; it does no harm, and you can remove it in Environment Variables.
 

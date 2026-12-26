@@ -106,6 +106,25 @@ export function label(
   });
 }
 
+/**
+ * A restored shell keeps its last Gemini session, so that session names no record in another
+ * terminal until the terminal's agy is seen holding its lock.
+ */
+function withoutUnprovenSessions(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[],
+  proven: SessionProof | undefined): readonly RawAgentSnapshot[] {
+  if (proven === undefined) return agents;
+  return agents.map((agent) => {
+    const tuple = listedTuple(agent);
+    if (tuple === undefined || supportedAgentKindFor(agent.agent) !== "gemini" || proven(agent.terminal_id, tuple.value)) return agent;
+    const moves = records.some((record) => tupleKey(record.tuple) === tupleKey(tuple) && record.lastBoundTerminalId !== undefined
+      && record.lastBoundTerminalId !== agent.terminal_id && record.launchTerminalId !== agent.terminal_id);
+    return moves ? { ...agent, agent_session: null } : agent;
+  });
+}
+
+/** True where the terminal's agy was seen holding that conversation's lock. */
+export type SessionProof = (terminalId: string, session: string) => boolean;
+
 /** A record whose launch terminal can be read for its process: this herdr session, not muse, has a terminal. */
 export function hasReadableLaunch(record: AgentIdentityRecord, herdrSession: string): boolean {
   return record.herdrSession === herdrSession && record.agentKind !== "muse" && record.launchTerminalId !== undefined;
@@ -292,6 +311,8 @@ export type AttachmentView = Readonly<{
   run: Pick<HerdrRun, "closed" | "missing" | "dismissed"> | undefined;
   counts: GoneCounts;
   nowMs: number;
+  /** What each terminal's agy holds, as this list arrived. */
+  geminiHeld?: ReadonlyMap<string, string | null>;
 }>;
 
 /**
@@ -318,7 +339,7 @@ function attachmentUpdates(
     const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent));
+      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, view));
       continue;
     }
     if (attached === undefined) continue;
@@ -329,7 +350,7 @@ function attachmentUpdates(
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
-    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating));
+    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating, view));
     if (hasLeft(record, agents, view, missing)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
@@ -340,16 +361,30 @@ function attachmentUpdates(
   return { updates, goneSince };
 }
 
+/** Whether the terminal's agy is away from the record's conversation; undefined leaves the mark as it is. */
+function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined, { geminiHeld }: AttachmentView,
+  bound: boolean): boolean | undefined {
+  const held = terminalId === undefined ? undefined : geminiHeld?.get(terminalId);
+  // Cairn's own new lane holds no lock yet, so only an agent that is not listed is marked for holding none.
+  if (held === null) return bound ? undefined : true;
+  return held === undefined ? undefined : held !== record.tuple.value;
+}
+
 /** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
-function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readonly AttachmentUpdate[] {
+function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, view: AttachmentView): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
   const cwd = agent.cwd || attached?.cwd;
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
-  if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
+  const marked = attached?.otherSession === true;
+  const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, view, true) ?? marked);
+  const front = record.agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
+  const agentFolder = front === cwd ? undefined : front;
+  if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
-  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }) } }];
+  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(away ? { otherSession: true as const } : {}),
+    ...(tried === undefined ? {} : { tried }), ...(agentFolder === undefined ? {} : { agentFolder }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */
@@ -360,9 +395,10 @@ function paneMove(record: AgentIdentityRecord, paneId: string | undefined): read
 }
 
 function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
-  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>): readonly AttachmentUpdate[] {
+  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>, view: AttachmentView): readonly AttachmentUpdate[] {
   const { cairnAgentId } = record;
-  const otherSession = !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
+  const otherSession = record.agentKind === "gemini" ? geminiAway(record, record.lastBoundTerminalId, view, false)
+    : !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
   const mark = { ...attached };
   delete (mark as { otherSession?: true }).otherSession;
@@ -411,6 +447,7 @@ export function stampFeedEvent(
   herdrSession: string,
   readings: ProcessReadings = () => undefined,
   view?: AttachmentView,
+  sessionProven?: SessionProof,
 ): Readonly<{
   event: RawFeedEvent;
   hints: readonly IdentityHintUpdate[];
@@ -438,11 +475,12 @@ export function stampFeedEvent(
     };
   }
   const records = bindable(store.records, herdrSession);
-  const stamps = stamp(event.agents, records);
-  const labels = label(event.agents, records, stamps);
+  const agents = withoutUnprovenSessions(event.agents, records, sessionProven);
+  const stamps = stamp(agents, records);
+  const labels = label(agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
-  const { hints, attachment } = recordChanges(event.agents, records, view, readings);
+  const { hints, attachment } = recordChanges(agents, records, view, readings);
   return {
     event: {
       ...event,
@@ -463,12 +501,13 @@ export function stampFeedEvent(
     },
     hints,
     decide: (current) => {
-      const changes = recordChanges(event.agents, bindable(current, herdrSession), view, readings);
+      const now = bindable(current, herdrSession);
+      const changes = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
       if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
       return [...changes.hints, ...changes.attachment?.updates ?? []];
     },
-    launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
-    sessionRotations: sessionRotations(event.agents, records, readings),
+    launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
+    sessionRotations: sessionRotations(agents, records, readings),
     attachments: attachment?.updates ?? [],
     ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),
   };

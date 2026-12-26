@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
+import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -62,6 +62,8 @@ interface SeatArtifacts {
   readonly providerFinishReason: string | null;
   readonly unavailableTools?: readonly UnavailableSeatTool[];
   readonly unverifiedDrain?: true;
+  /** A request's job lost its receipt, so the seat is not tried again. */
+  readonly receiptLost?: true;
   readonly idleStalls?: readonly SeatWait[];
 }
 
@@ -133,7 +135,7 @@ export async function retryIdleSeat(
     const usage = retryUsage(firstUsage, result);
     if (stalledAt === undefined) return stalls.length ? { ...result, usage, idleStalls: stalls } : result;
     stalls.push(stalledAt);
-    if (stalls.length === 2 || signal.aborted || result.unverifiedDrain) {
+    if (stalls.length === 2 || signal.aborted || result.unverifiedDrain || result.receiptLost) {
       return { ...result, usage, status: "no_output", reason: `Seat stalled waiting for ${stalledAt === "tool" ? "tool output" : "a provider reply"}`, idleStalls: stalls };
     }
     firstUsage = usage;
@@ -253,6 +255,7 @@ async function reportingRouteRefusal(
   let listener: string | undefined;
   let gateway: string | undefined;
   let notSent = false;
+  let lost = false;
   const answered = (status: number, code: string | undefined) =>
     `${gatewayAnswered}${status} for model ${gatewayModel}${code === undefined ? "" : `: ${code}`}`;
   const result = await review(async (url, init) => {
@@ -261,6 +264,7 @@ async function reportingRouteRefusal(
     const response = await fetchProvider(url, init).catch((error: unknown) => {
       if (error instanceof SeatListenerUnconfirmed) listener = error.message;
       else if (error instanceof SeatRequestNotSent) notSent = true;
+      else if (error instanceof SeatReceiptLost) lost = true;
       if (error instanceof SeatGatewayRejected) gateway = answered(error.status, error.code);
       throw error;
     });
@@ -270,6 +274,7 @@ async function reportingRouteRefusal(
     }
     return response;
   });
+  if (lost) return { ...result, receiptLost: true };
   if (listener !== undefined && result.status === "unavailable") return { ...result, reason: listener };
   if (notSent && result.status === "unavailable") return { ...result, reason: notSentReason };
   return gateway !== undefined && (result.status === "unavailable" || result.status === "config_error")

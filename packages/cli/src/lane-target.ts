@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { roleForAgentName } from "@cairn/contract";
 import { fleetParentRefFromWire, resolveFleetParentRef } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
 import type { ProgressContext } from "./install-progress.ts";
@@ -73,8 +74,10 @@ function findLane(command: LaneCommand, roster: FleetRoster, request: LaneReques
     throw new LaneRefusal(new Set(named.map(agent => agent.nodeId)).size > 1
       ? `${request.lane} is on several machines; add --machine` : `${request.lane} is ambiguous on ${lane.nodeId}`);
   }
-  if (lane.role !== undefined && lane.role !== "lane") {
-    throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${lane.role === "orchestrator" ? "an" : "a"} ${lane.role}, not a lane`);
+  // An agent with no stored role is listed as "lane", so a director's name is asked first. A restored name has no role.
+  const role = /(?:^|[-_])director$/u.test(lane.name.toLowerCase()) ? "director" : lane.role ?? roleForAgentName(lane.name);
+  if (role !== "lane") {
+    throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
   }
   return lane;
 }

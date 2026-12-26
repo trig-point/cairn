@@ -7,6 +7,7 @@ import type { AgentSessionsListedMessage } from "@cairn/contract";
 import {
   PastConversationsStore,
   machineListsSessions,
+  pastConversationsView,
   type PastConversationsState,
 } from "../src/features/spawn/pastConversations.ts";
 import type { MachineFeed } from "../src/shared/fleet/model.ts";
@@ -93,4 +94,14 @@ void test("the dropdown starts on New conversation and offers each past entry", 
   assert.match(markup, /<option value="" selected="">New conversation<\/option>/u);
   assert.match(markup, /<option value="session-a">Fix the gate · 5 min ago<\/option>/u);
   assert.match(markup, /<option value="session-b">Earlier work · 2 d ago<\/option>/u);
+});
+
+void test("a listed conversation says its paid key, or that the paid record cannot be read", () => {
+  const entry = (sessionId: string, extra: object) => ({ sessionId, title: sessionId, lastActiveAt: "2026-10-07T11:55:00.000Z", ...extra });
+  const view = pastConversationsView({ kind: "listed", listing: listed({ entries: [
+    entry("paid", { paidKey: "work" }), entry("broken", { paidRecord: "unreadable" }), entry("plain", {}),
+  ] }) }, NOW, new Map([["paid", "lane"]]));
+  assert.deepEqual(view.options.map((option) => option.label), [
+    "paid · Paid key: work · Open in lane", "broken · Paid record unreadable · 5 min ago", "plain · 5 min ago",
+  ]);
 });

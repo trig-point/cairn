@@ -52,9 +52,9 @@ async function fixture(context: TestContext) {
   return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
 }
 
-void test("the restore exclusion list contains only the seven approved refresh entries", () => {
+void test("the restore exclusion list contains only the eleven approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_items.canonical_project_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_items.canonical_project_id",
   ]);
 });
 
@@ -68,9 +68,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /13 !== 1/u);
+  assert.throws(previousReleaseOpens, /16 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 13 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 16 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
@@ -158,6 +158,39 @@ void test("CAI-6840: guarded restore puts a backup of the old schema back after 
   } finally { opened.store.close(); }
   assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
   assert.deepEqual(live(), ["tracked-work", "operator-asks"].map(name => sha256(join(folder, name))));
+});
+
+function saveBoardPass(storePath: string, minute: number, alsoRegister = false): void {
+  const opened = TrackedWorkStore.open(storePath);
+  if (opened.kind !== "opened") return assert.fail(opened.kind);
+  try {
+    const project = { connectionId: "linear-work", externalId: "project-1" };
+    const atMs = Date.parse("2026-12-25T12:00:00.000Z") + minute * 60_000;
+    assert.deepEqual(opened.store.saveBoardPass({
+      atMs, recorded: { project, continues: false, order: [], commits: [{ pullRequest: `o/r#${minute}`, head: "6a11155", readMs: atMs }] }, rulesVersion: 1, setting: 1, ended: [], cleared: [],
+      answers: [{
+        subject: { kind: "ticket", ref: { connectionId: "linear-work", externalId: `issue-${minute}` } }, ticketKey: `CAI-${minute}`, projects: [project], firstSeenMs: atMs,
+        answer: { kind: "step", step: "start-build", target: { ticket: `CAI-${minute}` }, notJudged: [], oldestReadMs: null },
+      }],
+    }), { kind: "saved" });
+    if (alsoRegister) assert.equal(opened.store.register({ projectRef: { ...project, externalId: "project-3" }, words: "Keep this tracked item", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  } finally { opened.store.close(); }
+}
+
+void test("a restore brings the board's record back, and a guarded one passes over later entries but not over a project added with them", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  saveBoardPass(storePath, 1);
+  assert.equal((await run("backup", folder)).code, 0);
+  const saved = ["tracked-work", "operator-asks"].map(name => sha256(join(folder, name)));
+  saveBoardPass(storePath, 2);
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  assert.deepEqual(live(), saved);
+  const stored = (table: string) => withDatabase(storePath, (database) => database.prepare(`SELECT count(*) AS total FROM ${table}`).get()?.total);
+  assert.deepEqual(["board_entries", "board_recorded", "board_orders", "board_commits"].map(stored), [1, 1, 1, 1]);
+  saveBoardPass(storePath, 3, true);
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), { code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."] });
+  assert.deepEqual(live(), before);
 });
 
 void test("guarded restore refuses an asks write held only in the WAL", async (context) => {
@@ -496,4 +529,22 @@ void test("backup and restore preserve the operator rulings store id", async con
     assert.equal(database.prepare("SELECT store_id FROM ruling_store").get()?.store_id, "original-store");
   });
   assert.deepEqual(kept.lines.filter(line => line.includes("operator-rulings")), ["Kept current operator-rulings: not in backup."]);
+});
+
+void test("a restore brings the board setting of the backup back, and a guarded one refuses when it was changed since", async (context) => {
+  const { run, storePath, folder, live } = await fixture(context);
+  const withStore = <Result,>(work: (store: TrackedWorkStore) => Result): Result => {
+    const opened = TrackedWorkStore.open(storePath);
+    if (opened.kind !== "opened") return assert.fail(opened.kind);
+    try { return work(opened.store); } finally { opened.store.close(); }
+  };
+  const change = (value: object) => withStore((store) => assert.equal(store.changeBoardSetting(value, { kind: "host-command" }).kind, "saved"));
+  change({ projects: ["item-1"] });
+  assert.equal((await run("backup", folder)).code, 0);
+  change({ projects: [] });
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), { code: 2, lines: ["Restore blocked by changes in tracked-work.board_settings."] });
+  assert.deepEqual(live(), before);
+  assert.equal((await run("restore", folder)).code, 0);
+  assert.deepEqual(withStore((store) => store.boardSetting((error) => assert.fail(String(error))).projects), ["item-1"]);
 });

@@ -100,6 +100,25 @@ void test("usage checks authority and version before returning a strict bounded 
   assert.deepEqual(operator.sentFrames.at(-1), { type: "error", requestId: frame.requestId, code: "reply-over-cap", message: "Usage reply too large" });
 });
 
+void test("a Gemini read that fails or answers wrongly leaves the Claude and Codex parts as they are", () => {
+  for (const [gemini, lines] of [
+    [(): never => { throw new Error("made-up"); }, 1],
+    [() => ({ status: "available", email: "made-up@example.invalid" }) as never, 0],
+  ] as const) {
+    const logged: unknown[] = [];
+    const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
+      diagnostics: (...words: unknown[]) => { logged.push(words); }, readUsageSnapshot: () => usage, readGeminiUsage: gemini });
+    const socket = connect(router, undefined, { operatorAuthenticated: true });
+    sendUsage(socket);
+    // In the same turn: no reply waits for Gemini.
+    const reply = socket.sentFrames.at(-1);
+    assert.deepEqual(reply?.type === "usage.snapshot" && JSON.parse(reply.snapshot), usage);
+    assert.doesNotMatch(JSON.stringify(logged), /made-up/u);
+    assert.equal(logged.length, lines);
+    for (const line of logged) assert.match(JSON.stringify(line), /the Gemini read failed/u);
+  }
+});
+
 void test("usage drops expired, backpressured and no longer admitted replies at the send boundary", (context) => {
   let now = 0;
   let admitted = true;
@@ -130,7 +149,7 @@ void test("a lane connection is refused every message outside the lane list, bef
   const socket = connect(router, LANE_NODE_ID);
   const mustRefuse = ["agent.rename", "agent.restart", "agent.forget", "fleet.join.answer", "corpus.approval",
     "corpus.cancel", "session.input", "session.keys", "occurrence.keys",
-    "pane.attach", "agent.question.answer", "directory.list", "tracked-work.register", "tracked-work.remove", "tracked-work.orchestrator.set"];
+    "pane.attach", "agent.question.answer", "directory.list", "tracked-work.register", "tracked-work.remove", "tracked-work.orchestrator.set", "tracked-work.board-setting.request"];
   // hello is refused earlier, as a handshake-only message, whatever the connection.
   const refused = Object.entries(wireMessageTable)
     .filter(([messageType, definition]) => definition.direction === "client-to-server" && messageType !== "hello"

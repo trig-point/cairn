@@ -8,14 +8,16 @@ On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on
 
 ## Get the bootstrap
 
-Open the [latest Cairn release][downloads]. Under **Assets**, take these two files and save them in the same folder:
+In Terminal, go to an empty folder. This command downloads the installer bundle for the [latest Cairn release][downloads] and its checksum. You don't need a GitHub account.
 
-- `cairn-bootstrap-<commit>.tar.gz`
-- `cairn-bootstrap-<commit>.tar.gz.sha256`
+```bash
+curl -fsSL https://api.github.com/repos/trig-point/cairn/releases/latest |
+  grep -oE 'https://[^"]*/cairn-bootstrap-[0-9a-f]+\.tar\.gz(\.sha256)?"' | tr -d '"' | xargs -n 1 curl -fsSLO
+```
 
-`<commit>` is a long string of letters and numbers, the same in both names. You don't need the other files.
+To use a browser instead, open the release page and save `cairn-bootstrap-<commit>.tar.gz` and `cairn-bootstrap-<commit>.tar.gz.sha256` from **Assets** in the same folder. Safari may [unpack the bundle](troubleshooting.md#download-and-unpack-problems), which makes the check below fail.
 
-In Terminal, go to that folder, verify and unpack the bundle with the block below, then run the script in the Host or Member section.
+Verify and unpack the bundle in the same folder, then run the script in the Host or Member section.
 If checking or unpacking fails, see [Download and unpack problems](troubleshooting.md#download-and-unpack-problems).
 
 ```bash
@@ -28,21 +30,25 @@ shasum -a 256 -c "${sum:-$bundle.sha256}" &&
 
 [downloads]: https://github.com/trig-point/cairn/releases/latest
 
+## Sign in to your agents
+
+On every machine, install each agent you will choose in setup and sign in to it with `claude auth login` or `codex login`. Setup does not check this, and the [final check](final-check.md) fails if an agent is not signed in.
+
 ## Host
 
 ```bash
 sh install.sh
 ```
 
-The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed, then rerun it. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
+The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new Terminal window in the bundle folder, check that each tool runs there (`claude --version`), and rerun the script. If `claude` is not found, add the `.local/bin` folder of your home folder to your PATH first; its installer does not. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
 
 It downloads and verifies the archive, prints the Cairn commit it installed, and starts setup. Setup opens a file in TextEdit for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 
 1. Docker, only if this Mac runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. Keep the Mac awake.
-2. The host install. If this Mac runs the gateway, setup also stops here for [gateway sign-in](reference.md#gateway-sign-in), and the TeamClaude code goes into a TextEdit file the same way.
-3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If a member runs the gateway, setup then says `Wait for the gateway member to sign in.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+2. The host install. If this Mac runs the gateway, setup starts it here and asks for no account.
+3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If this Mac runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
-Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
+Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this Mac runs the gateway, the last line says where to [add accounts](reference.md#gateway-sign-in). macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
 
 Setup doesn't sign herdr or ask for Screen Recording. If an agent you run takes screenshots, see [Screen Recording for herdr](sign-herdr.md).
 
@@ -68,7 +74,8 @@ The bootstrap asks for your permanent node ID (`Node ID (permanent)?`) and agent
 
 1. Docker, if this Mac runs the gateway, the same as on the host.
 2. Browser approval: Setup prints `Approve this machine at <origin>`, then `Code: <comparison code>`. Open that address, sign in, and approve the machine whose code matches the code on this Mac's screen. Setup waits up to ten minutes for you to approve, then carries on. No secret or code is copied between machines. If setup prints `Approve this machine in the host's Cairn web app.`, open the host's web address and match the code there.
-3. [Gateway sign-in](reference.md#gateway-sign-in), if this Mac runs the gateway.
+
+If this Mac runs the gateway, setup starts it, asks for no account, and waits up to three minutes for its key. The last line says where to [add accounts](reference.md#gateway-sign-in).
 
 Setup then reads the [corpus](corpus.md) once through the host to check that it can. Once every member is done, run the [final check](final-check.md) on the host.
 

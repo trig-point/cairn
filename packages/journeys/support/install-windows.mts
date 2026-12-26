@@ -2,12 +2,11 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, watch } from "node:fs";
-import { appendFile, copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep, win32 } from "node:path";
 import { isWindowsReadinessCode, windowsDesktopCodes, windowsEditionLabel, windowsSecurityCodes, type WindowsDesktopCode, type WindowsSecurityCode } from "../../../ci/windows-install-evidence.mts";
 import { setTimeout as wait } from "node:timers/promises";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { resolveConfigFilePath, resolveFleetStatePath, type CairnConfigInput } from "@cairn/contract/config";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
@@ -18,13 +17,13 @@ import { browserAgents, bundleStatus, encryptInstallScreen, publishBrowserScreen
 import { adoptMode, pairRevokeConfirmed, windowsPairEvidence } from "../../../ci/installed-product.mts";
 import { admissionRetained, readRevokeEvidence, unavailableRevokeEvidence, type AdmissionIdentity } from "./install-revoke-evidence.mts";
 import { browserFailureEvidence, confirmedInstallCommit, herdrCapture, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "./install-run-files.mts";
-import { HANG_CEILING_MS, installStartMarker, launchInstaller, type InstallerLaunch } from "./processes.mts";
+import { HANG_CEILING_MS, installStartMarker } from "./processes.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { isSafeAccessCode } from "./install-helper-diagnostic.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery } from "./install-sidecar-swap.mts";
 import { approveMember, hostJoinAddress, memberHandoffKey } from "./install-member.mts";
 import { PAIRED_MEMBER_APPROVAL_MS, PAIR_JOBS, PAIR_STEPS, pairReadiness, pairReadinessDeadline, readPairStep, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { AccessFailure, checkInstalledAccessCredentials, hasInstalledAccess, installedOutputDirectory, clearReplicaAccessPolicies, prepareInstalledAccess, privateDirectory, probeInstalledAccess, probeInstalledAccessHealth, protectWindowsProof, readInstalledAccessAnswers, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
+import { AccessFailure, checkInstalledAccessCredentials, hasInstalledAccess, installedOutputDirectory, clearReplicaAccessPolicies, prepareInstalledAccess, privateDirectory, probeInstalledAccess, probeInstalledAccessHealth, readInstalledAccessAnswers, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { readSignInEvidenceHistory } from "./journey-sign-in.mts";
 import { createInterface } from "node:readline";
@@ -33,7 +32,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { createNightlyRepository, deleteNightlyRepository, githubKeys, nightlyRepository, previousAnswers, previousKeysRemoved, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, savePreviousReceipt, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
-import { archiveWindowsCorpusState, windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory, windowsProductState } from "./install-windows-attempt.mts";
+import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
 
@@ -42,9 +41,9 @@ import type { WindowsInputs as Inputs } from "./install-inputs.mts";
 type SavedFile = { path: string; copy: string; sha256: string; modifiedMs?: number };
 type State = { run: string; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
   archives: Awaited<ReturnType<typeof saveBalancerSignIns>>; saved: boolean; started: boolean; inputs: Inputs;
-  outcomes: Record<string, string>; productStateInitiallyAbsent: boolean; bootstrapLog?: string; bootstrapDirectory?: string; runAnswersFile?: string;
+  outcomes: Record<string, string>; bootstrapLog?: string; bootstrapDirectory?: string; runAnswersFile?: string;
   uninstallLog?: string; uninstallCode?: number; uninstallStoppedMs?: number; bootstrapSource?: string; previous?: PreviousInstall;
-  filesInstall?: { build: string; cli?: string }; installedTasks?: string[]; adoptionAdmission?: AdmissionIdentity;
+  installedTasks?: string[]; adoptionAdmission?: AdmissionIdentity;
   windowRoots?: WindowRoot[]; windowCounts?: Record<string, { count: number; unattributed: number }> } & RunEvidence;
 export const WINDOWS_INSTALL_CEILING_MS = 3_600_000;
 // The slowest passing cloud product uninstall took 576 s (CAI-4510).
@@ -58,8 +57,6 @@ const runDirectory = () => windowsHarnessDirectory(home, attemptStorageName());
 // Run-scoped, so a rerun attempt finds a swap that a killed earlier attempt left behind.
 const swapOptions = () => ({ configPath: join(home, ".config", "cairn", "config.json"), environment: { ...process.env, HOME: home }, stateDirectory: join(home, ".local", "state", "cairn-nightly-windows", `sidecar-swap-${required("GITHUB_RUN_ID")}`) });
 const statePath = () => join(runDirectory(), "state.json");
-const filesInstallDirectory = (directory: string) => join(directory, "files-install-candidate");
-const filesInstallLog = "files-install.log";
 let windowWatch: Awaited<ReturnType<typeof startWindowsWindowWatch>> | undefined;
 export function windowsSignInPaths(accountHome: string, env = process.env): string[] {
   const gh = env.GH_CONFIG_DIR || (env.XDG_CONFIG_HOME ? join(env.XDG_CONFIG_HOME, "gh") : env.APPDATA ? join(env.APPDATA, "GitHub CLI") : join(accountHome, ".config/gh"));
@@ -153,23 +150,18 @@ async function stateForRun(): Promise<State> {
   return state;
 }
 
-async function cleanInventory(): Promise<boolean> {
+async function cleanInventory(): Promise<void> {
   if ((await existingPaths([legacyStatePath])).length > 0) throw new Error("Infrastructure skip: previous Windows cleanup evidence remains");
   const owned = ownedRun({ run: attempt() });
   if ((await existingPaths([owned])).length > 0) throw new Error("Infrastructure skip: this Windows attempt already has state");
-  const productStateInitiallyAbsent = (await existingPaths([windowsProductState(home)])).length === 0;
-  if (process.env.CAIRN_WINDOWS_CLOUD_ATTEMPT === "true" && !productStateInitiallyAbsent) {
-    throw new Error("Infrastructure skip: previous Windows product state remains");
-  }
   const present = [...await running(), ...await existingPaths([join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd"), join(home, ".config", "cairn", "config.json")])];
   requireCleanWindowsInventory(present);
-  return productStateInitiallyAbsent;
 }
 
 async function inventory(): Promise<State> {
   const inputs = parseWindowsReplicaInputs(JSON.parse(await readFile(required("CAIRN_WINDOWS_REPLICA_INPUT"), "utf8")));
   await session(inputs);
-  const productStateInitiallyAbsent = await cleanInventory();
+  await cleanInventory();
   const run = attempt(), owned = ownedRun({ run });
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
@@ -179,7 +171,7 @@ async function inventory(): Promise<State> {
   await privateDirectory(owned);
   await privateDirectory(runDirectory());
   const state: State = { run: attempt(), runner: required("RUNNER_NAME"), account: inputs.account,
-    planted, keysBefore, inputs, archives: [], signIns: [], saved: false, started: false, outcomes: {}, productStateInitiallyAbsent };
+    planted, keysBefore, inputs, archives: [], signIns: [], saved: false, started: false, outcomes: {} };
   await persist(state);
   await appendFile(required("GITHUB_OUTPUT"), `ready=true\ninstall-attempt=${required("GITHUB_RUN_ATTEMPT")}\n`);
   return state;
@@ -385,80 +377,6 @@ export function launchWindowsBootstrap(pair: PairedBootstrap | undefined, ...[pr
   });
 }
 
-type FilesInstallProof = {
-  config: { daemon?: { nodeId?: unknown }; modelRelay?: unknown } | null;
-  parts: { version?: unknown; parts?: { install?: { build?: unknown } } } | null;
-  record: { version?: unknown; releaseRoot?: unknown; services?: Record<string, {
-    adopted?: unknown; target?: { kind?: unknown; taskName?: unknown }; recorded?: unknown;
-  }> } | null;
-  corpus: { version?: unknown; phase?: unknown; completed?: unknown; writeLockInitialized?: unknown;
-    root?: unknown; nodeId?: unknown; device?: unknown; inode?: unknown } | null;
-  corpusFolder: { device: string; inode: string } | undefined;
-  runningTasks: string[];
-};
-
-export function verifyWindowsFilesInstall(proof: FilesInstallProof, expected: { build: string; releaseRoot: string; nodeId: string; corpusRoot: string }): void {
-  const { config, parts, record, corpus, corpusFolder, runningTasks } = proof;
-  if (parts?.version !== 1 || parts.parts?.install?.build !== expected.build || Object.keys(parts.parts).length !== 1) {
-    throw new Error("Setup did not record only install for the candidate build");
-  }
-  if (config?.daemon?.nodeId !== expected.nodeId || record?.version !== 1 || typeof record.releaseRoot !== "string"
-    || win32.normalize(record.releaseRoot).toLowerCase() !== win32.normalize(expected.releaseRoot).toLowerCase()) {
-    throw new Error("Installed configuration or ownership record does not match the candidate");
-  }
-  if (corpusFolder === undefined || corpus?.version !== 3 || corpus.phase !== "complete" || corpus.completed !== true
-    || corpus.writeLockInitialized !== true || typeof corpus.root !== "string" || win32.normalize(corpus.root).toLowerCase() !== win32.normalize(expected.corpusRoot).toLowerCase() || corpus.nodeId !== expected.nodeId
-    || corpus.device !== corpusFolder.device || corpus.inode !== corpusFolder.inode) throw new Error("Installed corpus does not belong to this attempt");
-  const names = ["sidecar", "herdr", "connector", ...(config.modelRelay === undefined ? [] : ["relay"])];
-  for (const name of names) {
-    const task = `${HOST_INSTALL_SERVICE_PREFIX}${name}`, saved = record.services?.[task];
-    if (saved?.adopted !== false || saved.target?.kind !== "windows-task" || saved.target.taskName !== task
-      || !Array.isArray(saved.recorded) || saved.recorded.length === 0) throw new Error(`Missing owned service: ${task}`);
-    if (!runningTasks.some(value => value.toLowerCase() === `\\${task}`)) throw new Error(`Local service is not running: ${task}`);
-  }
-}
-
-export async function launchWindowsFilesInstall(program: string, args: string[], logPath: string, marker: NonNullable<InstallerLaunch["marker"]>): Promise<void> {
-  const log = await open(logPath, "wx", 0o600);
-  const result = await launchInstaller(program, args, process.cwd(), process.env, log.fd, { marker, timeoutMs: WINDOWS_INSTALL_CEILING_MS })
-    .then(code => ({ code }), (error: unknown) => ({ error }));
-  await log.close().catch((error: unknown) => {
-    if ("code" in result && result.code === 0) throw error;
-    console.error("Files install log could not be closed");
-  });
-  if ("error" in result) throw result.error;
-  if (result.code !== 0) throw new Error(`cairn setup install exited ${result.code}`);
-}
-
-async function installFilesAndServices(state: State): Promise<void> {
-  if (process.env.CAIRN_WINDOWS_CLOUD_ATTEMPT !== "true" || !state.productStateInitiallyAbsent || !state.saved || state.started) {
-    throw new Error("Files and services requires a clean Cloudzy profile with saved sign-ins");
-  }
-  const selected = publishedBuild(), directory = filesInstallDirectory(runDirectory());
-  state.filesInstall = { build: selected.build };
-  await persist(state);
-  await privateDirectory(directory);
-  const cli = await timed("Verify Windows install candidate", () => publishedCli(selected, directory, commandWithOutput));
-  const owned = ownedRun(state), answersPath = join(runDirectory(), `answers-${state.run}.json`);
-  state.runAnswersFile = await prepareRunAnswers(state.inputs.answersFile, owned, answersPath);
-  await protectWindowsProof(answersPath, false);
-  const { answers: { nodeId } } = JSON.parse(await readFile(answersPath, "utf8")) as { answers: { nodeId: string } };
-  const paths = resolveHostInstallPaths({ ...process.env, HOME: home }, nodeId);
-  state.filesInstall.cli = cli;
-  await timed("Run cairn setup install", () => launchWindowsFilesInstall(process.execPath,
-    [cli, "setup", "install", "--answers", answersPath], join(runDirectory(), filesInstallLog), windowsInstallMarker(state)));
-  const expected = { build: selected.build, releaseRoot: resolve(dirname(cli), "../../.."), nodeId, corpusRoot: join(owned, "authoring") };
-  const folder = await lstat(expected.corpusRoot, { bigint: true });
-  verifyWindowsFilesInstall({
-    config: JSON.parse(await readFile(paths.configPath, "utf8")) as FilesInstallProof["config"],
-    parts: JSON.parse(await readFile(join(paths.cairnState, "setup-parts.json"), "utf8")) as FilesInstallProof["parts"],
-    record: JSON.parse(await readFile(paths.recordPath, "utf8")) as FilesInstallProof["record"],
-    corpus: JSON.parse(await readFile(paths.corpusBootstrapPath, "utf8")) as FilesInstallProof["corpus"],
-    corpusFolder: folder.isDirectory() ? { device: String(folder.dev), inode: String(folder.ino) } : undefined,
-    runningTasks: await windowsScheduledTasks(command, true),
-  }, expected);
-}
-
 export async function requireWindowsClaudeSignIn(execute: () => Promise<SignInOutput> =
   () => captureSignInCommand("cmd.exe", ["/d", "/c", "claude", "auth", "status", "--json"], process.env)): Promise<void> {
   try {
@@ -489,12 +407,11 @@ export async function verifyWindowsSavedBytes(savedFiles: SavedFile[]): Promise<
   }
 }
 
-export async function disposeWindowsRun(state: Pick<State, "outcomes" | "signIns" | "archives" | "bootstrapDirectory" | "runAnswersFile" | "filesInstall">, privateDirectory: string): Promise<void> {
+export async function disposeWindowsRun(state: Pick<State, "outcomes" | "signIns" | "archives" | "bootstrapDirectory" | "runAnswersFile">, privateDirectory: string): Promise<void> {
   if (!windowsRunCompleted(state.outcomes)) throw new Error("Windows run is incomplete; private evidence retained");
   const paths = [...state.signIns.map(saved => saved.copy), ...state.archives.flatMap(archive => [join(privateDirectory, `${archive.volume}.tar`), join(privateDirectory, `${archive.volume}.readback.tar`)])];
   if (state.runAnswersFile) paths.push(state.runAnswersFile);
   if (state.bootstrapDirectory) paths.push(state.bootstrapDirectory, `${state.bootstrapDirectory}.zip`);
-  if (state.filesInstall) paths.push(filesInstallDirectory(privateDirectory));
   for (const path of paths) {
     if (!resolve(path).startsWith(`${resolve(privateDirectory)}${sep}`)) continue;
     await rm(path, { recursive: true, force: true });
@@ -516,16 +433,6 @@ async function restore(state: State, onlyIfEmpty = false): Promise<void> {
   const errors = await collectFailures([() => restoreWindowsSavedSignIns(state.signIns)]);
   try { await restoreBalancerSignIns(runDirectory(), state.archives, command, onlyIfEmpty); } catch (error) { errors.push(error); }
   if (errors.length > 0) throw new AggregateError(errors, "Windows sign-in restore failed");
-}
-
-/** A cloud machine has no guest reset, so this attempt's leftover state moves aside; another attempt's state stays for a person to inspect. */
-export async function releaseCloudRun(path: string, run: string): Promise<string> {
-  if (!existsSync(path)) return "Cloud run state: none left";
-  const saved = JSON.parse(await readFile(path, "utf8")) as { run?: string };
-  if (saved.run !== run) throw new Error(`Cloud run state belongs to run ${String(saved.run)}; left in place`);
-  const target = join(dirname(path), `failed-${run}.json`);
-  await rename(path, target);
-  return `Cloud run state moved to failed-${run}.json`;
 }
 
 export function windowsRunCompleted(outcomes: Record<string, string>): boolean {
@@ -553,12 +460,8 @@ async function verify(state: State): Promise<void> {
   const errors: unknown[] = [];
   if (state.started) {
     // Lets uninstall's after-exit cleaner finish before nothing-running looks; a folder it leaves is allowed.
-    const archiveCorpus = process.env.CAIRN_WINDOWS_CLOUD_ATTEMPT === "true";
     await waitForWindowsRemoval(required("LOCALAPPDATA"), [join(required("LOCALAPPDATA"), "Cairn", "tools"), join(required("LOCALAPPDATA"), "Cairn", "bin")])
-      .catch(async (error: unknown) => {
-        if (archiveCorpus) errors.push(error);
-        else await appendFile(summary, `${error instanceof Error ? error.message : String(error)}\n`);
-      });
+      .catch((error: unknown) => appendFile(summary, `${error instanceof Error ? error.message : String(error)}\n`));
     const nodeId = async () => (JSON.parse(await readFile(state.inputs.answersFile, "utf8")) as { answers: { nodeId: string } }).answers.nodeId;
     const record = windowsStageWriter();
     errors.push(...await collectFailures([() => verifyWindowsSavedBytes(state.signIns), () => runUninstallChecks({
@@ -573,17 +476,6 @@ async function verify(state: State): Promise<void> {
       },
       "owned-files-unchanged": () => changedOwnedFiles(state.planted),
     }, state.outcomes, record && ((stage, passed) => record({ stage, outcome: passed ? "passed" : "failed" })))]));
-    if (errors.length === 0 && archiveCorpus) {
-      const { BACKUP_GITHUB_SSH_HOST } = await import("@cairn/contract/config");
-      const previousRemote = state.previous ? `git@${BACKUP_GITHUB_SSH_HOST}:${state.previous.repository.repository}.git` : undefined;
-      const archive = await archiveWindowsCorpusState(home, attemptStorageName(state.run), await nodeId(), state.productStateInitiallyAbsent, { previousRemote });
-      if (archive) {
-        await appendFile(summary, "Windows corpus state preserved in this attempt's private archive.\n");
-        if (archive.unrecordedEntries > 0) {
-          await appendFile(summary, `Unrecorded Windows state entries preserved: ${archive.unrecordedEntries}.\n`);
-        }
-      }
-    }
   }
   if (state.previous) {
     await savePreviousReceipt(runDirectory(), state.previous, state.outcomes);
@@ -736,10 +628,10 @@ export async function recordWindowsHealth(record: WindowsStageWriter | undefined
   }
 }
 
-async function windowsUninstallEntry(newBuild: boolean, candidateCli: string | undefined): Promise<string> {
+async function windowsUninstallEntry(newBuild: boolean): Promise<string> {
   const launcher = join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd");
-  return candidateCli === undefined && !newBuild && existsSync(launcher) ? quote(launcher)
-    : `${quote(process.execPath)} ${quote(candidateCli ?? await publishedCli(publishedBuild(), runDirectory(), commandWithOutput))}`;
+  return !newBuild && existsSync(launcher) ? quote(launcher)
+    : `${quote(process.execPath)} ${quote(await publishedCli(publishedBuild(), runDirectory(), commandWithOutput))}`;
 }
 
 async function runInstalledCairn(entry: string, argumentsText: string, ceiling: number): Promise<{ code: number; output: string }> {
@@ -781,7 +673,7 @@ async function runProductUninstall(state: State): Promise<void> {
   errors.push(...await collectFailures([async () => {
     await persist(state);
     // Resolved first, so a download timeout is not read as the uninstall stopping.
-    const entry = await windowsUninstallEntry(state.previous !== undefined, state.filesInstall?.cli);
+    const entry = await windowsUninstallEntry(state.previous !== undefined);
     const result = await runInstalledCairn(entry, "uninstall --yes", WINDOWS_UNINSTALL_CEILING_MS)
       .catch((error: unknown) => stoppedAtCeiling(error, WINDOWS_UNINSTALL_CEILING_MS));
     if ("stoppedMs" in result) state.uninstallStoppedMs = result.stoppedMs; else state.uninstallCode = result.code;
@@ -894,16 +786,8 @@ async function run(stage: string, state: State): Promise<void> {
 }
 
 const windowsSteps = ["inventory", "save", "clear-access", "install", "member-join", "signins", "machine-check", "journey", "access", "browser", "reinstall", "machine-check-reinstall", "approve-member", "product-uninstall", "uninstall", "verify", ...CHECK_STAGES, "restore"];
-const directInstallStages = {
-  filesInstall: "files-install",
-  health: "health",
-};
+const healthStage = "health";
 export const windowsStepRows = (outcomes: Record<string, string>): string => windowsSteps.map(name => `| ${name} | ${outcomes[name] ?? "not run"} |`).join("\n");
-
-export function windowsFilesInstallResult(outcomes: Record<string, string>, build?: string): string {
-  const outcome = outcomes["files-install"] ?? "not tested";
-  return `Windows files and services: ${outcome}${outcome === "success" && build ? ` (${build})` : ""}\n`;
-}
 
 export function skipPreviousWindowsStep(stage: string, outcomes: Record<string, string>, env = process.env): boolean {
   if (!previousReleaseMode(env) || !["signins", "machine-check", "journey", "access", "browser", "reinstall", "machine-check-reinstall"].includes(stage)) return false;
@@ -914,8 +798,7 @@ export function skipPreviousWindowsStep(stage: string, outcomes: Record<string, 
 async function summarize(state: State): Promise<void> {
   const observed = Object.values(state.windowCounts ?? {});
   const windowSummary = observed.length === 0 ? "Visible child windows: not observed" : `Visible child windows: ${observed.reduce((sum, value) => sum + value.count, 0)}; unattributed: ${observed.reduce((sum, value) => sum + value.unattributed, 0)}; observed stages: ${observed.length}/3`;
-  const report = `\n| Windows install step | Result |\n| --- | --- |\n${windowsStepRows(state.outcomes)}\n${windowSummary}\n`
-    + (process.env.CAIRN_WINDOWS_FILES_INSTALL === "true" ? windowsFilesInstallResult(state.outcomes, state.filesInstall?.build) : "");
+  const report = `\n| Windows install step | Result |\n| --- | --- |\n${windowsStepRows(state.outcomes)}\n${windowSummary}\n`;
   await appendFile(required("GITHUB_STEP_SUMMARY"), deployedSignInEnabled() ? inspectJourneyOutput([Buffer.from(report)], await evidenceSecrets()) : report);
   if (state.previous) {
     const staging = evidenceDirectory("cairn-uninstall-evidence-staging");
@@ -926,7 +809,6 @@ async function summarize(state: State): Promise<void> {
     if (withheld === undefined || withheld.length > 0) throw new Error("previous-release evidence could not be published");
   }
   if (!windowsRunCompleted(state.outcomes)) return;
-  if (state.outcomes["files-install"] !== undefined && state.outcomes["check-signins"] !== "success") return;
   const owned = ownedRun(state);
   if (hasInstalledAccess(owned)) await rm(join(owned, "access"), { recursive: true });
   await disposeWindowsRun(state, runDirectory());
@@ -1088,7 +970,6 @@ export function setupCommandLogEvidence(receipts: string[], directory: string): 
 async function evidence(): Promise<void> {
   const staging = windowsEvidenceStaging(required("RUNNER_TEMP"), attemptStorageName()), upload = evidenceDirectory("cairn-guest-evidence");
   const state = await currentRunState();
-  const pilotLog = state?.filesInstall && state.started ? { [filesInstallLog]: join(runDirectory(), filesInstallLog) } : {};
   // A killed stage never persists its log path; the guest starts clean, so a single unclaimed bootstrap log is that stage's.
   const logs = (await readdir(runDirectory()).catch(() => [] as string[])).filter(name => /^bootstrap-.*\.log$/u.test(name)).map(name => join(runDirectory(), name));
   for (const stage of state === undefined ? [] : ["install", "reinstall"] as const) {
@@ -1105,13 +986,13 @@ async function evidence(): Promise<void> {
     [EVIDENCE.defender]: () => readFile(join(staging, EVIDENCE.defender), "utf8"),
     [EVIDENCE.processes]: () => powershell("Get-CimInstance Win32_Process | Sort-Object ProcessId | Format-Table ProcessId,ParentProcessId,SessionId,CreationDate,Name -AutoSize | Out-String -Width 220"),
     ...(state?.started && !state.previous ? setupCommandLogEvidence([join(required("LOCALAPPDATA"), "Cairn", "install-receipt.jsonl")], staging) : {}),
-  }, { ...windowsBrowserEvidence(state, runDirectory(), home, await evidenceHerdrConfigHome()), ...pilotLog });
+  }, windowsBrowserEvidence(state, runDirectory(), home, await evidenceHerdrConfigHome()));
   const browserRan = state?.outcomes.browser === "success" || state?.outcomes.browser === "failure";
   const captures = state && {
     directory: failureDirectory(state.run),
     required: browserRan || Object.values(state.outcomes).includes("failure"),
   };
-  await publishWindowsInstallEvidence(staging, upload, required("GITHUB_OUTPUT"), await evidenceSecrets(), state, Object.keys(pilotLog), captures,
+  await publishWindowsInstallEvidence(staging, upload, required("GITHUB_OUTPUT"), await evidenceSecrets(), state, captures,
     state && browserRan ? panesLog(runDirectory(), state.run) : undefined);
 }
 
@@ -1120,7 +1001,7 @@ const captureTarget = /^(?:(?:desktop|page)\.png|panes\.txt|trust\.json|cpu\.txt
 
 function captureDelivery(receipt: string, browserRan: boolean) {
   const browserLabels = browserAgents.map(kind => `browser-${kind}-spawn`);
-  const labels = new Set([...windowsSteps, ...Object.values(directInstallStages), ...browserLabels, "readiness", "cli-spawn", "access-browser"]);
+  const labels = new Set([...windowsSteps, healthStage, ...browserLabels, "readiness", "cli-spawn", "access-browser"]);
   const finalDesktops = new Set(browserRan ? browserLabels : []);
   const names = new Set<string>();
   const problems: string[] = [];
@@ -1174,7 +1055,7 @@ async function publishSavedCaptures(names: Set<string>, source: string, upload: 
 }
 
 export async function publishWindowsInstallEvidence(staging: string, upload: string, output: string, secrets: string[],
-  state?: Pick<State, "filesInstall" | "started" | "stageTimes" | "previous">, pilotLogs: string[] = [], captures?: { directory: string; required: boolean }, paneCapture?: string): Promise<void> {
+  state?: Pick<State, "started" | "stageTimes" | "previous">, captures?: { directory: string; required: boolean }, paneCapture?: string): Promise<void> {
   const { publish } = await import("./install-macos-host-guest.mts");
   const stagedReceipt = join(staging, failureReceipt);
   await rm(stagedReceipt, { force: true });
@@ -1203,9 +1084,9 @@ export async function publishWindowsInstallEvidence(staging: string, upload: str
   }
   const commandLogProblems = await setupCommandEvidence(state, upload);
   const names = await readdir(upload).catch((): string[] => []);
-  const logProblems = [...pilotLogs, EVIDENCE.defender, EVIDENCE.services, EVIDENCE.processes].filter(name => !names.includes(name)).map(name => `${name} is missing`);
+  const logProblems = [EVIDENCE.defender, EVIDENCE.services, EVIDENCE.processes].filter(name => !names.includes(name)).map(name => `${name} is missing`);
   const problems = [...commandLogProblems, ...logProblems, ...paneProblems, ...captureProblems, ...withheld.map(name => `${name} was withheld: it contains a secret value`),
-    ...missingEvidence(names, state?.filesInstall === undefined && (state?.started === true || state?.stageTimes?.install !== undefined))];
+    ...missingEvidence(names, state?.started === true || state?.stageTimes?.install !== undefined)];
   if (names.length > 0) {
     await writeFile(join(upload, "bundle-status.txt"), inspectJourneyOutput([Buffer.from(bundleStatus(problems))], secrets), { flag: "wx", mode: 0o600 });
     await appendFile(output, "upload_ready=true\n");
@@ -1344,11 +1225,6 @@ async function stageState(stage: string): Promise<State | undefined> {
 
 async function confirmCleanupSignIns(): Promise<void> {
   await requireWindowsClaudeSignIn();
-  if (process.env.CAIRN_WINDOWS_FILES_INSTALL === "true") {
-    const state = await stateForRun();
-    state.outcomes["check-signins"] = "success";
-    await persist(state);
-  }
   await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
@@ -1381,10 +1257,6 @@ async function main(): Promise<void> {
   if (stage === "evidence") { await evidence(); return; }
   if (stage === "uninstall-evidence") { await uninstallEvidence(); return; }
   if (stage === "revoke-evidence") { await captureRevokeEvidence(await currentRunState(), home, process.env.CAIRN_MEMBER_MACHINE, revokeCapturePath()); return; }
-  if (stage === "release-cloud") {
-    await appendFile(required("GITHUB_STEP_SUMMARY"), `${await releaseCloudRun(statePath(), attempt())}\n`);
-    return;
-  }
   if (stage === "check-signins") { await confirmCleanupSignIns(); return; }
   if (stage === "install-started") {
     const state = await stateForRun();
@@ -1402,7 +1274,7 @@ async function main(): Promise<void> {
   }
   let failure: { error: unknown } | undefined;
   try {
-    if (stage === "browser" || stage === directInstallStages.filesInstall) {
+    if (stage === "browser") {
       state.outcomes[stage] = "failure";
       await persist(state);
     }
@@ -1410,8 +1282,7 @@ async function main(): Promise<void> {
     const errors = await collectFailures([
       () => withStageRecovery(stage, () => recoverSwapAtStageEntry(stage, swapOptions().stateDirectory, swapOptions), async () => {
         if (stage === "member-join") await publishMemberJoin(currentState);
-        else if (stage === directInstallStages.filesInstall) await withStandIn(stage, currentState, () => installFilesAndServices(currentState), true);
-        else if (stage === directInstallStages.health) await windowsHealth(currentState);
+        else if (stage === healthStage) await windowsHealth(currentState);
         else if (stage !== "inventory") await run(stage, currentState);
       }),
       async () => { if (["reinstall", "journey", "access", "browser"].includes(stage)) await timed(`${stage} sign-in refresh`, () => refreshWindowsSavedSignIns(currentState.signIns)); },
@@ -1650,10 +1521,10 @@ export async function startWindowsWindowWatch(roots: WindowRoot[]) {
 }
 
 export function windowsFailureDetail(stage: string | undefined, error: unknown, receipts: boolean): string {
-  if (stage === directInstallStages.health || receipts && stage && ["receipt-selection", "install"].includes(stage)) {
+  if (stage === healthStage || receipts && stage && ["receipt-selection", "install"].includes(stage)) {
     const first: unknown = error instanceof AggregateError ? error.errors[0] : error;
     if (first instanceof WindowsReceiptFailure) return first.message;
-    return (stage === directInstallStages.health ? windowsHealthAccessCode(first) : undefined) ?? `WINDOWS_${stage.replace("-", "_").toUpperCase()}_FAILED`;
+    return (stage === healthStage ? windowsHealthAccessCode(first) : undefined) ?? `WINDOWS_${stage.replace("-", "_").toUpperCase()}_FAILED`;
   }
   return error instanceof AccessFailure ? safeAccessError(error) : error instanceof Error ? error.message : String(error);
 }

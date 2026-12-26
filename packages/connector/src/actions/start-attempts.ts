@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
 import { writeFileDurablyExclusive } from "../durable-write.ts";
+import { endGeminiLaunch, GEMINI_RECHECK_MS } from "../gemini-windows-launcher.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -45,6 +46,21 @@ function gatewayConversationIn(database: DatabaseSync, sessionId: string): boole
     WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
     UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
   `).get(sessionId, sessionId) !== undefined;
+}
+
+/**
+ * The route a conversation was first seen on, the one answer to "which route". An unrouted sighting
+ * comes first: such a conversation has no route that can be trusted.
+ */
+function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
+  if (unclearGeminiIn(database, sessionId) === "unrouted") return "unrouted";
+  if (gatewayConversationIn(database, sessionId)) return "gateway";
+  const own = database.prepare(`
+    SELECT 1 FROM gemini_own WHERE session = ?
+    UNION ALL SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
+    WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
+  `).get(sessionId, sessionId);
+  return own === undefined ? undefined : "own-login";
 }
 
 function gatewayPaneIn(database: DatabaseSync, paneId: string, terminalId?: string): boolean {
@@ -102,6 +118,7 @@ export class StartAttempts {
   private closed = false;
   private readonly onDiagnostic: (message: string, error: unknown) => void;
   private readonly liveWrites = new Set<string>();
+  private recheck: NodeJS.Timeout | undefined;
 
   public constructor(stateRoot: string, nodeId: string, capacity = 100_000,
     onDiagnostic: (message: string, error: unknown) => void = () => undefined) {
@@ -141,6 +158,9 @@ export class StartAttempts {
         CREATE TABLE IF NOT EXISTS gemini_conversations (
           session TEXT NOT NULL, start TEXT NOT NULL, PRIMARY KEY (session, start)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS gemini_own (
+          session TEXT PRIMARY KEY NOT NULL
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS gemini_unclear (
           session TEXT PRIMARY KEY NOT NULL, unrouted INTEGER NOT NULL CHECK (unrouted IN (0, 1))
         ) STRICT;
@@ -178,13 +198,30 @@ export class StartAttempts {
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
         .run(instancePrefix, instancePrefix);
-      endOwnLaunches(database, this.launcherRoot, this.onDiagnostic);
+      this.endLeftLaunches(database);
     } catch (error: unknown) {
       database.close();
       throw error;
     }
     this.database = database;
     return database;
+  }
+
+  /** Ends what an earlier run left, and looks again at whatever has no outcome yet; only those, never this run's. */
+  private endLeftLaunches(database: DatabaseSync, only?: ReadonlySet<string>): void {
+    const left = endOwnLaunches(database, this.launcherRoot, this.onDiagnostic, only);
+    if (left.size > 0) this.recheckLater(database, left);
+  }
+
+  /** Nothing catches what a timer throws, so a read that fails here is said and tried again. */
+  private recheckLater(database: DatabaseSync, left: ReadonlySet<string>): void {
+    this.recheck = setTimeout(() => {
+      try { this.endLeftLaunches(database, left); }
+      catch (error: unknown) {
+        this.onDiagnostic("Unfinished launches could not be read.", error);
+        this.recheckLater(database, left);
+      }
+    }, GEMINI_RECHECK_MS).unref();
   }
 
   private existingDatabase(): DatabaseSync | undefined {
@@ -515,6 +552,24 @@ export class StartAttempts {
       currentDaemon: row.currentDaemon === 1 };
   }
 
+  /** The gateway lane this terminal was started by, wherever the pane has moved to since. */
+  public geminiTerminalLane(terminalId: string, daemonIdentity: string): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
+    const row = this.existingDatabase()?.prepare(`
+      SELECT attempts.id, CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
+      FROM start_attempts AS attempts JOIN start_receipts USING (id)
+      LEFT JOIN launch_settlements ON attempt = attempts.id
+      WHERE terminal = ? AND started = 1 AND refusal IS NULL
+        AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
+        AND COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) = ?
+        AND json_extract(result, '$.terminalReleased') IS NOT 1
+      ORDER BY attempts.rowid DESC LIMIT 1
+    `).get(terminalId, daemonIdentity);
+    if (row === undefined) return undefined;
+    const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
+    if (typeof row.id !== "string" || receipt?.launch?.childEnv === undefined) throw new Error("Unreadable Gemini gateway receipt");
+    return { id: row.id, marker: receipt.launch };
+  }
+
   public hasGeminiGatewayLane(paneId: string): boolean {
     const database = this.existingDatabase();
     return database !== undefined && gatewayPaneIn(database, paneId);
@@ -533,11 +588,9 @@ export class StartAttempts {
 
   /** Never decided by terminal, which changes on upgrade and is released by own-login starts. */
   public geminiConversationRoute(sessionId: string, paneId: string, folder?: string): "gateway" | "own-login" | "unrecorded" {
-    const unclear = this.unclearGeminiConversation(sessionId);
-    if (unclear === "unrouted") return "unrecorded";
-    if (this.geminiGatewayConversation(sessionId)) return "gateway";
-    if (this.startedConversation(sessionId)) return "own-login";
-    if (unclear === "unread") return "unrecorded";
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined) return known === "unrouted" ? "unrecorded" : known;
+    if (this.unclearGeminiConversation(sessionId) === "unread") return "unrecorded";
     const asked = folder === undefined ? undefined : folderKey(folder);
     return this.unsavedGatewayStarts().some(start => start.pane === paneId
       || (asked !== undefined && typeof start.folder === "string" && folderKey(start.folder) === asked))
@@ -546,7 +599,7 @@ export class StartAttempts {
 
   /** False for a recorded conversation, which gets its answer whatever folder is asked from. */
   public geminiFolderDecides(sessionId: string): boolean {
-    return this.unclearGeminiConversation(sessionId) === undefined && !this.geminiGatewayConversation(sessionId) && !this.startedConversation(sessionId)
+    return this.unclearGeminiConversation(sessionId) === undefined && this.rememberedGeminiRoute(sessionId) === undefined
       && this.unsavedGatewayStarts().some(start => typeof start.folder === "string");
   }
 
@@ -561,11 +614,18 @@ export class StartAttempts {
     `).all() ?? [];
   }
 
-  private startedConversation(sessionId: string): boolean {
-    return this.existingDatabase()?.prepare(`
-      SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
-      WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
-    `).get(sessionId) !== undefined;
+  public rememberedGeminiRoute(sessionId: string): "gateway" | "own-login" | "unrouted" | undefined {
+    const database = this.existingDatabase();
+    return database === undefined ? undefined : rememberedRouteIn(database, sessionId);
+  }
+
+  /** For an agy shown not to be a gateway one. A conversation first seen on the gateway stays there. */
+  public rememberOwnGeminiConversation(sessionId: string): boolean {
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined) return known !== "unrouted";
+    this.open().prepare("INSERT OR IGNORE INTO gemini_own (session) VALUES (?)").run(sessionId);
+    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? AND unrouted = 0").run(sessionId);
+    return true;
   }
 
   /** True once an own-login start has taken this terminal back from its latest gateway lane. */
@@ -587,9 +647,10 @@ export class StartAttempts {
     `).run(target.workspaceId, target.paneId, target.terminalId);
   }
 
-  /** False for a conversation begun on the own sign-in, which never becomes a gateway one. */
+  /** False for a conversation first seen on the own sign-in, or unrouted: neither becomes a gateway one. */
   public recordGeminiGatewayConversation(id: string, sessionId: string): boolean {
-    if (!this.geminiGatewayConversation(sessionId) && this.startedConversation(sessionId)) return false;
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined && known !== "gateway") return false;
     if (!this.geminiLaneHolds(id, sessionId)) {
       this.writeReceipt(database => {
         this.bindGeminiGatewaySession(id, sessionId);
@@ -604,7 +665,8 @@ export class StartAttempts {
 
   /** An unrouted sighting stays; one left by a failed read lasts until the lane is verified. */
   public recordUnclearGeminiConversation(sessionId: string, unrouted: boolean): void {
-    if (this.geminiGatewayConversation(sessionId) || this.startedConversation(sessionId)) return;
+    const known = this.rememberedGeminiRoute(sessionId);
+    if (known !== undefined && known !== "unrouted") return;
     this.open().prepare(`
       INSERT INTO gemini_unclear (session, unrouted) VALUES (?, ?)
       ON CONFLICT(session) DO UPDATE SET unrouted = max(unrouted, excluded.unrouted)
@@ -793,6 +855,7 @@ export class StartAttempts {
 
   public close(): void {
     this.closed = true;
+    clearTimeout(this.recheck);
     this.database?.close();
     this.database = undefined;
   }
@@ -855,26 +918,43 @@ function launcherEnd(folder: string): "never-ran" | "ran" | undefined {
  * No host reads back a launch the connector made its own attempt for (its attempt is its request),
  * so one an earlier run left unfinished is ended here, or it would count for its lane for good.
  */
-function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void): void {
+function endOwnLaunches(database: DatabaseSync, launcherRoot: string, onDiagnostic: (message: string, error: unknown) => void,
+  only?: ReadonlySet<string>): Set<string> {
+  const unended = new Set<string>();
   const left = database.prepare(`
-    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link
+    SELECT settlement.request AS request, settlement.attempt AS attempt, json_extract(receipt.result, '$.launch.link') AS link,
+      json_extract(receipt.result, '$.launch.script') AS script
     FROM launch_settlements AS settlement JOIN start_receipts AS receipt ON receipt.id = settlement.attempt
     WHERE settlement.attempt = settlement.request AND settlement.outcome IS NULL
   `).all();
-  for (const { request, attempt, link } of left) {
+  const windowsRoot = join(dirname(launcherRoot), "gemini-windows");
+  for (const { request, attempt, link, script } of left) {
     // Only a folder directly under the root is ever removed, so a wrong link cannot take the root with it.
-    if (typeof link !== "string" || dirname(dirname(link)) !== launcherRoot) continue;
-    const folder = dirname(link);
-    // Each launch on its own: none may keep the connector from starting.
-    try {
-      const end = launcherEnd(folder);
-      if (end === undefined) continue;
-      if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(String(attempt));
-      rmSync(folder, { recursive: true, force: true });
-      database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(String(request));
-    } catch (error: unknown) {
-      onDiagnostic("An unfinished launch could not be ended at start.", error);
+    const folder = typeof link === "string" && dirname(dirname(link)) === launcherRoot ? dirname(link) : undefined;
+    // On Windows the link is agy itself; what belongs to the launch are its files beside the arguments file.
+    const argumentsFile = typeof script === "string" && dirname(script) === windowsRoot ? script : undefined;
+    if (folder === undefined && argumentsFile === undefined || only !== undefined && !only.has(String(request))) continue;
+    if (!endOwnLaunch(database, { request: String(request), attempt: String(attempt), folder, argumentsFile }, onDiagnostic)) {
+      unended.add(String(request));
     }
+  }
+  return unended;
+}
+
+/** Settles one launch that is over; false while it has no outcome. Each on its own, so none keeps the connector from starting. */
+function endOwnLaunch(database: DatabaseSync,
+  { request, attempt, folder, argumentsFile }: Readonly<{ request: string; attempt: string; folder: string | undefined; argumentsFile: string | undefined }>,
+  onDiagnostic: (message: string, error: unknown) => void): boolean {
+  try {
+    const end = folder === undefined ? endGeminiLaunch(argumentsFile!, error => { onDiagnostic("A Gemini launch process could not be checked.", error); }) : launcherEnd(folder);
+    if (end === undefined) return false;
+    if (end === "ran") database.prepare(MARK_LAUNCH_RAN).run(attempt);
+    if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+    database.prepare("UPDATE launch_settlements SET outcome = 'fenced' WHERE request = ?").run(request);
+    return true;
+  } catch (error: unknown) {
+    onDiagnostic("An unfinished launch could not be ended at start.", error);
+    return false;
   }
 }
 
