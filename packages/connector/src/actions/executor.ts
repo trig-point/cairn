@@ -559,7 +559,7 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
-  /** The one look at the input line a marked prompt takes, shared by both runs of a write hook. */
+  /** The single input-line check for a marked prompt, shared by both runs of a write hook. */
   inputLineCheck?: Promise<string | undefined>;
   /** A Codex resume with no paid record, until its file has been looked at. */
   codexSession?: { sessionId: string; named?: string };
@@ -706,7 +706,7 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
-/** The most the check for text in the input line may hold back an operator's message. */
+/** Maximum time the input-line check may delay an operator's message. */
 const INPUT_LINE_CHECK_MS = 750;
 const CLEAR_LINE_MAX_REREADS = 10;
 const COMMAND_PROOF_POLL_MILLISECONDS = 250;

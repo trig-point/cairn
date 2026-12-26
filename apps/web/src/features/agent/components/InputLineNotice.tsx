@@ -6,12 +6,12 @@ import type { ClearLineReply } from "../../send/index.ts";
 
 /**
  * The text that held a message back, as the agent's input line shows it, and the operator's button that
- * clears exactly those rows. `onChange` hears the rows that still stand, undefined once the line is empty.
+ * clears exactly those rows. `onChange` receives the remaining rows, or undefined once the line is empty.
  */
 export function InputLineNotice({ inputLine, agentName, onClear, onChange, className = "" }: {
   inputLine: InputLineRows;
   agentName?: string | undefined;
-  /** Absent while nothing can clear this line: the machine does not offer it, or the agent has no session yet. */
+  /** Absent when the line cannot be cleared: the machine does not offer it, or the agent has no session yet. */
   onClear: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
   onChange: (inputLine: InputLineRows | undefined) => void;
   className?: string;

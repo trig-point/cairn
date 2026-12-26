@@ -469,7 +469,7 @@ interface AgentSurfaceBaseProps {
   terminal: SurfaceTerminal;
   question?: AgentQuestion | null;
   sends?: readonly RecentSend[];
-  /** Clears the shown rows from the agent's input line; absent while nothing can. */
+  /** Clears the shown rows from the agent's input line; absent when clearing is unavailable. */
   onClearLine?: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
   /** The page's send store; without one a refused message is not brought back. */
   sendStore?: HeldSendStore;

@@ -2530,7 +2530,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "error" },
       requestId: { kind: "string", minLength: 1, optional: true },
-      // The rows that stand in the input line of a message refused for them.
+      // The rows in the input line of a refused message.
       inputLine: {
         kind: "object", optional: true,
         fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },

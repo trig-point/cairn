@@ -628,7 +628,7 @@ export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
   | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
-  /** The rows that stand in the input line, sent only to a sender that set inputLineCheck. */
+  /** The rows in the input line, sent only to a sender that set inputLineCheck. */
   | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
   | Readonly<{ code: "session-not-found"; cause?: StartRefusalCause; lastFolder: string }>;

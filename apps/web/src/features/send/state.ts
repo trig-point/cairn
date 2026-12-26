@@ -49,7 +49,7 @@ export interface SendRecord {
   readonly errorCode?: ErrorMessage["code"];
   /** The host's whole line for a refused prompt; only its known short lines are shown as written. */
   readonly errorMessage?: string;
-  /** The rows that stand in the agent's input line, on a send refused for them. */
+  /** The rows in the agent's input line on a refused send. */
   readonly inputLine?: InputLineRows;
   readonly unknownReason?: string;
   readonly deliveryNote?: string;

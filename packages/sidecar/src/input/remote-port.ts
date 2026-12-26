@@ -85,7 +85,7 @@ class RemoteInputPortError extends Error {
   /** True when the machine proved the action never reached the pane. */
   public readonly nothingTyped: boolean;
   public readonly composerBusy: boolean;
-  /** The rows that stand in the input line, on a refusal made for them. */
+  /** The rows in the input line on a refusal. */
   public inputLine?: InputLineRows;
 
   public constructor(

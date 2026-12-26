@@ -36,11 +36,11 @@ export interface SendKey {
  */
 export type TerminalDataSource = "user" | "reply";
 
-/** The rows that stand after a Clear line, or why it is not known that any key did its work. */
+/** The rows remaining after a Clear line, or why it is unclear whether the key worked. */
 export type ClearLineReply = InputLineRows | Readonly<{ failed: string }>;
 
 export interface SendTransportContextValue {
-  /** Clears exactly these rows from the agent's input line; absent without a connection that can. */
+  /** Clears exactly these rows from the agent's input line; absent when no connection can clear it. */
   readonly clearInputLine?: (key: SendKey, epoch: number, rows: readonly string[]) => Promise<ClearLineReply>;
   readonly store: SendStateStore;
   readonly keyboardStore: KeyboardStateStore;
