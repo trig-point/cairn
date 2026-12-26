@@ -856,28 +856,67 @@ async function wheeledAgentTerminal(screenOnlyReads: number): Promise<Page> {
 
 void test("the mouse wheel reads again after a history read that brought only the screen", async () => {
   const page = await wheeledAgentTerminal(1);
+  await page.clock.install();
   await page.mouse.wheel(0, -100);
   await page.getByRole("button", { name: "Back to live" }).waitFor();
+  await page.clock.fastForward(1_000);
   await page.mouse.wheel(0, -100);
   await page.getByText(/^older-\d+/u).first().waitFor();
   assert.equal((await sentOf(page, "agent.recent")).length, 2);
   await page.close();
 });
 
-void test("a wheel turn below the terminal's last row moves the view", async () => {
-  const page = await wheeledAgentTerminal(0);
-  await page.mouse.wheel(0, -100);
-  await page.getByText(/^older-\d+/u).first().waitFor();
+/** Puts the pointer in the strip of the terminal's box that its rows leave empty. */
+async function hoverBelowRows(page: Page): Promise<void> {
   const strip = await page.locator(".xterm").evaluate((terminal) => {
     const box = terminal.parentElement!.getBoundingClientRect();
     const below = terminal.getBoundingClientRect().bottom;
     return { x: box.x + 100, y: (below + box.bottom) / 2, height: box.bottom - below };
   });
   assert.ok(strip.height > 1, `no room below the last row: ${String(strip.height)} px`);
+  await page.mouse.move(strip.x, strip.y);
+}
+
+/** Turns the wheel once and says whether the page stopped the browser from also scrolling what is around it. */
+async function turnStopped(page: Page): Promise<boolean> {
+  await page.evaluate(() => {
+    delete document.body.dataset.turnStopped;
+    window.addEventListener("wheel", (turn) => {
+      if (turn.isTrusted) document.body.dataset.turnStopped = String(turn.defaultPrevented);
+    }, { once: true });
+  });
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(() => document.body.dataset.turnStopped !== undefined);
+  return await page.evaluate(() => document.body.dataset.turnStopped === "true");
+}
+
+/** Has the agent's program change the terminal's mode, and waits until xterm has drawn past it. */
+async function agentWrites(page: Page, data: string): Promise<void> {
+  const { paneId, geometry } = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "pane.output", paneId, epoch: 1, sequence: 1, full: false, epochReason: "resubscribe", geometry,
+    data: Buffer.from(`${data}\u001b[Hmode-set`).toString("base64") });
+  await page.getByText("mode-set").first().waitFor();
+}
+
+for (const [program, mode] of [["on the other screen", "\u001b[?1049h"], ["taking the mouse itself", "\u001b[?1000h\u001b[?1006h"]] as const) {
+  void test(`a wheel turn below the rows is left alone for a program ${program}`, async () => {
+    const page = await wheeledAgentTerminal(0);
+    await agentWrites(page, mode);
+    await hoverBelowRows(page);
+    assert.equal(await turnStopped(page), false);
+    assert.deepEqual(await sentOf(page, "agent.keys"), []);
+    await page.close();
+  });
+}
+
+void test("a wheel turn below the terminal's last row moves the view", async () => {
+  const page = await wheeledAgentTerminal(0);
+  await page.mouse.wheel(0, -100);
+  await page.getByText(/^older-\d+/u).first().waitFor();
+  await hoverBelowRows(page);
   const rows = () => page.locator(".xterm-rows").innerText();
   const before = await rows();
-  await page.mouse.move(strip.x, strip.y);
-  await page.mouse.wheel(0, -100);
+  assert.equal(await turnStopped(page), true);
   await page.waitForFunction((shown) => (document.querySelector(".xterm-rows") as HTMLElement).innerText !== shown, before);
   await page.close();
 });
