@@ -12,6 +12,7 @@ import {
   clearStoredSpawnDraft,
   draftFromRecentLane,
   resumesAtSessionSettings,
+  acceptsSavedStart,
   draftFromTemplate,
   templateFromDraft,
   emptySpawnDraft,
@@ -64,6 +65,8 @@ export interface SpawnFormProps {
   readonly snapshot: FleetSnapshot;
   readonly initialDraft?: Partial<SpawnDraft>;
   readonly pendingRecord?: SpawnRecord | undefined;
+  /** Confirmed starts that a later saved setup took the form from. */
+  readonly otherStarts?: readonly SpawnRecord[] | undefined;
   readonly recentLanes?: Readonly<{ lanes: readonly RecentClosedLane[] | undefined; isLoading: boolean; isError: boolean }> | undefined;
   readonly templates?: SavedLaneTemplatesProps | undefined;
   readonly onSubmit?: (draft: SpawnDraft, previousRequestId?: string) => void;
@@ -116,6 +119,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     effort: draft.effort,
     ...(draft.bypass === true ? { bypass: true } : {}),
     ...(draft.oneShot === true ? { oneShot: true } : {}),
+    ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
   };
 }
@@ -134,14 +138,14 @@ const spawnSectionClass = (hasSideColumn: boolean): string => hasSideColumn
   ? "mx-auto grid w-full max-w-5xl grid-cols-[minmax(0,1fr)] items-start gap-6 p-5 sm:p-8 lg:grid-cols-[minmax(0,48rem)_minmax(16rem,20rem)]"
   : "mx-auto flex w-full max-w-3xl flex-col gap-5 p-5 sm:p-8";
 
-function SpawnSideColumn({ templates, recentLanes, disabled, onSelect, onStartTemplate, onSaveTemplate }: Readonly<{
-  templates: SpawnFormProps["templates"]; recentLanes: SpawnFormProps["recentLanes"]; disabled: boolean; onSelect: (lane: RecentClosedLane) => void;
+function SpawnSideColumn({ templates, recentLanes, disabled, savedStartLocked, onSelect, onStartTemplate, onSaveTemplate }: Readonly<{
+  templates: SpawnFormProps["templates"]; recentLanes: SpawnFormProps["recentLanes"]; disabled: boolean; savedStartLocked: boolean; onSelect: (lane: RecentClosedLane) => void;
   onStartTemplate: (template: SavedLaneTemplate) => void; onSaveTemplate: ((id: string) => void) | undefined;
 }>): React.JSX.Element | null {
   if (templates === undefined && recentLanes === undefined) return null;
   return (
     <div className="grid min-w-0 content-start gap-4">
-      {templates === undefined ? null : <SavedLaneTemplates {...templates} disabled={disabled} onStart={onStartTemplate} onSave={onSaveTemplate} />}
+      {templates === undefined ? null : <SavedLaneTemplates {...templates} disabled={savedStartLocked} onStart={onStartTemplate} onSave={onSaveTemplate} />}
       {recentLanes === undefined ? null : <RecentlyClosedLanes {...recentLanes} disabled={disabled} onSelect={onSelect} />}
     </div>
   );
@@ -595,6 +599,29 @@ function SpawnStatusNotices({
   );
 }
 
+function otherStartNotice(record: SpawnRecord): string {
+  switch (record.status) {
+    case "acknowledged": return `Started ${record.name}`;
+    case "pending":
+    case "start-unconfirmed": return `Starting ${record.name}`;
+    case "confirm":
+    case "reusable": return `${record.name} not started`;
+    case "failed":
+    case "unknown": return `${record.name}: ${spawnErrorNotice(record)}`;
+  }
+}
+
+function OtherStarts({ records }: Readonly<{ records: readonly SpawnRecord[] | undefined }>): React.JSX.Element | null {
+  if (records === undefined || records.length === 0) return null;
+  return (
+    <ul className="m-0 grid list-none gap-1 p-0" role="status">
+      {records.map((record) => (
+        <li key={record.requestId} className="border border-border bg-bg-sunk px-3 py-2 text-step--1 text-ink-2">{otherStartNotice(record)}</li>
+      ))}
+    </ul>
+  );
+}
+
 function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, localError: string | null) {
   const spawnedAgent = record?.spawnedAgent;
   const liveSpawnedAgent = spawnedAgent === undefined
@@ -626,6 +653,7 @@ export function SpawnForm({
   snapshot,
   initialDraft = {},
   pendingRecord,
+  otherStarts,
   recentLanes,
   templates,
   onSubmit,
@@ -665,6 +693,7 @@ export function SpawnForm({
   const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
   const hasAction = hasPlacementAction(pendingRecord);
   const formLocked = isPending || hasAction;
+  const savedStartLocked = formLocked && !acceptsSavedStart(pendingRecord);
   const automatic = draft.machine === "";
   const isParentSelectionUnavailable = parentOptions.length === 0;
   const directoryUnavailableReason = automatic ? null : missingDirectoryCapability(selectedMachineOption?.feed);
@@ -720,7 +749,7 @@ export function SpawnForm({
   };
 
   const templateActions = templateHandlers({
-    formLocked, draft, snapshot, machineOptions, onSubmit, onSaveTemplate, setLocalError,
+    formLocked: savedStartLocked, draft, snapshot, machineOptions, onSubmit, onSaveTemplate, setLocalError,
     showDraft: (templateDraft) => {
       skipStoredDraftWriteRef.current = false;
       setDraft(templateDraft);
@@ -777,6 +806,7 @@ export function SpawnForm({
       </header>
 
       <SpawnStatusNotices {...spawnNotices(pendingRecord, snapshot, localError)} />
+      <OtherStarts records={otherStarts} />
 
       <form className="grid grid-cols-[minmax(0,1fr)] gap-4" onSubmit={handleSubmit} aria-busy={isPending}>
         <fieldset className="contents" disabled={formLocked}>
@@ -932,14 +962,14 @@ export function SpawnForm({
 
         <MachineFeedSubmissionCaveat selectedMachineOption={selectedMachineOption} />
         </fieldset>
-        {hasAction ? (
+        {bypassToConfirm !== null ? (
+          <BypassConfirmation draft={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)} />
+        ) : hasAction ? (
           <PlacementActions record={pendingRecord} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />
-        ) : bypassToConfirm === null ? (
+        ) : (
           <button data-walk="spawn-submit" className="button-primary justify-self-start" type="submit" disabled={isPending || !kindAvailable || spawnUnavailableReason !== null || routeRefusal !== null || committedAgentName(draft.name).length === 0}>
             {submitLabel}
           </button>
-        ) : (
-          <BypassConfirmation draft={bypassToConfirm} onConfirm={confirmBypass} onCancel={() => setBypassToConfirm(null)} />
         )}
       </form>
       {pendingRecord?.status === "acknowledged" || formLocked ? null : (
@@ -954,6 +984,7 @@ export function SpawnForm({
         templates={templates}
         recentLanes={recentLanes}
         disabled={formLocked}
+        savedStartLocked={savedStartLocked}
         onSelect={handleSelectRecentLane}
         onStartTemplate={templateActions.start}
         onSaveTemplate={templateActions.save}

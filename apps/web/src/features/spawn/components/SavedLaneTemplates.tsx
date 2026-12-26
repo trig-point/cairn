@@ -8,6 +8,9 @@ export interface SavedLaneTemplatesProps {
   readonly isError: boolean;
   readonly isSaving?: boolean;
   readonly saveError?: string | null;
+  readonly editError?: string | null;
+  readonly onRename?: ((id: string, to: string) => void) | undefined;
+  readonly onDelete?: ((id: string) => void) | undefined;
 }
 
 type SavedLaneTemplatesPanelProps = SavedLaneTemplatesProps & Readonly<{
@@ -27,6 +30,56 @@ function TemplateRowContent({ template }: Readonly<{ template: SavedLaneTemplate
       {template.folder === undefined ? null : <span className="truncate text-step--1 text-ink-3">{template.folder}</span>}
     </>
   );
+}
+
+type TemplateStep = Readonly<{ kind: "idle" } | { kind: "delete" } | { kind: "rename"; to: string }>;
+
+/** Takes its step from its owner, so what each button does is testable without a browser. */
+export function TemplateActions({ id, step, disabled, onStep, onRename, onDelete }: Readonly<{
+  id: string; step: TemplateStep; disabled: boolean; onStep: (step: TemplateStep) => void;
+  onRename: ((id: string, to: string) => void) | undefined; onDelete: ((id: string) => void) | undefined;
+}>): React.JSX.Element {
+  const cancel = <button className="button-quiet" type="button" onClick={() => onStep({ kind: "idle" })}>Cancel</button>;
+  if (step.kind === "delete") {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-step--1 text-ink-2">
+        <span>Delete {id}?</span>
+        <button className="button-quiet" type="button" disabled={disabled} onClick={() => { onStep({ kind: "idle" }); onDelete?.(id); }}>Delete</button>
+        {cancel}
+      </div>
+    );
+  }
+  if (step.kind === "rename") {
+    const submit = (event: FormEvent<HTMLFormElement>): void => {
+      event.preventDefault();
+      if (step.to === "") return;
+      onStep({ kind: "idle" });
+      if (step.to !== id) onRename?.(id, step.to);
+    };
+    return (
+      <form className="flex flex-wrap items-center gap-2" onSubmit={submit}>
+        <input
+          aria-label={`New name for ${id}`}
+          className="min-w-0 flex-1 border border-border-strong bg-bg px-3 py-2 text-step--1 text-ink outline-accent"
+          value={step.to}
+          onChange={(event) => onStep({ kind: "rename", to: event.target.value.replace(/\s/gu, "-") })}
+        />
+        <button className="button-quiet" type="submit" disabled={disabled || step.to === ""}>Save</button>
+        {cancel}
+      </form>
+    );
+  }
+  return (
+    <div className="flex gap-2">
+      {onRename === undefined ? null : <button className="button-quiet" type="button" disabled={disabled} onClick={() => onStep({ kind: "rename", to: id })}>Rename</button>}
+      {onDelete === undefined ? null : <button className="button-quiet" type="button" disabled={disabled} onClick={() => onStep({ kind: "delete" })}>Delete</button>}
+    </div>
+  );
+}
+
+function TemplateRowActions(props: Readonly<Omit<Parameters<typeof TemplateActions>[0], "step" | "onStep">>): React.JSX.Element {
+  const [step, setStep] = useState<TemplateStep>({ kind: "idle" });
+  return <TemplateActions {...props} step={step} onStep={setStep} />;
 }
 
 function SaveTemplateField({ disabled, isSaving, saveError, onSave }: Readonly<{
@@ -60,6 +113,7 @@ function SaveTemplateField({ disabled, isSaving, saveError, onSave }: Readonly<{
 
 export function SavedLaneTemplates({
   templates, isLoading, isError, isSaving = false, saveError = null, disabled = false, onStart, onSave,
+  editError = null, onRename, onDelete,
 }: SavedLaneTemplatesPanelProps): React.JSX.Element {
   return (
     <aside className="grid gap-3 border border-border-strong bg-bg p-4" aria-labelledby="saved-lane-templates-heading" data-walk="spawn-templates">
@@ -73,7 +127,7 @@ export function SavedLaneTemplates({
       ) : (
         <ul className="m-0 grid list-none gap-2 p-0">
           {templates.map((template) => (
-            <li key={template.id}>
+            <li key={template.id} className="grid gap-1">
               {onStart !== undefined && templateStartable(template) ? (
                 <button
                   type="button"
@@ -89,10 +143,14 @@ export function SavedLaneTemplates({
                   <TemplateRowContent template={template} />
                 </div>
               )}
+              {onRename === undefined && onDelete === undefined ? null : (
+                <TemplateRowActions id={template.id} disabled={disabled} onRename={onRename} onDelete={onDelete} />
+              )}
             </li>
           ))}
         </ul>
       )}
+      {editError === null ? null : <p className="m-0 text-step--1 text-caution" role="alert">{editError}</p>}
       {onSave === undefined ? null : <SaveTemplateField disabled={disabled} isSaving={isSaving} saveError={saveError} onSave={onSave} />}
     </aside>
   );

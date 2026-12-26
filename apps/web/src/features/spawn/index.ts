@@ -1,4 +1,4 @@
-export { SpawnProvider, useSpawnRecord, useSpawnTransport } from "./hooks/useSpawnState.ts";
+export { SpawnProvider, useSpawnRecord, useSpawnStartsBeside, useSpawnTransport } from "./hooks/useSpawnState.ts";
 export type { SpawnTransportContextValue } from "./hooks/useSpawnState.js";
 export { SpawnStateStore } from "./state.ts";
 export type { SpawnDraft } from "./state.js";

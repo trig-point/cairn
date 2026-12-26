@@ -236,6 +236,26 @@ void test("a template saved with bypass waits for the bypass confirmation; one w
   assert.deepEqual({ started, confirming }, { started: ["plain"], confirming: ["risky"] });
 });
 
+void test("a saved setup whose machine is gone or not connected says so at the click and starts nothing", async () => {
+  const [formModule] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as [typeof import("../src/features/spawn/components/SpawnForm.tsx")];
+  const connected = snapshotWith({});
+  const offline = reduceFleetMessage(connected, parseServerMessage({
+    type: "agent.feed.status", nodeId: "mac", status: "feed-unavailable", reason: "connector closed", unavailable: "offline",
+  }) as FleetFeedMessage, OBSERVED_AT);
+  const click = (snapshot: FleetSnapshot, machine: string): string | null => {
+    let said: string | null = null;
+    formModule.templateHandlers({
+      formLocked: false, draft: emptySpawnDraft, snapshot, machineOptions: listSpawnMachineOptions(snapshot),
+      onSubmit: () => assert.fail("nothing starts"), onSaveTemplate: undefined,
+      setLocalError: (error) => { said = error; }, showDraft: () => undefined,
+      confirmBypass: () => assert.fail("nothing starts"),
+    }).start({ id: "misc", machine, kind: "codex", folder: "/workspace" });
+    return said;
+  };
+  assert.equal(click(connected, "retired"), "The selected machine is not in the current fleet snapshot. Nothing was created.");
+  assert.equal(click(offline, "mac"), "The selected machine feed is unreachable. Nothing was created.");
+});
+
 void test("saving a Gemini catalog model drops the effort carried over from Claude", async () => {
   const [formModule] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as [typeof import("../src/features/spawn/components/SpawnForm.tsx")];
   const model = "gemini-4-neon-low";
