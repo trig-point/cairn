@@ -79,6 +79,18 @@ interface RailRenderContext {
   readonly groupItemsFor: (row: AgentRow) => readonly RailRowMenuItem[];
 }
 
+function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | undefined): void {
+  if (line === null) return;
+  line.title = Array.from(line.children)
+    .filter((part) => !part.classList.contains("fleet-rail__hidden-text"))
+    .map((part) => part.getAttribute("title") ?? part.textContent?.trim())
+    .filter(Boolean)
+    .join(" · ");
+  const tip = line.closest<HTMLElement>(".fleet-rail__row-tip");
+  if (tip !== null) tip.title = [hoverTitle, line.title].filter(Boolean).join("
+");
+}
+
 function renderSharedConversation(row: AgentRow, context: RailRenderContext): React.JSX.Element | null {
   const label = context.sharedConversations.get(sharedConversationRowKey(row));
   return label === undefined
@@ -466,7 +478,7 @@ function renderGroupRow(
           </span>
         )}
       </span>
-      <span className="fleet-rail__row-meta">
+      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
         {group.orchestrator === null ? null : (
           <>
             {renderStatus(group.orchestrator, context, collapsedLanes)}
@@ -524,7 +536,7 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
         {renderRowName(lane.name, context.band, "", hover.title)}
         <OneShotMark row={lane} />
       </span>
-      <span className="fleet-rail__row-meta">
+      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
         {renderStatus(lane, context)}
         {renderBypassMark(lane)}
         <PaidKeyMark row={lane} />
@@ -854,8 +866,7 @@ export function FleetRail({
         <RailNamedGroup
           key={placed.group.id}
           placed={placed}
-          band={band}
-          expanded={named.isExpanded(placed.group.id, placed.group.expanded)}
+            expanded={named.isExpanded(placed.group.id, placed.group.expanded)}
           writable={named.writable}
           onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
           onRename={(name) => named.apply({ kind: "rename", groupId: placed.group.id, name })}

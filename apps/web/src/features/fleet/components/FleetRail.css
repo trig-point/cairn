@@ -203,7 +203,7 @@
 }
 
 .fleet-rail__lane-tree--unparented {
-  --fleet-rail-leading-slot: 0px;
+  --fleet-rail-leading-slot: calc(var(--fleet-rail-control-size) + var(--spacing-2) - var(--group-box-lanes-start));
 }
 
 /* A standalone member has no group border beside its name. */
@@ -262,12 +262,18 @@
 
 .fleet-rail__row-name,
 .fleet-rail__row-status,
-.fleet-rail__summary {
+.fleet-rail__summary,
+.fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
   display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.fleet-rail__row-status {
+  flex: 0 0 auto;
+  max-inline-size: 100%;
 }
 
 .fleet-rail__bypass-mark {
@@ -325,7 +331,7 @@
 }
 
 .fleet-rail__summary-part + .fleet-rail__summary-part::before {
-  content: "·";
+  content: " ·";
   margin-right: var(--spacing-2);
 }
 

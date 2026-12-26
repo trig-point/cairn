@@ -216,7 +216,7 @@ const orderedRows = [
 const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
 
 /** The rail with one named group, on a host the test answers by hand. */
-async function openRail(context: BrowserContextOptions = {}, rows = orderedRows): Promise<Page> {
+async function openRail(context: BrowserContextOptions = {}, rows = orderedRows, group = storedGroup): Promise<Page> {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const origin = sharedWebTestServerUrl();
@@ -247,7 +247,7 @@ async function openRail(context: BrowserContextOptions = {}, rows = orderedRows)
     store.connect();
     store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
     show(rows);
-  }, { origin, rows, machineFeeds: feeds, group: storedGroup });
+  }, { origin, rows, machineFeeds: feeds, group });
   await unitRow(page, "scratch").waitFor();
   return page;
 }
@@ -276,9 +276,7 @@ void test("rail names align by depth and status sits below the name", ceiling, a
       const laneStart = (await name("web-lane-one")).x;
       assert.equal((await name("web-lane-two")).x, laneStart);
       assert.ok(laneStart > (await name("web-orch")).x);
-      const unparented = await name("unparented");
-      assert.equal(unparented.x, await page.locator('.fleet-rail__lane-tree:has([data-agent-name="unparented"])')
-        .evaluate((tree) => tree.getBoundingClientRect().x + parseFloat(getComputedStyle(tree).paddingLeft) + 8));
+      assert.equal((await name("unparented")).x, top);
       for (const agentName of ["standalone", "top-orch", "web-orch", "scratch"]) {
         const label = await name(agentName);
         const status = await box(`[data-agent-name="${agentName}"] .fleet-rail__row-meta`);
@@ -354,6 +352,28 @@ void test("a starting orchestrator reserves room beside its menu", ceiling, asyn
     const menu = await anchor.getByRole("button", { name: "Row menu" }).boundingBox();
     assert.ok(label && menu);
     assert.ok(label.x + label.width <= menu.x);
+  } finally {
+    await page.context().close();
+  }
+});
+
+void test("long rail notes spare the status and clipped group names have a title", ceiling, async () => {
+  const groupName = "A named group with a label too long for the available rail";
+  const otherName = "A shared conversation peer with a name too long for the status line";
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [
+    ...orderedRows, agent("shared", otherName, { sessionId: "session-term_e" }),
+  ], { ...storedGroup, name: groupName });
+  try {
+    const row = page.locator('[data-agent-name="scratch"]');
+    const status = row.locator(".fleet-rail__row-status");
+    const note = row.locator("[data-shared-conversation]");
+    assert.ok(await status.evaluate((element) => element.clientWidth > 0 && element.clientWidth >= element.scrollWidth));
+    assert.ok(await note.evaluate((element) => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis"));
+    const tooltip = await row.locator(".fleet-rail__row-meta").getAttribute("title");
+    assert.ok(tooltip?.includes("idle") && tooltip.includes(otherName));
+    const group = page.locator("[data-rail-group-header] .fleet-rail__row-name");
+    assert.ok(await group.evaluate((element) => element.scrollWidth > element.clientWidth));
+    assert.equal(await group.getAttribute("title"), groupName);
   } finally {
     await page.context().close();
   }
