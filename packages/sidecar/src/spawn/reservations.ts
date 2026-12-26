@@ -224,10 +224,12 @@ export type LaneReservation = Readonly<{
   canClose(): boolean;
   closed(proof?: RecoveredAttempt): void;
   failure(): StartFailure | undefined;
+  /** The name this start holds, which may be a numbered form of the one asked for. */
+  name(): string;
   finish(reply?: AgentSpawnedMessage, refusal?: string, dispatch?: string): "released" | undefined;
 }>;
 
-type Claim = { reserve: (nodeId?: string, route?: ManagedRoute) => LaneReservation; finish: LaneReservation["finish"] };
+type Claim = { reserve: (nodeId?: string, route?: ManagedRoute, numberTakenName?: boolean) => LaneReservation; finish: LaneReservation["finish"] };
 export type ReadStartAttempt = (nodeId: string, id: string, revoke: boolean) => Promise<RecoveredAttempt | undefined>;
 type BrowserReplay = { owner: string; isCurrent?: () => boolean };
 type ReleaseCheck = Readonly<{
@@ -517,6 +519,7 @@ export class LaneReservations {
         }
       },
       failure: () => failure,
+      name: () => row?.request.name ?? name,
       finish: (reply, refusal, dispatch) => {
         if (finished) return;
         finished = true;
@@ -545,7 +548,7 @@ export class LaneReservations {
       },
     };
     return {
-      reserve: (nodeId = request.nodeId, route) => {
+      reserve: (nodeId = request.nodeId, route, numberTakenName) => {
         if (finished || nodeId === undefined || managed !== (route !== undefined) || !this.#active.has(key) || requester.isCurrent?.() === false) throw new ReservationRefused("Reservation changed");
         if (row !== undefined) {
           if (this.#rows.get(key)?.phase !== "held") throw new ReservationRefused("Reservation changed");
@@ -559,7 +562,9 @@ export class LaneReservations {
         if (this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
           throw new StartIdUsed("Start ID already used");
         }
-        row = { request: { requestId: storageId, nodeId, name, kind }, ticket, principal, digest, id: reservation.id,
+        // No await between this choice and the store, so two starts cannot both take one name.
+        const claimedName = numberTakenName === true ? this.freeName(nodeId, name) : name;
+        row = { request: { requestId: storageId, nodeId, name: claimedName, kind }, ticket, principal, digest, id: reservation.id,
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
           ...(route === undefined ? {} : { placement: { startId: requestId, route } }),
@@ -569,6 +574,24 @@ export class LaneReservations {
       },
       finish: reservation.finish,
     };
+  }
+
+  /** The name, else its first of nine numbered forms that no agent on the machine and no open start holds. */
+  private freeName(nodeId: string, name: string): string {
+    const live = this.#liveFleet?.(nodeId);
+    const inventory = typeof live === "object" ? live : this.#observations.get(nodeId);
+    const taken = new Set([
+      ...(inventory?.agents ?? []).map((agent) => agent.agentName),
+      ...[...this.#charged.get(nodeId) ?? []].map((key) => this.#rows.get(key)!.request.name),
+    ]);
+    for (let number = 1; number <= 10; number += 1) {
+      const suffix = number === 1 ? "" : `-${number}`;
+      let stem = name;
+      while (stem.length > 1 && !isValidAgentName(`${stem}${suffix}`)) stem = stem.slice(0, -1);
+      if (!taken.has(`${stem}${suffix}`)) return `${stem}${suffix}`;
+    }
+    // All ten are held, so the machine refuses the name as it does a typed one.
+    return name;
   }
 
   private repeatRefusal(existing: Row): ReservationRefused {

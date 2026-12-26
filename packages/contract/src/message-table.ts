@@ -399,6 +399,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
+  numberTakenName: { kind: "boolean", optional: true },
 } as const;
 const launchRouteField = {
   kind: "union",
