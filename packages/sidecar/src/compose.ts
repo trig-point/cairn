@@ -1,4 +1,5 @@
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
+import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -142,6 +143,7 @@ import {
 } from "./connector-uplink/machine-authority.ts";
 import { SessionInputHandler, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
+import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
 import {
   RemotePaneObserver,
@@ -1050,8 +1052,7 @@ async function composeStartedSidecar(
     reportFor: (nodeId) => machineReports.read(nodeId),
     cairnDriftFor: harnessStatus.cairnDriftFor,
     feed: () => composedConsumer.current,
-    // CAI-7075 answers this from the updates it runs; until then no result of one reaches the host.
-    lastUpdateFailed: () => false,
+    lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
   });
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
@@ -1175,6 +1176,7 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer,
     clock: options.fenceReadinessClock,
   });
+  const inputScreen = composedAnswerPort({ config, uplink, machineAuthority, callDeadlineMs: config.input.daemonCallDeadlineMilliseconds });
   const questionIdentityTracker = new QuestionIdentityTracker();
   // The epoch is stamped into every questionId on the wire, so it is minted once for the process
   // here and nowhere else: a later rotation would refuse every answer already in flight.
@@ -1505,6 +1507,8 @@ async function composeStartedSidecar(
       uplink,
       machineAuthority,
     }),
+    readScreen: (nodeId, paneId) => inputScreen.readPane(nodeId, paneId, config.question.paneReadLines),
+    occupiedLineReason,
     deliveryTimeoutMs: config.input.deliveryTimeoutMilliseconds,
     pollIntervalMs: config.input.pollIntervalMilliseconds,
     observationLines: config.input.observationLines,
@@ -1788,8 +1792,7 @@ async function composeStartedSidecar(
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
-    // Every click is refused until the host builds the command (CAI-7073).
-    updateFor: () => undefined,
+    updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({
@@ -1853,6 +1856,7 @@ async function composeStartedSidecar(
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1916,6 +1920,7 @@ async function composeStartedSidecar(
         consumer.restateStatuses(consumer.availability().keys(), true);
         context.send({ type: "fleet.machine.name.saved", requestId });
       } },
+      "transport.drop": transportReports.disposition,
       "fleet.rail-groups.request": railGroups.disposition,
       ...terminalOperator.dispositions,
       ...terminalView.dispositions,
@@ -2075,6 +2080,7 @@ async function composeStartedSidecar(
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,
+      transportDropsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
       readFleetOccupancy: readOccupancy,
@@ -2102,6 +2108,7 @@ async function composeStartedSidecar(
     rulings.close();
     askRuns.close();
     updates.close();
+    await transportReports.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2177,6 +2184,7 @@ async function composeStartedSidecar(
         rulings.close();
         askRuns.close();
         updates.close();
+        await transportReports.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();
@@ -2840,6 +2848,7 @@ function composedAnswerPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
+  callDeadlineMs?: number;
   timer?: FenceReadinessTimer | undefined;
   clock?: MonotonicClock | undefined;
 }>): ReturnType<typeof createRemoteAnswerPort> {
@@ -2847,7 +2856,7 @@ function composedAnswerPort(options: Readonly<{
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) === true,
-    callDeadlineMs: options.config.kill.daemonCallTimeoutMilliseconds,
+    callDeadlineMs: options.callDeadlineMs ?? options.config.kill.daemonCallTimeoutMilliseconds,
     timer: options.timer,
     clock: options.clock,
   });

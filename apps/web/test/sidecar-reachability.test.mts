@@ -25,8 +25,8 @@ function answeringWith(response: Response | Error, calls: RecordedFetch[] = []) 
   };
 }
 
-function probeDeployed(response: Response, calls?: RecordedFetch[], accessSession = false) {
-  return probeSidecarReachability(deployedSocket, deployedOrigin, answeringWith(response, calls), accessSession);
+async function probeDeployed(response: Response, calls?: RecordedFetch[], accessSession = false) {
+  return (await probeSidecarReachability(deployedSocket, deployedOrigin, answeringWith(response, calls), accessSession)).reading;
 }
 
 void test("deployed, sidecar up: the same-origin health path answers 200 with credentials", async () => {
@@ -49,9 +49,26 @@ for (const status of [502, 530, 503]) {
 
 void test("a failed or timed-out fetch is an outage on either origin", async () => {
   for (const [socketUrl, pageOrigin] of [[deployedSocket, deployedOrigin], [devSocket, devPageOrigin]] as const) {
-    assert.equal(await probeSidecarReachability(socketUrl, pageOrigin, answeringWith(new TypeError("Failed to fetch"))), "unreachable");
+    assert.deepEqual(await probeSidecarReachability(socketUrl, pageOrigin, answeringWith(new TypeError("Failed to fetch"))), {
+      reading: "unreachable", status: "no-answer",
+    });
   }
 });
+void test("the health deadline includes a stalled body and preserves its HTTP status", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const readBody = Promise.withResolvers<unknown>();
+  const enteredBody = Promise.withResolvers<void>();
+  const reading = probeSidecarReachability(deployedSocket, deployedOrigin, () => Promise.resolve(
+    Object.assign(new Response(null, { status: 503 }), { json: () => { enteredBody.resolve(); return readBody.promise; } })));
+  await enteredBody.promise;
+  context.mock.timers.tick(5_000);
+  const pending = Symbol("pending");
+  assert.deepEqual(await Promise.race([reading, new Promise(resolve => setImmediate(() => resolve(pending)))]), {
+    reading: "unreachable", status: 503,
+  });
+  readBody.resolve({ status: "error", accessVerification: "on", error: "Missing sidecar.access.operatorEmail" });
+});
+
 function gateRun(signInExpiry?: ReturnType<typeof createSignInExpiryGuard>) {
   const refusals: number[] = [];
   const probes: Array<(reading: SidecarReachability) => void> = [];
