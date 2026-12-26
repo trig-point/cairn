@@ -476,6 +476,7 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-menu-open",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
+  "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
   "unrouted-agy",

@@ -266,8 +266,8 @@ void test("a lane's, an automation's and an ask's images are not kept", async (c
 void test("a held and an unconfirmed prompt keep the image and its record, and a refusal proven before typing keeps neither", async (context) => {
   const refusal = (message: string, code: "delivery-unconfirmed" | "internal") => new PromptAttachmentRefusal(message, code);
   for (const [failure, kept] of [
-    [refusal("Still in the agent's input box", "delivery-unconfirmed"), true],
-    [refusal("Images sent; delivery unconfirmed.", "delivery-unconfirmed"), true],
+    [refusal("Images are still in the input line.", "delivery-unconfirmed"), true],
+    [refusal("Image delivery unconfirmed.", "delivery-unconfirmed"), true],
     [refusal("Images could not be saved on the machine.", "internal"), false],
     [Object.assign(new Error("a menu is open"), { nothingTyped: true }), false],
   ] as const) {
@@ -297,7 +297,7 @@ void test("the page's own ID is the delivery ID of its live operator's prompt, a
 
 void test("an ID sent a second time types nothing, reads as unconfirmed and keeps the first delivery's pictures", async (context) => {
   const { port, directory, sentImages, send, states } = await keepingHarness(context);
-  port.promptFailure = new PromptAttachmentRefusal("Images sent; delivery unconfirmed.", "delivery-unconfirmed");
+  port.promptFailure = new PromptAttachmentRefusal("Image delivery unconfirmed.", "delivery-unconfirmed");
   await send([png(1)], OPERATOR, "operator", PAGE_ID);
   port.promptFailure = undefined;
   assert.deepEqual(errorOf(await send([png(2)], OPERATOR, "operator", PAGE_ID)), { code: "delivery-unconfirmed", message: "Message already sent" });
@@ -422,14 +422,14 @@ void test("an image prompt Claude Code still holds reads as still in its input b
   await assert.rejects(
     heldRemote.submitPrompt(NODE_ID, PANE_ID, "look", admission(), undefined, [png(21)]),
     (failure: unknown) => failure instanceof PromptAttachmentRefusal
-      && failure.message === "Still in the agent's input box"
+      && failure.message === "Images are still in the input line."
       && failure.routerCode === "delivery-unconfirmed",
   );
   const { remote: unconfirmedRemote } = remotePort({ promptAttachments: true, result: { ...result, submission: "unconfirmed" } });
   await assert.rejects(
     unconfirmedRemote.submitPrompt(NODE_ID, PANE_ID, "look", admission(), undefined, [png(22)]),
     (failure: unknown) => failure instanceof PromptAttachmentRefusal
-      && failure.message === "Images sent; delivery unconfirmed."
+      && failure.message === "Image delivery unconfirmed."
       && failure.routerCode === "delivery-unconfirmed",
   );
   const { remote: confirmedRemote } = remotePort({ promptAttachments: true, result: { ...result, submission: "confirmed" } });

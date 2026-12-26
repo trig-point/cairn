@@ -31,6 +31,7 @@ import type {
 import { admissionErrorCode } from "./index.ts";
 import {
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
+  ATTACHMENT_PASTE_FAILED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
   ATTACHMENT_WRITE_FAILED_TEXT,
   MENU_OPEN_TEXT,
@@ -196,6 +197,9 @@ export class RemoteInputPort implements DaemonInputPort {
         options?.requestId,
       );
     } catch (failure: unknown) {
+      if (failure instanceof RemoteInputPortError && failure.message.includes("prompt-image-draft-held")) {
+        throw new PromptAttachmentRefusal(PROMPT_HELD_TEXT, "operator-session-required");
+      }
       throw attachments === undefined ? failure : attachmentFailure(failure);
     }
     if (!writesEveryImage(result)) {
@@ -556,7 +560,7 @@ function attachmentFailure(failure: unknown): unknown {
     return new PromptAttachmentRefusal(ATTACHMENT_WRITE_FAILED_TEXT, "internal");
   }
   if (failure.message.includes("attachment-paste-failed")) {
-    return new PromptAttachmentRefusal("Image message was not sent.", "internal");
+    return new PromptAttachmentRefusal(ATTACHMENT_PASTE_FAILED_TEXT, "internal");
   }
   if (failure.message.includes("invalid-payload") || failure.message.includes("unsupported-action")) {
     return new PromptAttachmentRefusal(ATTACHMENT_REFUSED_TEXT, "validation-failed");

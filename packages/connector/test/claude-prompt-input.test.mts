@@ -14,6 +14,11 @@ void test("a Claude composer with an effort badge is ready and empty", () => {
   assert.deepEqual([readComposer(visible), promptBaseline(visible).composerEmpty], ["ready", true]);
 });
 
+void test("a dim suggestion is empty even with menu words in the history", () => {
+  const visible = ["Esc to cancel", "❯ 1. Previous choice", "", RULE, "❯\u00a0\u001b[2mAsk about the build\u001b[0m", RULE, "esc to interrupt"].join("\n");
+  assert.equal(promptBaseline(visible).composerEmpty, true);
+});
+
 void test("captured Claude effort badges leave the composer ready and empty", () => {
   const captures = ["onrule-medium-director", "onrule-high-cutorch", "effort-low", "effort-medium", "effort-high", "effort-xhigh", "effort-max"];
   const readings = captures.map((capture) => {
@@ -123,6 +128,13 @@ void test("Claude echoing two literal paths does not prove it received two image
   assert.equal(readPromptScreen(screen("two-image-paths-macos"), prompt, EMPTY_BASELINE), "unclear");
   const submitted = composerScreen([], ["❯ [Image #5][Image #6]Isolated ordinary chat image comparison", "", "  Attached image:", "  Attached image:"]);
   assert.equal(readPromptScreen(submitted, prompt, EMPTY_BASELINE), "submitted");
+});
+
+void test("a submitted turn needs every staged marker in its original order", () => {
+  const prompt = { text: "Look", imagePaths: ["/first.png", "/second.png"], imageNumbers: [5, 6] };
+  for (const markers of ["[Image #5]", "[Image #5][Image #7]", "[Image #6][Image #5]"]) {
+    assert.equal(readPromptScreen(composerScreen([], ["❯ " + markers + "Look", "  Attached image:", "  Attached image:"]), prompt, EMPTY_BASELINE), "unclear");
+  }
 });
 
 void test("a Bash permission prompt is never a composer, whatever sits above its rule", () => {
