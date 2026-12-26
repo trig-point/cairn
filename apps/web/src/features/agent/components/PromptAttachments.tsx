@@ -116,9 +116,13 @@ function useViewImageEvents(pageRef: RefObject<HTMLDivElement | null>, handlers:
     if (page === null) return;
     const inView = (event: Event): boolean => event.target instanceof Element && event.target.closest(ATTACHMENT_VIEWS) !== null;
     const paste = (event: ClipboardEvent): void => {
-      const chatTab = event.target instanceof Element
-        && event.target.closest('[data-view-tab="chat"][aria-selected="true"]') !== null;
-      if ((inView(event) || chatTab) && event.clipboardData?.getData("text/plain") === "") {
+      const target = event.target;
+      if (event.defaultPrevented || !(target instanceof Element)
+        || event.clipboardData?.getData("text/plain") !== "") return;
+      const bodyPaste = target === document.body && page.querySelector(ATTACHMENT_VIEWS) !== null;
+      const viewPaste = page.contains(target) && (inView(event)
+        || target.closest('[data-view-tab="chat"][aria-selected="true"]') !== null);
+      if (bodyPaste || viewPaste) {
         handlers.onPaste(event);
         if (event.defaultPrevented) event.stopPropagation();
       }
@@ -130,11 +134,11 @@ function useViewImageEvents(pageRef: RefObject<HTMLDivElement | null>, handlers:
       if (inView(event)) handlers.onDrop(event);
     };
     // Capture paste before the terminal consumes it in xterm.
-    page.addEventListener("paste", paste, true);
+    document.addEventListener("paste", paste, true);
     page.addEventListener("dragover", dragOver);
     page.addEventListener("drop", drop);
     return () => {
-      page.removeEventListener("paste", paste, true);
+      document.removeEventListener("paste", paste, true);
       page.removeEventListener("dragover", dragOver);
       page.removeEventListener("drop", drop);
     };
@@ -205,6 +209,7 @@ export function AttachmentStrip({
         <li className="relative" key={attachment.id}>
           <img
             alt={attachment.name}
+            draggable={false}
             className="block h-14 w-14 border border-border object-cover"
             src={attachment.previewUrl}
           />

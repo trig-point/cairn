@@ -1380,7 +1380,7 @@ void test("pasting and dropping on either agent view adds unsent images without 
       document.body.replaceChildren(host);
       harness.mountComposerDraftsFixture(host);
     }, sharedWebTestServerUrl());
-    const dispatch = (selector: string, type: "paste" | "drop", name: string, bytes = PNG, text = ""): Promise<boolean> => (
+    const dispatch = (selector: string, type: "paste" | "drop" | "dragover", name: string, bytes = PNG, text = ""): Promise<boolean> => (
       page.locator(selector).evaluate((target, { type, name, bytes, text }) => {
         const transfer = new DataTransfer();
         if (name !== "") transfer.items.add(new File([new Uint8Array(bytes)], name, { type: "image/png" }));
@@ -1392,6 +1392,7 @@ void test("pasting and dropping on either agent view adds unsent images without 
         return event.defaultPrevented;
       }, { type, name, bytes: [...bytes], text })
     );
+    assert.equal(await dispatch("[data-terminal-view]", "dragover", "drag.png"), true);
     assert.equal(await dispatch("[data-terminal-view]", "paste", "", PNG, "plain"), false);
     assert.equal(await dispatch("[data-terminal-view]", "paste", "mixed.png", PNG, "mixed"), false);
     assert.equal(await dispatch("[data-terminal-view]", "drop", "wrong.png", Buffer.from("wrong")), true);
@@ -1399,9 +1400,10 @@ void test("pasting and dropping on either agent view adds unsent images without 
     for (const view of ["terminal", "chat"] as const) {
       const tab = page.getByRole("tab", { name: view === "terminal" ? "Terminal" : "Chat" });
       await tab.click();
-      const pasteTarget = view === "terminal" ? "[data-terminal-view] [tabindex='0']" : "[data-view-tab='chat']";
+      const pasteTarget = view === "terminal" ? "[data-terminal-view] [tabindex='0']" : "body";
       const focused = page.locator(pasteTarget);
-      await focused.focus();
+      if (view === "terminal") await focused.focus();
+      else await page.getByText("Fixture chat").click();
       for (const type of ["paste", "drop"] as const) {
         const name = `${view}-${type}.png`;
         const target = type === "paste" ? pasteTarget : `[data-${view}-view]`;
@@ -1412,6 +1414,12 @@ void test("pasting and dropping on either agent view adds unsent images without 
     }
     assert.equal(await dispatch("[data-chat-view]", "drop", "extra.png"), true);
     await page.getByText(promptAttachmentProblemText("count"), { exact: true }).first().waitFor();
+    assert.equal(await page.getByRole("list", { name: "Attached images" }).getByRole("img").count(), 4);
+    await page.getByRole("button", { name: "Disable the composer" }).click();
+    await page.getByText("Open the queued question first", { exact: true }).first().waitFor();
+    assert.equal(await dispatch("[data-chat-view]", "dragover", "blocked.png"), false);
+    assert.equal(await dispatch("[data-chat-view]", "drop", "blocked.png"), false);
+    assert.equal(await dispatch("textarea", "paste", "blocked.png"), false);
     assert.equal(await page.getByRole("list", { name: "Attached images" }).getByRole("img").count(), 4);
     assert.equal(await page.locator("[data-story-sends]").textContent(), "");
   } finally {

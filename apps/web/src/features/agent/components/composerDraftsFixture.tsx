@@ -181,6 +181,7 @@ function ComposerDraftsPage(): React.JSX.Element {
     transport: { state: "live", since: null, reason: null },
   });
   const [openAgentId, setOpenAgentId] = useState<string | null>(agentA.id);
+  const [promptUnavailable, setPromptUnavailable] = useState(false);
   const [sends, setSends] = useState<readonly string[]>([]);
   const [records, setRecords] = useState<ReadonlyMap<string, readonly RecentSend[]>>(new Map());
   const source = useFixtureSource(snapshot);
@@ -195,6 +196,7 @@ function ComposerDraftsPage(): React.JSX.Element {
             <button key={agent.id} onClick={() => setOpenAgentId(agent.id)} type="button">{`Open ${agent.name}`}</button>
           ))}
           <button onClick={() => setOpenAgentId(null)} type="button">Go home</button>
+          <button onClick={() => setPromptUnavailable(true)} type="button">Disable the composer</button>
           {(Object.keys(feedEvents) as FeedEventName[]).map((eventName) => (
             <button key={eventName} onClick={() => setSnapshot((current) => feedEvents[eventName](current))} type="button">{eventName}</button>
           ))}
@@ -210,6 +212,7 @@ function ComposerDraftsPage(): React.JSX.Element {
           <AgentSurface
             agent={openAgent}
             attachmentsAvailable
+            promptUnavailableReason={promptUnavailable ? "Open the queued question first" : undefined}
             currentUser="operator"
             leaseOwner="operator"
             leaseState={leaseState}

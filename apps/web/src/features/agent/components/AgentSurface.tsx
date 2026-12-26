@@ -975,7 +975,7 @@ function PromptInput({
   const images = useComposerImages({
     draft,
     pageRef,
-    attachmentsAvailable,
+    attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
     onRouteChosen: () => {
       onDraftEdit();
       draft.route = sendRoute;

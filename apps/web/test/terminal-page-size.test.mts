@@ -14,11 +14,13 @@ void test("a file dropped on a plain terminal cannot replace the page", async ()
     const cancelled = await page.locator(".xterm").evaluate((terminal) => [terminal, document.body].map((target) => {
       const dataTransfer = new DataTransfer();
       dataTransfer.items.add(new File(["image"], "example.png", { type: "image/png" }));
-      const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer });
-      target.dispatchEvent(drop);
-      return drop.defaultPrevented;
+      const events = ["dragover", "drop"].map((type) => new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+      return events.map((event) => {
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+      });
     }));
-    assert.deepEqual(cancelled, [true, true]);
+    assert.deepEqual(cancelled, [[true, true], [true, true]]);
     assert.deepEqual(await typedOf(page), before);
     assert.equal(await page.locator("[data-prompt-attachments]").count(), 0);
   } finally {
