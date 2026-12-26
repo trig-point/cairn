@@ -772,8 +772,7 @@ export function createLiveFleetSocketBridge(
       if (authenticatedSocket && receiveCappedReply(frame, text)) return;
       if (authenticatedSocket && fleetHealth.receive(frame, negotiatedProtocolVersion)) return;
       const message = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
-      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message)) return;
-      if (receiveSessionCommand(message)) return;
+      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveSessionCommand(message)) return;
       const listingTransportSettled = listingTransport.receive(message, true);
       let corpusMessageReceived = false;
       try {
@@ -805,8 +804,7 @@ export function createLiveFleetSocketBridge(
       }
       if (message.type === "agent.feed.status" && message.nodeId !== undefined) {
         corpusStore.observeInboxAdvertiser(message.nodeId, advertisesCorpusInbox(message));
-        if (message.status === "feed-available" && message.sessionCommands === true) sessionCommandMachines.add(message.nodeId);
-        else sessionCommandMachines.delete(message.nodeId);
+        updateSessionCommandAvailability(message, message.nodeId);
       }
       observeDeparture(message);
       source.receive(withNegotiatedAttachments(message, sidecarOffersAttachments));
@@ -960,6 +958,11 @@ export function createLiveFleetSocketBridge(
   };
   const sessionCommandsAvailable = (nodeId: string): boolean => authenticatedSocket && sidecarOffersSessionCommands
     && sessionCommandMachines.has(nodeId);
+
+  function updateSessionCommandAvailability(message: AgentFeedStatusMessage, nodeId: string): void {
+    if (message.status === "feed-available" && message.sessionCommands === true) sessionCommandMachines.add(nodeId);
+    else sessionCommandMachines.delete(nodeId);
+  }
 
   function receiveSessionCommand(message: ServerMessage): boolean {
     if (message.type !== "error" && message.type !== "prompt.delivered") return false;

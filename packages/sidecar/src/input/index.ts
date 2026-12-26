@@ -814,6 +814,24 @@ function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefin
     : undefined;
 }
 
+function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
+  if (failure instanceof PromptAttachmentRefusal) {
+    return createError(requestId, failure.routerCode, failure.message);
+  }
+  const rejectedAdmission = admissionVerdictFromFailure(failure);
+  if (rejectedAdmission !== undefined) {
+    return createAdmissionError(requestId, admission, rejectedAdmission);
+  }
+  const code = routerCodeFromFailure(failure);
+  if (sessionCommand) {
+    return code === "session-command-menu-open" || provesNothingTyped(failure)
+      ? createError(requestId, code ?? "internal", describeFailure(failure))
+      : createError(requestId, "delivery-unconfirmed", "Command delivery unknown");
+  }
+  return createError(requestId, code ?? "internal",
+    `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`);
+}
+
 function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
   return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
 }
@@ -886,6 +904,7 @@ function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalB
 }
 
 function sessionPaneNotFound(message: SessionInputMessage | SessionKeysMessage | SessionPromptMessage): ErrorMessage {
+  if (message.type === "session.prompt" && message.sessionCommand === true) return createError(message.requestId, "not-found", "Agent session changed");
   return createError(
     message.requestId,
     "not-found",
@@ -1849,10 +1868,10 @@ export class SessionInputHandler {
     const noLongerAuthorized = this.#authorizeSessionInput(message, ownerId, prompt.current);
     if (noLongerAuthorized !== undefined) return noLongerAuthorized;
 
-    if (prompt.idleEmpty?.sessionCommand !== true) message = this.#promptAfterReconnect(message, prompt.sender);
+    message = this.#promptAfterReconnect(message, prompt.sender);
     const session = this.#locateSessionPane(message.nodeId, message.sessionId, message.occurrenceId);
     if (session === undefined) {
-      return prompt.idleEmpty?.sessionCommand === true ? createError(message.requestId, "not-found", "Agent session changed") : sessionPaneNotFound(message);
+      return sessionPaneNotFound(message);
     }
 
     const operationName = message.type === "session.input" ? "input" : "prompt";
@@ -2062,21 +2081,7 @@ export class SessionInputHandler {
         if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
           claimKept = false;
         }
-        if (failure instanceof PromptAttachmentRefusal) {
-          return createError(message.requestId, failure.routerCode, failure.message);
-        }
-        const rejectedAdmission = admissionVerdictFromFailure(failure);
-        if (rejectedAdmission !== undefined) {
-          return createAdmissionError(message.requestId, admission, rejectedAdmission);
-        }
-        const code = routerCodeFromFailure(failure);
-        if (idleEmpty?.sessionCommand === true) {
-          return code === "session-command-menu-open" || provesNothingTyped(failure)
-            ? createError(message.requestId, code ?? "internal", describeFailure(failure))
-            : createError(message.requestId, "delivery-unconfirmed", "Command delivery unknown");
-        }
-        return createError(message.requestId, code ?? "internal",
-          `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`);
+        return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
       }
       confirmWrite();
       const deliveredAt = this.#now();
@@ -2406,7 +2411,7 @@ export class SessionInputHandler {
     message: SessionInputMessage | SessionPromptMessage, sender: PromptSender | undefined,
   ): SessionInputMessage | SessionPromptMessage {
     const { nodeId, sessionId, occurrenceId } = message;
-    if (message.type !== "session.prompt" || occurrenceId === undefined || sender?.via === "ask"
+    if (message.type !== "session.prompt" || message.sessionCommand === true || occurrenceId === undefined || sender?.via === "ask"
       || this.#locateSessionPane(nodeId, sessionId, occurrenceId) !== undefined) return message;
     const current = this.#occurrenceLocator?.occurrenceAfterReconnect?.(nodeId, occurrenceId);
     return current !== undefined && this.#locator.locate(nodeId, sessionId)?.occurrenceId === current

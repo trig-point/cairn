@@ -612,6 +612,9 @@ type FailureDisposition =
 
 /** Retains 1,024 IDs per leg to cover reconnect bursts while bounding heap growth. */
 const MAX_SEEN_REQUEST_IDS_PER_LEG = 1_024;
+const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
+  ["draft", "prompt-draft-present"], ["queued", "prompt-messages-queued"], ["busy", "busy"],
+]);
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.
 const MAX_RECENT_READS = 3;
@@ -2848,11 +2851,9 @@ export class ActionExecutor {
     await this.resizesSettled(entry, paneId);
     const agent = await this.paneAgent(entry, paneId, { readOnly: true });
     const kind = classifyPaneAgent(agent);
-    const occupant = claudeOccupantOf(agent);
-    if (kind !== "claude" || occupant?.sessionId !== sessionId || (terminalId !== undefined &&
-        (occupant.paneId !== paneId || occupant.terminalId !== terminalId))) {
-      refuse("not-claude", "the pane does not hold that Claude session", terminalId === undefined
-        ? "prompt-composer-unconfirmed" : kind === "other" ? "unsupported-action" : "not-found");
+    if (kind === "other" && terminalId !== undefined) refuse("not-claude", "Not supported", "unsupported-action");
+    if (kind !== "claude" || !sameClaudeOccupant(agent, { paneId, sessionId, ...(terminalId === undefined ? {} : { terminalId }) })) {
+      refuse("not-claude", "the pane does not hold that Claude session", terminalId === undefined ? undefined : "not-found");
     }
     const status = asOptionalRecord(agent)?.agent_status;
     const idle = status === "idle" || status === "done";
@@ -2863,9 +2864,7 @@ export class ActionExecutor {
     const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
     entry.composerReads += 1;
     if (reading !== "ready") {
-      const code = terminalId === undefined ? undefined : reading === "draft" ? "prompt-draft-present"
-        : reading === "queued" ? "prompt-messages-queued" : reading === "busy" ? "busy" : undefined;
-      refuse(reading, `the composer reads ${reading}`, code);
+      refuse(reading, `the composer reads ${reading}`, terminalId === undefined ? undefined : SESSION_COMMAND_SCREEN_REFUSALS.get(reading));
     }
     if (!idle) refuse("busy", "the agent is not idle", "busy");
     entry.composerReading = reading;

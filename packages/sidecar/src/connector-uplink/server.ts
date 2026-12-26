@@ -1638,7 +1638,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     leg.grouping = frame.grouping;
     leg.promptAttachments = frame.promptAttachments === true;
-    leg.sessionCommands = frame.sessionCommands === true && leg.capabilities.includes("agent.prompt");
+    leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.includes("agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
     leg.conditionalPaneClose = frame.conditionalPaneClose;

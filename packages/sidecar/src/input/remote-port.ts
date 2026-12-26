@@ -159,8 +159,11 @@ export class RemoteInputPort implements DaemonInputPort {
     }>,
   ): Promise<void> {
     const idleEmpty = options?.requireIdleEmpty;
+    if (idleEmpty?.sessionCommand === true) {
+      return this.#submitSessionCommand(nodeId, paneId, prompt, admission, idleEmpty.claudeSessionId, options?.requestId);
+    }
     // An older connector would drop the field and type over whatever the box holds.
-    if (idleEmpty !== undefined && idleEmpty.sessionCommand !== true && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
+    if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
       throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
     }
     if (attachments !== undefined && !this.#promptAttachmentsFor(nodeId)) {
@@ -185,7 +188,7 @@ export class RemoteInputPort implements DaemonInputPort {
           } : {}),
           ...(attachments === undefined ? {} : { attachments: [...attachments] }),
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
-          ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId, ...(idleEmpty.sessionCommand === true ? { sessionCommand: true as const } : {}) } }),
+          ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
           ...(attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt)
             ? { verifySubmission: true as const } : {}),
         },
@@ -202,17 +205,24 @@ export class RemoteInputPort implements DaemonInputPort {
     if (!writesEveryImage(result)) {
       throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
     }
-    const receipt = result as PromptActionResult | undefined;
-    if (idleEmpty?.sessionCommand === true && receipt?.sessionCommand !== "delivered") {
-      throw receipt?.sessionCommand === "menu-open"
-        ? new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open")
-        : new RemoteInputPortError("Command delivery unknown", "delivery-unconfirmed");
-    }
-    if (typeof receipt?.transcriptMark === "number") idleEmpty?.onMark?.(receipt.transcriptMark);
+    const mark = (result as PromptActionResult | undefined)?.transcriptMark;
+    if (typeof mark === "number") idleEmpty?.onMark?.(mark);
     const unsubmitted = unsubmittedText(result, attachments !== undefined);
     if (unsubmitted !== undefined) {
       throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
     }
+  }
+
+  async #submitSessionCommand(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,
+    claudeSessionId: string, requestId: string | undefined): Promise<void> {
+    const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
+      paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty: { claudeSessionId, sessionCommand: true },
+    }, admission, undefined, undefined, requestId) as PromptActionResult | undefined;
+    if (receipt?.sessionCommand === "delivered") return;
+    if (receipt?.sessionCommand === "menu-open") {
+      throw new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open");
+    }
+    throw new RemoteInputPortError("Command delivery unknown", "delivery-unconfirmed");
   }
 
   /**
