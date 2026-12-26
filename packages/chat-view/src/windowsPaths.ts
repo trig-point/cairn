@@ -66,8 +66,7 @@ export function remarkWindowsPaths(this: unknown): void {
         tokenize(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
           return (code) => {
             const { offset } = this.now();
-            const path = pathAt(offset, offset);
-            const rest = path === undefined ? "" : source.slice(offset, path[1]);
+            const rest = source.slice(offset, pathAt(offset, offset)?.[1] ?? offset);
             if (!rest.includes("\\") && !NAME_FOLLOWS.test(rest)) return nok(code);
             effects.enter("data");
             effects.consume(code);
