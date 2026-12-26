@@ -120,6 +120,49 @@ const CODEX_QUEUED_QUESTION_SCROLLED_OFF_SCREEN = readPromptFixture("codex-0.162
   .join("\n");
 const CLAUDE_TYPED_INPUT_SCREEN = CLAUDE_EMPTY_PROMPT_SCREEN.replace("\n❯\n", "\n❯ half a sentence\n");
 
+void test("Herdr readiness fills in only an unrecognized prompt on a resting non-Gemini agent", async () => {
+  const cases = [
+    { status: "idle", ready: true, screen: PLAIN_SHELL_SCREEN, state: "waiting" },
+    { status: "done", ready: true, screen: PLAIN_SHELL_SCREEN, state: "waiting" },
+    { status: "idle", ready: false, screen: PLAIN_SHELL_SCREEN, state: "unknown", reason: "prompt-unrecognized" },
+    { status: "idle", screen: PLAIN_SHELL_SCREEN, state: "unknown", reason: "prompt-unrecognized" },
+    { status: "idle", ready: true, screen: CLAUDE_TYPED_INPUT_SCREEN, state: "waiting" },
+    { status: "idle", ready: true, screen: readPromptFixture("claude-2.1.358-windows-named-idle-ansi.txt"), state: "waiting" },
+    { status: "idle", ready: true, screen: CLAUDE_QUESTION_SCREEN, state: "question" },
+    { status: "idle", ready: true, screen: UNREADABLE_PANE, state: "unknown", reason: "screen-unreadable" },
+    { status: "blocked", ready: true, screen: CLAUDE_APPROVAL_SCREEN, state: "question" },
+    { status: "blocked", ready: true, screen: PLAIN_SHELL_SCREEN, state: "unknown", reason: "screen-unparsed" },
+    { status: "working", ready: true, screen: PLAIN_SHELL_SCREEN, state: "running" },
+    { status: "done", agent: "gemini", ready: true, screen: readPromptFixture("agy-1.5.27-working-plain.txt"), state: "running" },
+    { status: "done", agent: "gemini", ready: true, screen: PLAIN_SHELL_SCREEN, state: "unknown", reason: "prompt-unrecognized" },
+  ] as const;
+  for (const fixture of cases) {
+    await withFakeClock(async (clock) => {
+      const harness = createQuestionHarness();
+      try {
+        harness.source.open(1);
+        if (fixture.screen === UNREADABLE_PANE) harness.reader.unreadablePanes.add(PANE_ID);
+        else harness.reader.screens.set(PANE_ID, fixture.screen);
+        harness.source.emit(agentList([waitingAgent(fixture.status, {
+          ...("agent" in fixture ? { agent: fixture.agent } : {}),
+          ...("ready" in fixture ? { interactive_ready: fixture.ready } : {}),
+        })]));
+        if (fixture.status === "idle") {
+          assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, "screen-pending");
+        } else if (fixture.status === "blocked") {
+          assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "blocked");
+        }
+        await clock.flush();
+        const observed = lastAgentState(harness.messages, AGENT_ID);
+        assert.equal(observed?.state, fixture.state, fixture.status);
+        assert.equal(observed?.unknownReason, "reason" in fixture ? fixture.reason : undefined);
+      } finally {
+        harness.close();
+      }
+    });
+  }
+});
+
 // Test contract corrected because: ruling D (decision-937) and the remote-agent-control requirement
 // "Blocked and question as a screen inference" make waiting need a recognized empty prompt and turn
 // every completed unusable read into unknown with its reason; the old rows mapped them to waiting
