@@ -103,9 +103,9 @@ void test("coverage downloads each shard's newest checked artifact for the curre
     context: { repo: {}, runId: 10, payload: { pull_request: { head: { sha: "head" } } } }, require: (name: string) => name === "node:fs" ? { mkdtempSync } : { join },
     core: { setOutput: (name: string, value: string) => outputs.set(name, value) },
   }) as Promise<void>), outputs.get("ids"));
-  const rerun = [fake(1, "cli-1"), fake(2, "sidecar-1"), fake(3, "sidecar-2-unchecked"), fake(4, "rest-shard1-1-unchecked"), fake(5, "rest-shard1-2"),
+  const rerun = [fake(1, "cli-shard1-1"), fake(11, "cli-shard2-1"), fake(2, "sidecar-1"), fake(3, "sidecar-2-unchecked"), fake(4, "rest-shard1-1-unchecked"), fake(5, "rest-shard1-2"),
     fake(6, "rest-shard1-3", "older"), fake(7, "rest-shard1-3", "head", true), fake(8, "rest-shard1-3", "head", false, 9), fake(10, "rest-shard2-1")];
-  assert.equal(await select(rerun), "1,2,5,10");
+  assert.equal(await select(rerun), "1,11,2,5,10");
   await assert.rejects(select([...rerun, fake(9, "rest-shard1-2")]), /Duplicate checked LCOV artifact: coverage-build-test-rest-shard1-2/u);
   for (const folder of [1, 2].map((attempt) => join(directory, `coverage-build-test-rest-${attempt}/packages/notify`))) { mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "lcov.lcov"), ""); }
   const failures: string[] = [];
