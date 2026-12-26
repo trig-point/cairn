@@ -24,6 +24,7 @@ const lost = { outcome: "unknown", cause: "deadline" };
 const refused = (code: string) => ({ outcome: "refused", cause: "reply", reason: { code } });
 const sentLine = ok({ sent: true });
 const quiet = ok({ ended: false });
+const started = ok({ ended: false, startSeen: true });
 const exitedWith = (exitCode: number) => ok({ ended: true, exitCode, output: "SECRET-OUTPUT" });
 const closedOk = ok({ alreadyGone: false });
 const gone = ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] });
@@ -287,6 +288,45 @@ void test("CAI-6526: a line that may have been typed is watched, never typed aga
   state.answer("terminal.run.read", exitedWith(0));
   await sidecar.tick();
   assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.run")], ["exited", 1]);
+});
+
+void test("CAI-7072: a run whose reply was lost is running once its start marker is seen, and stays running when the marker scrolls away", async (context) => {
+  for (const restarted of [false, true]) {
+    const state = await clicked(context, lost);
+    const { posted, runId, recordId } = state;
+    let { sidecar } = state;
+    if (restarted) {
+      sidecar.stop();
+      sidecar = state.start();
+      sidecar.runs.resume();
+    }
+    const terminal = restarted ? sidecar.record.rows()![0]!.id : recordId();
+    state.answer("terminal.run.read", quiet, started, quiet);
+    await sidecar.tick();
+    assert.deepEqual(await sidecar.state(posted.id), { id: runId, state: "sending" }, "no marker proves nothing");
+    assert.equal((await sidecar.type(terminal)).message, "Terminal input not sent");
+    await sidecar.tick();
+    assert.deepEqual(await sidecar.state(posted.id), { id: runId, state: "running" });
+    await sidecar.tick();
+    assert.deepEqual(await sidecar.state(posted.id), { id: runId, state: "running" });
+    state.answer("pane.input", ok({ accepted: true }));
+    assert.equal((await sidecar.type(terminal)).type, "terminal.keys.accepted", "a question in the terminal can be answered");
+    state.answer("terminal.run.read", exitedWith(0));
+    state.answer("terminal.close", closedOk);
+    state.answer("terminal.list", gone);
+    await sidecar.tick();
+    assert.deepEqual([(await sidecar.state(posted.id))!.state, state.count("terminal.run")], ["exited", 1]);
+  }
+});
+
+void test("CAI-7072: the operator can close the terminal of a run whose reply was lost", async (context) => {
+  const state = await clicked(context, lost);
+  const { sidecar, posted, recordId } = state;
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  assert.equal((await sidecar.close(recordId())).type, "terminal.closed");
+  await sidecar.tick();
+  assert.deepEqual([(await sidecar.state(posted.id))!.state, sidecar.delays()], ["ended", []]);
 });
 
 void test("CAI-6526: nothing types into a run's terminal before its line is out", async (context) => {
