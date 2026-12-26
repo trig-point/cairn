@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pickAsset, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
 import { parseGo, sha256 } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -18,10 +18,6 @@ const idle = { name: "darkroom", pane: "w01:p1", sessionId: "3382181b-7641-431a-
 const herdrExe = String.raw`D:\Profiles\op\AppData\Local\Cairn\tools\herdr-0.9.5\herdr.exe`;
 const direct = [String.raw`$env:HERDR_SOCKET_PATH = 'D:\op''s\herdr.sock'`, `$program = '${herdrExe}'`, "$programArguments = @('server')"].join("\r\n");
 const startGuard = String.raw`$program = 'C:\node\node.exe'` + "\r\n" + String.raw`$programArguments = @('E:\x\headless-herdr-start.js', '--herdr', 'D:\tools\herdr.exe', '--socket-path', 'D:\tools\herdr.sock')`;
-const release = () => ({
-  tag_name: `build-${target}`, draft: false, created_at: "2026-12-09T03:31:23Z", author: { login: "github-actions[bot]" },
-  assets: [{ id: 7, name: `cairn-${target}.tar.gz`, state: "uploaded", digest: `sha256:${digest}`, size: 10 }, { id: 8, name: `cairn-${target}.tar.gz.sha256`, state: "uploaded", digest: `sha256:${"3".repeat(64)}`, size: 1 }],
-});
 const pipeUrl = (path: string): string => "unix:///" + encodeURIComponent(path.slice(1));
 const spawnReceipt: SpawnEvidenceReceipt = {
   schemaVersion: 1, sha: target, installedBuildSha: target, archiveSha256: digest, platform: "win32",
@@ -211,7 +207,7 @@ void test("a failed host read leaves the Windows and receipt readings in the dep
       [jobsPath(42, 1), { jobs: [windowsJob()] }],
     ]);
     assert.throws(() => readDeployFacts({
-      target, asset: pickAsset(release(), target), mode: "run", track: "cairn", folder, evidenceDirectory,
+      target, asset: { id: 7, digest, size: 10 }, mode: "run", track: "cairn", folder, evidenceDirectory,
     }, () => { throw new Error("host transport failed"); }, (path) => {
       assert.ok(responses.has(path), path);
       return JSON.stringify(responses.get(path));
@@ -252,26 +248,29 @@ void test("GitHub read and payload errors give a missing Windows reading", () =>
   });
 });
 
-void test("the target archive comes from the shared pre-release, else from the build's own release, else the operator picks another build", () => {
-  const asset = { ...release().assets[0]!, uploader: { login: "github-actions[bot]" } };
+void test("the target archive comes from the shared pre-release only, else the operator picks another build", () => {
+  const asset = { id: 7, name: `cairn-${target}.tar.gz`, state: "uploaded", digest: `sha256:${digest}`, size: 10, uploader: { login: "github-actions[bot]" } };
   const others = Array.from({ length: 100 }, (_, index) => ({ ...asset, id: 100 + index, name: `cairn-${index.toString(16).padStart(40, "0")}.tar.gz` }));
-  const api = (shared: object[] | undefined, own?: object) => (path: string): string => {
+  const asked: string[] = [];
+  const api = (shared: object[] | undefined) => (path: string): string => {
+    asked.push(path);
     const page = Number(/^repos\/trig-point\/cairn\/releases\/5\/assets\?per_page=100&page=(\d+)$/u.exec(path)?.[1]);
     if (page && shared) return JSON.stringify(shared.slice((page - 1) * 100, page * 100));
     if (path.endsWith("/releases/tags/builds") && shared) return JSON.stringify({ id: 5 });
-    if (path.endsWith(`/releases/tags/build-${target}`) && own) return JSON.stringify(own);
     throw new Error("gh api exited 1: gh: Not Found (HTTP 404)");
   };
   const found = { asset: { id: 7, digest, size: 10 } }, none = { problem: `build ${target} has no published archive. Pick one of the newest 180 builds.` };
   assert.deepEqual({
     second: readTargetArchive(target, api([...others, asset])),
-    own: readTargetArchive(target, api([], release())),
-    noShared: readTargetArchive(target, api(undefined, release())),
-    neither: readTargetArchive(target, api([])),
     unfinished: readTargetArchive(target, api([{ ...asset, state: "starter" }])),
     stranger: readTargetArchive(target, api([{ ...asset, uploader: { login: "someone" } }])),
-    emptied: readTargetArchive(target, api([], { ...release(), assets: [] })),
-  }, { second: found, own: found, noShared: found, neither: none, unfinished: none, stranger: none, emptied: none });
+    noDigest: readTargetArchive(target, api([{ ...asset, digest: "" }])),
+  }, { second: found, unfinished: none, stranger: none, noDigest: { problem: `Cannot verify build ${target}: build ${target} has invalid archive metadata` } });
+  for (const [shared, requests] of [[[], ["tags/builds", "5/assets?per_page=100&page=1"]], [undefined, ["tags/builds"]]] as const) {
+    asked.length = 0;
+    assert.deepEqual(readTargetArchive(target, api(shared && [...shared])), none);
+    assert.deepEqual(asked, requests.map(path => `repos/trig-point/cairn/releases/${path}`));
+  }
   const unread = readTargetArchive(target, () => { throw new Error("gh api exited 1: HTTP 502"); });
   assert.deepEqual(unread, { problem: `Cannot verify build ${target}: gh api exited 1: HTTP 502` });
 });
@@ -308,18 +307,6 @@ void test("after a deploy the nightly tags of the rollback and of newer commits 
   assert.equal(printed.mock.callCount(), 2);
   releaseHeldBuilds(target, live, () => { throw new Error("gh api exited 1: HTTP 502"); });
   assert.equal(printed.mock.callCount(), 3);
-});
-
-void test("the CI archive asset is picked only from a workflow build release of the exact sha", () => {
-  assert.deepEqual(pickAsset(release(), target), { id: 7, digest, size: 10 });
-  const refused: [string, ReturnType<typeof release>][] = [
-    ["a release someone else published", { ...release(), author: { login: "operator" } }],
-    ["a draft", { ...release(), draft: true }],
-    ["another sha's release", { ...release(), tag_name: `build-${live}` }],
-    ["a pruned archive", { ...release(), assets: release().assets.slice(1) }],
-    ["an asset with no digest", { ...release(), assets: [{ ...release().assets[0]!, digest: "" }] }],
-  ];
-  for (const [name, reading] of refused) assert.throws(() => pickAsset(reading, target), Error, name);
 });
 
 void test("a clean fleet passes the gates, and each condition the operator used to answer refuses on its own", () => {

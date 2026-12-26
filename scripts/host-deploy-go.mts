@@ -18,7 +18,7 @@ import { parseArgs } from "node:util";
 import { decodeUnixSocketPath } from "../packages/herdr-client/src/endpoint.ts";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
 import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archive-names.mts";
-import { WORKFLOW_AUTHOR, isWorkflowBuild } from "./build-release-rules.mts";
+import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
@@ -55,17 +55,7 @@ const MID_PUSH = /\bgit(?:\s+-C\s+\S+)?\s+push\b|git-remote-https?\b|\bgh\s+pr\s
 
 type Asset = { id: number; digest: string; size: number };
 type AssetReading = { id?: unknown; name?: unknown; state?: unknown; digest?: unknown; size?: unknown; uploader?: { login?: unknown } };
-type ReleaseReading = { tag_name?: unknown; draft?: unknown; created_at?: unknown; author?: { login?: unknown }; assets?: AssetReading[] };
 class UnavailableArchive extends Error {}
-
-/** The archive asset of a build's own `build-<sha>` release, from before the shared pre-release, or the reason it cannot be used. */
-export function pickAsset(release: ReleaseReading, sha: string): Asset {
-  const tag = String(release.tag_name);
-  if (release.draft !== false || !isWorkflowBuild({ tag, createdAt: String(release.created_at), author: String(release.author?.login) }) || tag !== `build-${sha}`) {
-    throw new Error(`release ${tag} is not the workflow build of ${sha}`);
-  }
-  return readAsset(release.assets?.find((entry) => entry.name === archiveName(sha)), sha);
-}
 
 function readAsset(asset: AssetReading | undefined, sha: string): Asset {
   if (asset?.state !== "uploaded") throw new UnavailableArchive(`build ${sha} has no uploaded archive`);
@@ -414,9 +404,7 @@ function findSharedAsset(target: string, api: typeof gh): AssetReading | undefin
 
 export function readTargetArchive(target: string, api = gh): { asset: Asset } | { problem: string } {
   try {
-    const shared = findSharedAsset(target, api);
-    if (shared !== undefined) return { asset: readAsset(shared, target) };
-    return { asset: pickAsset(JSON.parse(api(`repos/${REPOSITORY}/releases/tags/build-${target}`)) as ReleaseReading, target) };
+    return { asset: readAsset(findSharedAsset(target, api), target) };
   } catch (error) {
     const message = errorMessage(error);
     if (error instanceof UnavailableArchive || message.includes("(HTTP 404)")) {
