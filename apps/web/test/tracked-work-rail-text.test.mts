@@ -124,7 +124,7 @@ void test("CAI-6971: the stops line names the three most frequent that need a de
     projects: [{ itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 12, entries: [], leftOut: 0 }],
     stops: [{ group: "waits", types: [{ type: "waits-for-task", count: 99 }] }, { group: "decision", types: [{ type: "draft", count: 2 }, { type: "no-class", count: 1 }] },
       { group: "broken", types: [{ type: "lane-blocked", count: 4 }, { type: "a-newer-stop", count: 3 }] }] };
-  const groups = ["Waits: Waits for an earlier task 99", "Needs a decision: Pull request is a draft 2, No ticket class 1", "Broken: Lane is blocked 4, a-newer-stop 3", "Muse: Recorded 0 min of the last 7 days (12%)"];
+  const groups = ["Waits: Waits for an earlier task 99 (12% recorded)", "Needs a decision: Pull request is a draft 2, No ticket class 1 (12% recorded)", "Broken: Lane is blocked 4, a-newer-stop 3 (12% recorded)", "Muse: Recorded 0 min of the last 7 days (12%)"];
   assert.deepEqual(boardStopsText(list), { line: "Stops, 7 days: Lane is blocked 4, a-newer-stop 3, Pull request is a draft 2 (12% recorded)", detail: groups });
   assert.deepEqual(boardStopsText({ ...list, unreadable: ["projects"], projects: [] }), { line: "Stops, 7 days: not read", detail: [] });
   assert.equal(boardStopsText({ ...list, projects: [{ itemId: "muse", name: "Muse", named: false, overLimit: false }] }), null);

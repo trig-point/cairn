@@ -82,7 +82,7 @@ export function boardStopsText(list: BoardList): Readonly<{ line: string; detail
   return {
     line: `${name}: ${standing(top.length === 0 ? null : top.map(words).join(", "), "none seen", basis)}`,
     detail: [
-      ...list.stops.map(({ group, types }) => `${boardWords(BOARD_GROUP_WORDS, group)}: ${types.length === 0 ? standing(null, "none seen", basis) : types.map(words).join(", ")}`),
+      ...list.stops.map(({ group, types }) => `${boardWords(BOARD_GROUP_WORDS, group)}: ${standing(types.length === 0 ? null : types.map(words).join(", "), "none seen", basis)}`),
       ...named.map((project) => `${project.name}: ${boardRecordedText(project)}`),
       ...(basis.fellBack ? [boardFellBackText(list.unreadable)] : []),
       ...(basis.damaged === 0 ? [] : [boardDamagedText(list)]),
