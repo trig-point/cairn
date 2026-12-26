@@ -26,7 +26,7 @@ type Range = Readonly<{ start: number; end: number }>;
 const BEGIN = "-----BEGIN ";
 const PRIVATE_KEY_HEADER = new RegExp(`${BEGIN}(${PRIVATE_KEY_LABEL})-----`, "g");
 const KEY_RUN = /[A-Za-z0-9+/=]{40,}/g;
-const LAST_RUN = /[A-Za-z0-9+/=]+(?![A-Za-z0-9+/=]|[ \t]*[\w→:|-])/g;
+const LAST_RUN = /(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]+(?![A-Za-z0-9+/=]|[ \t]*[\w→:|-])/g;
 const METADATA = /[A-Za-z][A-Za-z-]{0,40}: /;
 const MAX_STEPPED_LINES = 11;
 /** The longest prefix (file name, line number and the like) that a tool writes before a line. */
@@ -113,11 +113,17 @@ function privateKeyRanges(text: string): Range[] {
     const body = text.slice(bodyAt, nextBegin === -1 ? undefined : nextBegin);
     const before = text.slice(Math.max(0, start - MAX_LEAD_CHARACTERS), start);
     const keyEnd = keyMaterialEnd(body, before.slice(before.lastIndexOf("\n") + 1));
-    if (keyEnd === undefined) return [];
     const footer = `-----END ${header[1] ?? ""}-----`;
     const footerAt = body.indexOf(footer);
-    return [{ start, end: bodyAt + (footerAt === -1 ? keyEnd : footerAt + footer.length) }];
+    if (footerAt === -1) return keyEnd === undefined ? [] : [{ start, end: bodyAt + keyEnd }];
+    return keyEnd === undefined && !isKeyInShortLines(body.slice(0, footerAt)) ? [] : [{ start, end: bodyAt + footerAt + footer.length }];
   });
+}
+
+/** Whether nothing but key lines stands between two markers, however short the lines are wrapped. */
+function isKeyInShortLines(between: string): boolean {
+  const lines = between.split("\n").map((line) => line.trim());
+  return lines.every((line) => /^[A-Za-z0-9+/=]*$/.test(line)) && lines.join("").length >= 40;
 }
 
 /** A line's prefix without punctuation and with every number as 0, so it is the same on all lines of one file. */
