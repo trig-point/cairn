@@ -1,5 +1,7 @@
-import type { FilterProof } from "./cliproxy-page.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
+
+/** Resolves only when this machine's running connector refuses management on a relay stream. */
+export type FilterProof = (signal?: AbortSignal) => Promise<void>;
 
 export type DashboardSessionTransport = (url: URL, signal: AbortSignal) => Promise<unknown>;
 

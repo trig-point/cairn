@@ -7,12 +7,9 @@ import { GEMINI_PAGE_DAMAGED, GEMINI_PAGE_SHA256, readGeminiPage } from "@cairn/
 import { readFile } from "node:fs/promises";
 import { admissionClock } from "./admission-probe.ts";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
-import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { FilterProof, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 type VolumeTarget = Parameters<typeof volumeCommand>[1];
-/** Resolves only when this machine's running connector refuses management on a relay stream. */
-export type FilterProof = (signal?: AbortSignal) => Promise<void>;
-
 const NOT_FILTERED = "The running connector lets other machines reach the Gemini page.";
 const NOT_ANSWERED = "The model relay did not answer.";
 export const PAGE_PROBLEMS: readonly string[] = [GEMINI_PAGE_DAMAGED, NOT_FILTERED, NOT_ANSWERED];

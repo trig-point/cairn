@@ -4,12 +4,12 @@ import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { cliproxyDiagnostic } from "./cliproxy-install.ts";
 import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
-import { relayFilterProof, turnOffGeminiPage, turnOnGeminiPage, type FilterProof } from "./cliproxy-page.ts";
+import { relayFilterProof, turnOffGeminiPage, turnOnGeminiPage } from "./cliproxy-page.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
-import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { FilterProof, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 type Context = Readonly<{
   environment: NodeJS.ProcessEnv;
