@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type InputLineRows, type OperatorAsk } from "@cairn/contract";
+import { useSendTransport } from "../../features/send/index.ts";
+import { useLeaseTransport } from "../../features/lease/index.ts";
+import { InputLineNotice } from "../../features/agent/index.ts";
+import { clearLineForAgent } from "./agentSend.ts";
 import { PromptContent } from "@cairn/chat-view/sentImages";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
@@ -115,6 +119,22 @@ function reviewReceiptStatus(status: NonNullable<OperatorAsk["reviewReceipt"]>):
   }
 }
 
+/** The text that held this answer back in one agent's input line, with the same button the chat has. */
+function AskInputLine({ machine, pane, agentName, inputLine: saved }: {
+  machine: string; pane: string | undefined; agentName: string | undefined;
+  inputLine: NonNullable<OperatorAsk["deliveryInputLine"]>;
+}): React.JSX.Element | null {
+  const [inputLine, setInputLine] = useState<InputLineRows | undefined>(saved);
+  const fleet = useFleetSnapshot().data;
+  const sendTransport = useSendTransport();
+  const { store } = useLeaseTransport();
+  if (inputLine === undefined) return null;
+  const agent = fleet === undefined ? undefined : applyFeeds(fleet).agents.find(row => row.machine === machine && row.paneId === pane);
+  const onClear = agent === undefined || agent.sessionId === null ? undefined : clearLineForAgent(agent,
+    fleet?.feeds.find(feed => feed.machine === machine), store.get({ nodeId: machine, sessionId: agent.sessionId }), sendTransport);
+  return <InputLineNotice inputLine={inputLine} agentName={agentName} onClear={onClear} onChange={setInputLine} />;
+}
+
 /** How an ask that is no longer open was answered and delivered. */
 function AskOutcome({ ask }: { ask: OperatorAsk }): React.JSX.Element {
   const retry = useAskWrite();
@@ -140,6 +160,10 @@ function AskOutcome({ ask }: { ask: OperatorAsk }): React.JSX.Element {
       <strong>Director · </strong>{deliveryStatus(director.delivery)}
       {director.deliveryReason !== undefined && <> · {director.deliveryReason}</>}
     </p>}
+    {ask.delivery === "not-delivered" && ask.deliveryInputLine !== undefined && <AskInputLine key={ask.updatedAt}
+      machine={ask.machine} pane={ask.deliveryPane} agentName={ask.deliveryAgent} inputLine={ask.deliveryInputLine} />}
+    {director?.delivery === "not-delivered" && director.deliveryInputLine !== undefined && <AskInputLine key={`director ${ask.updatedAt}`}
+      machine={director.machine ?? ask.machine} pane={director.deliveryPane} agentName={director.deliveryAgent} inputLine={director.deliveryInputLine} />}
     {canRetry && <Button className="w-fit" variant="outline" disabled={retry.isPending || sending}
       onClick={() => retry.submit({ action: "retry", id: ask.id })}>Retry delivery</Button>}
     {retry.isError && <p role="alert">{retry.error.message}</p>}

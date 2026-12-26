@@ -10,6 +10,7 @@
  * listed in one pane at once is out of scope.
  */
 import { useEffect, useSyncExternalStore } from "react";
+import type { InputLineRows } from "@cairn/contract";
 
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
@@ -28,6 +29,8 @@ export interface ComposerDraft {
   readonly images: DraftImageList;
   /** Sends not yet settled or returned, oldest first; they settle whenever this pane's composer is open. */
   held: readonly HeldDraft[];
+  /** The text that held a send back, until it is cleared or the next send. */
+  inputLine?: InputLineRows | undefined;
 }
 
 type PaneIdentity = Readonly<Pick<AgentRow, "machine" | "paneId">>;

@@ -236,6 +236,11 @@ const askDeliveryFields = {
   deliveryReason: { ...nonEmptyStringField, optional: true },
   deliveryCheckedAt: { ...nonEmptyStringField, optional: true },
   retryableDelivery: { kind: "boolean", optional: true },
+  // Set when the answer was held back because the agent's input line holds text.
+  deliveryInputLine: {
+    kind: "object", optional: true,
+    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+  },
 } as const;
 export const OPERATOR_ANSWERS_PATH = "/operator-answers";
 const answerSummaryFields = {
@@ -2524,6 +2529,11 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "error" },
       requestId: { kind: "string", minLength: 1, optional: true },
+      // The rows that stand in the input line of a message refused for them.
+      inputLine: {
+        kind: "object", optional: true,
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+      },
       operationId: corpusOperationIdField,
       code: {
         kind: "enum",

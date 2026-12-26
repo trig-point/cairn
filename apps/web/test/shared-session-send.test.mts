@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
 
-import { sendInputForAgent, sendKeysForAgent, sendPromptForAgent } from "../src/app/pages/agentSend.ts";
+import { sendInputForAgent, sendKeysForAgent, clearLineForAgent, sendPromptForAgent } from "../src/app/pages/agentSend.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 import { LeaseStateStore } from "../src/features/lease/state.ts";
 import type { SendTransportContextValue } from "../src/features/send/hooks/useSendState.ts";
@@ -18,6 +18,7 @@ const firstPane = { machine: "machine-a", sessionId: SHARED_SESSION_ID, occurren
 const secondPane = { machine: "machine-a", sessionId: SHARED_SESSION_ID, occurrenceId: "occurrence-second" } as const;
 
 type SharedSendFixture = Readonly<{
+  clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
   transport: SendTransportContextValue;
   leaseStore: LeaseStateStore;
   sentPayloads: Record<string, unknown>[];
@@ -83,6 +84,7 @@ function sharedSendFixture(sidecarProtocolVersion = PROTOCOL_VERSION_MIN): Share
       sendKeys: bridge.sendKeys,
       sendPrompt: bridge.sendPrompt,
     },
+    clearInputLine: bridge.clearInputLine,
     leaseStore,
     sentPayloads,
     deliver: (message) => bridge.callbacks.onMessage({ data: JSON.stringify(message) } as MessageEvent),
@@ -108,3 +110,24 @@ for (const row of [firstPane, secondPane]) {
     );
   });
 }
+
+void test("Clear line sends the shown rows for the pane's occupant and answers with the rows that stand", async () => {
+  const fixture = sharedSendFixture();
+  const clearInputLine = fixture.clearInputLine;
+  const lease = fixture.leaseStore.get(sessionLease);
+  assert.equal(clearLineForAgent(firstPane, {}, lease, { clearInputLine }), undefined);
+  assert.equal(clearLineForAgent({ ...firstPane, sessionId: null }, { clearLine: true }, lease, { clearInputLine }), undefined);
+  const clear = clearLineForAgent(firstPane, { clearLine: true }, lease, { clearInputLine })!;
+
+  const stands = clear(["half a draft"]);
+  const frame = fixture.sentPayloads.at(-1)!;
+  assert.deepEqual([frame.type, frame.sessionId, frame.occurrenceId, frame.data, frame.clearLine],
+    ["session.keys", SHARED_SESSION_ID, firstPane.occurrenceId, "\u0015", { rows: ["half a draft"] }]);
+  fixture.deliver({ type: "keys.accepted", requestId: frame.requestId as string, nodeId: sessionLease.nodeId,
+    sessionId: SHARED_SESSION_ID, inputLine: { rows: ["typed since"] } });
+  assert.deepEqual(await stands, { rows: ["typed since"] });
+
+  const refused = clear(["typed since"]);
+  fixture.deliver({ type: "error", requestId: fixture.sentPayloads.at(-1)!.requestId as string, code: "delivery-unconfirmed", message: "Clear unconfirmed" });
+  assert.deepEqual(await refused, { failed: "Clear unconfirmed" });
+});

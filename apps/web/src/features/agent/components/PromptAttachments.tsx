@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
 import { toast } from "sonner";
-import { isSlashPrompt } from "@cairn/contract";
+import { isSlashPrompt, type InputLineRows } from "@cairn/contract";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
-import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome } from "../surfaceState.ts";
+import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome, type HeldSendOutcome } from "../surfaceState.ts";
 import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
 import type { SendStateStore } from "../../send/index.ts";
 import {
@@ -16,7 +16,10 @@ import {
 
 const ACCEPTED_IMAGES = "image/png,image/jpeg";
 
-interface PromptAttachmentsControl {
+/** The text that held the last send back. */
+type InputLineControl = Readonly<{ inputLine: InputLineRows | undefined; setInputLine: (next: InputLineRows | undefined) => void }>;
+
+interface PromptAttachmentsControl extends InputLineControl {
   readonly attachments: readonly DraftAttachment[];
   /** True while a file is still being read; sending now would leave that image behind. */
   readonly reading: boolean;
@@ -37,7 +40,12 @@ export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe">;
 function useHeldSendRestore(
   draft: ComposerDraft,
   options: Readonly<{ sendStore: HeldSendStore | undefined; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
-): Readonly<{ hold: (sent: HeldDraft) => void; refused: readonly RefusedSend[] }> {
+): Readonly<{ hold: (sent: HeldDraft) => void; refused: readonly RefusedSend[] }> & InputLineControl {
+  const [inputLine, setInputLineState] = useState(draft.inputLine);
+  const setInputLine = useCallback((next: InputLineRows | undefined): void => {
+    draft.inputLine = next;
+    setInputLineState(next);
+  }, [draft]);
   const [held, setHeldState] = useState(draft.held);
   const setHeld = useCallback((next: readonly HeldDraft[]): void => {
     draft.held = next;
@@ -56,14 +64,17 @@ function useHeldSendRestore(
     let earlierPending = false;
     // Read from the draft, not the render: a replayed effect must find a settled send already gone.
     for (const sent of draft.held) {
-      const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
+      const outcome = draftOutcome(sent, sendStore);
       if (outcome.kind === "unlisted") continue;
+      // The line's text shows at once, even while the message waits for an empty box.
+      if (outcome.kind === "refused" && outcome.inputLine !== undefined && sent === draft.held.at(-1)) setInputLine(outcome.inputLine);
       if (outcome.kind === "waiting" || (outcome.kind === "refused" && (!boxFree || earlierPending))) {
         earlierPending = true;
         continue;
       }
       setHeld(draft.held.filter((other) => other !== sent));
       if (outcome.kind === "refused") {
+        if (outcome.inputLine !== undefined) setInputLine(outcome.inputLine);
         boxFree = false;
         draft.route = sent.route;
         list.restore(sent.drafts);
@@ -75,12 +86,22 @@ function useHeldSendRestore(
         onNotice(outcome.notice);
       }
     }
-  }, [draft, held, sendStore, statuses, composerEmpty, images, list, restoreText, onNotice, setHeld]);
+  }, [draft, held, sendStore, statuses, composerEmpty, images, list, restoreText, onNotice, setHeld, setInputLine]);
   const refused = held.flatMap((sent) => {
-    const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
+    const outcome = draftOutcome(sent, sendStore);
     return outcome.kind === "refused" ? [{ requestId: sent.requestId, text: sent.text, notice: outcome.notice }] : [];
   });
-  return { hold: (sent) => setHeld([...draft.held, sent]), refused };
+  return { hold: (sent) => setHeld([...draft.held, sent]), refused, inputLine, setInputLine };
+}
+
+/**
+ * A slash command drives the agent's own interface, so a refused one is not typed again, except one held back for
+ * text in the input line: that one waits for Clear line like any message.
+ */
+function draftOutcome(sent: HeldDraft, sendStore: HeldSendStore | undefined): HeldSendOutcome {
+  const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
+  if (!isSlashPrompt(sent.text) || outcome.kind === "waiting" || outcome.kind === "unlisted") return outcome;
+  return outcome.kind === "refused" && outcome.inputLine !== undefined ? outcome : { kind: "settled" };
 }
 
 /** The list belongs to the agent's draft and outlives this composer, so unmounting keeps its images. */
@@ -91,17 +112,19 @@ function usePromptAttachments(
   const list = draft.images;
   const readSnapshot = (): DraftImageSnapshot => list.snapshot;
   const snapshot = useSyncExternalStore(list.subscribe, readSnapshot, readSnapshot);
-  const { hold, refused } = useHeldSendRestore(draft, options);
+  const { hold, refused, inputLine, setInputLine } = useHeldSendRestore(draft, options);
   return {
     attachments: snapshot.drafts,
     reading: snapshot.reading,
     refused,
+    inputLine,
+    setInputLine,
     addFiles: (files) => list.add(files),
     remove: (id) => list.remove(id),
     holdForSend: (text, route, requestId) => {
       const drafts = list.release();
-      // A slash command drives the agent's own interface, and a refused one is not typed again.
-      if (requestId === undefined || isSlashPrompt(text)) {
+      setInputLine(undefined);
+      if (requestId === undefined) {
         list.discard(drafts);
         return;
       }

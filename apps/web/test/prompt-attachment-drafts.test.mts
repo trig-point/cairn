@@ -370,3 +370,26 @@ void test("a later refused message does not pass an earlier one still on its way
     await box.holds("First.");
   });
 });
+
+for (const text of ["Look.", "/model opus"]) {
+  void test(`${text}: a send held back for text in the input line shows its rows and clears exactly them`, async () => {
+    await withComposer(async (page, box) => {
+      const clears = () => page.locator("[data-story-clears]").textContent();
+      await box.send(text);
+      await box.holds("");
+      await box.press("Refuse A's send for text in the line");
+      await box.holds(text);
+      const notice = page.locator("[data-input-line]");
+      await notice.getByText("Input line has text", { exact: true }).waitFor();
+      assert.equal(await notice.locator("pre").textContent(), "half a draft");
+      await box.press("Clear line");
+      await notice.getByText("typed since", { exact: true }).waitFor();
+      await box.press("Clear line");
+      await notice.getByText("Clear unconfirmed", { exact: true }).waitFor();
+      await box.press("Clear line");
+      await notice.waitFor({ state: "detached" });
+      assert.equal(await clears(), "half a draft|typed since|typed since");
+      assert.equal(await box.input.inputValue(), text);
+    });
+  });
+}

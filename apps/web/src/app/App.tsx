@@ -209,6 +209,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     takeoverAvailable,
     effortKeysAvailable,
     sendPrompt,
+    clearInputLine,
     attachmentsNegotiated,
     sendAnswer,
     spawnAgent,
@@ -286,6 +287,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         takeoverAvailable={takeoverAvailable}
         effortKeysAvailable={effortKeysAvailable}
         sendPrompt={sendPrompt}
+        clearInputLine={clearInputLine}
         attachmentsNegotiated={attachmentsNegotiated}
         sendAnswer={sendAnswer}
         spawnAgent={spawnAgent}
@@ -354,6 +356,7 @@ function AppContent({
   takeoverAvailable,
   effortKeysAvailable,
   sendPrompt,
+  clearInputLine,
   attachmentsNegotiated,
   sendAnswer,
   spawnAgent,
@@ -419,6 +422,7 @@ function AppContent({
   takeoverAvailable?: SendTransportContextValue["takeoverAvailable"];
   effortKeysAvailable?: SendTransportContextValue["effortKeysAvailable"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
+  clearInputLine?: SendTransportContextValue["clearInputLine"];
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
   spawnAgent?: SpawnTransportContextValue["spawnAgent"];
@@ -525,7 +529,9 @@ function AppContent({
     ...(effortKeysAvailable === undefined ? {} : { effortKeysAvailable }),
     sendPrompt: sendPrompt ?? (() => false),
     attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
+    ...(clearInputLine === undefined ? {} : { clearInputLine }),
   }), [
+    clearInputLine,
     activeKeyboardStore,
     activeSendStore,
     attachmentsNegotiated,

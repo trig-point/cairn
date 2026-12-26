@@ -194,6 +194,7 @@ function ComposerDraftsPage(): React.JSX.Element {
   const [subscribeSends] = useState(() => (listener: () => void) => sendStore.subscribe(listener));
   const sessionRecords = useSyncExternalStore(subscribeSends, readRecords, readRecords);
   const [asked, setAsked] = useState(false);
+  const [cleared, setCleared] = useState<readonly (readonly string[])[]>([]);
   const waitingFromA = (): string[] => sentFromA.current.filter((requestId) => sendStore.get(requestId)?.status === "sent");
   return (
     <FleetSourceProvider source={source}>
@@ -213,8 +214,12 @@ function ComposerDraftsPage(): React.JSX.Element {
           <button onClick={() => waitingFromA().slice(-1).forEach((requestId) => refuse(sendStore, requestId))} type="button">Refuse A's newest send</button>
           <button onClick={() => waitingFromA().forEach((requestId) => sendStore.markRequestUnknown(requestId, "connection lost"))} type="button">Lose A's sends</button>
           <button onClick={() => setAsked(true)} type="button">Ask A a question</button>
+          <button onClick={() => waitingFromA().forEach((requestId) => sendStore.receive({ type: "error", requestId, code: "operator-session-required",
+            message: "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: Input line has text",
+            inputLine: { rows: ["half a draft"] } }))} type="button">Refuse A's send for text in the line</button>
         </nav>
         <output className="p-2" data-story-sends>{sends.join("|")}</output>
+        <output className="p-2" data-story-clears>{cleared.map((rows) => rows.join("/")).join("|")}</output>
         {openAgent === undefined ? <p data-fixture-home>Home</p> : (
           <AgentSurface
             agent={openAgent}
@@ -229,6 +234,11 @@ function ComposerDraftsPage(): React.JSX.Element {
             machineFeed={machineFeed}
             sends={sessionRecords}
             sendStore={sendStore}
+            // The first press finds other rows, the second fails, the third empties the line.
+            onClearLine={(rows) => {
+              setCleared((previous) => [...previous, rows]);
+              return Promise.resolve(cleared.length === 0 ? { rows: ["typed since"] } : cleared.length === 1 ? { failed: "Clear unconfirmed" } : { rows: [] });
+            }}
             question={asked && openAgent.id === agentA.id ? { id: "fixture-question", acceptsText: true } : null}
             onAnswer={(_questionId, answer) => setSends((previous) => [...previous, `answer:${answer}`])}
             terminal={{

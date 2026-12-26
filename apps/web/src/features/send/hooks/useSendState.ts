@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-import type { EncodedPromptAttachment } from "@cairn/contract";
+import type { EncodedPromptAttachment, InputLineRows } from "@cairn/contract";
 import {
   SendStateStore,
   type SendRecord,
@@ -36,7 +36,12 @@ export interface SendKey {
  */
 export type TerminalDataSource = "user" | "reply";
 
+/** The rows that stand after a Clear line, or why it is not known that any key did its work. */
+export type ClearLineReply = InputLineRows | Readonly<{ failed: string }>;
+
 export interface SendTransportContextValue {
+  /** Clears exactly these rows from the agent's input line; absent without a connection that can. */
+  readonly clearInputLine?: (key: SendKey, epoch: number, rows: readonly string[]) => Promise<ClearLineReply>;
   readonly store: SendStateStore;
   readonly keyboardStore: KeyboardStateStore;
   readonly sendInput: (key: SendKey, epoch: number, text: string) => boolean;
