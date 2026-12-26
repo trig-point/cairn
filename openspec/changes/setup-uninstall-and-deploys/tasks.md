@@ -56,7 +56,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23, 2.27, 2.28)
 - [x] 2.23 CAI-6993 A connected machine reports its operating system, and the host remembers it together with the machine's last Cairn build
 - [x] 2.24 CAI-7065 The next Cairn release is v0.26.0, and a higher version in package.json sets the next release number
-- [ ] 2.25 CAI-7072 A command started on a machine shows as running when only the start's reply was lost, so the operator can type in its terminal
+- [x] 2.25 CAI-7072 A command started on a machine shows as running when only the start's reply was lost, so the operator can type in its terminal
 - [ ] 2.26 CAI-7073 The host builds the update command for an out-of-date machine's own system and sends it in the machine's status
 - [ ] 2.27 CAI-7075 The host runs one update on a machine after the operator's click and keeps its result, also when the page reloads or the machine reconnects (depends on: 2.25, 2.26)
 - [ ] 2.28 CAI-7074 An update asks none of the saved questions again when it is started with the new installer option (depends on: 2.26, 10.13, 10.9)
@@ -110,6 +110,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 5.13 CAI-6900 A fleet machine whose disk is nearly full sends one phone alert and shows it on Fleet Health (depends on: 2.3)
 - [ ] 5.14 CAI-6925 OPS (no PR): find out whether deploys or agent work caused two graphics crashes on one fleet machine
   - First findings are in: no deploy caused them. A small log runs until Jan 15 in case it happens again.
+- [ ] 5.15 CAI-7081 OPS (no PR): one Run button turns Windows search on again on one fleet machine, for the Start menu and four personal folders only
 
 ## 6. Install tests that wait
 
@@ -204,10 +205,10 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
 
 - [x] 10.1 CAI-6877 SPIKE (no PR): plan for setup without the Claude and Codex sign-in, which moves to Settings
 - [x] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
-- [ ] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
-- [ ] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first (depends on: 10.10)
+- [x] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
+- [x] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first (depends on: 10.10)
 - [ ] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
-- [ ] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
+- [x] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
 - [ ] 10.7 CAI-6886 The gateway installer asks for a Claude or Codex sign-in only when its caller says so, and a plain host install does not (depends on: 10.5, 10.6)
 - [ ] 10.13 CAI-6940 Setup never asks for a Claude or Codex sign-in, checks that the gateways work, and its last line names Settings (depends on: 10.7)
 - [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.13)
@@ -277,6 +278,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "5.12", "ticket": "CAI-6873", "noPr": null, "dependsOn": [], "waitsFor": "The next machine that has to be adopted.", "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-6900", "noPr": null, "dependsOn": ["2.3"], "waitsFor": "The setup work of section 10 is done.", "complexity": "standard", "gate": "none" },
     { "task": "5.14", "ticket": "CAI-6925", "noPr": "OPS", "dependsOn": [], "waitsFor": "Another graphics crash, or Jan 15, 2027.", "complexity": "standard", "gate": "none" },
+    { "task": "5.15", "ticket": "CAI-7081", "noPr": "OPS", "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-4907", "noPr": "OPS", "dependsOn": ["5.2", "5.10"], "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-4832", "noPr": null, "dependsOn": [], "waitsFor": "A decision on how a key that several machines share is replaced on all of them.", "complexity": "judgment", "gate": "none" },
     { "task": "5.5", "ticket": "CAI-5757", "noPr": "OPS", "dependsOn": ["5.4"], "complexity": "standard", "gate": "none" },

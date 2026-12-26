@@ -53,6 +53,7 @@ import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } f
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
+import { CODEX_USAGE_PATHS } from "./codex-usage-settings.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
@@ -147,8 +148,10 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
     if (front.kind === "completion") return { status: "refused", reason: "Finish the pending host admission first." };
     const planned = await planHostApplication(request, context, paths, pureProblems, manager, stage)
       .catch((error: unknown) => ({ refusal: catchHostConfigFailure(error) }));
-    return planned.refusal ?? (planned.notificationPlanningFailed
-      ? { status: "refused", reason: "Notification service planning failed" } : { status: "checked" });
+    if (planned.refusal !== undefined) return planned.refusal;
+    if (planned.notificationPlanningFailed) return { status: "refused", reason: "Notification service planning failed" };
+    if (planned.configPlan.codexUsageAdded) context.print?.(`Would add ${CODEX_USAGE_PATHS}`);
+    return { status: "checked" };
   }
   // On Windows the lock check below creates the state folder, and the lock file does elsewhere, so both folders are looked at
   // first; they are recorded once the install is past its refusals.
@@ -734,6 +737,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   const gatewayProblem = await installModelGateway({
     adapter: context.docker,
     codexGatewayImage: config.connector?.codexGatewayImage,
+    askForSignIn: false,
     sidecarPort: config.sidecar.port,
     ...(context.modelGatewayRuntime?.signal === undefined ? {} : { signal: context.modelGatewayRuntime.signal }),
     stateDirectory: paths.cairnState,
@@ -751,9 +755,6 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     }),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
-    ...(context.modelGatewayRuntime?.loginPrompt === undefined ? {} : { loginPrompt: context.modelGatewayRuntime.loginPrompt }),
-    ...(context.modelGatewayRuntime?.acceptLiveCodexSignIn === undefined ? {} : { acceptLiveCodexSignIn: true as const }),
-    ...(context.modelGatewayRuntime?.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.modelGatewayRuntime.dashboardBrowser }),
     ...(context.progress === undefined ? {} : { progress: context.progress }),
     ...(context.modelGatewayRuntime?.telemetry === undefined ? {} : { telemetry: context.modelGatewayRuntime.telemetry }),
     ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }),

@@ -12,12 +12,9 @@ import { overSsh, showBrowserPage, type DashboardBrowser } from "./dashboard-bro
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
 
 export interface SetupHandoffs {
-  /** A run from saved answers, which asks a person nothing. */
-  readonly unattended?: boolean;
   confirm?(instruction: string): Promise<boolean>;
   notice?(line: string): void;
   human(instruction: string, check: () => Promise<SetupCheck>, page?: string): Promise<void>;
-  terminalTask?(instruction: string, operation: () => Promise<void>): Promise<void>;
   terminal(instruction: string, program: string, argumentsList: readonly string[]): Promise<void>;
   secret(instruction: string, use: (secret: Buffer) => Promise<void>, page?: string, value?: PastedValue, pageInstructions?: readonly string[]): Promise<void>;
   /** Waits for the person with the step deadline paused. */
@@ -153,7 +150,6 @@ export function createSetupHandoffs(options: HandoffOptions): SetupHandoffs {
     try { return await operation(); } finally { release?.(); }
   };
   return {
-    unattended: options.mode === "answers",
     notice(line) { options.print(line); },
     waitOnPerson,
     async confirm(instruction) {
@@ -190,12 +186,6 @@ export function createSetupHandoffs(options: HandoffOptions): SetupHandoffs {
         if (reading.state !== "absent") throw new Error("Human step could not be checked.");
         await waitOnPerson(() => waitForPoll(options.clock, options.signal));
       }
-    },
-    async terminalTask(instruction, operation) {
-      requireHuman(instruction);
-      const restoreQuestions = options.suspendQuestions?.();
-      try { await waitOnPerson(operation); options.signal.throwIfAborted(); }
-      finally { restoreQuestions?.(); }
     },
     async terminal(instruction, program, argumentsList) {
       requireHuman(instruction);

@@ -1571,6 +1571,32 @@ void test("a machine's system outlives a host restart and goes with the machine'
   });
 });
 
+void test("CAI-7075: a start removes the update of a machine that left while the host was stopped, unless the fleet state is unreadable", async () => {
+  await withLocalWorld(async world => {
+    const restart = async (machines: readonly MachineRow[]) => { await (await composeWith(world, machines)).close(); };
+    const tables = [["update_runs", `${world.statePath}.operator-asks`], ["update_outputs", `${world.statePath}.operator-ask-output`]] as const;
+    const using = <Result,>(path: string, use: (db: DatabaseSync) => Result): Result => {
+      const db = new DatabaseSync(path);
+      try { return use(db); } finally { db.close(); }
+    };
+    const rows = () => tables.map(([table, path]) => using(path, db => db.prepare(`SELECT node_id FROM ${table}`).all().length));
+    await restart([world.remoteRow]);
+    const run = { runId: "run", terminalId: "terminal", nodeId: REMOTE_NODE_ID, state: "exited", exitCode: 1, close: "done", wantedBuild: "new" };
+    using(tables[0][1], db => db.prepare("INSERT INTO update_runs (node_id, run_id, terminal_id, record) VALUES (?, ?, ?, ?)")
+      .run(REMOTE_NODE_ID, run.runId, run.terminalId, JSON.stringify(run)));
+    using(tables[1][1], db => db.prepare("INSERT INTO update_outputs VALUES (?, ?, ?)").run(REMOTE_NODE_ID, run.runId, "output"));
+    await restart([world.remoteRow]);
+    assert.deepEqual(rows(), [1, 1], "an admitted machine keeps them");
+    const fleetState = await readFile(world.statePath);
+    await writeFile(world.statePath, "not a fleet state");
+    await restart([]);
+    assert.deepEqual(rows(), [1, 1], "nobody knows who is admitted");
+    await writeFile(world.statePath, fleetState);
+    await restart([]);
+    assert.deepEqual(rows(), [0, 0]);
+  });
+});
+
 void test("bulk move holds both launch boundaries across replay and restart", async () => {
   await withLocalWorld(async (world) => {
     const startReply = Promise.withResolvers<() => void>();
