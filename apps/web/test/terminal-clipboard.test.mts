@@ -45,6 +45,7 @@ interface ClipboardHarness {
 function createClipboardHarness(options: {
   readonly selection?: string;
   readonly clipboardText?: Promise<string>;
+  readonly canStartPaste?: () => boolean;
   readonly bracketed?: boolean;
   readonly sendsPastes?: boolean;
   readonly onPasteDelivered?: () => void;
@@ -71,6 +72,7 @@ function createClipboardHarness(options: {
       },
     },
     clipboard,
+    ...(options.canStartPaste === undefined ? {} : { canStartPaste: options.canStartPaste }),
     bracketed: () => options.bracketed ?? true,
     onPaste: (data) => {
       if (options.sendsPastes === false) {
@@ -153,6 +155,17 @@ void test("Ctrl+Shift+V reads the clipboard and sends it as one paste", async ()
   assert.deepEqual(harness.pressKey("V", { ctrlKey: true, shiftKey: true }), { forwarded: false, defaultPrevented: true });
   await delivered;
   assert.deepEqual(harness.pastes, [`${pasteStart}line one\rline two${pasteEnd}`]);
+});
+
+void test("a paste begun while paused is dropped after input resumes", async () => {
+  let inputPaused = true;
+  const clipboard = Promise.withResolvers<string>();
+  const harness = createClipboardHarness({ clipboardText: clipboard.promise, canStartPaste: () => !inputPaused });
+  harness.pressKey("V", { ctrlKey: true, shiftKey: true });
+  inputPaused = false;
+  clipboard.resolve("typed during pause");
+  await clipboard.promise;
+  assert.deepEqual(harness.pastes, []);
 });
 
 void test("a refused clipboard read is reported, not dropped silently", async () => {

@@ -385,6 +385,7 @@ function useSlashCommandPicker(
   prompt: string,
   setPrompt: Dispatch<SetStateAction<string>>,
   customCommands: AgentRow["slashCommands"],
+  disabled: boolean,
 ): SlashCommandPickerState {
   const [slashPickerOpen, setSlashPickerOpen] = useState(false);
   const [activeSlashCommandIndex, setActiveSlashCommandIndex] = useState(0);
@@ -397,11 +398,15 @@ function useSlashCommandPicker(
     ? []
     : filterSlashCommands(slashCommands, slashQuery);
   const slashCatalogKey = slashCommands.join("\0");
-  const showSlashPicker = slashPickerOpen && agentKind !== undefined && slashQuery !== null;
+  const showSlashPicker = !disabled && slashPickerOpen && agentKind !== undefined && slashQuery !== null;
 
   useEffect(() => {
     setActiveSlashCommandIndex(0);
   }, [agentKind, slashQuery, slashCatalogKey]);
+
+  useEffect(() => {
+    if (disabled) setSlashPickerOpen(false);
+  }, [disabled]);
 
   const replacePrompt = (nextPrompt: string): void => {
     setPrompt(nextPrompt);
@@ -944,6 +949,15 @@ function PromptInput({
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
   const composerClasses = phone ? COMPOSER_CLASSES.phone : COMPOSER_CLASSES.wide;
+  const composerState = promptComposerState({
+    feed: feedState,
+    leaseOwner,
+    currentUser,
+    leaseState,
+    unavailableReason,
+    takeoverAvailable,
+  });
+  const promptIsDisabled = composerState.inputDisabled;
   const {
     slashDescriptions,
     activeSlashCommandIndex,
@@ -954,7 +968,7 @@ function PromptInput({
     selectSlashCommand,
     showSlashPicker,
     updateActiveSlashCommandIndex,
-  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands);
+  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands, promptIsDisabled);
   useEffect(() => {
     draft.text = prompt;
   }, [draft, prompt]);
@@ -971,15 +985,6 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
-  const composerState = promptComposerState({
-    feed: feedState,
-    leaseOwner,
-    currentUser,
-    leaseState,
-    unavailableReason,
-    takeoverAvailable,
-  });
-  const promptIsDisabled = composerState.inputDisabled;
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,

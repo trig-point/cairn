@@ -98,6 +98,7 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   /** An Access session proves itself on the upgrade, so the pane socket dials with no token. */
   readonly credentialless?: boolean;
   readonly enabled?: boolean;
+  readonly inputPaused?: boolean;
   /**
    * False while the machine has no connector to stream from. The pane then holds its dial and says
    * it is waiting, and attaches once this turns true. Omitted reads as ready.
@@ -460,6 +461,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     token,
     credentialless,
     enabled,
+    inputPaused = false,
     machineReady,
     reconnect,
     reconnectDelayMs,
@@ -470,6 +472,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     nativeColumns,
     harness,
   } = options;
+  const inputPausedRef = useRef(inputPaused);
+  useLayoutEffect(() => { inputPausedRef.current = inputPaused; }, [inputPaused]);
   const wireRef = useRef(options.wire);
   wireRef.current = options.wire;
   useEffect(() => {
@@ -497,10 +501,10 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const createdTerminalRef = useRef<xtermModule.Terminal | undefined>(undefined);
   const terminalHostElementRef = useRef<HTMLDivElement | null>(null);
   const composedInputRef = useRef<ComposedInput>(NO_COMPOSED_INPUT);
-  // A new target agent or pane, or the row hiding, lets Ctrl go.
+  // A control key held before a pause must not reach the resumed pane.
   useEffect(() => {
     stickyCtrl.release();
-  }, [coarsePointer, nodeId, occurrenceId, paneId, sessionId, stickyCtrl]);
+  }, [coarsePointer, inputPaused, nodeId, occurrenceId, paneId, sessionId, stickyCtrl]);
   useEffect(
     () => releaseCtrlOnLeavingPane(ctrlHeld, () => terminalHostElementRef.current?.parentElement, stickyCtrl.release),
     [ctrlHeld, stickyCtrl],
@@ -1094,6 +1098,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         host: terminalHost,
         terminal: createdTerminal,
         clipboard: browserClipboard,
+        canStartPaste: () => !inputPausedRef.current,
         // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; both
         // pages bracket every paste.
         bracketed: () => true,
