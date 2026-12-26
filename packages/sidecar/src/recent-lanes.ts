@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  RECENT_FOLDERS_LIMIT, RECENT_LANES_LIMIT, type RecentLaneHistory, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
+  recentFolderKey, RECENT_FOLDERS_LIMIT, RECENT_LANES_LIMIT, type RecentLaneHistory, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
   supportedAgentKindFor, type AgentEffortLevel, type RecentClosedLane,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -71,14 +71,6 @@ export function selectRecentClosedLanes(
     .map((entry) => entry.lane);
 }
 
-export function readRecentClosedLanes(
-  candidates: readonly ClosedLaneCandidate[],
-  feed: Parameters<typeof readFleet>[0],
-  limit = RECENT_LANES_LIMIT,
-): RecentClosedLane[] {
-  return readRecentLaneHistory(candidates, feed, limit).lanes;
-}
-
 export function readRecentLaneHistory(
   candidates: readonly ClosedLaneCandidate[],
   feed: Parameters<typeof readFleet>[0],
@@ -95,21 +87,22 @@ export function readRecentLaneHistory(
   const dated = candidates.flatMap((candidate) => {
     if (!fleet.stamping.has(candidate.machine)) return [];
     const closed = candidate.phase === "done";
-    const path = text(closed ? candidate.workingDirectory : candidate.occurrenceId === undefined
+    const path = candidate.workingDirectory ?? (candidate.occurrenceId === undefined
       ? undefined : occurrences.get(occurrenceKey(candidate.machine, candidate.occurrenceId)));
     const started = Date.parse(candidate.startedAt ?? "");
     const time = Number.isFinite(started) ? started : Date.parse(closed ? candidate.endedAt ?? "" : "");
-    return path === undefined || !Number.isFinite(time) ? [] : [{ machine: candidate.machine, path, time }];
+    return path === undefined || path.length === 0 || !Number.isFinite(time) ? [] : [{ machine: candidate.machine, path, time }];
   }).sort((left, right) => right.time - left.time);
-  const byMachine = new Map<string, Set<string>>();
+  const byMachine = new Map<string, Map<string, string>>();
   for (const { machine, path } of dated) {
-    const paths = byMachine.get(machine) ?? new Set<string>();
-    if (paths.size < RECENT_FOLDERS_LIMIT) paths.add(path);
+    const paths = byMachine.get(machine) ?? new Map<string, string>();
+    const key = recentFolderKey(path);
+    if (paths.size < RECENT_FOLDERS_LIMIT && !paths.has(key)) paths.set(key, path);
     byMachine.set(machine, paths);
   }
   return {
     lanes: selectRecentClosedLanes(candidates, liveSessions, fleet.stamping, limit),
-    folders: Object.fromEntries([...byMachine].map(([machine, paths]) => [machine, [...paths]])),
+    folders: Object.fromEntries([...byMachine].map(([machine, paths]) => [machine, [...paths.values()]])),
   };
 }
 

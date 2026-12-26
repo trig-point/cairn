@@ -101,4 +101,7 @@ void test("recent folder choices use only the selected machine and fill remainin
   assert.deepEqual(recentFolderChoices("box-b", folders, agents), ["/other"]);
   assert.deepEqual(recentFolderChoices("box-c", folders, agents), []);
   assert.deepEqual(recentFolderChoices("box-a", undefined, agents), []);
+  assert.deepEqual(recentFolderChoices("box-a", { "box-a": ["C:/Work/Folder/", "/work/Name"] }, [
+    { machine: "box-a", cwd: "c:\\work\\folder" }, { machine: "box-a", cwd: "/work/name" },
+  ]), ["C:/Work/Folder/", "/work/Name", "/work/name"]);
 });

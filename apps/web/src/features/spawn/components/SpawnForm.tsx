@@ -110,7 +110,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     machine: draft.machine.trim(),
     name: draft.name.trim(),
     kind: draft.kind.trim(),
-    workingDirectory: draft.workingDirectory.trim(),
+    workingDirectory: draft.workingDirectory,
     parentAgentId: draft.parentAgentId,
     parentNodeId: draft.parentNodeId,
     model: draft.model.trim(),
@@ -849,6 +849,7 @@ export function SpawnForm({
 
         <WorkingDirectoryPicker
           key={draft.machine}
+          draftVersion={draft}
           machine={draft.machine}
           recentFolders={recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents)}
           value={draft.workingDirectory}

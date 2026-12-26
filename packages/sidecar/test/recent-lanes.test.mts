@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
-import { readRecentClosedLanes, readRecentLaneHistory, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
+import { readRecentLaneHistory, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
@@ -16,7 +16,7 @@ const reportingFeed = (inventories: Record<string, "stale" | undefined | object>
   unavailableValue: () => undefined,
   liveFleetInventory: (node: string) => inventories[node],
   getRoster: () => roster,
-}) as unknown as Parameters<typeof readRecentClosedLanes>[1];
+}) as unknown as Parameters<typeof readRecentLaneHistory>[1];
 
 void test("selectRecentClosedLanes filters live rows, sanitizes fields, deduplicates, sorts newest-first, and caps at ten", () => {
   const candidates: ClosedLaneCandidate[] = [
@@ -52,9 +52,9 @@ void test("readRecentClosedLanes withholds candidates for machines without a com
     { name: "down-lane", machine: "box-b", kind: "codex", phase: "done", endedAt: "2026-12-09T14:00:00Z", sessionId: sid(53), order: 3 },
     { name: "stale-lane", machine: "box-c", kind: "gemini", phase: "done", endedAt: "2026-12-09T15:00:00Z", sessionId: sid(54), order: 4 },
   ];
-  const withheld = readRecentClosedLanes(candidates, reportingFeed({ "box-a": {}, "box-b": undefined, "box-c": "stale" }));
+  const { lanes: withheld } = readRecentLaneHistory(candidates, reportingFeed({ "box-a": {}, "box-b": undefined, "box-c": "stale" }));
   assert.deepEqual(withheld.map((lane) => lane.name), ["fresh-closed"]);
-  const recovered = readRecentClosedLanes(candidates, reportingFeed({ "box-a": {}, "box-b": {}, "box-c": "stale" }));
+  const { lanes: recovered } = readRecentLaneHistory(candidates, reportingFeed({ "box-a": {}, "box-b": {}, "box-c": "stale" }));
   assert.deepEqual(recovered.map((lane) => lane.name), ["down-lane", "fresh-closed"]);
 });
 
@@ -62,7 +62,7 @@ void test("a closed lane on a reporting machine still shows in Recently closed",
   const candidates: ClosedLaneCandidate[] = [
     { name: "done-lane", machine: "box-a", kind: "claude", phase: "done", endedAt: "2026-12-09T12:00:00Z", sessionId: sid(61), order: 1 },
   ];
-  assert.deepEqual(readRecentClosedLanes(candidates, reportingFeed({ "box-a": {} })).map((lane) => lane.name), ["done-lane"]);
+  assert.deepEqual(readRecentLaneHistory(candidates, reportingFeed({ "box-a": {} })).lanes.map((lane) => lane.name), ["done-lane"]);
 });
 
 void test("LaneReservations.closedLaneCandidates reads persisted closed attempts and excludes failed or active rows", async (context) => {
@@ -76,7 +76,7 @@ void test("LaneReservations.closedLaneCandidates reads persisted closed attempts
   });
   insert.run("req-closed", JSON.stringify({
     ...base("req-closed", "closed-lane", "gemini"), phase: "done", workingDirectory: "/work/app",
-    endedAt: "2026-12-09T12:00:00.000Z", replyFields: { name: "closed-lane", model: "gemini-4-neon", effort: "high", parentAgentId: null },
+    endedAt: "2026-12-09T12:00:00.000Z", createdAt: "2026-12-09T11:00:00.000Z", replyFields: { name: "closed-lane", model: "gemini-4-neon", effort: "high", parentAgentId: null },
     live: { occurrenceId: "occ-1", sessionId: sid(41), confirmed: true },
   }));
   insert.run("req-failed", JSON.stringify({
@@ -91,7 +91,10 @@ void test("LaneReservations.closedLaneCandidates reads persisted closed attempts
   const pool = LaneReservations.open(dbPath, undefined, () => ({ nodes: {} }));
   let closed = false;
   context.after(async () => { if (!closed) pool.close(); await rm(dir, { recursive: true, force: true }); });
-  const rows = selectRecentClosedLanes(pool.closedLaneCandidates(), new Set(), new Set(["box-a"]));
+  const candidates = pool.closedLaneCandidates();
+  assert.equal(candidates.find((candidate) => candidate.name === "closed-lane")?.startedAt, "2026-12-09T11:00:00.000Z");
+  assert.equal(candidates.find((candidate) => candidate.name === "running-lane")?.occurrenceId, "occ-3");
+  const rows = selectRecentClosedLanes(candidates, new Set(), new Set(["box-a"]));
   assert.deepEqual(rows, [{
     name: "closed-lane", machine: "box-a", kind: "gemini", endedAt: "2026-12-09T12:00:00.000Z",
     workingDirectory: "/work/app", sessionId: sid(41), model: "gemini-4-neon", effort: "high",
@@ -128,12 +131,15 @@ void test("recent folders rank starts per machine before the fleet-wide lane cap
     closed("box-a", "/old", "2026-12-23T00:00:00Z", "2026-12-20T00:00:00Z"),
     closed("box-a", "/new", "2026-12-22T00:00:00Z"),
     closed("box-a", "/new", "2026-12-21T00:00:00Z"),
-    { ...closed("box-a", "/wrong", "", "2026-12-23T00:00:00Z"), phase: "live", occurrenceId: "occ-live" },
+    closed("box-a", "C:/Work/Folder/", "2026-12-19T00:00:00Z"),
+    closed("box-a", "c:\\work\\folder", "2026-12-18T00:00:00Z"),
+    { ...closed("box-a", "/starting", "", "2026-12-17T00:00:00Z"), phase: "held" },
+    { ...closed("box-a", "/running", "", "2026-12-23T00:00:00Z"), phase: "live", occurrenceId: "occ-live" },
   ];
   const result = readRecentLaneHistory(candidates, reportingFeed({ "box-a": {}, "box-b": {} }, [
-    { nodeId: "box-a", message: { occurrenceId: "occ-live", sessionId: sid(52), cwd: "/running" } },
+    { nodeId: "box-a", message: { occurrenceId: "occ-live", sessionId: sid(52), cwd: "/live-directory" } },
   ]));
-  assert.deepEqual(result.folders?.["box-a"], ["/running", "/new", "/old"]);
+  assert.deepEqual(result.folders?.["box-a"], ["/running", "/new", "/old", "C:/Work/Folder/", "/starting"]);
   assert.equal(result.folders?.["box-b"]?.length, 5);
   assert.equal(result.lanes.every((lane) => lane.machine === "box-b"), true);
 });

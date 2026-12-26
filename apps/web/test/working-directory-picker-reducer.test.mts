@@ -13,6 +13,7 @@ import {
   folderFilterView,
   initialDirectoryPickerState,
   resolvedRecentFolder,
+  currentRecentFolderChoice,
   visibleRecentFolders,
 } from "../src/features/spawn/picker-state.ts";
 
@@ -146,14 +147,34 @@ void test("recent folders show only with an empty picker input", () => {
   assert.deepEqual(visibleRecentFolders("", []), []);
 });
 
-void test("a recent choice fills only the path returned for its request on the selected machine", () => {
+const choice = { path: "/work/ project", machine: "box-a", value: "", draftVersion: {}, requestId: "request" };
+
+void test("a recent choice fills the checked path including spaces and the root", () => {
   const response = { type: "directory.resolved" as const, requestId: "request", nodeId: "box-a", relativePath: "project" };
-  assert.equal(resolvedRecentFolder("box-a", "request", response), "project");
-  assert.equal(resolvedRecentFolder("box-b", "request", response), null);
-  assert.equal(resolvedRecentFolder("box-a", "different", response), null);
+  assert.equal(resolvedRecentFolder(choice, response), "/work/ project");
+  assert.equal(resolvedRecentFolder({ ...choice, path: "/work" }, { ...response, relativePath: "" }), "/work");
+  assert.equal(resolvedRecentFolder(choice, { ...response, nodeId: "box-b" }), null);
+  assert.equal(resolvedRecentFolder(choice, { ...response, requestId: "different" }), null);
+});
+
+void test("a later draft edit or picker action drops the outstanding recent choice", () => {
+  const opened = directoryPickerReducer(initialDirectoryPickerState, { type: "open", path: "" });
+  const pending = directoryPickerReducer(opened, { type: "await", requestId: choice.requestId });
+  const cases = [
+    { action: "closed lane", version: {}, value: "", request: pending.awaitedRequestId },
+    { action: "template", version: {}, value: "", request: pending.awaitedRequestId },
+    { action: "field typing", version: choice.draftVersion, value: "/typed", request: pending.awaitedRequestId },
+    { action: "picker typing", version: choice.draftVersion, value: "", request: directoryPickerReducer(pending, { type: "draft", text: "other" }).awaitedRequestId },
+    { action: "another recent choice", version: choice.draftVersion, value: "", request: "later" },
+    { action: "close", version: choice.draftVersion, value: "", request: directoryPickerReducer(pending, { type: "close" }).awaitedRequestId },
+  ];
+  assert.equal(currentRecentFolderChoice(choice, "box-a", "", choice.draftVersion, pending.awaitedRequestId), choice);
+  for (const { action, version, value, request } of cases) {
+    assert.equal(currentRecentFolderChoice(choice, "box-a", value, version, request), null, action);
+  }
 });
 
 void test("a missing recent folder never fills the working directory", () => {
   const response = { type: "directory.resolved" as const, requestId: "request", nodeId: "box-a", reason: "not_found" as const };
-  assert.equal(resolvedRecentFolder("box-a", "request", response), null);
+  assert.equal(resolvedRecentFolder(choice, response), null);
 });

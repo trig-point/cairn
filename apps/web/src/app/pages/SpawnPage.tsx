@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { requestLaneTemplates, requestRecentLaneHistory, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
@@ -60,6 +60,7 @@ export function SpawnPage(): React.JSX.Element {
   );
   const recentLanesQuery = useQuery({
     queryKey: ["spawn", "recent-lanes", recentLanesKey],
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) => requestRecentLaneHistory({ accessToken, signal }),
     enabled: auth !== null,
     retry: false,
@@ -203,7 +204,7 @@ export function SpawnPage(): React.JSX.Element {
               recentLanes={auth === null ? undefined : {
                 lanes: recentLanesQuery.data?.lanes,
                 folders: recentLanesQuery.isError ? undefined : recentLanesQuery.data?.folders,
-                isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,
+                isLoading: recentLanesQuery.isPending,
                 isError: recentLanesQuery.isError,
               }}
               templates={auth === null ? undefined : {

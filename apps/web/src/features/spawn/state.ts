@@ -1,5 +1,6 @@
 import {
   RECENT_FOLDERS_LIMIT,
+  recentFolderKey,
   UNLINKABLE_PARENT_REASON,
   advanceActionStage,
   isGroupLeader,
@@ -304,13 +305,15 @@ export function recentFolderChoices(
   agents: readonly Pick<AgentRow, "machine" | "cwd">[],
 ): string[] {
   if (folders === undefined) return [];
-  const paths = new Set(Object.hasOwn(folders, machine) ? folders[machine] : undefined);
+  const ranked = Object.hasOwn(folders, machine) ? folders[machine] ?? [] : [];
+  const paths = new Map(ranked.map((path) => [recentFolderKey(path), path]));
   for (const agent of agents) {
     if (paths.size >= RECENT_FOLDERS_LIMIT) break;
-    const cwd = agent.cwd?.trim();
-    if (agent.machine === machine && cwd) paths.add(cwd);
+    if (agent.machine !== machine || !agent.cwd) continue;
+    const key = recentFolderKey(agent.cwd);
+    if (!paths.has(key)) paths.set(key, agent.cwd);
   }
-  return [...paths];
+  return [...paths.values()];
 }
 
 export function recentLanesRefreshKey(

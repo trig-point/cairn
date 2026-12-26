@@ -23,8 +23,10 @@ export type RecentClosedLane = z.infer<typeof recentClosedLaneSchema>;
 export type RecentLaneHistory = z.infer<typeof recentClosedLanesResponseSchema>;
 type RecentLaneRequest = Readonly<{ accessToken: string | undefined; signal?: AbortSignal }>;
 
-export async function requestRecentClosedLanes(options: RecentLaneRequest): Promise<RecentClosedLane[]> {
-  return (await requestRecentLaneHistory(options)).lanes;
+export function recentFolderKey(path: string): string {
+  return /^(?:[A-Za-z]:[/\\]|\\\\|[/][/])/u.test(path)
+    ? path.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase()
+    : path;
 }
 
 export async function requestRecentLaneHistory({ accessToken, signal }: RecentLaneRequest): Promise<RecentLaneHistory> {

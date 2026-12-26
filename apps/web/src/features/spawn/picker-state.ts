@@ -97,8 +97,20 @@ export function visibleRecentFolders(draft: string, paths: readonly string[]): r
   return draft.length === 0 ? paths : [];
 }
 
-export function resolvedRecentFolder(machine: string, requestId: string | null, response: DirectoryResolvedMessage): string | null {
-  return response.nodeId === machine && response.requestId === requestId && "relativePath" in response ? response.relativePath : null;
+export type RecentFolderChoice = Readonly<{
+  machine: string; value: string; draftVersion: object | undefined; requestId: string | null; path: string;
+}>;
+
+export function currentRecentFolderChoice(
+  choice: RecentFolderChoice | null, machine: string, value: string, draftVersion: object | undefined, requestId: string | null,
+): RecentFolderChoice | null {
+  return choice !== null && requestId !== null && choice.requestId === requestId
+    && choice.machine === machine && choice.value === value && choice.draftVersion === draftVersion ? choice : null;
+}
+
+export function resolvedRecentFolder(choice: RecentFolderChoice, response: DirectoryResolvedMessage): string | null {
+  return choice.machine === response.nodeId && choice.requestId === response.requestId
+    && "relativePath" in response ? choice.path : null;
 }
 
 export function shouldOpenDirectoryPicker(
@@ -141,7 +153,7 @@ export function directoryPickerReducer(
     case "navigate":
       return navigateTo(state, action.path);
     case "draft":
-      return { ...state, pathDraft: action.text, highlighted: null };
+      return { ...state, pathDraft: action.text, highlighted: null, awaitedRequestId: null };
     case "highlight":
       return { ...state, highlighted: steppedHighlight(state.highlighted, action.step, action.paths) };
     case "await":

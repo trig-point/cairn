@@ -23,7 +23,9 @@ import {
   folderFilterView,
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
+  currentRecentFolderChoice,
   resolvedRecentFolder,
+  type RecentFolderChoice,
   visibleRecentFolders,
   type DirectoryPickerAction,
   type DirectoryPickerState,
@@ -43,6 +45,7 @@ function reasonText(reason: string): string {
 export function WorkingDirectoryPicker({
   machine,
   recentFolders = [],
+  draftVersion,
   value,
   disabled,
   canBrowse = true,
@@ -53,6 +56,7 @@ export function WorkingDirectoryPicker({
 }: {
   readonly machine: string;
   readonly recentFolders?: readonly string[];
+  readonly draftVersion?: object;
   readonly value: string;
   readonly disabled: boolean;
   readonly canBrowse?: boolean;
@@ -66,9 +70,25 @@ export function WorkingDirectoryPicker({
   const [pickerState, dispatchPicker] = useReducer(directoryPickerReducer, initialDirectoryPickerState);
   const [resolveRequestId, setResolveRequestId] = useState<string | null>(null);
   const [resolveIntent, setResolveIntent] = useState<ResolveIntent>("validate");
+  const recentChoice = useRef<RecentFolderChoice | null>(null);
   const resolveState = useDirectoryResolution(resolveRequestId);
   const directoryState = useDirectoryState(machine, pickerState.currentPath);
   useEffect(() => {
+    if (resolveIntent === "choose") {
+      const choice = currentRecentFolderChoice(recentChoice.current, machine, value, draftVersion, pickerState.awaitedRequestId);
+      if (choice === null || disabled) {
+        setResolveRequestId(null);
+        return;
+      }
+      if (resolveState?.kind !== "resolved") return;
+      const path = resolvedRecentFolder(choice, resolveState.response);
+      if (path !== null) {
+        onChange(path);
+        dispatchPicker({ type: "close" });
+        setResolveRequestId(null);
+      }
+      return;
+    }
     if (resolveState?.kind !== "resolved") return;
     const response = resolveState.response;
     const resolvedPath = "relativePath" in response ? response.relativePath : null;
@@ -80,16 +100,10 @@ export function WorkingDirectoryPicker({
       dispatchPicker({ type: "open", path: response.relativePath });
     } else if (resolveIntent === "navigate" && resolvedPath !== null) {
       dispatchPicker({ type: "navigate", path: resolvedPath });
-    } else if (resolveIntent === "choose") {
-      const chosenFolder = resolvedRecentFolder(machine, pickerState.awaitedRequestId, response);
-      if (chosenFolder !== null) {
-        onChange(chosenFolder);
-        dispatchPicker({ type: "close" });
-      }
     }
     // A miss keeps its request because dropping it would unmount the message it just produced.
     if (resolvedPath !== null) setResolveRequestId(null);
-  }, [machine, onChange, pickerState.awaitedRequestId, resolveIntent, resolveRequestId, resolveState]);
+  }, [disabled, draftVersion, machine, onChange, pickerState.awaitedRequestId, resolveIntent, resolveRequestId, resolveState, value]);
 
   useEffect(() => {
     if (!pickerState.isOpen) return;
@@ -110,6 +124,7 @@ export function WorkingDirectoryPicker({
 
   const requestResolve = (path: string, intent: ResolveIntent): string | null => {
     const requestId = directoryTransport.resolveDirectory?.(machine, path) ?? null;
+    if (intent === "choose") recentChoice.current = { machine, value, draftVersion, requestId, path };
     setResolveIntent(intent);
     dispatchPicker({ type: "await", requestId: intent === "validate" ? null : requestId });
     setResolveRequestId(requestId);
@@ -118,7 +133,7 @@ export function WorkingDirectoryPicker({
 
   const resolveTypedPath = (): void => {
     if (machine.length === 0 || value.trim().length === 0) return;
-    requestResolve(value.trim(), "validate");
+    requestResolve(value, "validate");
   };
 
   const openPicker = (): void => {
@@ -129,7 +144,7 @@ export function WorkingDirectoryPicker({
     }
     // Opening is a move, so it has to come before the request it would otherwise drop.
     dispatchPicker({ type: "open", path: DIRECTORY_TREE_ROOT_ID });
-    requestResolve(value.trim(), "open");
+    requestResolve(value, "open");
   };
 
   const submitPathDraft = (): void => {
