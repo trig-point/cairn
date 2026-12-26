@@ -51,6 +51,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "automatic answer, vetoed unless the feed shows a parsed question",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendKeys :: ":
     "operator input under the session lease",
+  "packages/sidecar/src/input/index.ts :: #deliverStop :: this.#port.sendKeys :: ":
+    "operator Stop under the session lease, through a connector that checks the pane",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendText :: ":
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #writeOccurrenceData :: this.#port.submitPrompt :: ":
@@ -91,6 +93,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "operator session command into the named idle Claude with an empty input line",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: executeGuardedStop :: this.requestDaemon :: pane.send_keys":
+    "one Escape into the checked session after a working screen with no dialog",
   // Test contract corrected because: CAI-2506 adds the Enter agent.prompt presses again while
   // Claude Code's composer still holds an image prompt, inside the same admitted action.
   "packages/connector/src/actions/executor.ts :: enterIfStillHeld :: this.requestDaemon :: pane.send_keys":
