@@ -69,15 +69,21 @@ void test("a cold first Codex start passes within the agent ceiling and a hung C
   }
 });
 
-void test("Windows prerequisites accept Docker in WSL with its daemon stopped", async () => {
-  const commands: string[][] = [];
-  const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: [], gateway: true },
-    selectDockerBackend: createDockerBackendSelector, visualCppPresent: () => true, runAgent: () => assert.fail("no agent selected"),
-    run: (command, args) => { commands.push([command, ...args]); return Promise.resolve(command === "docker" ? { code: 127, output: "", missing: true }
-      : { code: 0, output: command === "wsl.exe" ? "Docker version 28.0.0" : `${command} version 2` }); } });
-  assert.deepEqual(missing, []);
-  assert.deepEqual(commands.slice(-2), [["docker", "--version"], ["wsl.exe", "--exec", "docker", "--version"]]);
-});
+for (const [state, answer] of [
+  ["its daemon stopped", () => Promise.resolve({ code: 1, output: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" })],
+  ["the daemon query timing out", () => Promise.reject(new Error("Tool command timed out"))],
+] as const) {
+  void test(`Windows prerequisites accept Docker in WSL with ${state}`, async () => {
+    const commands: string[][] = [];
+    const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: [], gateway: true },
+      selectDockerBackend: createDockerBackendSelector, visualCppPresent: () => true, runAgent: () => assert.fail("no agent selected"),
+      run: (command, args) => { commands.push([command, ...args]); return args.includes("info") ? answer() : Promise.resolve(command === "docker" ? { code: 127, output: "", missing: true }
+        : { code: 0, output: command === "wsl.exe" ? "Docker version 28.0.0" : `${command} version 2` }); } });
+    assert.deepEqual(missing, []);
+    assert.deepEqual(commands.slice(-3), [["docker", "--version"], ["wsl.exe", "--exec", "docker", "--version"],
+      ["wsl.exe", "--exec", "docker", "info", "--format", "{{.ServerVersion}}"]]);
+  });
+}
 
 for (const [reason, result, hint] of [
   ["WSL missing", { code: 127, output: "", missing: true }, "Docker: Install Docker Desktop or Docker in WSL"],
@@ -96,6 +102,16 @@ for (const [reason, result, hint] of [
       : `${hint}. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway`]);
   });
 }
+
+void test("Windows prerequisites name the docker group when WSL refuses the Linux user", async () => {
+  const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: [], gateway: true },
+    selectDockerBackend: createDockerBackendSelector, visualCppPresent: () => true, runAgent: () => assert.fail("no agent selected"),
+    run: (command, args) => Promise.resolve(command === "docker" ? { code: 127, output: "", missing: true }
+      : command !== "wsl.exe" ? { code: 0, output: "git version 2" }
+      : args.includes("info") ? { code: 1, output: "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" }
+      : { code: 0, output: "Docker version 28.0.0" }) });
+  assert.deepEqual(missing, ["Docker in WSL: Join the docker group. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"]);
+});
 
 void test("Windows setup names the command when Git long paths are unset", async context => {
   const root = await mkdtemp(join(tmpdir(), "prerequisite-longpaths-"));

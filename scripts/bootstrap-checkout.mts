@@ -7,8 +7,10 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
-import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
+import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { CLI_ONLY_RECEIPT_WRITER, markReceipt, ownershipBefore, readReceipt, receiptPath, recordReceipt, type Ownership, type ReceiptItem } from "../packages/contract/src/install-receipt.ts";
+
+export { CONFIRM_SAVED_ANSWERS_FLAG };
 
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv) => Promise<{ code: number; output: string }>;
 type DownloadFetch = (url: URL, options: RequestInit) => Promise<Response>;
@@ -77,7 +79,7 @@ function parseSetupArguments(argumentsList: string[], callerDirectory: string, p
     const option = argumentsList[index++]!;
     if (seen.has(option)) throw new Error(`Use ${option} once.`);
     seen.add(option);
-    if (option === "--restart-herdr" || option === "--print-admit-line") {
+    if (option === "--restart-herdr" || option === "--print-admit-line" || option === CONFIRM_SAVED_ANSWERS_FLAG) {
       setupArguments.push(option);
       continue;
     }

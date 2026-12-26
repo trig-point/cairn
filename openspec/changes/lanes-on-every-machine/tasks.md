@@ -456,8 +456,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
 - [x] 12.20 CAI-4924 A prompt that the daemon took is read back at least once before Cairn reports it as unconfirmed
   - One condition is left, and it may ride along with the next pull request that changes that check. No approach review.
-- [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows
-  - Waits for its trigger: stopped and one-shot lanes leave nothing behind any more, only an agent that ends by itself does. An approach gate first when it starts.
+- [ ] 12.21 CAI-5477 A lane's Herdr workspace closes when its agent ends, on macOS and Windows (depends on: 12.90)
+  - The approach is approved: after a Herdr restart Cairn closes its own empty workspaces whose text has not changed since the restore and whose shell has no child. A pane that a saved switch needs stays.
 - [ ] 12.22 CAI-4790 SPIKE (no PR): prove on macOS that a lane can start by replacing its pane's shell with the agent
   - Starts only if the approach gate of 12.21 chooses that way. Otherwise it is closed as not needed.
 - [ ] 12.23 CAI-6676 A lane's parent also hears of a second prompt that began while the machine's view was lost (depends on: 12.2)
@@ -564,7 +564,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
 - [ ] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90)
 - [ ] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73)
-- [ ] 12.91 CAI-7067 The row shows an open permission switch, with Start and Cancel when the agent does not come back (depends on: 12.90)
+- [ ] 12.91 CAI-7067 The row shows an open permission switch, with Start and Cancel when the agent does not come back (depends on: 12.90, 12.93)
 - [ ] 12.92 CAI-7068 A Gemini agent's permission switch is saved first too, so it comes back when it ends late (depends on: 12.87, 12.66)
 - [ ] 12.93 CAI-7069 The agent's own machine starts an agent again from its saved permission switch, once and in the same pane, whatever ended it (depends on: 12.90)
 
@@ -755,7 +755,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.18", "ticket": "CAI-5675", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.19", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-4924", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": [], "waitsFor": "More than 20 new empty lane panes on one machine in a week.", "complexity": null, "gate": "none" },
+    { "task": "12.21", "ticket": "CAI-5477", "noPr": null, "dependsOn": ["12.90"], "complexity": "judgment", "gate": "none" },
     { "task": "12.22", "ticket": "CAI-4790", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The design check of CAI-5477 picks the macOS way: the agent replaces the shell of its pane.", "complexity": "judgment", "gate": "none" },
     { "task": "12.23", "ticket": "CAI-6676", "noPr": null, "dependsOn": ["12.2"], "waitsFor": "A parent misses a second prompt after a connection loss, seen once.", "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-6680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -825,7 +825,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" },
     { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
     { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
+    { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.90", "12.93"], "complexity": "standard", "gate": "none" },
     { "task": "12.92", "ticket": "CAI-7068", "noPr": null, "dependsOn": ["12.87", "12.66"], "complexity": "standard", "gate": "none" },
     { "task": "12.93", "ticket": "CAI-7069", "noPr": null, "dependsOn": ["12.90"], "complexity": "judgment", "gate": "none" }
   ]

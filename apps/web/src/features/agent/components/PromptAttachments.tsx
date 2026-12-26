@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import { Image as ImageIcon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { Camera, Image as ImageIcon } from "lucide-react";
+import { toast } from "sonner";
 
-import { Button } from "../../../shared/ui/index.ts";
+import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldImageSendOutcome, type RecentSend } from "../surfaceState.ts";
 import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
 import {
@@ -9,6 +11,8 @@ import {
   type DraftAttachment,
   type DraftImageSnapshot,
 } from "../../send/index.ts";
+
+const ACCEPTED_IMAGES = "image/png,image/jpeg";
 
 interface PromptAttachmentsControl {
   readonly attachments: readonly DraftAttachment[];
@@ -169,10 +173,21 @@ export function useComposerImages(options: Readonly<{
     options.onRouteChosen();
     void addFiles(files).then(options.onNotice);
   };
-  const handlers: Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> = {
+  const handlers = imageInputHandlers(options.attachmentsAvailable, addImages);
+  useViewImageEvents(options.pageRef, handlers);
+  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
+}
+
+export function refusePhoto(): void {
+  toast.error("Photo not added");
+}
+
+export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void, onRejectedDrop?: () => void):
+  Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> {
+  return {
     onPaste: (clipboardEvent) => {
       const data = clipboardEvent.clipboardData;
-      if (!options.attachmentsAvailable || data === null) return;
+      if (!available || data === null) return;
       const files = Array.from(data.files);
       if (files.length > 0) {
         clipboardEvent.preventDefault();
@@ -180,19 +195,18 @@ export function useComposerImages(options: Readonly<{
       }
     },
     onDragOver: (dragEvent) => {
-      if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
+      if ((available || onRejectedDrop !== undefined) && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
       }
     },
     onDrop: (dragEvent) => {
-      if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
+      if ((available || onRejectedDrop !== undefined) && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
-        addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
+        if (available) addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
+        else onRejectedDrop?.();
       }
     },
   };
-  useViewImageEvents(options.pageRef, handlers);
-  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
 }
 
 export function AttachmentStrip({
@@ -245,39 +259,100 @@ export function AttachImageButton({
   sizeClass: string;
 }): React.JSX.Element | null {
   const inputRef = useRef<HTMLInputElement>(null);
-  if (!visible) {
-    return null;
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const touch = useCoarsePointer();
+  const [choosing, setChoosing] = useState(false);
+  // A menu left open when support dropped must not reappear when it returns.
+  if (!visible && choosing) {
+    setChoosing(false);
   }
+  // What a returning photo may go into; null once images can't be added or the composer is gone.
+  const receiver = useRef<typeof onFiles | null>(null);
+  useLayoutEffect(() => {
+    receiver.current = visible ? onFiles : null;
+    return () => {
+      receiver.current = null;
+    };
+  });
+  // Set on the element, not through React, so it still fires after React has removed the input.
+  const listen = (kept: RefObject<HTMLInputElement | null>) => (element: HTMLInputElement | null): void => {
+    kept.current = element;
+    if (element === null) {
+      return;
+    }
+    element.onchange = () => {
+      const files = Array.from(element.files ?? []);
+      element.value = "";
+      if (files.length === 0) {
+        return;
+      }
+      if (receiver.current === null) {
+        refusePhoto();
+      } else {
+        receiver.current(files);
+      }
+    };
+  };
+  // Clicked inside the tap itself: a phone's browser refuses to open a file input later.
+  const open = (input: RefObject<HTMLInputElement | null>): void => {
+    setChoosing(false);
+    input.current?.click();
+  };
+  const buttonProps = {
+    className: `${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`,
+    disabled,
+    size: "icon",
+    title: ATTACHMENT_HINT_TEXT,
+    type: "button",
+    variant: "outline",
+  } as const;
   return (
     <>
       <input
-        accept="image/png,image/jpeg"
+        accept={ACCEPTED_IMAGES}
         aria-hidden="true"
         className="hidden"
         data-prompt-attachment-input
         multiple
-        onChange={(changeEvent) => {
-          const files = Array.from(changeEvent.currentTarget.files ?? []);
-          changeEvent.currentTarget.value = "";
-          onFiles(files);
-        }}
-        ref={inputRef}
+        ref={listen(inputRef)}
         tabIndex={-1}
         type="file"
       />
-      <Button
-        aria-label="Attach image"
-        className={`${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`}
-        data-walk="agent-attach"
-        disabled={disabled}
-        onClick={() => inputRef.current?.click()}
-        size="icon"
-        title={ATTACHMENT_HINT_TEXT}
-        type="button"
-        variant="outline"
-      >
-        <ImageIcon aria-hidden className="size-5!" />
-      </Button>
+      {touch ? (
+        <input
+          accept={ACCEPTED_IMAGES}
+          aria-hidden="true"
+          capture="environment"
+          className="hidden"
+          data-prompt-camera-input
+          ref={listen(cameraRef)}
+          tabIndex={-1}
+          type="file"
+        />
+      ) : null}
+      {!visible ? null : touch ? (
+        <Popover open={choosing} onOpenChange={setChoosing}>
+          <PopoverTrigger asChild>
+            <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach">
+              <ImageIcon aria-hidden className="size-5!" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" aria-label="Attach image" className="flex w-auto min-w-44 flex-col p-1" side="top">
+            <Button className="min-h-11 justify-start" disabled={disabled} onClick={() => open(cameraRef)} type="button" variant="ghost">
+              <Camera aria-hidden />
+              Take photo
+            </Button>
+            <Button className="min-h-11 justify-start" disabled={disabled} onClick={() => open(inputRef)} type="button" variant="ghost">
+              <ImageIcon aria-hidden />
+              Choose photo
+            </Button>
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach" onClick={() => open(inputRef)}>
+          <ImageIcon aria-hidden className="size-5!" />
+        </Button>
+      )}
     </>
   );
 }

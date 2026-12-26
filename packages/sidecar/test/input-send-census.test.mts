@@ -30,7 +30,9 @@ type SiteRole =
   | "environment probe into the throwaway workspace it created, never an agent's pane"
   | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
   | "operator's permission switch under the session lease, typed only at an empty input box"
-  | "operator's permission switch under the session lease, one Escape per question";
+  | "operator's permission switch under the session lease, one Escape per question"
+  | "the checked empty shell's input line dropped before a resume's first text, no Enter"
+  | "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key";
 
 /**
  * Written by hand from the approach's pinned lines (input/index.ts 815, 999, 1003, 1203, 1308, 1369;
@@ -51,6 +53,10 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "automatic answer, vetoed unless the feed shows a parsed question",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendKeys :: ":
     "operator input under the session lease",
+  "packages/sidecar/src/input/index.ts :: #deliverStop :: this.#port.sendKeys :: ":
+    "operator Stop under the session lease, through a connector that checks the pane",
+  "packages/sidecar/src/input/index.ts :: #deliverClearLine :: this.#port.sendKeys :: ":
+    "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendText :: ":
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #writeOccurrenceData :: this.#port.submitPrompt :: ":
@@ -89,8 +95,12 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
     "operator session command into the named idle Claude with an empty input line",
-  "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
+  "packages/connector/src/actions/executor.ts :: executeKeys :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: executeGuardedStop :: this.requestDaemon :: pane.send_keys":
+    "one Escape into the checked session after a working screen with no dialog",
+  "packages/connector/src/actions/executor.ts :: executeClearLine :: this.requestDaemon :: pane.send_keys":
+    "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key",
   "packages/connector/src/actions/executor.ts :: pasteClaudeImages :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
@@ -116,6 +126,12 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/sidecar/src/restart/remote-port.ts :: sendText :: this.#write :: pane.input":
     "sidecar to connector forwarder",
+  // Test contract corrected because: CAI-7069 drops whatever a person left on the shell's input line, so
+  // that Enter runs only the resume's own line: the end of a paste, then Ctrl+C, after a read shows no child.
+  "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_text":
+    "the checked empty shell's input line dropped before a resume's first text, no Enter",
+  "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_keys":
+    "the checked empty shell's input line dropped before a resume's first text, no Enter",
   "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
     "environment probe into the throwaway workspace it created, never an agent's pane",
   "packages/connector/src/environment-probe.ts :: observeWindows :: this.call :: pane.send_input": "environment probe into the throwaway workspace it created, never an agent's pane",

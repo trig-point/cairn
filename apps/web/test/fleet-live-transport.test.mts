@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 
 import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
 import { createAgentSocketController } from "../src/features/transport/hooks/useAgentSocket.ts";
@@ -204,7 +205,7 @@ interface FleetHelloHarness {
   readonly closeForReconnect: () => void;
 }
 
-function createFleetHelloHarness(usageNow?: () => number, accessRefs: Pick<Parameters<typeof createLiveFleetSocketBridge>[1], "probeReachabilityRef" | "signInExpiry"> = {}): FleetHelloHarness {
+function createFleetHelloHarness(usageNow?: () => number, accessRefs: Pick<Parameters<typeof createLiveFleetSocketBridge>[1], "probeReachabilityRef" | "signInExpiry"> = {}, keyboardStore?: KeyboardStateStore): FleetHelloHarness {
   const sentPayloads: string[] = [];
   const protocolErrors: Error[] = [];
   let hostNodeId: string | undefined;
@@ -251,7 +252,7 @@ function createFleetHelloHarness(usageNow?: () => number, accessRefs: Pick<Param
     undefined,
     undefined,
     undefined,
-    undefined,
+    keyboardStore,
     undefined,
     (nextNodeId) => {
       hostNodeId = nextNodeId;
@@ -291,6 +292,47 @@ function acknowledgeFleetHello(harness: FleetHelloHarness, nodeId = "node-a", ve
       nodeId,
     }),
   } as MessageEvent);
+}
+
+void test("guarded Stop takes control in the same session keys frame", () => {
+  const keyboardStore = new KeyboardStateStore();
+  const harness = createFleetHelloHarness(undefined, {}, keyboardStore);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify({
+    type: "agent.feed.status", nodeId: "node-a", status: "feed-available", guardedStop: true,
+  }) }));
+  const target = { nodeId: "node-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" };
+  assert.equal(harness.bridge.sendKeys(target, 1, "\x1b", undefined, "stop"), true);
+  const frame = parseClientMessage(JSON.parse(harness.sentPayloads.at(-1) ?? "null"));
+  assert.equal(frame.type, "session.keys");
+  assert.deepEqual([frame.takeover, frame.guardedStop, frame.occurrenceId, frame.data], [true, true, "occurrence-a", "\x1b"]);
+  harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify({
+    type: "error", requestId: frame.requestId, code: "validation-failed", message: "A question is open",
+  }) }));
+  assert.equal(keyboardStore.get(target), "validation-failed: A question is open");
+});
+
+for (const failure of ["close", "deadline"]) {
+  void test(`guarded Stop reports ${failure} as unconfirmed`, () => {
+    let expire: (() => void) | undefined;
+    const keyboardStore = new KeyboardStateStore({ scheduleDeadline: (_delay, callback) => {
+      expire = callback;
+      return () => undefined;
+    } });
+    const harness = createFleetHelloHarness(undefined, {}, keyboardStore);
+    openFleetHello(harness);
+    acknowledgeFleetHello(harness);
+    harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify({
+      type: "agent.feed.status", nodeId: "node-a", status: "feed-available", guardedStop: true,
+    }) }));
+    const target = { nodeId: "node-a", sessionId: "session-a" };
+    assert.equal(harness.bridge.sendKeys(target, 1, "\x1b", undefined, "stop"), true);
+    if (failure === "close") harness.bridge.callbacks.onClose?.({} as CloseEvent);
+    else expire?.();
+    assert.equal(keyboardStore.get(target), "Stop unconfirmed", failure);
+    assert.equal(keyboardStore.pendingCount(target), 0);
+  });
 }
 
 void test("fleet offers connection reporting and hands off delivery after subscription", () => {

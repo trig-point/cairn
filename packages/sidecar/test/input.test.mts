@@ -16,6 +16,7 @@ import {
 import {
   SessionInputHandler,
   type DaemonInputPort,
+  type InputAdmissionValidator,
   type PaneObserver,
   type SessionInputHandlerOptions,
   type SessionLocator,
@@ -73,10 +74,11 @@ class FakePort implements DaemonInputPort {
     return Promise.resolve();
   }
 
-  public sendKeys(nodeId: string, paneId: string, keys: readonly string[]): Promise<void> {
+  public sendKeys(nodeId: string, paneId: string, keys: readonly string[], admission: InputAdmissionValidator): Promise<void> {
     void nodeId;
     void paneId;
     void keys;
+    void admission;
     this.trace?.push("send");
     this.onSend?.();
     return Promise.resolve();
@@ -272,6 +274,84 @@ void test("rejects input without a lease before locating or delivering", async (
   assert.equal(locator.calls.length, 0);
   assert.equal(port.textCalls.length, 0);
   assert.equal(observer.reads.length, 0);
+});
+
+void test("Stop checks the pane after taking the session lease and returns its refusal", async () => {
+  const registry = createRegistry();
+  const epoch = claimLease(registry, "desktop");
+  const port = new FakePort();
+  port.sendKeys = (_node, _pane, keys, admission) => {
+    assert.equal(admission.guardedStop, true);
+    assert.equal(admission.inputAdmission.ownerId, "phone");
+    assert.ok(admission.inputAdmission.epoch > epoch);
+    assert.deepEqual(keys, ["escape"]);
+    return Promise.reject(new Error("A question is open"));
+  };
+  const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver());
+  const response = await handler.deliverKeys({
+    type: "session.keys", requestId: "stop", ...LEASE_KEY, epoch, data: "\x1b", takeover: true, guardedStop: true,
+  }, "phone", "operator", () => {
+    const takeover = registry.claim(LEASE_KEY, "phone", "stop", { takeover: true });
+    assert.equal(takeover.type, "lease.granted");
+    return { epoch: takeover.epoch };
+  });
+  assert.equal(assertErrorResponse(response, "internal").message, "A question is open");
+});
+
+const clearLineKeys = (epoch: number) => ({
+  type: "session.keys", requestId: "clear", ...LEASE_KEY, occurrenceId: "occurrence-a", epoch, data: "\x15",
+  clearLine: { rows: ["SECRET draft"] },
+} as const);
+const oneOccurrence = { occurrenceLocator: { locateOccurrence: () => ({ paneId: "pane-a", sessionId: LEASE_KEY.sessionId, agentId: "agent-a" }) } };
+
+for (const { title, origin, answer, expected, sends } of [
+  { title: "the operator's Clear line answers with the rows that stand", origin: "operator", sends: 1,
+    answer: () => Promise.resolve({ rows: ["SECRET"] }), expected: { type: "keys.accepted", inputLine: { rows: ["SECRET"] } } },
+  { title: "an agent's Clear line is refused with no key", origin: "automation", sends: 0,
+    answer: () => Promise.resolve({ rows: [] }), expected: { type: "error", code: "validation-failed", message: "Not sent" } },
+  { title: "a Clear line with no reading back is unknown", origin: "operator", sends: 1,
+    answer: () => Promise.resolve(), expected: { type: "error", code: "delivery-unconfirmed", message: "Clear unconfirmed" } },
+  { title: "a refused Clear line keeps its own words", origin: "operator", sends: 1,
+    answer: () => Promise.reject(Object.assign(new Error("Input line unreadable"), { nothingTyped: true })),
+    expected: { type: "error", code: "internal", message: "Input line unreadable" } },
+  { title: "a failed Clear line names no row", origin: "operator", sends: 1,
+    answer: () => Promise.reject(new Error("SECRET draft")), expected: { type: "error", code: "internal", message: "Clear unconfirmed" } },
+] as const) {
+  void test(title, async () => {
+    const registry = createRegistry();
+    const epoch = claimLease(registry, "desktop");
+    const port = new FakePort();
+    const sent: unknown[] = [];
+    port.sendKeys = (_node, _pane, keys, admission) => {
+      sent.push([keys, admission.clearLineRows, admission.expectedTerminalId]);
+      return answer() as Promise<void>;
+    };
+    const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver(), oneOccurrence);
+    const response = await handler.deliverKeys(clearLineKeys(epoch), "desktop", origin);
+    assert.partialDeepStrictEqual(response, expected);
+    assert.deepEqual(sent, Array.from({ length: sends }, () => [["ctrl+u"], ["SECRET draft"], "agent-a"]));
+  });
+}
+
+void test("a Clear line waits its turn in the agent's order", async () => {
+  const registry = createRegistry();
+  const epoch = claimLease(registry, "desktop");
+  const port = new FakePort();
+  const trace: string[] = [];
+  port.sendKeys = () => {
+    trace.push("clear");
+    return Promise.resolve();
+  };
+  const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver(), oneOccurrence);
+  const earlier = Promise.withResolvers<void>();
+  const held = handler.runInAgentOrder(LEASE_KEY.nodeId, undefined, "occurrence-a", async () => {
+    await earlier.promise;
+    trace.push("earlier");
+  });
+  const cleared = handler.deliverKeys(clearLineKeys(epoch), "desktop", "operator");
+  earlier.resolve();
+  await Promise.all([held, cleared]);
+  assert.deepEqual(trace, ["earlier", "clear"]);
 });
 
 void test("rejects an old epoch after the lease is reclaimed", async () => {

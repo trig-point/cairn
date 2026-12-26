@@ -1,7 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { PAID_KEY_PREFIX, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
+import { useEffect, useMemo, useState } from "react";
+import { PAID_KEY_PREFIX, PROVIDER_KEYS_REASON_TEXT, requestProviderKeys, type ProviderKeysResult, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentLaneHistory, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -28,8 +28,9 @@ import {
   useRailGroups,
   useRailWidthControls,
 } from "../../features/fleet/index.ts";
-import { pinnedMachineNames, reasonText } from "../../features/settings/index.ts";
+import { pinnedMachineNames, providerKeysQueryKey, reasonText } from "../../features/settings/index.ts";
 import { MachineFeedsStrip } from "../../shared/index.ts";
+import { recentLanesView, type PaidKeyKind } from "../../features/spawn/state.ts";
 import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
 import { TerminalForm } from "../../features/spawn/components/TerminalForm.js";
 import { SpawnChoice } from "../../features/spawn/components/SpawnChoice.js";
@@ -53,26 +54,44 @@ function QueryState({ message, error }: { message: string; error?: boolean }): R
  * Exported for its test, which loads it through Vite, where Knip cannot see it.
  * @public
  */
-export function paidKeyChoices(read: ProviderAccountsResult | undefined, failed: boolean) {
-  const rows = read?.status !== "available" ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
-    paidKey === undefined || displayLabel === null ? [] : [{ name: displayLabel.slice(PAID_KEY_PREFIX.length), switchedOn: paidKey.switchedOn }]);
-  const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? reasonText[read.reason] : null;
+export function paidKeyChoices(read: ProviderAccountsResult | ProviderKeysResult | undefined, failed: boolean,
+  kind: PaidKeyKind = "claude") {
+  // Claude's keys are rows among its accounts. Codex's are names that no subscription request can reach.
+  const rows = read?.status === "paid" ? read.names.map((name) => ({ name, switchedOn: false }))
+    : read?.status !== "available" || !("accounts" in read) ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
+      paidKey === undefined || displayLabel === null ? [] : [{ name: displayLabel.slice(PAID_KEY_PREFIX.length), switchedOn: paidKey.switchedOn }]);
+  const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? PAID_LISTS[kind].reasons[read.reason]! : null;
   // A switched-on key is in the rotation, so a start on the subscriptions can be billed to it.
   return { paidKeys: rows?.map(({ name }) => name), switchedOn: rows?.filter((row) => row.switchedOn).map(({ name }) => name), paidKeysUnread };
 }
 
-/** The list that Settings reads, which only a signed-in operator is given; read once Claude is chosen. */
-function usePaidKeys(operator: boolean) {
-  const [claudeChosen, setClaudeChosen] = useState(false);
-  const readPaidKeys = useCallback(() => setClaudeChosen(true), []);
-  const claudeAccounts = useQuery({
-    queryKey: ["spawn", "claude-accounts"],
-    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
-    enabled: claudeChosen && operator,
+/** Which of Settings' lists holds the paid keys of which kind. Codex's is the query Settings makes itself. */
+const PAID_LISTS: Record<PaidKeyKind, Readonly<{ queryKey: readonly string[]; reasons: Readonly<Record<string, string | null>>;
+  read: (signal: AbortSignal) => Promise<ProviderAccountsResult | ProviderKeysResult> }>> = {
+  claude: { queryKey: ["spawn", "claude-accounts"], reasons: reasonText,
+    read: (signal) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal) },
+  codex: { queryKey: providerKeysQueryKey("codex"),
+    // With no Gemini balancer there can be no paid OpenAI key, which is most machines: nothing to say.
+    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": null, unsupported: "Gateway machine can't take a key" },
+    read: (signal) => requestProviderKeys({ balancer: "codex", op: "list" }, signal) },
+};
+
+/**
+ * The list that Settings reads for the chosen kind, which only a signed-in operator is given.
+ * Exported for its test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
+export function usePaidKeys(operator: boolean) {
+  const [kind, setKind] = useState<PaidKeyKind>();
+  const list = PAID_LISTS[kind ?? "claude"];
+  const read = useQuery({
+    queryKey: list.queryKey,
+    queryFn: ({ signal }) => list.read(signal),
+    enabled: kind !== undefined && operator,
     retry: false,
     gcTime: 0,
   });
-  return { ...paidKeyChoices(claudeAccounts.data, claudeAccounts.isError), readPaidKeys };
+  return { ...paidKeyChoices(read.data, read.isError, kind), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
 export function SpawnPage(): React.JSX.Element {
@@ -87,7 +106,8 @@ export function SpawnPage(): React.JSX.Element {
   );
   const recentLanesQuery = useQuery({
     queryKey: ["spawn", "recent-lanes", recentLanesKey],
-    queryFn: ({ signal }) => requestRecentClosedLanes({ accessToken, signal }),
+    placeholderData: keepPreviousData,
+    queryFn: ({ signal }) => requestRecentLaneHistory({ accessToken, signal }),
     enabled: auth !== null,
     retry: false,
     gcTime: 0,
@@ -99,7 +119,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const { paidKeys, switchedOn, paidKeysUnread, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
+  const { paidKeys, switchedOn, paidKeysUnread, paidKeysKind, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
@@ -236,11 +256,7 @@ export function SpawnPage(): React.JSX.Element {
               snapshot={visibleSnapshot}
               initialDraft={initialDraft}
               pendingRecord={pendingRecord}
-              recentLanes={auth === null ? undefined : {
-                lanes: recentLanesQuery.data,
-                isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,
-                isError: recentLanesQuery.isError,
-              }}
+              recentLanes={auth === null ? undefined : recentLanesView(recentLanesQuery)}
               templates={auth === null ? undefined : {
                 templates: templatesQuery.data,
                 isLoading: templatesQuery.isPending,
@@ -254,9 +270,10 @@ export function SpawnPage(): React.JSX.Element {
                 onDelete: (id) => editTemplate.mutate({ id }),
               }}
               paidKeys={paidKeys}
+              paidKeysKind={paidKeysKind}
               paidKeysSwitchedOn={switchedOn}
               paidKeysUnread={paidKeysUnread}
-              onClaudeChosen={readPaidKeys}
+              onPaidKindChosen={readPaidKeys}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
               onSubmit={(draft, previousRequestId) => {
                 const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);

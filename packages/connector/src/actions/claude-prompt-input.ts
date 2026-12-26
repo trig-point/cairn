@@ -103,8 +103,27 @@ export function readComposer(screen: string, claudePane = true): ComposerReading
 const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
-const TURN_FOOTER = /esc to interrupt/u;
+const TURN_FOOTER = /esc to interrupt/iu;
 const MAX_SPINNER_LINES_ABOVE_COMPOSER = 15;
+
+function turnWorking(lines: readonly string[], composer: Composer): boolean {
+  const above = lines.slice(Math.max(0, composer.topRuleIndex - MAX_SPINNER_LINES_ABOVE_COMPOSER), composer.topRuleIndex);
+  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
+  return above.some((line) => TURN_SPINNER.test(line)) || below.some((line) => TURN_FOOTER.test(line));
+}
+
+export function readClaudeStopScreen(screen: string): "approval" | "question" | "menu" | "working" | "unclear" {
+  const lines = screenLines(screen);
+  const reading = readComposer(screen);
+  if (reading === "menu") {
+    const active = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).join("\n");
+    if (/Do you want to proceed\?/u.test(active)) return "approval";
+    return /Enter to select/u.test(active) ? "question" : "menu";
+  }
+  const composer = composerOf(lines);
+  if (reading !== "ready" || composer === undefined) return "unclear";
+  return turnWorking(lines, composer) ? "working" : "unclear";
+}
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 
@@ -117,9 +136,7 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   const reading = readComposer(lines.join("\n"));
   const composer = composerOf(lines);
   if (reading !== "ready" || composer === undefined) return reading === "ready" ? "unconfirmed" : reading;
-  const above = lines.slice(Math.max(0, composer.topRuleIndex - MAX_SPINNER_LINES_ABOVE_COMPOSER), composer.topRuleIndex);
-  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
-  if (above.some((line) => TURN_SPINNER.test(line)) || below.some((line) => TURN_FOOTER.test(line))) return "busy";
+  if (turnWorking(lines, composer)) return "busy";
   const content = composer.contentLines.join("\n").trim();
   // Queued messages are painted dim like a suggestion, so they are refused by their words first.
   if (QUEUED_MESSAGES.test(content)) return "queued";
@@ -127,6 +144,28 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   const empty = composer.contentLines.length === 1
     && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
   return empty ? "ready" : "draft";
+}
+
+export type InputLineReading =
+  | Readonly<{ state: "empty" | "unclear" }>
+  | Readonly<{ state: "text"; rows: readonly string[] }>;
+
+/**
+ * Whether Claude's input box holds typed text: a visible character that is not dim, in any row of the box.
+ * Suggestions and the queued hint are dim. Running turns and open lists do not change it. Needs ANSI.
+ */
+export function readInputLine(screen: string): InputLineReading {
+  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return { state: "unclear" };
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const composer = composerOf(lines);
+  if (composer === undefined) return { state: "unclear" };
+  const typed = composer.contentLines.some((_, offset) => styled[composer.topRuleIndex + 1 + offset]!
+    .filter(({ character }) => character.trim() !== "")
+    // The first row starts with the box's marker.
+    .slice(offset === 0 ? 1 : 0)
+    .some(({ dim }) => !dim));
+  return typed ? { state: "text", rows: composer.contentLines.map((row) => row.trimEnd()) } : { state: "empty" };
 }
 
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */

@@ -6,7 +6,7 @@ import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
 import { readClaudeSessionLaunch, readClaudeSessionVersion } from "./claude-session-launch.ts";
 import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
 import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
-import { LaunchReadback } from "./launch-readback.ts";
+import { claudeSettingsBypass, LaunchReadback } from "./launch-readback.ts";
 import type { AgentRoutesConfig } from "./launch-routes.ts";
 import { claudeSettingsDirectory } from "./model-gateway/claude-settings-files.ts";
 import { gatewayRouteDirectories } from "./model-gateway/launch-route.ts";
@@ -80,8 +80,9 @@ export function createPaneReaders(options: Readonly<{
       onDiagnostic,
     }),
     livePermissionMode: new LivePermissionModeReader({
-      readClaude: async (sessionId) =>
-        await options.claudeReader.readPermissionMode(sessionId, await options.claudeProcesses?.processStartedAt(sessionId)),
+      readClaude: async (sessionId, startedAt) => await options.claudeReader.readPermissionMode(sessionId,
+        startedAt ?? await options.claudeProcesses?.processStartedAt(sessionId)),
+      readClaudeSettingsBypass: async (argv, cwd) => await claudeSettingsBypass(argv, cwd, { claudeHome, onDiagnostic }),
       codex: options.codexServer === undefined ? undefined
         : new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path),
       readGeminiProcessInfo: readProcessInfo,

@@ -765,7 +765,9 @@ void test("an agent Herdr still lists is not back while the connector does not a
 });
 
 void test("a connector that restarts nothing ends the wait at once and says so", launchdOnly, async context => {
-  const { fixture, install, seen } = await upgradeUnderAgents(context, () => [], () => ({ state: "off" }));
+  // An open switch's row changes nothing the installer says about an agent.
+  const { fixture, install, seen } = await upgradeUnderAgents(context, () => [], () => ({ state: "off", since: "2026-12-26T00:00:00.000Z",
+    entries: [{ cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", kind: "claude", reason: "switch open", working: false }] }));
   const result = await install();
   assert.match(installCommandResult(result).stderr, /worker: this connector restarts nothing$/mu);
   assert.deepEqual(seen.filter(line => line.startsWith("asked")), ["asked held"]);

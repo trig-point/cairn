@@ -86,8 +86,10 @@ export type SavedSwitch = AgentSwitch & Readonly<{
   deadlineAtMs: number;
   expectedRoute?: ManagedRoute;
   paidKey?: string;
-  /** An end was sent; until it has settled, no cancel. */
+  /** Reserved before sending End. Cancel waits while it can still take effect. */
   endSentAtMs?: number;
+  /** A fresh reading after recovery found the original process alive. Keep the receipt for repeats. */
+  endSettled?: true;
   goneAtMs?: number;
   /** A start line may have reached the pane. */
   written?: true;
@@ -526,7 +528,7 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
 
 /** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
-  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.goneAtMs === undefined);
+  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
 }
 
 /** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
@@ -561,8 +563,11 @@ function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitc
 
 /** An open switch ends with the conversation it was asked for, until its process is proved gone. */
 function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
-  return record.switch === undefined || record.switch.state === "closed" || record.switch.goneAtMs !== undefined ? {}
-    : { switch: closedSwitch(record.switch, "conversation-changed") };
+  const saved = record.switch;
+  if (saved === undefined || saved.state === "closed") return {};
+  if (saved.goneAtMs === undefined) return { switch: closedSwitch(saved, "conversation-changed") };
+  // With its process gone it can still be started by hand from the row, so it only stops.
+  return saved.state === "waiting" ? { switch: { ...saved, state: "stopped", reason: "conversation-changed" } } : {};
 }
 
 /** What a row may show: nothing the machine needs for itself. */
@@ -577,6 +582,27 @@ export async function updateAgentSwitch(path: string, switchId: string, change: 
     const next = found?.[1].switch === undefined ? undefined : change(found[1].switch);
     if (found === undefined || next === undefined) return false;
     records.set(found[0], { ...found[1], switch: next });
+    return true;
+  });
+}
+
+/** A copy without these fields. */
+export function without<T extends object, K extends keyof T>(value: T, ...keys: readonly K[]): Omit<T, K> {
+  const copy = { ...value };
+  for (const key of keys) delete copy[key];
+  return copy;
+}
+
+/** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
+export async function completeAgentSwitch(path: string, switchId: string): Promise<void> {
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    if (found?.[1].switch === undefined) return false;
+    const { permissionMode } = found[1].switch;
+    const record = without(found[1], "switch", "permissionMode");
+    // A record that has moved on keeps its own conversation's mode.
+    records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...(permissionMode === "bypass" ? { permissionMode } : {}) });
     return true;
   });
 }
@@ -858,6 +884,7 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     ...(route === undefined ? {} : { expectedRoute: route.data }),
     ...(paidKey === undefined ? {} : { paidKey }),
     ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
+    ...(value.endSettled === true && endSentAtMs !== undefined ? { endSettled: true as const } : {}),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     ...(value.written === true ? { written: true as const } : {}),
   } };

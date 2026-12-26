@@ -399,6 +399,8 @@ type AdmittedLeg = {
   grouping: "qualified" | undefined;
   /** True when this connector's hello offered to write images attached to a prompt. */
   promptAttachments: boolean;
+  guardedStop: boolean;
+  clearLine: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
   claudeSessionStatus: boolean;
@@ -1118,6 +1120,14 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return leg?.capabilities.includes("corpus.approval.save") === true ? leg.id : undefined;
   }
 
+  public guardedStopFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.guardedStop === true;
+  }
+
+  public clearLineFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.clearLine === true;
+  }
+
   /** False while no connector is attached or its hello did not offer prompt images. */
   public sessionCommandsFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.sessionCommands === true;
@@ -1549,6 +1559,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       capabilities: [],
       grouping: undefined,
       promptAttachments: false,
+      guardedStop: false,
+      clearLine: false,
       sessionCommands: false,
       claudeSessionStatus: false,
       capturesProcessesOnClose: false,
@@ -1638,6 +1650,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     leg.grouping = frame.grouping;
     leg.promptAttachments = frame.promptAttachments === true;
+    leg.guardedStop = frame.guardedStop === true;
+    leg.clearLine = frame.clearLine === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
@@ -2610,6 +2624,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       && (!sameActionCapabilitySet(replaced.leg.capabilities, leg.capabilities)
         || leg.capabilities.includes("corpus.approval.save")
         || replaced.leg.promptAttachments !== leg.promptAttachments
+        || replaced.leg.guardedStop !== leg.guardedStop
+        || replaced.leg.clearLine !== leg.clearLine
         || replaced.leg.sessionCommands !== leg.sessionCommands
         || replaced.leg.bypass !== leg.bypass
         || replaced.leg.slashCommands?.revision !== leg.slashCommands?.revision

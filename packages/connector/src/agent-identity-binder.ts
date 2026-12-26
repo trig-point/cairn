@@ -454,15 +454,17 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
-/** Until the checked process is proved gone, its terminal's list says where the agent is, or that it left. */
+/** Until the checked process is proved gone, its terminal's list says where the agent is, or that it left; after, only that it was left. */
 function switchUpdates(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[],
   judged: ReadonlyMap<string, string | null>): readonly SwitchUpdate[] {
   return records.flatMap(({ cairnAgentId, agentKind, tuple, switch: saved }): SwitchUpdate[] => {
-    if (saved === undefined || saved.state === "closed" || saved.goneAtMs !== undefined) return [];
+    const gone = saved?.goneAtMs !== undefined;
+    if (saved === undefined || saved.state === "closed" || (gone && saved.state !== "waiting")) return [];
     const on = { cairnAgentId, judgedSwitch: judged.get(cairnAgentId) ?? null };
     const there = agents.filter((agent) => agent.terminal_id === saved.home.terminalId && listedTuple(agent) !== undefined);
     const own = there.find((agent) => sameListedTuple(agent, tuple));
     if (own === undefined) return there.length === 0 ? [] : [{ ...on, switchClosed: "conversation-changed" }];
+    if (gone) return [];
     const { cwd = saved.home.cwd, agentFolder } = markFolders(agentKind, own, saved.home);
     const home = { paneId: own.pane_id ?? saved.home.paneId, terminalId: saved.home.terminalId, cwd,
       ...(agentFolder === undefined ? {} : { agentFolder }) };

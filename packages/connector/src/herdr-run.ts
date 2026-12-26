@@ -10,7 +10,7 @@ export type RestartReason =
   | typeof RESTARTING_REASON | typeof WAITING_REASON | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
   | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation for its folder"
-  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "paid key" | "start refused"
+  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "paid key" | `paid key ${string}` | "start refused"
   | "switch open" | GeminiWaitingReason | GeminiSentence;
 
 /** No reason until a pass has looked at it. */
@@ -90,14 +90,20 @@ export class HerdrRun {
     for (const terminals of this.dismissed.values()) {
       for (const terminalId of terminals) if (!agents.some((agent) => agent.terminal_id === terminalId)) terminals.delete(terminalId);
     }
-    if (records === undefined || this.missing !== undefined) return;
+    if (records !== undefined && this.missing === undefined) this.fixMissing(panes, records);
+  }
+
+  private fixMissing(panes: readonly ListedPane[], records: readonly AgentIdentityRecord[]): void {
     this.missing = new Map();
     // Herdr 0.9.5 restores every pane before it answers, so a home can only come from this first list.
-    for (const { cairnAgentId, attached, lastBoundPaneId, lastBoundTerminalId } of records) {
-      if (attached === undefined || lastBoundTerminalId === undefined || panes.some((pane) => pane.terminalId === lastBoundTerminalId)) continue;
-      const pane = panes.find((candidate) => candidate.paneId === lastBoundPaneId);
+    for (const { cairnAgentId, attached, lastBoundPaneId, lastBoundTerminalId, switch: saved } of records) {
+      // An open switch holds its own home, for an agent that no mark names.
+      const open = saved !== undefined && saved.state !== "closed" ? saved.home : undefined;
+      const terminal = open?.terminalId ?? (attached === undefined ? undefined : lastBoundTerminalId);
+      if (terminal === undefined || panes.some((pane) => pane.terminalId === terminal)) continue;
+      const pane = panes.find((candidate) => candidate.paneId === (open?.paneId ?? lastBoundPaneId));
       if (pane !== undefined) this.homes.set(cairnAgentId, { terminalId: pane.terminalId, paneId: pane.paneId });
-      this.missing.set(cairnAgentId, {});
+      if (attached !== undefined) this.missing.set(cairnAgentId, {});
     }
   }
 }
