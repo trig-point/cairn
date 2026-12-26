@@ -26,13 +26,14 @@ const MEMBER = { nodeId: "member", secret: "member-credential" };
 const commitA = "a".repeat(40);
 const commitB = "b".repeat(40);
 const SILENCE_MS = 1_000;
+const SYNCED = new Date().toISOString();
 const COMPARED = ["cairn", "claudeCode", "codex"] as const;
 const REFERENCE_UNKNOWN = { state: "unknown", reason: "reference-unknown" } as const;
 
 function harness(commit: string, generation: number): HarnessReport {
   return {
     cairn: { status: "read", value: { version: "0.1.0", build: commit, generation } },
-    agentConfig: { status: "read", value: { result: "success", commit, time: new Date().toISOString(), reason: "" } },
+    agentConfig: { status: "read", value: { result: "success", commit, time: SYNCED, reason: "" } },
     claudeCode: { status: "read", value: { version: "2.1.296" } },
     codex: { status: "read", value: { version: "0.161.0" } },
     routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "endpoint", host: "127.0.0.1", port: 2455 } } },
