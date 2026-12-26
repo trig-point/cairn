@@ -98,6 +98,8 @@ export async function memberFixture(platform: NodeJS.Platform = process.platform
     repositoryRoot, runningNodeVersion: "v22.23.4", platform: "darwin", stdoutIsTerminal: false, docker: ABSENT_DOCKER,
     environment: { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") },
     print: (line) => output.push(line), warn: (line) => warnings.push(line),
+    // The fixtures' Herdr program is not on disk.
+    herdrVersion: () => Promise.resolve("herdr 0.9.5"),
     member: { manager: launchctl.manager, keyRunner, resolveCli: fixtureCliResolver, nodeProgram: fixtureNodeProgram, clock,
       herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }),
       preflight: () => Promise.resolve(control.preflight), codexPort: () => Promise.resolve(45_999),
