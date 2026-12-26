@@ -3419,8 +3419,8 @@
       "reason": "captureRegistryReloadReporter in main; composeSidecar in apply; composeSidecar in main (2); createRequestedReload in main; readExactReloadConfig in main; reportRegistryReload in main; withSharedPowerShell in module scope"
     },
     "packages/sidecar/src/compose.ts": {
-      "count": 15,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (2); verifyReloadConfigDigest in reloadFleet"
+      "count": 16,
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (3); verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,
