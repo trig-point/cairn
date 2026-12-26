@@ -244,7 +244,7 @@ export function askAnswerDelivery(
           nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
         const match = matches.length === 1 ? matches[0]?.message : undefined;
         if (match !== undefined && match.sessionId !== recipient.sessionId) {
-          return { delivery: "not-delivered", deliveryReason: "Asking conversation changed", retryableDelivery: false };
+          return { delivery: "not-delivered", deliveryReason: director ? "Director conversation changed" : "Asking conversation changed", retryableDelivery: false };
         }
         if (match !== undefined) effective = bindTarget(feed, machine, match) ?? recipient;
       }

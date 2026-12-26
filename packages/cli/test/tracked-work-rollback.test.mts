@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { createNodeRevocationStateFilesystem, DurableRevocationStore, openAsks, openOperatorRulings, operatorAskDisposition, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
+import { createNodeRevocationStateFilesystem, DurableRevocationStore, openAsks, openOperatorRulings, operatorAskDisposition, reconcileAskImages, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { restoreStores, TRACKED_WORK_REFRESH_EXCLUSIONS } from "../src/tracked-work-rollback.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
@@ -512,6 +512,25 @@ function leaveHotJournal(storePath: string): void {
     for (let row = 0; row < 40; row += 1) insert.run(`uncommitted-${row}`, `uncommitted-${row}`, "x".repeat(1000));
   });
 }
+
+void test("ask image cleanup recovers a hot journal before removing orphans", async (context) => {
+  const { asksPath, statePath } = await fixture(context);
+  const imageFolder = join(`${statePath}.sent-images`, "ask-answers");
+  const kept = `ask-${randomUUID()}`;
+  await mkdir(imageFolder, { recursive: true });
+  await writeFile(join(imageFolder, kept), "kept");
+  await writeFile(join(imageFolder, `ask-${randomUUID()}`), "orphan");
+  withDatabase(asksPath, database => {
+    database.prepare("INSERT INTO ask_images VALUES (?, 'ask-1', 0, 'image/png', 4, '')").run(kept);
+  });
+  leftByHardStop(asksPath, "-journal", database => {
+    database.exec("PRAGMA cache_size = 1; BEGIN IMMEDIATE; DELETE FROM ask_images");
+    const insert = database.prepare("INSERT INTO asks VALUES (?, ?, '{}')");
+    for (let row = 0; row < 40; row += 1) insert.run(`uncommitted-${row}-${"x".repeat(1000)}`, row + 1);
+  });
+  reconcileAskImages(asksPath);
+  assert.deepEqual(readdirSync(imageFolder), [kept]);
+});
 
 void test("CAI-6051: a backup after a hard stop rolls back an interrupted tracked work write and keeps rulings held only in the WAL", async (context) => {
   const { run, storePath, statePath, folder } = await fixture(context);
