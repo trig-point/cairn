@@ -16,6 +16,11 @@ function feedsByMachine(snapshot: FleetSnapshot): Map<string, FleetSnapshot["fee
   return new Map(snapshot.feeds.map((machineFeed) => [machineFeed.machine, machineFeed]));
 }
 
+export function machineRosterComplete(snapshot: FleetSnapshot, machine: string): boolean {
+  return snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live" && feed.rosterComplete === true)
+    && !snapshot.agents.some((agent) => agent.machine === machine && agent.rosterPending === true);
+}
+
 export function applyFeeds(snapshot: FleetSnapshot): FleetSnapshot {
   const machineFeeds = feedsByMachine(snapshot);
 
