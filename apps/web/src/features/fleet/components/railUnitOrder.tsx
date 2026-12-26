@@ -51,6 +51,7 @@ interface Landing {
 interface Drag {
   readonly memberId: string;
   readonly fromGroup: string | null;
+  readonly canMove: boolean;
   readonly element: Element;
   readonly landing: Landing | undefined;
 }
@@ -93,14 +94,15 @@ export function useRailDrag(
     const group = event.target.closest("[data-rail-group]");
     const groupId = group?.getAttribute("data-rail-group");
     if (group === null || groupId === null || groupId === undefined) return undefined;
-    if (groupId !== drag.fromGroup) return { groupId, element: group };
+    if (groupId !== drag.fromGroup) return drag.canMove ? { groupId, element: group } : undefined;
     const list = event.target.closest(".fleet-rail__unit-list");
     return list === null ? undefined : { groupId, element: list, before: landingBefore(list, event.clientY) };
   }
 
   return {
     landing: drag?.landing,
-    start: (memberId: string, fromGroup: string | null, element: Element) => setDrag({ memberId, fromGroup, element, landing: undefined }),
+    start: (memberId: string, fromGroup: string | null, element: Element, canMove: boolean) =>
+      setDrag({ memberId, fromGroup, element, canMove, landing: undefined }),
     handlers: {
       onDragEnd: () => setDrag(null),
       onDragEnter: (event: React.DragEvent) => {
@@ -148,12 +150,14 @@ export function useRailDrag(
 }
 
 export function railDragSourceProps(
-  memberId: string,
+  memberId: string | undefined,
   groupId: string | null,
   enabled: boolean,
   start: ReturnType<typeof useRailDrag>["start"],
+  canMove = enabled,
 ) {
   return {
+    draggable: enabled ? undefined : false,
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
       event.currentTarget.draggable = enabled && startsAtHead(event.currentTarget, event.target, event.pointerType);
     },
@@ -165,7 +169,7 @@ export function railDragSourceProps(
       }
       event.dataTransfer.setData(RAIL_MEMBER_DRAG_TYPE, memberId);
       event.dataTransfer.effectAllowed = "move";
-      start(memberId, groupId, event.currentTarget);
+      start(memberId, groupId, event.currentTarget, canMove);
     },
   };
 }
@@ -173,9 +177,10 @@ export function railDragSourceProps(
  * A named group's top-level units, which the operator drags into order with the browser's own drag
  * and drop. `memberIds` and `children` are in the same order.
  */
-export function RailUnitList({ memberIds, canDrag, groupId, destination, start, children }: {
+export function RailUnitList({ memberIds, enabled, canMove, groupId, destination, start, children }: {
   readonly memberIds: readonly string[];
-  readonly canDrag: (index: number) => boolean;
+  readonly enabled: boolean;
+  readonly canMove: (index: number) => boolean;
   readonly groupId: string;
   readonly destination: Landing | undefined;
   readonly start: ReturnType<typeof useRailDrag>["start"];
@@ -198,7 +203,7 @@ export function RailUnitList({ memberIds, canDrag, groupId, destination, start, 
             className="fleet-rail__unit"
             data-rail-unit={memberId}
             data-rail-drop={landing}
-            {...railDragSourceProps(memberId, groupId, canDrag(index), start)}
+            {...railDragSourceProps(memberId, groupId, enabled, start, canMove(index))}
           >
             {child}
           </div>

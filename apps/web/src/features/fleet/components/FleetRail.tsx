@@ -799,9 +799,9 @@ export function FleetRail({
     groupItemsFor: named.groupItemsFor,
     wrapUngroupedDrag: (row, child) => {
       const memberId = rowMemberId(row);
-      return memberId === undefined || named.placedHeads.has(row) || named.placement.named.length === 0 || !named.movable(row)
-        ? child
-        : cloneElement(child, railDragSourceProps(memberId, null, true, drag.start));
+      return named.placedHeads.has(row) ? child : cloneElement(child, railDragSourceProps(
+        memberId, null, named.placement.named.length > 0 && named.movable(row), drag.start,
+      ));
     },
   };
 
@@ -877,7 +877,8 @@ export function FleetRail({
             renderUnits={() => (
               <RailUnitList
                 memberIds={shownMemberIds(placed)}
-                canDrag={(index) => {
+                enabled={named.writable}
+                canMove={(index) => {
                   const row = unitHead(placed.units[index]!);
                   return row !== null && named.movable(row);
                 }}

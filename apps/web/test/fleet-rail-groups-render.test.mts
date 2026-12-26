@@ -527,3 +527,38 @@ void test("a row with an ambiguous Cairn ID starts no drag", ceiling, async (tes
   await page.mouse.up();
   assert.deepEqual(await sentOrders(page), []);
 });
+
+void test("a stand-in orchestrator can reorder without moving across groups", ceiling, async (testContext) => {
+  const page = await openRail({}, [storedGroup, destination], orderedRows.map((row) =>
+    row.name === "web-orch" ? { ...row, isParentStub: true, identityRef: { kind: "id", node: "mac", id: second } as const } : row));
+  testContext.after(() => page.context().close());
+  await holdOverGroup(page, "web-orch");
+  assert.equal(await page.locator('[data-rail-drop="group"]').count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
+  const source = (await unitRow(page, "web-orch").boundingBox())!;
+  const target = (await unitRow(page, "api-orch").boundingBox())!;
+  await page.mouse.move(source.x + 20, source.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(target.x + 20, target.y + 6, { steps: 4 });
+  await page.mouse.move(target.x + 20, target.y + 4);
+  assert.equal(await page.locator(`[data-rail-unit="${first}"][data-rail-drop="before"]`).count(), 1);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), [[second, first, away, last]]);
+});
+
+void test("an ungrouped row loses its drag handle when its ID becomes ambiguous", ceiling, async (testContext) => {
+  const page = await openRail({}, [destination]);
+  testContext.after(() => page.context().close());
+  const row = page.locator('[data-agent-name="scratch"]');
+  await row.hover();
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(await row.getAttribute("draggable"), "true");
+  await page.evaluate((rows) => window.railWire.show(rows), [
+    ...orderedRows,
+    agent("term_duplicate", "other-scratch", { cairnAgentId: last }),
+  ]);
+  await page.locator('[data-agent-name="other-scratch"]').waitFor();
+  assert.equal(await row.evaluate((element: HTMLElement) => element.draggable), false);
+});
