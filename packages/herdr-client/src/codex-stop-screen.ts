@@ -22,6 +22,7 @@ export function readCodexStopScreen(lines: readonly string[]): "approval" | "que
   const prompt = rows.findLastIndex((row) => row.startsWith("\u203a"));
   const status = rows.findLastIndex((row) => CODEX_STATUS_PARAGRAPH_PATTERN.test(row));
   if (prompt < 0 || status < 0 || prompt <= status) return "unclear";
-  if (rows.slice(prompt).some((row) => /(?:^|\s)(?:esc to cancel|enter to select)\b/iu.test(row))) return "menu";
+  const activeRows = rows.slice(status + 1);
+  if (activeRows.some((row) => /^(?:›\s*\d+[.)]\s|\/\S+\s{1,})|\b(?:esc to cancel|enter to select)\b/iu.test(row))) return "menu";
   return prompt >= rows.length - 4 ? "working" : "unclear";
 }

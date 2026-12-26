@@ -1258,39 +1258,31 @@ export class SessionInputHandler {
     const admissionValidator: InputAdmissionValidator = {
       inputAdmission: admission,
       admit,
-      ...(message.guardedStop === true ? { guardedStop: true } : {}),
     };
+    if (message.guardedStop === true) return await this.#deliverStop(message.requestId, admissionValidator);
     const pasteText = terminalPasteText(message.data);
     const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
     if (keyBatches === undefined) {
       return createError(message.requestId, "validation-failed", "Unsupported terminal key", "data");
     }
     let writtenBatches = 0;
-    let deliveryNote: string | undefined;
     try {
       if (pasteText !== undefined) {
         await this.#port.sendText(message.nodeId, session.paneId, pasteText, admissionValidator);
       }
       for (const keyBatch of keyBatches) {
-        const notice = await this.#port.sendKeys(
+        await this.#port.sendKeys(
           message.nodeId,
           session.paneId,
           keyBatch,
           admissionValidator,
         );
-        if (typeof notice === "string") deliveryNote = notice;
         writtenBatches += 1;
         if (session.occurrenceId !== undefined && keyBatch.some(key => key === "enter" || key === "ctrl+Enter")) {
           this.#onFollowUpWritten?.(message.nodeId, session.occurrenceId);
         }
       }
     } catch (failure: unknown) {
-      if (message.guardedStop === true) {
-        const code = routerCodeFromFailure(failure);
-        return createError(message.requestId, code ?? "internal", code === "delivery-unconfirmed"
-          ? "Stop unconfirmed" : failure instanceof Error && [...STOP_REFUSAL_NOTICES.values()].includes(failure.message)
-            ? failure.message : "Not sent");
-      }
       const rejectedAdmission = admissionVerdictFromFailure(failure);
       if (rejectedAdmission !== undefined) {
         return withPartialDelivery(
@@ -1314,9 +1306,25 @@ export class SessionInputHandler {
       requestId: message.requestId,
       nodeId: message.nodeId,
       sessionId: message.sessionId,
-      ...(deliveryNote === undefined ? {} : { deliveryNote }),
     });
     return acceptedMessage;
+  }
+
+  async #deliverStop(requestId: string, validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const deliveryNote = await this.#port.sendKeys(nodeId, paneId, ["escape"], { ...validator, guardedStop: true });
+      return keysAcceptedSchema.parse({
+        type: "keys.accepted", requestId, nodeId, sessionId,
+        ...(typeof deliveryNote === "string" ? { deliveryNote } : {}),
+      });
+    } catch (failure: unknown) {
+      const code = routerCodeFromFailure(failure);
+      if (code === "delivery-unconfirmed") return createError(requestId, code, "Stop unconfirmed");
+      const notice = failure instanceof Error && [...STOP_REFUSAL_NOTICES.values()].includes(failure.message)
+        ? failure.message : "Not sent";
+      return createError(requestId, code ?? "internal", notice);
+    }
   }
 
   async #deliverOccurrenceKeys(

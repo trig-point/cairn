@@ -5452,6 +5452,7 @@ const stopCases = [
   { title: "Codex approval stays open", kind: "codex", screen: codexApproval, refusal: "stop-approval-open" },
   { title: "Codex question stays open", kind: "codex", screen: "Which option?\nEnter to submit answer", refusal: "stop-question-open" },
   { title: "Codex folded question stays open", kind: "codex", screen: `${codexWorking}\n• Queued follow-up inputs\n? 1 question\nshift+← to answer`, refusal: "stop-question-open" },
+  { title: "Codex menu stays open", kind: "codex", screen: `${codexWorking}\n› 1. Model\n2. Effort`, refusal: "stop-menu-open" },
   { title: "Idle agent receives no key", kind: "claude", screen: claudeWorking, status: "idle", refusal: "daemon-refused" },
   { title: "Unclear screen receives no key", kind: "codex", screen: "", refusal: "daemon-refused" },
 ] as const;

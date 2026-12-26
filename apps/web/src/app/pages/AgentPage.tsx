@@ -300,7 +300,9 @@ function createAgentSurfaceProps({
       return sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments);
     },
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
-    onStop: agent.agentKind === "gemini" || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
+    onStop: agent.agentKind === "gemini"
+      || (machineFeed.guardedStop === true && (agent.agentKind === "claude" || agent.agentKind === "codex"))
+      ? stopControl.onStop : undefined,
     onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);

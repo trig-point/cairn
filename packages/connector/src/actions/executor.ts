@@ -2125,7 +2125,10 @@ export class ActionExecutor {
         if (reading !== "working" || agent?.agent_status !== "working") refuse("Not sent");
       },
     });
-    const stopNotice = notice(await read(kind).catch(() => "unclear"));
+    const stopNotice = notice(await read(kind).catch((error: unknown) => {
+      this.onDiagnostic("Could not read the pane after Stop", error);
+      return "unclear";
+    }));
     return { accepted: true, ...(stopNotice === undefined ? {} : { stopNotice }) };
   }
 
