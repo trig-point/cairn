@@ -64,7 +64,7 @@ import {
   type TerminalConnectionState,
   type SendOutcomeLine,
 } from "../surfaceState.js";
-import { lineageLabel } from "../identityText.js";
+import { lineageLabel, machineLabel } from "../identityText.js";
 import { isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
 import { statusWord } from "../../../shared/fleet/statusWord.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
@@ -86,6 +86,7 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
 import type { KeyboardStateStore } from "../../keyboard/index.ts";
@@ -105,7 +106,7 @@ export interface TerminalFrameProps {
   frameState: TerminalConnectionState;
   droppedOutput: boolean;
   paneContent: ReactNode;
-  protocolError: string | null;
+  protocolError: TerminalConnectionFailure | string | null;
   /** The stream has failed long enough for the page to show the failure; `onRetry` reopens it. */
   notConnected?: boolean;
   onRetry?: () => void;
@@ -179,6 +180,7 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
 
 interface SurfaceTopBarProps {
   agent: AgentRow;
+  machineNames: AgentSurfaceBaseProps["machineNames"];
   hasEffortControls?: boolean;
   nameHeading?: React.ReactNode;
   currentUser: string;
@@ -383,6 +385,7 @@ function useSlashCommandPicker(
   prompt: string,
   setPrompt: Dispatch<SetStateAction<string>>,
   customCommands: AgentRow["slashCommands"],
+  disabled: boolean,
 ): SlashCommandPickerState {
   const [slashPickerOpen, setSlashPickerOpen] = useState(false);
   const [activeSlashCommandIndex, setActiveSlashCommandIndex] = useState(0);
@@ -395,11 +398,15 @@ function useSlashCommandPicker(
     ? []
     : filterSlashCommands(slashCommands, slashQuery);
   const slashCatalogKey = slashCommands.join("\0");
-  const showSlashPicker = slashPickerOpen && agentKind !== undefined && slashQuery !== null;
+  const showSlashPicker = !disabled && slashPickerOpen && agentKind !== undefined && slashQuery !== null;
 
   useEffect(() => {
     setActiveSlashCommandIndex(0);
   }, [agentKind, slashQuery, slashCatalogKey]);
+
+  useEffect(() => {
+    if (disabled) setSlashPickerOpen(false);
+  }, [disabled]);
 
   const replacePrompt = (nextPrompt: string): void => {
     setPrompt(nextPrompt);
@@ -449,6 +456,7 @@ interface AgentSurfaceBaseProps {
   /** Stands in for the plain heading, so the page can offer Rename beside the name. */
   nameHeading?: React.ReactNode;
   machineFeed: MachineFeed;
+  machineNames?: ReadonlyMap<string, string> | undefined;
   currentUser: string;
   leaseOwner: string | null;
   leaseState?: LeaseState | undefined;
@@ -467,6 +475,7 @@ interface AgentSurfaceBaseProps {
   onKillCancel?: () => void;
   onKillConfirm?: () => void;
   onKillRequest?: () => void;
+  machineWaiting?: boolean;
   controlsUnavailableReason?: string | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
@@ -544,7 +553,7 @@ function InputReadingNotice({ agent }: { agent: AgentRow }): React.JSX.Element |
   );
 }
 
-function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.Element | null {
+function FeedNotice({ machineFeed, machineNames }: Pick<AgentSurfaceBaseProps, "machineFeed" | "machineNames">): React.JSX.Element | null {
   if (machineFeed.feed === "live") {
     return null;
   }
@@ -552,7 +561,7 @@ function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.El
     ? `feed ${machineFeed.feed}`
     : machineUnavailablePredicate(machineFeed, machineFeed.unavailable);
   return (
-    <p className="text-caution" role="status" title={`${machineFeed.machine} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
+    <p className="text-caution" role="status" title={`${machineLabel(machineFeed.machine, machineNames)} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
       Machine feed {machineFeed.feed}
     </p>
   );
@@ -589,6 +598,7 @@ function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: st
 /** The top bar in every range: who the agent is, what it is doing, and Kill. */
 function SurfaceTopBar({
   agent,
+  machineNames,
   hasEffortControls,
   nameHeading,
   currentUser,
@@ -624,9 +634,9 @@ function SurfaceTopBar({
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
       status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
-      launch={`${agent.machine} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
+      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
       launchTitle={launchTitleForRow(agent)}
-      lineage={lineageLabel(agent)}
+      lineage={lineageLabel(agent, machineNames)}
       leaseState={displayedLeaseState.kind}
       commands={commands}
       kill={
@@ -939,6 +949,15 @@ function PromptInput({
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
   const composerClasses = phone ? COMPOSER_CLASSES.phone : COMPOSER_CLASSES.wide;
+  const composerState = promptComposerState({
+    feed: feedState,
+    leaseOwner,
+    currentUser,
+    leaseState,
+    unavailableReason,
+    takeoverAvailable,
+  });
+  const promptIsDisabled = composerState.inputDisabled;
   const {
     slashDescriptions,
     activeSlashCommandIndex,
@@ -949,7 +968,7 @@ function PromptInput({
     selectSlashCommand,
     showSlashPicker,
     updateActiveSlashCommandIndex,
-  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands);
+  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands, promptIsDisabled);
   useEffect(() => {
     draft.text = prompt;
   }, [draft, prompt]);
@@ -965,15 +984,6 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
-  const composerState = promptComposerState({
-    feed: feedState,
-    leaseOwner,
-    currentUser,
-    leaseState,
-    unavailableReason,
-    takeoverAvailable,
-  });
-  const promptIsDisabled = composerState.inputDisabled;
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,
@@ -1223,18 +1233,27 @@ function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.
   );
 }
 
-const NOT_CONNECTED_REASON = "The stream from this machine is not open.";
-
 function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   // Before the early return: a pane that flips to not connected and back must call the same hooks.
   const compact = useLayoutRange() !== "desktop";
+  const failure = terminal.protocolError;
   if (terminal.notConnected === true && terminal.onRetry !== undefined) {
     return (
-      <span data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex items-center text-caution" title={terminal.protocolError ?? NOT_CONNECTED_REASON}>
-        <span className="min-w-0 truncate">Terminal not connected</span>
+      <div data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex max-w-[calc(100%-5rem)] items-center text-caution">
+        <div className="min-w-0 truncate">
+          <TerminalFailureNotice failure={typeof failure === "object" && failure !== null ? failure : {
+            line: "The terminal is disconnected.",
+            details: failure ?? "The stream from this machine is not open.",
+          }} />
+        </div>
         <Button className="ms-1 shrink-0" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
-      </span>
+      </div>
     );
+  }
+  if (terminal.frameState === "detached" && failure !== null) {
+    return typeof failure === "string"
+      ? <span role="alert" className="text-caution">{failure}</span>
+      : <TerminalFailureNotice failure={failure} />;
   }
   const reconnectDot = compact && (terminal.frameState === "resyncing" || terminal.frameState === "backing-off");
   const terminalState = terminalStateLine(reconnectDot ? "attached" : terminal.frameState, terminal.droppedOutput);
@@ -1283,18 +1302,15 @@ function SurfaceNotices(props: AgentSurfaceProps & {
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
-      <TerminalConnectionNotice terminal={terminal} />
+      {props.machineWaiting === true ? null : <TerminalConnectionNotice terminal={terminal} />}
       <span data-epoch-reason={terminal.resetReason} role="status" className="text-caution" title={terminal.resetReason}>
         {terminal.resetReason === undefined ? null : "Screen reset"}
       </span>
       <span data-terminal-scrollback-label={terminal.scrollbackLabel === undefined ? undefined : ""} role="status" className="text-ink-3" title={terminal.scrollbackLabel}>
         {terminal.scrollbackLabel}
       </span>
-      <FeedNotice machineFeed={props.machineFeed} />
+      {props.machineWaiting === true ? null : <FeedNotice machineFeed={props.machineFeed} machineNames={props.machineNames} />}
       {agent.feed === "live" ? null : <span role="status" className="text-caution" title="Controls unavailable">Controls unavailable</span>}
-      {terminal.frameState === "detached" && terminal.protocolError !== null && terminal.notConnected !== true ? (
-        <span role="alert" className="text-caution" title={terminal.protocolError}>Terminal stream unavailable</span>
-      ) : null}
       <KeyboardNotice terminal={terminal} />
       {killNotice === null ? null : <span className="text-caution" role="status" title={killNotice}>Kill unavailable</span>}
       {killStatus === null ? null : (
@@ -1434,6 +1450,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
 
   const identity: SurfaceTopBarProps = {
     agent,
+    machineNames: props.machineNames,
     hasEffortControls,
     nameHeading: props.nameHeading,
     currentUser,

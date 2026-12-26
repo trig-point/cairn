@@ -58,6 +58,7 @@ export type SidecarSocketFailure =
 
 export interface UseSidecarSocketOptions
   extends Omit<UseAgentSocketOptions, "callbacks"> {
+  readonly onOpen?: () => void;
   readonly onAuthenticated?: () => void;
   readonly onFailure?: (failure: SidecarSocketFailure) => void;
   readonly onMessage?: (message: ServerMessage) => void;
@@ -132,6 +133,7 @@ export function useSidecarSocket(
   options: UseSidecarSocketOptions,
 ): UseSidecarSocketResult {
   const {
+    onOpen,
     onAuthenticated,
     onFailure,
     onMessage,
@@ -149,6 +151,8 @@ export function useSidecarSocket(
   const closeForReconnectRef = useRef<() => void>(() => undefined);
   const negotiatedVersionRef = useRef<number | undefined>(undefined);
   const closeSocketRef = useRef<() => void>(() => undefined);
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
   const onAuthenticatedRef = useRef(onAuthenticated);
   const onFailureRef = useRef(onFailure);
   const onMessageRef = useRef(onMessage);
@@ -199,6 +203,7 @@ export function useSidecarSocket(
     closeForReconnect: () => void,
   ): void => {
     cancelCurrentHelloExchange();
+    onOpenRef.current?.();
     const socketIdentity = openEvent.currentTarget ?? openEvent.target;
     currentSocketIdentityRef.current = socketIdentity;
     closeForReconnectRef.current = closeForReconnect;

@@ -174,12 +174,14 @@ void test("interactive login inherits the terminal and reports interruption as f
 
 void test("failed WSL probes preserve captured stdout diagnostics and UTF-8 stderr", async (context) => {
   const distributionError = "There is no distribution with the supplied name.\r\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\r\n";
+  const socketPath = "/var/run/docker.sock";
   for (const diagnostic of [
     { stdout: Buffer.from(distributionError, "utf16le"), stderr: Buffer.alloc(0), expected: distributionError.trim() },
     { stdout: Buffer.from("\ufeff" + distributionError, "utf16le"), stderr: Buffer.alloc(0), expected: distributionError.trim() },
     { stdout: Buffer.alloc(0), stderr: Buffer.from("WSL daemon unavailable"), expected: "WSL daemon unavailable" },
     { stdout: Buffer.from("WSL stdout reason"), stderr: Buffer.from("WSL stderr reason"), expected: "WSL stderr reason; WSL stdout reason" },
     { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), expected: "no server version" },
+    { stdout: Buffer.alloc(0), stderr: Buffer.from(`permission denied while trying to connect to the Docker daemon socket at unix://${socketPath}`), expected: undefined },
   ]) {
     const calls: string[] = [];
     const observer = mockDockerSpawn(context, ((program: string) => {
@@ -196,7 +198,9 @@ void test("failed WSL probes preserve captured stdout diagnostics and UTF-8 stde
     try {
       const adapter = createModelGatewayDockerAdapter("win32");
       assert.equal(await dockerAvailable(adapter), false);
-      assert.equal(adapter.unavailableReason, `Docker is missing or unreachable. Native Docker: exit 17 (native daemon unavailable). WSL Docker: exit 4294967295 (${diagnostic.expected}).`);
+      assert.equal(adapter.unavailableReason, diagnostic.expected === undefined
+        ? "Docker in WSL: Join the docker group. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"
+        : `Docker is missing or unreachable. Native Docker: exit 17 (native daemon unavailable). WSL Docker: exit 4294967295 (${diagnostic.expected}).`);
       await assert.rejects(adapter.run(["volume", "create", "must-not-exist"]));
       assert.deepEqual(calls, ["docker", "wsl.exe"]);
     } finally {
