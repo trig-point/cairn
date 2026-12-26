@@ -17,6 +17,7 @@ import { argvNamesSession } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
+import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 
 /** One agent that was running and is not back. */
@@ -40,6 +41,9 @@ export type RestartSweepOptions = Readonly<{
   claudeSessions(): Promise<ReadonlyMap<number, string>>;
   /** The sessions any live Claude on this machine is on; undefined where that cannot be read. */
   liveClaudeSessions(): Promise<ReadonlySet<string> | undefined>;
+  geminiBack(pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, sessionId: string): Promise<boolean>;
+  /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
+  geminiHeld(sessionId: string): Promise<boolean | undefined>;
   /** Every process's command line; undefined where that cannot be read. */
   commandLines(): Promise<readonly string[] | undefined>;
   /** Read on Windows only; each read starts a process. */
@@ -78,14 +82,14 @@ const FINAL_REASONS: ReadonlyMap<UplinkRefusalCode, RestartReason> = new Map([
 
 /** The reasons for which `cairn lane resume` is not refused by the checks behind them. */
 const BY_HAND: ReadonlySet<RestartReason> = new Set([
-  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you",
+  "not supported yet", "started but not seen", "no name or settings recorded", "waiting for you", "not started on Windows",
 ]);
 
 /** What this connection of Herdr has done about one record, in the terminal it was done in. */
 type Attempt = Readonly<{ terminalId: string }> & (
   | Readonly<{ phase: "starting" | "started" }>
   | Readonly<{ phase: "refused"; reason: RestartReason }>
-  | Readonly<{ phase: "paused"; until: number }>
+  | Readonly<{ phase: "paused"; until: number; reason?: RestartReason | undefined }>
 );
 
 type Assessment =
@@ -423,7 +427,9 @@ export class RestartSweep {
     const { paneId, terminalId } = pane;
     const entry = (reason: RestartReason): RestartEntry => ({ cairnAgentId, paneId, reason });
     const paused = attempt?.phase === "paused" && this.options.now() < attempt.until;
-    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry(WAITING_REASON);
+    // What stopped the last try stays in view while the next one is awaited.
+    const waiting = (attempt?.phase === "paused" ? attempt.reason : undefined) ?? WAITING_REASON;
+    if (paused || !this.options.ready() || this.inFlight >= STARTS_AT_ONCE) return entry(waiting);
     const shell = await this.shellState(paneId);
     // A new connection during any read above: these lists no longer describe anything.
     if (epoch !== this.epoch) return entry(WAITING_REASON);
@@ -463,6 +469,11 @@ export class RestartSweep {
     for (const paneId of panes) {
       try {
         const info = await this.options.processInfo(paneId);
+        if (record.agentKind === "gemini") {
+          const terminalId = lists.panes.find((pane) => pane.paneId === paneId)?.terminalId;
+          if (terminalId !== undefined && await this.options.geminiBack({ paneId, terminalId }, info, record.tuple.value)) return paneId;
+          continue;
+        }
         if (argvNamesSession(resumableKind(record.agentKind) ?? "claude", info, record.tuple.value)) return paneId;
         // `--continue` and `/resume` put no session on the command line; Claude's own file does.
         if (record.agentKind !== "claude") continue;
@@ -486,10 +497,12 @@ export class RestartSweep {
     lists: RestartLists): Promise<Assessment> {
     const reason = (value: RestartReason): Assessment => ({ kind: "reason", reason: value, paneId: pane?.paneId });
     if (pane === undefined) return reason("no pane");
+    const { agentKind } = record;
+    const gemini = agentKind === "gemini" ? await this.geminiReason(record, pane) : undefined;
+    if (gemini !== undefined) return reason(gemini);
     const held = heldElsewhere(record, records, pane, lists, this.options.run);
     if (held !== undefined) return reason(held);
-    const { agentKind } = record;
-    if (agentKind !== "claude" && agentKind !== "codex") return reason("not supported yet");
+    if (resumableKind(agentKind) === undefined) return reason("not supported yet");
     if (agentKind === "codex" && record.codexProfileDigest !== undefined) return reason("pinned profile");
     // The record's own launch terminal means someone started it here; a refused start puts the old one back.
     if (record.attached?.tried === pane.terminalId || record.launchTerminalId === pane.terminalId) return reason("started but not seen");
@@ -513,6 +526,19 @@ export class RestartSweep {
       return reason("pinned profile");
     }
     return { kind: "candidate", pane, folder, shut: folders.slice(0, folders.indexOf(folder)) };
+  }
+
+  private async geminiReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {
+    if (this.options.platform === "win32") return "not started on Windows";
+    // A restored shell remembers a session, so a folder that is wrong says more than the pane does.
+    return await this.folderReason(record, pane);
+  }
+
+  private async folderReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {
+    if (!await this.options.folderExists(record.attached!.cwd)) return "folder gone";
+    // A pane fact that did not read is left out of the list, which says nothing either way.
+    if (pane.cwd === undefined) return WAITING_REASON;
+    return pane.cwd === record.attached!.cwd ? undefined : "another folder";
   }
 
   /** "not proved empty" is a pane the process table did not show empty, so it is not read again until a pause ends. */
@@ -553,7 +579,8 @@ export class RestartSweep {
       if (epoch !== this.epoch) return;
       if (shut.length > 0) this.options.log(`restart sweep: pane ${paneId}: ${shut.join(", ")} cannot be entered; starting in ${folder}`);
       if (elsewhere !== false) {
-        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId);
+        const unread = record.agentKind === "gemini" ? "lock unreadable" : undefined;
+        next = elsewhere ? { terminalId, phase: "refused", reason: "running elsewhere" } : this.pause(cairnAgentId, terminalId, unread);
       } else if (!await this.markTried(cairnAgentId, terminalId)) {
         this.options.log(`restart sweep: pane ${paneId}: the attempt could not be recorded`);
         next = this.pause(cairnAgentId, terminalId);
@@ -563,13 +590,14 @@ export class RestartSweep {
           await this.markTried(cairnAgentId, undefined, terminalId);
           return;
         }
-        await this.options.resume({ type: "session.resume", kind: record.agentKind === "codex" ? "codex" : "claude", unasked: true, name: record.lastName!, paneId, terminalId,
-          cwd: record.attached!.cwd, sessionId: record.tuple.value,
-          ...(startFolder === undefined ? {} : { startFolder }) });
+        await this.options.resume({ type: "session.resume", kind: resumableKind(record.agentKind) ?? "claude", unasked: true, name: record.lastName!, paneId, terminalId,
+          cwd: record.attached!.cwd, sessionId: record.tuple.value, ...(startFolder === undefined ? {} : { startFolder }),
+          // The probes before the launch take seconds, in which the conversation can be opened by hand.
+          ...(record.agentKind === "gemini" ? { stillFree: async () => await this.options.geminiHeld(record.tuple.value) === false } : {}) });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {
-      next = await this.refused(cairnAgentId, terminalId, error);
+      next = await this.refused(record, terminalId, error);
     }
     if (epoch === this.epoch && next !== undefined) this.attempts.set(cairnAgentId, next);
   }
@@ -577,13 +605,14 @@ export class RestartSweep {
   /** Undefined where it cannot be told. */
   private async runningElsewhere({ agentKind, tuple }: AgentIdentityRecord): Promise<boolean | undefined> {
     if (agentKind === "claude") return (await this.options.liveClaudeSessions())?.has(tuple.value);
+    if (agentKind === "gemini") return await this.options.geminiHeld(tuple.value);
     return (await this.options.commandLines())?.some((line) => {
       const words = line.split(/\s+/u).map((word) => word.replace(/^["']|["']$/gu, ""));
       return words.includes(tuple.value) && words.some((word) => /(?:^|[\\/])codex[^\\/]*$/iu.test(word));
     });
   }
 
-  private async refused(cairnAgentId: string, terminalId: string, error: unknown): Promise<Attempt> {
+  private async refused({ cairnAgentId, agentKind }: AgentIdentityRecord, terminalId: string, error: unknown): Promise<Attempt> {
     // One agent's refusals are logged once per connection, however often it is tried.
     if (!this.refusedIds.has(cairnAgentId)) this.options.log("restart sweep: start not confirmed", error);
     this.refusedIds.add(cairnAgentId);
@@ -595,18 +624,20 @@ export class RestartSweep {
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
     if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
-    if (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code)) {
+    const gemini = agentKind === "gemini" ? geminiRefusalVerdict(error.code, error.refusalCause) : undefined;
+    if (gemini?.retry === false) return { terminalId, phase: "refused", reason: gemini.reason };
+    if (gemini === undefined && (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code))) {
       const reason = error.routeMissing ? "no login route" : FINAL_REASONS.get(error.code) ?? "start refused";
       return { terminalId, phase: "refused", reason };
     }
     await this.markTried(cairnAgentId, undefined, terminalId);
-    return this.pause(cairnAgentId, terminalId);
+    return this.pause(cairnAgentId, terminalId, gemini?.reason);
   }
 
-  private pause(cairnAgentId: string, terminalId: string): Attempt {
+  private pause(cairnAgentId: string, terminalId: string, reason?: RestartReason): Attempt {
     const pause = Math.min((this.pauses.get(cairnAgentId) ?? FIRST_PAUSE_MS / 2) * 2, LONGEST_PAUSE_MS);
     this.pauses.set(cairnAgentId, pause);
-    return { terminalId, phase: "paused", until: this.options.now() + pause };
+    return { terminalId, phase: "paused", until: this.options.now() + pause, reason };
   }
 
   /** True only once the store reads back what was asked for. */
@@ -685,7 +716,8 @@ function heldElsewhere(record: AgentIdentityRecord, records: readonly AgentIdent
     return "held by two panes";
   }
   if (pane.agent !== undefined || lists.agents.some((other) => other.pane_id === pane.paneId)
-    || (pane.session !== undefined && !same(pane.session)) || record.attached?.otherSession === true
+    // A restored shell lists the last Gemini conversation it saw, with no agent behind it.
+    || (record.agentKind !== "gemini" && pane.session !== undefined && !same(pane.session)) || record.attached?.otherSession === true
     || others.some((other) => other.lastBoundTerminalId === pane.terminalId || other.launchTerminalId === pane.terminalId)) {
     return "another session";
   }

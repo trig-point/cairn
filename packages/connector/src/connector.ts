@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
-import { readHeldConversations } from "./gemini-lock.ts";
+import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
@@ -117,6 +117,7 @@ import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
+import { geminiIsBack } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -1101,6 +1102,9 @@ export class FleetConnector {
       processInfo: async (paneId) =>
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
+      geminiBack: async (pane, info, sessionId) => await geminiIsBack({ attempts: this.startAttempts,
+        daemonIdentity: () => daemonClient.readSocketIdentity?.(), lock: this.geminiLockOptions() }, pane, info, sessionId),
+      geminiHeld: async (sessionId) => await readLockHeld(sessionId, this.geminiLockOptions()),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
         ? new Set() : await this.options.claudeSessionStatus.liveSessions(),
@@ -1118,6 +1122,14 @@ export class FleetConnector {
       run: this.herdrRun,
       log: (message, error) => this.onDiagnostic(message, error),
     });
+  }
+
+  private geminiHome(): string {
+    return this.options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
+  }
+
+  private geminiLockOptions() {
+    return { geminiHome: this.geminiHome(), onDiagnostic: this.onDiagnostic };
   }
 
   private async readPaneShellTable(): Promise<ProcessTableRead> {
@@ -1821,7 +1833,7 @@ export class FleetConnector {
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
     if (daemon === undefined || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
-    const geminiHome = options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
+    const geminiHome = this.geminiHome();
     const bounds = () => ({ ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
       deadline: Deadline.after(5_000, options.actionClock ?? monotonicNowMs) });
     const read = (method: string, params: Readonly<Record<string, string>>, expected: string) =>
@@ -2308,7 +2320,8 @@ export class FleetConnector {
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)() },
+      panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
+        ...(this.geminiSessions === undefined ? {} : { geminiHeld: this.geminiSessions.heldNow() }) },
       (terminalId, session) => this.geminiSessions?.proven(terminalId, session) ?? true,
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
@@ -2323,7 +2336,8 @@ export class FleetConnector {
       identities.hintWriter.write(updates);
     }
     if (stamped.sessionRotations.length > 0) {
-      processes?.rotations.write(stamped.sessionRotations);
+      processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
+        heldNow: () => this.geminiSessions?.lastHeld(rotation.launchTerminalId) })));
     }
     return stamped.event;
   }
@@ -2341,7 +2355,6 @@ export class FleetConnector {
       (event: RawFeedEvent) => {
         if (event.event === "pane.closed" || event.event === "pane.exited") this.checkedTerminals.delete(event.data.pane_id);
         if (this.controlLink === link) {
-          this.checkGeminiSessions(event);
           if (event.event === "agent.list") {
             this.latestAgentList = event;
             this.observeStarts?.(this.daemonGeneration, event.agents);
@@ -2352,6 +2365,8 @@ export class FleetConnector {
             this.latestAgentList = { ...this.latestAgentList, agents: this.latestAgentList.agents.map((agent) => agent.pane_id === event.data.pane_id ? { ...agent, agent_status: event.data.agent_status, ...(event.data.agent === undefined ? {} : { agent: event.data.agent }) } : agent) };
           }
           const decorated = this.decorateFeedEvent(event, this.listedPanes);
+          // After the decoration: this list is judged with what was read before it, also about an agy it shows gone.
+          this.checkGeminiSessions(event);
           // After the decoration, which queues this list's own record writes ahead of the sweep's read.
           if (event.event === "agent.list") void this.actionExecutor?.settleSwitches();
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {

@@ -128,6 +128,8 @@ export type SessionRotation = Readonly<{
   launchId: string | undefined;
   /** What the person had changed in the session being left. */
   changed?: SessionSettings;
+  /** What the terminal's agy was last seen holding, asked as this is written, under the store's lock. */
+  heldNow?: () => string | null | undefined;
 }>;
 
 export type AgentIdentityStoreRead =
@@ -381,6 +383,16 @@ function changedSettings({ launchSettings }: StoredRecord, changed: SessionSetti
     ...(next === undefined ? {} : next === "auto" ? { effortAuto: true } : { effort: next }) } };
 }
 
+/** The mark for the new tuple, written with it: agy can be gone before the next list. With nothing known it stays. */
+function geminiMark(current: StoredRecord, update: SessionRotation): Partial<Pick<StoredRecord, "attached">> {
+  if (current.agentKind !== "gemini" || current.attached === undefined) return {};
+  const held = update.heldNow?.();
+  if (typeof held !== "string") return {};
+  const attached = { ...current.attached };
+  delete (attached as { otherSession?: true }).otherSession;
+  return { attached: held === update.tuple.value ? attached : { ...attached, otherSession: true } };
+}
+
 /**
  * Moves a record to the session its own process now lists. Skipped when the record changed since the
  * read (relaunch, other tuple, other process), when a Codex profile digest pins its first session's
@@ -405,7 +417,7 @@ export async function recordSessionRotations(
         continue;
       }
       records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed),
-        ...switchLeftBehind(current) });
+        ...switchLeftBehind(current), ...geminiMark(current, update) });
       changed = true;
     }
     return changed;
