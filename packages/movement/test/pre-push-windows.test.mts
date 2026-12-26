@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Readable } from "node:stream";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { runWindowsGate } from "../src/windows-gate.mts";
 
@@ -96,60 +96,55 @@ void test("the Windows gate fails when a descendant keeps Turbo stdout open", (c
   assert.match(result.stderr, /Turbo stdout stayed open after exit/u);
 });
 
-const alive = (pidFile: string): boolean => {
-  try { return process.kill(Number(readFileSync(pidFile, "utf8")), 0); } catch { return false; }
+// The first number in the file is the process; the fixtures write nothing else first.
+const pidIn = (file: string): number => Number(readFileSync(file, "utf8").split(" ")[0]);
+
+const alive = (pid: number): boolean => {
+  try { return process.kill(pid, 0); } catch { return false; }
 };
 
-async function ends(context: TestContext, pidFile: string): Promise<void> {
-  while (alive(pidFile)) {
+async function until(context: TestContext, done: () => boolean): Promise<void> {
+  // Real turns of the event loop, because the timers may be the test's to step.
+  while (!done()) {
     context.signal.throwIfAborted();
     await new Promise(setImmediate);
   }
 }
 
-// A `task-ledger` that waits in line until `go` exists, and a `pnpm` that is the check.
-function ledgerFixture(context: TestContext, check: string) {
+// A `task-ledger` that waits in line until `go` exists and then runs the check inside itself. The installed
+// shim names `node` and its entry point; any other shim stays behind cmd.exe.
+function ledgerFixture(context: TestContext, check: string, shim: "installed" | "behind cmd.exe" = "installed") {
   const directory = mkdtempSync(join(tmpdir(), "pre-push line "));
   const at = (name: string): string => join(directory, name);
   context.after(() => {
-    try {
-      for (const name of ["running", "waiter", "shell"]) {
-        if (existsSync(at(name)) && alive(at(name))) process.kill(Number(readFileSync(at(name), "utf8")), "SIGKILL");
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    for (const name of ["running", "waiter"]) {
+      if (existsSync(at(name)) && alive(pidIn(at(name)))) process.kill(pidIn(at(name)), "SIGKILL");
     }
     rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
-  // The installed shim's shape: `node` and the entry point, both quoted.
-  writeFileSync(at("task-ledger.cmd"), `@echo off\r\n"${process.execPath}" "${at("ledger.cjs")}" %*\r\n`);
+  writeFileSync(at("task-ledger.cmd"), shim === "installed"
+    ? `@echo off\r\n"${process.execPath}" "${at("ledger.cjs")}" %*\r\n`
+    : '@node "%~dp0ledger.cjs" %*\r\n');
   writeFileSync(at("ledger.cjs"), `
     const fs = require("node:fs"), path = require("node:path");
     const all = process.argv.slice(2);
-    fs.writeFileSync(path.join(__dirname, "waiter"), String(process.pid));
+    fs.writeFileSync(path.join(__dirname, "waiter"), process.pid + " " + process.ppid);
     fs.writeFileSync(path.join(__dirname, "asked"), JSON.stringify(all));
     if (process.env.FIXTURE_REFUSE) { console.error("task-ledger: refused; the command did not start"); process.exit(75); }
-    const [command, ...rest] = all.slice(all.indexOf("--") + 1);
     const go = setInterval(() => {
       if (!fs.existsSync(path.join(__dirname, "go"))) return;
       clearInterval(go);
-      process.exitCode = require("node:child_process").spawnSync(command, rest, { stdio: "inherit", windowsHide: true }).status;
+      fs.writeFileSync(all[all.indexOf("--started") + 1], "");
+      require("./check.cjs");
     }, 10);
   `);
-  writeFileSync(at("pnpm.cmd"), '@node "%~dp0check.cjs" %*\r\n');
   writeFileSync(at("check.cjs"), check);
   const environment: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !["path", "npm_execpath"].includes(key.toLowerCase()))),
     HOME: directory,
     PATH: [directory, dirname(process.execPath), withoutLedger(process.env.PATH ?? "")].join(delimiter),
   };
-  // Real turns of the event loop, because the timers are the test's to step.
-  const appears = async (name: string): Promise<void> => {
-    while (!existsSync(at(name))) {
-      context.signal.throwIfAborted();
-      await new Promise(setImmediate);
-    }
-  };
+  const appears = (name: string): Promise<void> => until(context, () => existsSync(at(name)) && readFileSync(at(name), "utf8") !== "");
   return { at, environment, appears, go: () => writeFileSync(at("go"), "") };
 }
 
@@ -164,11 +159,11 @@ void test("a wait in line longer than the ceiling does not end the push, and exi
   context.mock.timers.tick(100_000);
   f.go();
   assert.equal(await result, 1);
-  assert.deepEqual(JSON.parse(readFileSync(f.at("asked"), "utf8")).slice(0, 6), ["run", "--kind", "gate", "--label", "pre-push", "--"]);
+  assert.deepEqual((JSON.parse(readFileSync(f.at("asked"), "utf8")) as string[]).slice(0, 6), ["run", "--kind", "gate", "--label", "pre-push", "--"]);
 });
 
 void test("a check that hangs after its start ends at the ceiling with all it started", windowsOnly, async (context) => {
-  const f = ledgerFixture(context, 'require("node:fs").writeFileSync(require("node:path").join(__dirname, "running"), String(process.pid)); setInterval(() => {}, 1000);');
+  const f = ledgerFixture(context, 'require("node:fs").writeFileSync(require("node:path").join(__dirname, "running"), String(process.pid)); setInterval(() => {}, 1000);', "behind cmd.exe");
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const result = runWindowsGate(["turbo"], f.environment, drain, 1_000);
   const refused = assert.rejects(result, /Turbo exceeded the pre-push hang ceiling/u);
@@ -177,39 +172,37 @@ void test("a check that hangs after its start ends at the ceiling with all it st
   context.mock.timers.tick(100);
   context.mock.timers.tick(1_000);
   await refused;
-  await ends(context, f.at("running"));
+  await until(context, () => !alive(pidIn(f.at("running"))));
 });
 
 void test("a killed git ends a push that waits in line, although its sh lives on", windowsOnly, async (context) => {
+  // An earlier push's cmd.exe stands for git, and the process under it for the hook's sh.
+  const earlier = ledgerFixture(context, "", "behind cmd.exe");
+  const left = assert.rejects(runWindowsGate(["turbo"], earlier.environment, drain), /Turbo stdout stayed open after exit/u);
+  await earlier.appears("waiter");
+  const [sh, git] = readFileSync(earlier.at("waiter"), "utf8").split(" ").map(Number) as [number, number];
+
   const f = ledgerFixture(context, "");
-  // Stands for git, with a child that stands for the hook's sh and outlives it.
-  const git = spawn(process.execPath, ["-e", `
-    const sh = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });
-    require("node:fs").writeFileSync(process.argv[1], String(sh.pid));
-    setInterval(() => {}, 1000);
-  `, f.at("shell")], { stdio: "ignore", windowsHide: true });
-  context.after(() => { git.kill(); });
-  await f.appears("shell");
-  while (readFileSync(f.at("shell"), "utf8") === "") await new Promise(setImmediate);
-  const result = runWindowsGate(["turbo"], { ...f.environment, CAIRN_PUSH_CALLER: readFileSync(f.at("shell"), "utf8") }, drain);
-  const refused = assert.rejects(result, /the push that asked for this check has ended/u);
-  await f.appears("asked");
-  git.kill();
+  const refused = assert.rejects(
+    runWindowsGate(["turbo"], { ...f.environment, CAIRN_PUSH_CALLER: String(sh) }, drain),
+    /the push that asked for this check has ended/u,
+  );
+  await f.appears("waiter");
+  process.kill(git);
   await refused;
-  assert.ok(alive(f.at("shell")), "the stand-in sh ended too, so git's end proved nothing");
-  await ends(context, f.at("waiter"));
+  await left;
+  assert.ok(alive(sh), "the stand-in sh ended too, so git's end proved nothing");
+  await until(context, () => !alive(pidIn(f.at("waiter"))));
 });
 
-void test("a killed hook takes its place in line with it", windowsOnly, async (context) => {
+// Node ends its own children with it, so a `task-ledger` of its own cannot outlive a killed hook.
+void test("the installed task-ledger is the hook's own child, with no cmd.exe between", windowsOnly, async (context) => {
   const f = ledgerFixture(context, "");
-  const gate = pathToFileURL(fileURLToPath(new URL("../src/windows-gate.mts", import.meta.url))).href;
-  const hook = spawn(process.execPath, ["--input-type=module", "-e",
-    `import { runWindowsGate } from ${JSON.stringify(gate)}; await runWindowsGate(["turbo"], process.env, (output) => output.resume());`,
-  ], { env: f.environment, stdio: "ignore", windowsHide: true });
-  context.after(() => { hook.kill(); });
-  await f.appears("asked");
-  hook.kill();
-  await ends(context, f.at("waiter"));
+  const result = runWindowsGate(["turbo"], f.environment, drain);
+  await f.appears("waiter");
+  f.go();
+  assert.equal(await result, 0);
+  assert.equal(Number(readFileSync(f.at("waiter"), "utf8").split(" ")[1]), process.pid);
 });
 
 void test("a refused start arrives as 75", windowsOnly, async (context) => {

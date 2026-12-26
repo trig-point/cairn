@@ -33,7 +33,13 @@ function parentOf(pid: number, folder: string): number | undefined {
 
 const running = (pid: number): boolean => {
   try { return process.kill(pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ESRCH") return false;
+    // EPERM is a process this user may not signal, so one that is there.
+    if (code === "EPERM") return true;
+    throw error;
+  }
 };
 
 /** The hook's parent, `sh` and `git`: the check is for nobody once one of them ends. */
