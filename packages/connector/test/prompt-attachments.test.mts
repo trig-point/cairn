@@ -482,7 +482,7 @@ void test("a feed reconnect preserves the held image draft and refuses a report"
     socket.receive(serializeFrame({ type: "connector.action.request", requestId, nodeId: NODE_ID, action: "agent.prompt", fence: 1,
       daemonGeneration: 7, budgetMs: BUDGET_MILLISECONDS, payload: { paneId: PANE_ID, text: requestId, ...(attachments === undefined ? {} : { attachments }) } }));
     for (;;) {
-      const reply = socket.sent.map(parseConnectorFrame).find(frame => frame.type === "connector.action.reply" && frame.requestId === requestId);
+      const reply = socket.sent.map(text => parseConnectorFrame(text)).find(frame => frame.type === "connector.action.reply" && frame.requestId === requestId);
       if (reply?.type === "connector.action.reply") return reply;
       context.signal.throwIfAborted(); await settle();
     }
