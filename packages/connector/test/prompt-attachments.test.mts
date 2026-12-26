@@ -16,7 +16,9 @@ import {
   type EncodedPromptAttachment,
 } from "@cairn/contract";
 import {
+  CONNECTOR_PROTOCOL_VERSION,
   parseConnectorFrame,
+  serializeFrame,
   type ConnectorActionReplyFrame,
   type ConnectorActionRequestFrame,
   type MachineCredential,
@@ -31,9 +33,10 @@ import {
   PromptAttachmentStore,
   type PromptAttachmentFileSystem,
 } from "../src/actions/prompt-attachment-store.ts";
-import { FleetConnector } from "../src/index.ts";
+import { FleetConnector, type FleetConnectorOptions } from "../src/index.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
+import { settle } from "./support/settle.mts";
 
 const NODE_ID = "node-a";
 const PANE_ID = "w1K:p1";
@@ -425,7 +428,7 @@ void test("a confirmed forget removes the pane's images, and an unconfirmed one 
   await rm(join(forgotten.root, ".."), { recursive: true, force: true });
 });
 
-function connectorWith(store: PromptAttachmentStore | undefined, socket: ReturnType<typeof fakeSocket>): FleetConnector {
+function connectorWith(store: PromptAttachmentStore | undefined, socket: ReturnType<typeof fakeSocket>, overrides: Partial<FleetConnectorOptions> = {}): FleetConnector {
   return new FleetConnector({
     uplinkUrl: "ws://127.0.0.1:1/connector",
     credential: CREDENTIAL,
@@ -451,8 +454,44 @@ function connectorWith(store: PromptAttachmentStore | undefined, socket: ReturnT
     observationFactory: fakeObservations().factory,
     daemonClient: { request: () => Promise.resolve({ type: "ok" }) },
     ...(store === undefined ? {} : { promptAttachments: store }),
+    ...overrides,
   });
 }
+
+void test("a feed reconnect preserves the held image draft and refuses a report", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "held-image-reconnect-"));
+  const socket = fakeSocket();
+  let screen = `${"─".repeat(60)}\n❯\n${"─".repeat(60)}`;
+  let reopen: (() => void) | undefined;
+  const connector = connectorWith(new PromptAttachmentStore({ root }), socket, {
+    feedSource: { nodeId: NODE_ID, subscribe: (_listener, lifecycle) => { lifecycle.open(7); reopen = () => { lifecycle.closed("test reconnect"); lifecycle.open(8); }; return () => undefined; } },
+    daemonClient: { request: async (_node, method, _params, _expected, options) => {
+      await options?.beforeWrite?.();
+      options?.onAdmitted?.(7);
+      if (method === "agent.get") return { agent: { agent: "claude", pane_id: PANE_ID, terminal_id: "term", agent_session: { agent: "claude", value: "session" } } };
+      if (method === "pane.read") return { read: { text: screen } };
+      if (method === "pane.send_text") { screen = screen.replace("❯", "❯\u00a0[Image #1]"); throw new HerdrDaemonClientError("deadline-exceeded", "No paste reply"); }
+      return { type: "ok" };
+    } },
+  });
+  context.after(async () => { await connector.stop(); await rm(root, { recursive: true, force: true }); });
+  connector.start(); socket.open(); connector.daemonGenerationChanged(7);
+  socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: NODE_ID, fence: 1 }));
+  socket.receive(serializeFrame({ type: "connector.fence", nodeId: NODE_ID, fence: 1 }));
+  const send = async (requestId: string, attachments?: readonly EncodedPromptAttachment[]) => {
+    socket.receive(serializeFrame({ type: "connector.action.request", requestId, nodeId: NODE_ID, action: "agent.prompt", fence: 1,
+      daemonGeneration: 7, budgetMs: BUDGET_MILLISECONDS, payload: { paneId: PANE_ID, text: requestId, ...(attachments === undefined ? {} : { attachments }) } }));
+    for (;;) {
+      const reply = socket.sent.map(parseConnectorFrame).find(frame => frame.type === "connector.action.reply" && frame.requestId === requestId);
+      if (reply?.type === "connector.action.reply") return reply;
+      context.signal.throwIfAborted(); await settle();
+    }
+  };
+  assert.deepEqual((await send("image", [encoded(pngBytes(7))])).outcome, "ok");
+  assert(reopen); reopen();
+  const report = await send("report");
+  assert.equal(report.outcome === "refused" && report.reason.code, "prompt-image-draft-held");
+});
 
 void test("the hello advertises images only when the connector has somewhere to write them", () => {
   for (const store of [undefined, new PromptAttachmentStore({ root: join(tmpdir(), "unused-attachments") })]) {

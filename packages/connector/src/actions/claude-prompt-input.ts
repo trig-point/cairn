@@ -13,6 +13,7 @@ export type PromptBaseline = Readonly<{
   composerEmpty: boolean;
   composerReading: ComposerReading;
   composerHasImages: boolean;
+  imagePasting: boolean;
   imageNumbers: ReadonlySet<number>;
 }>;
 
@@ -57,6 +58,7 @@ export function promptBaseline(screen: string): PromptBaseline {
     && composer.contentLines.length === 1
     && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
   return { composerEmpty, composerReading, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
+    imagePasting: composer !== undefined && lines.slice(composer.topRuleIndex + composer.contentLines.length + 2).some(line => line.trim() === "Pasting…"),
     imageNumbers: new Set(imageNumbersIn(withoutWhitespace(lines.join("")))) };
 }
 

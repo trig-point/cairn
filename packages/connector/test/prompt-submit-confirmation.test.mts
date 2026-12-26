@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import type { DaemonRequestOptions } from "@cairn/herdr-client";
+import { HerdrDaemonClientError, type DaemonRequestOptions } from "@cairn/herdr-client";
 import type { ConnectorActionReplyFrame } from "@cairn/contract/fleet";
 import {
   ActionExecutor,
@@ -60,7 +60,7 @@ type ScreenStep = string | Error;
 class ScriptedDaemon implements ActionDaemonRequestClient {
   public readonly calls: DaemonCall[] = [];
   private readonly screens: ScreenStep[];
-  private readonly agentKind: string;
+  public agentKind: string;
   private readonly sessions: string[];
 
   public constructor(agentKind: string, screens: readonly ScreenStep[], sessions: readonly string[] = [SESSION_ID]) {
@@ -204,7 +204,7 @@ const attachmentStore: PromptAttachmentPort = {
   forgetPane: () => Promise.resolve(),
 };
 
-type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frames: string[]; executor: ActionExecutor; link: ActionControlLink }>;
+type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frames: string[]; executor: ActionExecutor; link: ActionControlLink; removed: string[] }>;
 
 function promptWorld(
   daemon: ScriptedDaemon,
@@ -212,7 +212,7 @@ function promptWorld(
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
-  const imagePaths = options.imagePaths;
+  const removed: string[] = [], imagePaths = options.imagePaths;
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
@@ -222,7 +222,7 @@ function promptWorld(
     isCurrentLink: (candidate) => candidate === link,
     clock: clock.clock,
     timer: clock.timer,
-    promptAttachments: imagePaths === undefined ? attachmentStore : { ...attachmentStore, write: () => Promise.resolve(imagePaths) },
+    promptAttachments: { ...attachmentStore, write: () => Promise.resolve(imagePaths ?? [IMAGE_PATH]), remove: paths => { removed.push(...paths); return Promise.resolve(); } },
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
@@ -237,7 +237,7 @@ function promptWorld(
     action: "agent.prompt",
     payload,
   }, link);
-  return { daemon, clock, frames, executor, link };
+  return { daemon, clock, frames, executor, link, removed };
 }
 
 /** Steps through every pause the action takes until it replies or has nothing left to wait on. */
@@ -300,9 +300,8 @@ void test("a budget too short for both image pastes refuses before typing", hang
 
 class FailedPaste extends ScriptedDaemon {
   public override async request(...args: Parameters<ScriptedDaemon["request"]>) {
-    const reply = await super.request(...args);
-    if (args[1] === "pane.send_text" && String(args[2].text).includes(SECOND_IMAGE_PATH)) throw new Error("Second paste failed");
-    return reply;
+    if (args[1] === "pane.send_text" && String(args[2].text).includes(SECOND_IMAGE_PATH)) throw new Error("Second paste refused before writing");
+    return super.request(...args);
   }
 }
 
@@ -354,17 +353,47 @@ void test("a missing marker for the second paste blocks submission", hang, async
 void test("a paste whose image never appears is cleared but stays held", hang, async () => {
   const world = promptWorld(new ScreenAfterPaste(BEFORE_SCREEN, 1));
   assert.equal(submissionOf(await runUntilReply(world)), "held");
-  assert.deepEqual(world.daemon.methods().filter(method => /send_|agent.prompt/u.test(method)), ["pane.send_text", "pane.send_keys"]);
+  assert.deepEqual(world.daemon.calls.find(call => call.method === "pane.send_keys")?.params.keys, ["ctrl+u"]);
+  assert.deepEqual(world.removed, []);
 });
 
+async function followUp(world: PromptWorld, requestId: string) {
+  world.executor.receive({ type: "connector.action.request", requestId, nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
+    fence: 3, daemonGeneration: 7, action: "agent.prompt", payload: { paneId: PANE_ID, text: requestId } }, world.link);
+  await settle();
+  return world.frames.map(frame => JSON.parse(frame) as ConnectorActionReplyFrame).find(reply => reply.requestId === requestId);
+}
+
+void test("a report waits while an earlier image is still pasting", hang, async () => {
+  const world = promptWorld(new ScreenAfterPaste(PASTING_SCREEN, 1));
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  assert.equal((await followUp(world, "report"))?.outcome, "refused");
+});
+
+void test("a lost reply after writing an image leaves the attempt held and keeps the file", hang, async () => {
+  class LostPaste extends ScriptedDaemon {
+    public override async request(...args: Parameters<ScriptedDaemon["request"]>) {
+      const reply = await super.request(...args);
+      if (args[1] === "pane.send_text") throw new HerdrDaemonClientError("deadline-exceeded", "No paste reply");
+      return reply;
+    }
+  }
+  const world = promptWorld(new LostPaste("claude", [BEFORE_SCREEN]));
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  assert.deepEqual(world.removed, []);
+});
+void test("a different agent kind can use a pane that previously held Claude images", hang, async () => {
+  const world = promptWorld(new ScreenAfterPaste("New agent's own screen", 1));
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  world.daemon.agentKind = "codex";
+  assert.equal((await followUp(world, "new agent"))?.outcome, "ok");
+  assert.equal(world.daemon.calls.find(call => call.method === "agent.prompt")?.params.text, "new agent");
+});
 void test("a held image draft blocks both a report and a slash command", hang, async () => {
   const world = promptWorld(new FailedPaste("claude", [BEFORE_SCREEN, HELD_SCREEN]), { imagePaths: [IMAGE_PATH, SECOND_IMAGE_PATH] });
   assert.equal(submissionOf(await runUntilReply(world)), "held");
   for (const text of ["A follow-up report", "/model"]) {
-    world.executor.receive({ type: "connector.action.request", requestId: text, nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
-      fence: 3, daemonGeneration: 7, action: "agent.prompt", payload: { paneId: PANE_ID, text } }, world.link);
-    await settle();
-    assert.equal((JSON.parse(world.frames.at(-1)!) as ConnectorActionReplyFrame).outcome, "refused");
+    assert.equal((await followUp(world, text))?.outcome, "refused");
   }
   assert.equal(world.daemon.methods().includes("agent.prompt"), false);
 });
@@ -375,11 +404,8 @@ void test("a closed pane forgets its held images before its ID is reused", hang,
   world.executor.receive({ type: "connector.action.request", requestId: "close", nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
     fence: 3, daemonGeneration: 7, action: "pane.close", payload: { paneId: PANE_ID } }, world.link);
   await settle();
-  assert.equal((JSON.parse(world.frames.at(-1)!) as ConnectorActionReplyFrame).outcome, "ok");
-  world.executor.receive({ type: "connector.action.request", requestId: "reused", nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
-    fence: 3, daemonGeneration: 7, action: "agent.prompt", payload: { paneId: PANE_ID, text: "New session" } }, world.link);
-  await settle();
-  assert.equal((JSON.parse(world.frames.at(-1)!) as ConnectorActionReplyFrame).outcome, "ok");
+  assert.equal((await followUp(world, "reused"))?.outcome, "ok");
+  assert.equal(world.daemon.calls.find(call => call.method === "agent.prompt")?.params.text, "reused");
 });
 
 void test("another input cannot press Enter between the two image pastes", hang, async () => {

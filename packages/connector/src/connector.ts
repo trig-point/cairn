@@ -2400,10 +2400,7 @@ export class FleetConnector {
       {
         open: (generation) => {
           // Every agent listing reports open; only a new feed generation may have missed a pane end.
-          if (generation !== checkedGeneration) {
-            this.checkedTerminals.clear();
-            this.panesWithImageDrafts.clear();
-          }
+          if (generation !== checkedGeneration) this.checkedTerminals.clear();
           checkedGeneration = generation;
           if (this.controlLink === link) {
             this.options.daemonClient?.setFeedGeneration?.(generation);

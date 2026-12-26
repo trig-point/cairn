@@ -2837,14 +2837,15 @@ export class ActionExecutor {
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
     const hooks = checkGemini || checkImages ? { beforeWrite: async () => {
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
-      if (checkImages) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
+      if (checkImages && classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true })) === "other") this.panesWithImageDrafts.delete(paneId);
+      if (checkImages && this.panesWithImageDrafts.has(paneId)) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
     } } : undefined;
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
   }
 
   private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
     if (!this.panesWithImageDrafts.has(paneId)) return;
-    if (baseline?.composerReading !== "ready" || baseline.composerHasImages) {
+    if (baseline?.composerReading !== "ready" || baseline.composerHasImages || baseline.imagePasting) {
       throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
     }
     this.panesWithImageDrafts.delete(paneId);
@@ -2890,8 +2891,7 @@ export class ActionExecutor {
       for (const path of paths) {
         const deadline = Deadline.after(CLAUDE_IMAGE_STAGE_MS, this.clock).earliest(stageCutoff);
         await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u001b[200~${path}\u001b[201~` }, "ok", deadline,
-          { onWritten: () => this.panesWithImageDrafts.add(paneId) });
-        waitingForMarker = true;
+          { onWritten: () => { waitingForMarker = true; this.panesWithImageDrafts.add(paneId); } });
         numbers = await this.waitForClaudeImageDraft(entry, paneId, baseline, numbers, deadline);
         waitingForMarker = false;
       }
