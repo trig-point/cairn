@@ -28,6 +28,8 @@ declare global {
       machine: (fields: Partial<MachineFeed>) => void;
       agentFleet: (fields: Partial<MachineFeed>, listed?: boolean, returned?: boolean) => void;
       agentRoute: () => string;
+      /** A lease frame for the invoice-retry agent, as the host sends it. */
+      lease: (message: Record<string, unknown>) => void;
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
       deny: () => void;
@@ -133,6 +135,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       holdHello: socket.holdHello,
       helloAcknowledged: socket.helloAcknowledged,
       emit: socket.emit,
+      lease: (message) => { leases.receive(message as Parameters<typeof leases.receive>[0]); },
       list: (...terminals) => {
         transport.receive({ type: "terminal.list", requestId: listRequestId, terminals: terminals as TerminalRows });
       },
