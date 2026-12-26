@@ -191,7 +191,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public readonly containerLabels = new Map<string, string>();
   /** A container's Docker health; absent means the shared health status. */
   public healthOf: ((containerId: string) => string | undefined) | undefined;
-  public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean }>[] = () => MOVE_ACCOUNTS;
+  public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean; type?: string }>[] | undefined = () => MOVE_ACCOUNTS;
   public readonly draining = new Set<string>();
 
   public run(argumentsList: readonly string[], outputMode: DockerOutputMode = "capture"): Promise<DockerCommandResult> {
@@ -457,8 +457,11 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (this.findContainer(id)?.running !== true) return { exitCode: 1, stdout: "" };
     if (operation === "drain") this.draining.add(id);
     if (operation === "undrain") this.draining.delete(id);
+    const accounts = this.accountsOf(id);
+    // The script in the container exits 2 when TeamClaude gives no list.
+    if (operation === "status" && accounts === undefined) return { exitCode: 2, stdout: "" };
     return { exitCode: 0, stdout: JSON.stringify(operation === "status" ? { draining: this.draining.has(id), inFlight: 0,
-      accounts: this.accountsOf(id).map(({ name, status, disabled }) => ({ name, state: status, disabled: disabled === true })) } : { ok: true }) };
+      accounts: accounts!.map(({ name, status, disabled, type }) => ({ name, state: status, type: type ?? "oauth", disabled: disabled === true })) } : { ok: true }) };
   }
 
   private runQuotaProbe(script: string): DockerCommandResult {
@@ -3779,7 +3782,8 @@ void test("a gateway record with a malformed TeamClaude update is refused", () =
     newImage: "new:2", newDigest: "new@sha256:2", accounts: [{ name: "a".repeat(64), state: "active", disabled: false }], keyRequired: true };
   const record = { publicCaPath: "/state/ca.pem", resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
   assert.equal(validModelGatewayRecord({ ...record, move }), true);
-  for (const change of [{ step: "done" }, { oldId: "teamclaude" }, { newId: "" }, { newImage: undefined }, { accounts: [] }, { accounts: [{ name: "a".repeat(64) }] }, { accounts: [{ name: "person@host", state: "active", disabled: false }] }, { keyRequired: undefined }]) {
+  assert.equal(validModelGatewayRecord({ ...record, move: { ...move, accounts: [] } }), true, "a gateway with no account");
+  for (const change of [{ step: "done" }, { oldId: "teamclaude" }, { newId: "" }, { newImage: undefined }, { accounts: [{ name: "a".repeat(64) }] }, { accounts: [{ name: "person@host", state: "active", disabled: false }] }, { keyRequired: undefined }]) {
     assert.equal(validModelGatewayRecord({ ...record, move: { ...move, ...change } }), false, JSON.stringify(change));
   }
 });
@@ -4346,6 +4350,102 @@ const serving = ({ adapter }: Movable) => [...adapter.containers.values()].map((
 const oldBack = (gateway: Movable) => [["teamclaude", gateway.server.containerId, "always", true]];
 const newServing = [["teamclaude", newServerId, "always", true]];
 
+const PLACEHOLDER = { name: "cairn-placeholder", status: "active", type: "apikey", disabled: true };
+const PAID_KEY = { name: "paid-work", status: "active", type: "apikey", disabled: true };
+const NO_ACCOUNT_LINE = () => `TeamClaude now runs ${current().split(":").at(-1)}. It has no account yet.`;
+const counted = (count: number) => `TeamClaude now runs ${current().split(":").at(-1)} with ${count} account${count === 1 ? "" : "s"}.`;
+
+for (const [label, accounts, last] of [
+  ["only the placeholder", [PLACEHOLDER], NO_ACCOUNT_LINE],
+  ["an empty list", [], NO_ACCOUNT_LINE],
+  ["the placeholder beside two accounts", [PLACEHOLDER, ...MOVE_ACCOUNTS], () => counted(2)],
+  ["no usable account before the move", [PLACEHOLDER, MOVE_ACCOUNTS[1]!], () => counted(1)],
+  ["only a paid key", [PAID_KEY], NO_ACCOUNT_LINE],
+  ["a paid key, switched on, beside two accounts", [{ ...PAID_KEY, disabled: false }, ...MOVE_ACCOUNTS], () => counted(2)],
+  ["a person's signed-in account under the placeholder's name", [{ ...PLACEHOLDER, type: "oauth" }], () => counted(1)],
+  ["a person's switched-on key under the placeholder's name", [{ ...PLACEHOLDER, disabled: false }], () => counted(1)],
+] as const) {
+  void test(`update moves a TeamClaude with ${label}`, async (t) => {
+    const gateway = await movable(t);
+    gateway.adapter.accountsOf = () => accounts;
+    assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+    assert.deepEqual(serving(gateway), newServing);
+    assert.equal(gateway.output.at(-1), last());
+  });
+}
+
+void test("update puts back a TeamClaude with no account when the new server fails its check", async (t) => {
+  const gateway = await movable(t);
+  gateway.adapter.accountsOf = () => [PLACEHOLDER];
+  gateway.adapter.healthOf = (id) => id === newServerId ? "starting" : undefined;
+  assert.equal(await gateway.update(), 1);
+  assert.match(gateway.output.join("\n"), /did not become healthy/u);
+  assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude runs ${gateway.pin.reference.split(":").at(-1)} again.`);
+  assert.equal((await gateway.saved()).move, undefined);
+});
+
+for (const type of ["oauth", "apikey"] as const) {
+  void test(`a person's ${type} account under the placeholder's name is missed when the new server loses it`, async (t) => {
+    const gateway = await movable(t);
+    const own = { ...PLACEHOLDER, type, disabled: type !== "apikey" };
+    gateway.adapter.accountsOf = (id) => id === newServerId ? [] : [own];
+    assert.equal(await gateway.update(), 1);
+    assert.match(gateway.output.join("\n"), /missing or changed/u);
+    assert.deepEqual(serving(gateway), oldBack(gateway));
+  });
+}
+
+void test("an update saved with the placeholder among its accounts is finished and counts only the others", async (t) => {
+  const gateway = await movable(t);
+  gateway.adapter.accountsOf = () => [PLACEHOLDER, ...MOVE_ACCOUNTS];
+  const points = await killPoints(gateway, () => undefined);
+  await restore(gateway, points.findLast((entry) => entry.step === "starting")!);
+  assert.equal((await gateway.saved()).move?.accounts.length, 3);
+  assert.equal(await gateway.update({}, ["update"]), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), counted(2));
+});
+
+void test("a person's switched-off sign-in under the placeholder's name is missed although the placeholder stays", async (t) => {
+  const gateway = await movable(t);
+  const own = { ...PLACEHOLDER, type: "oauth" };
+  gateway.adapter.accountsOf = (id) => id === newServerId ? [PLACEHOLDER] : [PLACEHOLDER, own];
+  assert.equal(await gateway.update(), 1, gateway.output.join("\n"));
+  assert.match(gateway.output.join("\n"), /missing or changed/u);
+  assert.deepEqual(serving(gateway), oldBack(gateway));
+});
+
+void test("a count that throws at the very end leaves the update finished, and its wait is shown", async (t) => {
+  const gateway = await movable(t);
+  const removed = () => gateway.adapter.calls.some((call) => call.argumentsList[1] === "rm" && call.argumentsList.at(-1) === gateway.server.containerId);
+  // A row without a name makes the read throw rather than answer "no list".
+  gateway.adapter.accountsOf = () => removed() ? [{ status: "active" } as { name: string; status: string }] : MOVE_ACCOUNTS;
+  const shown: string[] = [];
+  assert.equal(await gateway.update({ progress: { write: (line: string) => { shown.push(line); }, isTerminal: false } }), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude now runs ${current().split(":").at(-1)}.`);
+  assert.match(shown.join(""), /counting TeamClaude accounts/u);
+});
+
+void test("an update whose account list cannot be read at the very end says no number", async (t) => {
+  const gateway = await movable(t);
+  const removed = () => gateway.adapter.calls.some((call) => call.argumentsList[1] === "rm" && call.argumentsList.at(-1) === gateway.server.containerId);
+  gateway.adapter.accountsOf = () => removed() ? undefined : MOVE_ACCOUNTS;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude now runs ${current().split(":").at(-1)}.`);
+});
+
+void test("the script in the container reports each account's type, which tells the placeholder apart", async (t) => {
+  const gateway = await movable(t);
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  const script = gateway.adapter.calls.find((call) => call.argumentsList.at(-1) === "status")!.argumentsList.at(-2)!;
+  const written = await new Promise<string>((resolve) => {
+    runInNewContext(script, { AbortSignal, JSON, Array, String,
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ accounts: [PLACEHOLDER], drain: { draining: false, inFlight: 0 } }) }),
+    process: { argv: ["node", "status"], stdout: { write: resolve }, exit: () => resolve("exited") } });
+  });
+  assert.deepEqual(JSON.parse(written), { draining: false, inFlight: 0, accounts: [{ name: PLACEHOLDER.name, state: "active", type: "apikey", disabled: true }] });
+});
+
 void test("update moves TeamClaude to the current pin and never prints an account", async (t) => {
   const gateway = await movable(t);
   gateway.adapter.missingImages.add(current());
@@ -4362,7 +4462,7 @@ void test("update moves TeamClaude to the current pin and never prints an accoun
 
 const untouched: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void | Partial<GatewayUpdateContext>>, string[], RegExp][] = [
   ["an image that cannot be pulled", ({ adapter }) => { adapter.missingImages.add(current()); adapter.pullFailure = new Error("registry unreachable"); }, ["update", "--yes"], /could not pull/u],
-  ["an empty account list", ({ adapter }) => { adapter.accountsOf = () => []; }, ["update", "--yes"], /accounts could not be read/u],
+  ["an account list that cannot be read", ({ adapter }) => { adapter.accountsOf = () => undefined; }, ["update", "--yes"], /^The TeamClaude accounts could not be read; nothing changed\.$/mu],
   ["no terminal and no --yes", () => undefined, ["update"], /Add --yes/u],
   ["an answer of Enter", () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), ["update"], /Nothing changed/u],
   ["an unfinished setup", async ({ paths, record }) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["claude"] }; await writeInstallRecord(paths.recordPath, record); }, ["update", "--yes"], /setup is not finished/u],
@@ -4469,8 +4569,9 @@ for (const [label, broken, steps] of [
   ["on the way forward", false, ["draining", "stopping", "renaming", "creating", "starting", "accepted"]],
   ["on the way back", true, ["draining", "stopping", "renaming", "creating", "starting", "returning"]],
 ] as const) {
-  void test(`an update killed ${label} is finished by the next one, from every saved step`, async (t) => {
+  for (const [holds, accounts] of [["accounts", MOVE_ACCOUNTS], ["only the placeholder", [PLACEHOLDER]]] as const) void test(`an update of a TeamClaude with ${holds}, killed ${label}, is finished by the next one, from every saved step`, async (t) => {
     const gateway = await movable(t);
+    gateway.adapter.accountsOf = () => accounts;
     const health = (id: string) => broken && id === newServerId ? "unhealthy" : undefined;
     const points = await killPoints(gateway, () => { gateway.adapter.healthOf = health; });
     assert.deepEqual([...new Set(points.map((point) => point.step))], steps);
