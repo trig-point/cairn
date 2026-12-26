@@ -174,7 +174,13 @@ const WINDOWS_PATH_MESSAGES: ReadonlyArray<readonly [message: string, shown: str
   [`| ${String.raw`C:\work\|`} next |\n|---|`, String.raw`C:\work| next`],
   [String.raw`[C:\work\.cache](#top)`, String.raw`C:\work\.cache`],
   [String.raw`Share \\server\share\.hidden\_x is up`, String.raw`Share \\server\share\.hidden\_x is up`],
-  [String.raw`In C:\Program Files\My App\.config now`, String.raw`In C:\Program Files\My App\.config now`],
+  [String.raw`In C:\Program Files\Cairn\.cache now`, String.raw`In C:\Program Files\Cairn\.cache now`],
+  [String.raw`In C:\Program Files\über\.cache`, String.raw`In C:\Program Files\über\.cache`],
+  [String.raw`In C:\Program Files\My App\.config now`, String.raw`In C:\Program Files\My App.config now`],
+  [String.raw`Saved to C:\work\.cache and renamed max\_retries`, String.raw`Saved to C:\work\.cache and renamed max_retries`],
+  [String.raw`In C:\repo\__tests__\a.ts and C:\repo\__init__.py`, String.raw`In C:\repo\__tests__\a.ts and C:\repo\__init__.py`],
+  [String.raw`__C:\work\a__, then`, String.raw`C:\work\a, then`],
+  [`\uFEFF${String.raw`\\server\share is up`}`, String.raw`\\server\share is up`],
   [String.raw`\*not bold\* C:\work\.cache and \*not bold\*`, String.raw`*not bold* C:\work\.cache and *not bold*`],
   [String.raw`**C:\work\.cache** (C:\work\_a).`, String.raw`C:\work\.cache (C:\work\_a).`],
   ["Run `C:\\work\\.cache` now", "Run C:\\work\\.cache now"],
@@ -189,13 +195,18 @@ void test("a Windows path in an agent's message is shown with every backslash th
 
 void test("a local document path keeps its backslashes, bare or as a link's target", () => {
   const path = String.raw`C:\work\.notes\_plan.md`;
-  for (const text of [`Read ${path} first`, `[plan](${path})`]) {
+  // Prose before a link never pulls the link's target into the path, so its escape still applies.
+  const linked = String.raw`C:\a.txt is done, see [plan](docs\a\_b.md)`;
+  for (const [text, named] of [[`Read ${path} first`, path], [`[plan](${path})`, path], [linked, String.raw`docs\a_b.md`]] as const) {
     const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, { text }));
-    assert.equal(/data-chat-path="([^"]*)"/u.exec(markup)?.[1], path, text);
+    assert.equal([...markup.matchAll(/data-chat-path="([^"]*)"/gu)].at(-1)?.[1], named, text);
   }
 });
 
 void test("the corpus reader shows a Windows path with every backslash", () => {
   const path = String.raw`C:\work\.cache\_old`;
-  assert.equal(shownText(createElement(corpusView.MarkdownView, { markdown: `Saved to ${path}` })), `Saved to ${path}`);
+  for (const wikilinkResolver of [undefined, () => null]) {
+    const view = createElement(corpusView.MarkdownView, { markdown: `Saved to ${path}`, ...(wikilinkResolver === undefined ? {} : { wikilinkResolver }) });
+    assert.equal(shownText(view), `Saved to ${path}`, String(wikilinkResolver));
+  }
 });
