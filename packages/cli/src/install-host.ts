@@ -838,8 +838,10 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
 
 async function noteSidecarStop(manager: ServiceManager, plan: ServicePlan, outage: HostOutage): Promise<void> {
   if (plan.operation !== "replace" || !serviceName(plan.spec.target).endsWith(".sidecar")) return;
-  const current = await manager.inspect(plan.spec.target);
-  outage.stopping(current.status === "present" && current.running);
+  try {
+    const current = await manager.inspect(plan.spec.target);
+    outage.stopping(current.status === "present" && current.running);
+  } catch (error) { process.emitWarning(new Error("Host outage not recorded", { cause: error })); }
 }
 
 async function retainPreUpgradeConfig(path: string, prior: string | undefined, next: string, operations: HostInstallContext["writeOperations"]): Promise<{ text: string | undefined; created: boolean }> {
