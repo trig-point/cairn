@@ -506,6 +506,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"directorWait how long questions waited for the director (its open questions go back 30 days). " +
 			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read. ` +
 			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
+			"under after what the host saw on the ticket after each step of the week, without judging it, " +
 			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
 		annotations: {readOnlyHint: true},
