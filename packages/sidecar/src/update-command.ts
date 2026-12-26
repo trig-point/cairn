@@ -12,10 +12,7 @@ export type MachineUpdateOptions = Readonly<{
   bootstrapUrl: string | undefined;
   reportFor: (nodeId: string) => MachineReport | undefined;
   cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
-  feed: () => Readonly<{
-    availability: () => ReadonlyMap<string, boolean>;
-    versionMismatchOf: (nodeId: string) => AgentFeedStatusMessage["versionMismatch"];
-  }> | undefined;
+  feed: () => Readonly<{ versionMismatchOf: (nodeId: string) => AgentFeedStatusMessage["versionMismatch"] }> | undefined;
   lastUpdateFailed: (nodeId: string) => boolean;
 }>;
 
@@ -37,7 +34,7 @@ export function updateCommandText(os: "darwin" | "win32", url: string): string {
   // One script block, so that a failed step also stops the lines after it in a pasted command.
   return "& { $ErrorActionPreference = 'Stop'; "
     + "$dir = Join-Path $env:USERPROFILE ('cairn-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)); "
-    + "New-Item -ItemType Directory -Path $dir | Out-Null; Push-Location -LiteralPath $dir; try { "
+    + "Push-Location; try { New-Item -ItemType Directory -Path $dir | Out-Null; Set-Location -LiteralPath $dir; "
     + `curl.exe -fsSL -o cairn.tar.gz '${url}'; if ($LASTEXITCODE -ne 0) { throw 'Cairn download failed.' }; `
     + "tar.exe -xzf cairn.tar.gz; if ($LASTEXITCODE -ne 0) { throw 'Cairn unpack failed.' }; "
     + `Set-Location -LiteralPath '${folder}'; powershell -ExecutionPolicy Bypass -File .\\install.ps1 @args `
@@ -49,22 +46,18 @@ export function updateCommandText(os: "darwin" | "win32", url: string): string {
 /** Answers for one machine what brings it to the host's build, or undefined when there is nothing to run on it. */
 export function machineUpdates(options: MachineUpdateOptions): (nodeId: string) => MachineUpdate | undefined {
   const { hostNodeId, build, bootstrapUrl } = options;
-  const isBehind = (nodeId: string, reported: MachineReport): boolean => {
-    const feed = options.feed();
+  const isBehind = (nodeId: string): boolean => {
     // A refused connector sends no comparable report, so its protocol number says whether it is the older side.
-    const mismatch = feed?.versionMismatchOf(nodeId);
+    const mismatch = options.feed()?.versionMismatchOf(nodeId);
     if (mismatch !== undefined) return mismatch.connector.protocolVersion < mismatch.plane.protocolVersion;
-    const drift = options.cairnDriftFor(nodeId);
-    if (drift?.state === "behind") return true;
-    // After a host restart an offline machine has only its saved build, which cannot say which side is newer.
-    return feed?.availability().get(nodeId) === false && drift?.reason === "not-reported"
-      && FULL_COMMIT.test(reported.build) && reported.build !== build;
+    // An unknown order is never behind: after a host restart, an offline machine's saved build may be the newer one.
+    return options.cairnDriftFor(nodeId)?.state === "behind";
   };
   return (nodeId) => {
     if (nodeId === hostNodeId || bootstrapUrl === undefined || build === undefined || !FULL_COMMIT.test(build)) return undefined;
-    const reported = options.reportFor(nodeId);
-    if (reported?.os !== "darwin" && reported?.os !== "win32") return undefined;
-    if (!options.lastUpdateFailed(nodeId) && !isBehind(nodeId, reported)) return undefined;
-    return { command: updateCommandText(reported.os, bootstrapUrl), build };
+    const os = options.reportFor(nodeId)?.os;
+    if (os !== "darwin" && os !== "win32") return undefined;
+    if (!options.lastUpdateFailed(nodeId) && !isBehind(nodeId)) return undefined;
+    return { command: updateCommandText(os, bootstrapUrl), build };
   };
 }

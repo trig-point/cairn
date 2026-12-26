@@ -61,7 +61,8 @@ export function readBootstrapUrl(root: string, build: string, onWarning: (messag
     onWarning(`${path} could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
-  if (BUNDLE_URL.test(url) && url.includes(`-${build}.`)) return url;
+  const file = url.slice(url.lastIndexOf("/") + 1);
+  if (BUNDLE_URL.test(url) && file.includes(`-${build}.`)) return url;
   onWarning(`${path} does not hold the download address of ${build}`);
   return undefined;
 }

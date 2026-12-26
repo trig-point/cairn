@@ -108,8 +108,8 @@ operator's connections; a lane's status never has it. It is present only when th
 host or its last update failed, the machine is not the host, its reported system is `darwin` or
 `win32`, and the host's release names its own build and download address. The rule is the same for a live, a
 refused and an offline machine. A refused machine is behind when its connector's protocol version is
-lower than the host's. An offline machine that has not connected since the host started is behind when its saved
-build is a full commit other than the host's. Absence means there is nothing to run, and no reason is sent.
+lower than the host's. A machine whose order is unknown is never behind: an offline machine that has not
+connected since the host started gets no command. Absence means there is nothing to run, and no reason is sent.
 
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of

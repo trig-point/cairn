@@ -111,7 +111,8 @@ void test("a release names its installer's address only for its own exact build 
   assert.equal(read(), address);
   assert.equal(read("unknown"), undefined, "a checkout's build is unknown");
   assert.deepEqual(warnings, []);
-  const refused = ["\n", address.replaceAll("a".repeat(40), "b".repeat(40)), address.replace("https:", "http:"), `https://x/'; calc; '-${build}${extension}`];
+  const refused = ["\n", address.replaceAll("a".repeat(40), "b".repeat(40)), address.replace("https:", "http:"),
+    `https://downloads/x-${build}./cairn-bootstrap-${"b".repeat(40)}${extension}`, `https://x/'; calc; '-${build}${extension}`];
   for (const text of refused) {
     stamp(text);
     assert.equal(read(), undefined, text);
