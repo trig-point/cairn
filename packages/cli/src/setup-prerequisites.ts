@@ -4,6 +4,7 @@ import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
+const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;
   selection: PrerequisiteSelection;
@@ -15,6 +16,28 @@ type Runtime = Readonly<{
   say?: (text: string) => void;
   clock?: typeof installProgressClock;
 }>;
+
+export function wslDockerPermissionHint(output: string): string | undefined {
+  if (/execvpe\(docker\) failed: permission denied|permission denied while trying to connect to the Docker[^\r\n]*unix:\/\/\/var\/run\/docker\.sock\b/iu.test(output)) {
+    return `Docker in WSL: Allow your WSL user to use Docker. ${WINDOWS_DOCKER_GUIDE}`;
+  }
+  return undefined;
+}
+
+function wslDockerPrerequisiteHint(result: Result): string | undefined {
+  if (result.code === 0) return undefined;
+  const output = result.output.replaceAll("\0", "");
+  if (result.missing === true || /WSL_E_(?:WSL_NOT_INSTALLED|WSL_OPTIONAL_COMPONENT_REQUIRED)\b|Windows Subsystem for Linux is not installed/iu.test(output)) {
+    return `Docker in WSL: Install WSL. ${WINDOWS_DOCKER_GUIDE}`;
+  }
+  if (/WSL_E_(?:DEFAULT_)?DISTRO_NOT_FOUND\b|(?:WSL|Windows Subsystem for Linux) has no installed distributions/iu.test(output)) {
+    return `Docker in WSL: Install a WSL distribution. ${WINDOWS_DOCKER_GUIDE}`;
+  }
+  if (/execvpe\(docker\) failed: no such file or directory|the command ['"]docker['"] could not be found in this WSL 2 distro/iu.test(output)) {
+    return `Docker in WSL: Install Docker in WSL. ${WINDOWS_DOCKER_GUIDE}`;
+  }
+  return wslDockerPermissionHint(output);
+}
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
   const missing: string[] = [];
@@ -75,11 +98,14 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   }
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {
+      let wslHint: string | undefined;
       const selected = await runtime.selectDockerBackend?.(async (program, args) => {
-        const version = await runtime.run(program, args[0] === "--exec" ? ["--exec", "docker", "--version"] : ["--version"]);
+        const wsl = args[0] === "--exec";
+        const version = await runtime.run(program, wsl ? ["--exec", "docker", "--version"] : ["--version"]);
+        if (wsl) wslHint = wslDockerPrerequisiteHint(version);
         return { exitCode: version.code, stdout: version.output.startsWith("Docker version ") ? version.output : "" };
       })();
-      if (selected?.backend === undefined) missing.push("Docker Desktop: cannot verify native or WSL Docker. https://www.docker.com/products/docker-desktop/");
+      if (selected?.backend === undefined) missing.push(wslHint ?? "Docker Desktop: cannot verify native or WSL Docker. https://www.docker.com/products/docker-desktop/");
     } else await check("Docker Desktop", "docker", ["--version"], output => output.startsWith("Docker version "), "https://www.docker.com/products/docker-desktop/");
   }
   if (runtime.platform === "win32" && runtime.visualCppPresent?.() !== true) missing.push("Microsoft Visual C++ Runtime: missing. https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist");

@@ -23,7 +23,7 @@ void test("prerequisites list every missing selection and never run an installer
     }, selection: { agents: ["claude", "codex"], gateway: true },
     visualCppPresent: () => false, selectDockerBackend: createDockerBackendSelector,
     run: (command, args) => { commands.push([command, ...args]); return Promise.resolve({ code: 127, output: "", missing: true }); } });
-  assert.deepEqual(missing.map(line => line.split(": ")[0]), ["Git", "Claude Code", "Codex", "Docker Desktop", "Microsoft Visual C++ Runtime"]);
+  assert.deepEqual(missing.map(line => line.split(": ")[0]), ["Git", "Claude Code", "Codex", "Docker in WSL", "Microsoft Visual C++ Runtime"]);
   assert.ok(missing.every(line => line.includes("https://")));
   assert.deepEqual(commands, [["git", "--version"], ["claude", "--version"], ["codex", "--version"], ["docker", "--version"], ["wsl.exe", "--exec", "docker", "--version"]]);
   assert.throws(() => requirePrerequisites(missing), /Install these prerequisites/u);
@@ -78,6 +78,23 @@ void test("Windows prerequisites accept Docker in WSL with its daemon stopped", 
   assert.deepEqual(missing, []);
   assert.deepEqual(commands.slice(-2), [["docker", "--version"], ["wsl.exe", "--exec", "docker", "--version"]]);
 });
+
+for (const [reason, result, hint] of [
+  ["WSL missing", { code: 127, output: "", missing: true }, "Install WSL"],
+  ["distribution missing", { code: 4294967295, output: Buffer.from("Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND", "utf16le").toString("utf8") }, "Install a WSL distribution"],
+  ["Docker missing", { code: 1, output: "execvpe(docker) failed: No such file or directory" }, "Install Docker in WSL"],
+  ["permission denied", { code: 1, output: "execvpe(docker) failed: Permission denied" }, "Allow your WSL user to use Docker"],
+  ["cannot tell", { code: 127, output: "", missing: false }, undefined],
+] as const) {
+  void test(`Windows Docker prerequisites report ${reason}`, async () => {
+    const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: [], gateway: true },
+      selectDockerBackend: createDockerBackendSelector, visualCppPresent: () => true, runAgent: () => assert.fail("no agent selected"),
+      run: command => Promise.resolve(command === "wsl.exe" ? result : command === "git" ? { code: 0, output: "git version 2" } : { code: 1, output: "" }) });
+    assert.deepEqual(missing, [hint === undefined
+      ? "Docker Desktop: cannot verify native or WSL Docker. https://www.docker.com/products/docker-desktop/"
+      : `Docker in WSL: ${hint}. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway`]);
+  });
+}
 
 void test("Windows setup names the command when Git long paths are unset", async context => {
   const root = await mkdtemp(join(tmpdir(), "prerequisite-longpaths-"));

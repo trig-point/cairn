@@ -4,6 +4,23 @@
 
 The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in as the Windows user who ran setup so Cairn's tasks can run in that session.
 
+## Docker for a model gateway
+
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and leave it running on the machine that will run the model gateway. You can also use Docker Engine in WSL.
+
+1. In your Windows desktop session, open PowerShell as administrator and run `wsl --install`.
+2. Restart Windows.
+3. Open Ubuntu, create your Linux username and password, and make Ubuntu the default WSL distribution. If another distribution is the default, run `wsl --set-default Ubuntu` in PowerShell.
+4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Then install Docker Engine and enable its service:
+
+   ```bash
+   sudo apt install docker-ce docker-ce-cli containerd.io
+   sudo systemctl enable --now docker.service
+   ```
+
+5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. Back in PowerShell, run `wsl --shutdown` to pick up the group change.
+6. In PowerShell, run `wsl.exe --exec docker run --rm hello-world`. Once it prints `Hello from Docker!`, you can run Cairn setup.
+
 ## Get the bootstrap
 
 Once [Git](../onboarding.md#before-you-start) is installed, let it use long paths. Setup stops without this:
@@ -56,7 +73,7 @@ The script first asks for your role and `Node ID (permanent)?`, then asks about 
 After downloading and verifying the archive, it prints the Cairn commit it installed and starts setup. Setup opens a file in Notepad for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
 
 1. The Windows OpenSSH Client. If it's missing, setup says `Install Windows OpenSSH Client`. Add it from Optional features in Settings, and setup goes on once it sees it.
-2. Docker, only if this machine runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. If Docker runs inside WSL, setup adds the WSL task it needs itself.
+2. Docker, only if this machine runs the gateway. Set up [Docker for a model gateway](#docker-for-a-model-gateway) before running setup. If Docker runs inside WSL, setup adds the WSL task it needs.
 3. The host install. If this machine runs the gateway, setup starts it here and asks for no account.
 4. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If Windows Firewall asks about cloudflared, choose Cancel: the tunnel only connects out. If this machine runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
 
@@ -102,4 +119,4 @@ If `HERDR_SOCKET_PATH` already held a value Cairn did not set, the install leave
 
 `install.ps1` is the bootstrap. It puts Node in Cairn's folder, downloads the built Cairn runtime archive, checks its SHA-256 checksum before unpacking it, and starts `cairn setup`. You don't need a GitHub account or GitHub CLI, and you don't download the runtime archive yourself. Cairn's installed copy goes under `%LOCALAPPDATA%\Cairn\tools\releases`. Keep the other bundle files next to `install.ps1`. `install.ps1` refuses an elevated window and tells you to open a normal one. `install.cmd` runs `install.ps1` with the execution-policy bypass and keeps the window open after it finishes.
 
-Cairn's search components need the Microsoft Visual C++ runtime, which a fresh Windows install may not have. If the bootstrap lists `Microsoft Visual C++ Runtime: missing`, download `vc_redist.x64.exe` from the link it prints and run it. It's the one step that asks for administrator rights, and you only do it once. Then run the bootstrap again.
+Cairn's search components need the Microsoft Visual C++ runtime, which a fresh Windows install may not have. If the bootstrap lists `Microsoft Visual C++ Runtime: missing`, download `vc_redist.x64.exe` from the link it prints and run it as administrator. Then run the bootstrap again.

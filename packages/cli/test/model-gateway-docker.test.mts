@@ -180,6 +180,7 @@ void test("failed WSL probes preserve captured stdout diagnostics and UTF-8 stde
     { stdout: Buffer.alloc(0), stderr: Buffer.from("WSL daemon unavailable"), expected: "WSL daemon unavailable" },
     { stdout: Buffer.from("WSL stdout reason"), stderr: Buffer.from("WSL stderr reason"), expected: "WSL stderr reason; WSL stdout reason" },
     { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), expected: "no server version" },
+    { stdout: Buffer.alloc(0), stderr: Buffer.from("permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock"), expected: undefined },
   ]) {
     const calls: string[] = [];
     const observer = mockDockerSpawn(context, ((program: string) => {
@@ -196,7 +197,9 @@ void test("failed WSL probes preserve captured stdout diagnostics and UTF-8 stde
     try {
       const adapter = createModelGatewayDockerAdapter("win32");
       assert.equal(await dockerAvailable(adapter), false);
-      assert.equal(adapter.unavailableReason, `Docker is missing or unreachable. Native Docker: exit 17 (native daemon unavailable). WSL Docker: exit 4294967295 (${diagnostic.expected}).`);
+      assert.equal(adapter.unavailableReason, diagnostic.expected === undefined
+        ? "Docker in WSL: Allow your WSL user to use Docker. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"
+        : `Docker is missing or unreachable. Native Docker: exit 17 (native daemon unavailable). WSL Docker: exit 4294967295 (${diagnostic.expected}).`);
       await assert.rejects(adapter.run(["volume", "create", "must-not-exist"]));
       assert.deepEqual(calls, ["docker", "wsl.exe"]);
     } finally {

@@ -11,7 +11,7 @@ One Mac is enough to start and control agents from your phone. Add member machin
 - For a new Cloudflare account, turn on Zero Trust before running setup. In the Cloudflare dashboard, open Zero Trust, select your account, choose a team name and the Free plan, and finish onboarding.
 - The email address you'll sign in to the web app with.
 - [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli/), or both, on each machine where you want to use them. On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon and Claude Code 2.1.302 or newer. Managed Codex launches require Codex 0.177.3 or newer. With local logins, sign in to each agent you use.
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) on the machine running a model gateway.
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) on the machine running a model gateway. On Windows, you can also use [Docker Engine in WSL](install/windows.md#docker-for-a-model-gateway).
 - No `AIDB_` environment variables set. Setup refuses to go on while one is.
 - Ports 8420 and 8422 free on the host, and 8424 as well with a gateway.
 
