@@ -278,7 +278,7 @@ void test("Claude receives each path as its own paste before one message is subm
       return reply;
     }
   }
-  const daemon = new ImageLoader("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN.replace("[Image #30]", "[Image #30][Image #31]").replace(/(  Attached image:)(?![\s\S]*  Attached image:)/u, "$1\n$1")]);
+  const daemon = new ImageLoader("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN.replace("[Image #30]", "[Image #30][Image #31]").replace(/( {2}Attached image:)(?![\s\S]* {2}Attached image:)/u, "$1\n$1")]);
   const world = promptWorld(daemon, { imagePaths: paths });
   const submission = submissionOf(await runUntilReply(world));
   assert.deepEqual(modelImages, paths.map(path => `\u001b[200~${path}\u001b[201~`));
