@@ -13,7 +13,7 @@ import { MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsReplyFrameSchema, laneAttemp
 import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
-import { machineNameSchema } from "./join.ts";
+import { machineNameSchema, reportedOs, type MachineOs } from "./join.ts";
 import { AGENT_COMMANDS, type AgentCommandName } from "../agent-command.ts";
 import { KNOWLEDGE_READ_UPGRADE_REQUIRED } from "../knowledge-record.ts";
 import { agentReportFits, agentReportFrameSchema, agentReportVersionEligible, type AgentReportFrame } from "./agent-report-wire.ts";
@@ -1166,7 +1166,8 @@ export type TerminalRunReadActionPayload = Readonly<{ paneId: string; expectedTe
 export type TerminalRunActionPayload = TerminalRunReadActionPayload & Readonly<{ folder: string; command: string }>;
 /** `sent: false` names a shell that has no line; nothing was typed. */
 export type TerminalRunActionResult = Readonly<{ sent: true }> | Readonly<{ sent: false; shell: string }>;
-export type TerminalRunReadActionResult = Readonly<{ ended: false }> | Readonly<{ ended: true; exitCode: number; output: string }>;
+/** Absent `startSeen` never means "not started": the start marker may have scrolled out of this read. */
+export type TerminalRunReadActionResult = Readonly<{ ended: false; startSeen?: true }> | Readonly<{ ended: true; exitCode: number; output: string }>;
 /** The longest command: the longest line measured to arrive whole. */
 export const TERMINAL_RUN_COMMAND_CHARACTERS = 4_000;
 export const TERMINAL_RUN_OUTPUT_BYTES = 4_096;
@@ -1928,6 +1929,8 @@ export type ConnectorHelloFrame = Readonly<{
   daemonProtocolVersion: number;
   /** The release this connector runs. Absent only from a connector that predates the field. */
   build?: string;
+  /** The connector's own platform. Not in `capabilities`: an older sidecar refuses a hello with an unknown name there. */
+  os?: MachineOs;
   capabilities?: readonly UplinkActionName[];
   /**
    * Present when this connector persists and re-emits a parent's node, allowing the sidecar to
@@ -2642,7 +2645,7 @@ function parseTerminalRunResult(value: unknown): TerminalRunActionResult {
 
 function parseTerminalRunReadResult(value: unknown): TerminalRunReadActionResult {
   const result = asRecord(value, "Uplink terminal.run.read result");
-  if (!requiredBoolean(result, "ended")) return { ended: false };
+  if (!requiredBoolean(result, "ended")) return result.startSeen === true ? { ended: false, startSeen: true } : { ended: false };
   const { exitCode, output } = result;
   if (typeof exitCode !== "number" || exitCode !== (exitCode | 0)) throw new UplinkWireError("Uplink terminal.run.read exitCode must be a 32-bit integer");
   if (typeof output !== "string" || new TextEncoder().encode(output).length > TERMINAL_RUN_OUTPUT_BYTES) {
@@ -5695,6 +5698,7 @@ function parseHelloFrame(
     ...promptHelloFlags(record),
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
+    ...reportedOs(record.os),
     ...(capabilities === undefined ? {} : { capabilities }),
     ...(grouping === undefined ? {} : { grouping }),
     ...(agentRename === undefined ? {} : { agentRename }),
@@ -5736,10 +5740,11 @@ function parentSetHelloFlag(value: unknown): true {
 export type ConnectorHelloVersion = Readonly<{
   protocolVersion: number;
   build: string;
+  os?: MachineOs;
 }>;
 
 /**
- * Only the version and build of a hello, read without the full parse: a connector on another
+ * Only the version, build and system of a hello, read without the full parse: a connector on another
  * protocol version may send a hello this build cannot parse, and it must still be named as a
  * mismatch rather than refused as malformed. Undefined for anything that is not such a hello.
  */
@@ -5766,7 +5771,7 @@ export function readConnectorHelloVersion(text: string): ConnectorHelloVersion |
   const build = record.build === undefined
     ? RELEASE_BUILD_NOT_REPORTED
     : (isReleaseBuild(record.build) ? record.build : RELEASE_BUILD_UNREADABLE);
-  return { protocolVersion, build };
+  return { protocolVersion, build, ...reportedOs(record.os) };
 }
 
 function heartbeatReviewFields(

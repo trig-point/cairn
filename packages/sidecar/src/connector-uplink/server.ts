@@ -66,6 +66,7 @@ import type {
   FeedUnsubscribe,
 } from "../feed/types.ts";
 import type { FeedConsumer } from "../feed/consumer.ts";
+import type { MachineReport } from "../machine-reports.ts";
 import { isUnmanagedRelayStart } from "../spawn-relay.ts";
 import {
   CONNECTOR_CLOSE_REVOKED_CODE,
@@ -94,6 +95,7 @@ import {
   type MemberLaunchVersions,
   joinDetailsBody,
   type HostJoinDestination,
+  RELEASE_BUILD_NOT_REPORTED,
   RELEASE_BUILD_UNKNOWN,
   boundCloseReason,
   decodeMachineSubprotocol,
@@ -245,6 +247,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   /** The TeamClaude public CA a machine reported on its hello; only the gateway machine's is kept. */
   onGatewayCa?: (nodeId: string, bundle: string) => void;
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
+  /** Hears the system and build of each new control leg, and of a refused connector while no control leg is live. Must not throw. */
+  saveMachineReport?: (nodeId: string, generation: number, report: MachineReport) => void;
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
   geminiModeFor?: () => ConnectorHelloAckFrame["geminiMode"];
@@ -386,6 +390,8 @@ type AdmittedLeg = {
   role: LegRole;
   helloAccepted: boolean;
   protocolVersion: number;
+  /** From the accepted hello. */
+  report?: MachineReport;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
@@ -850,6 +856,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayKeyReport: ConnectorUplinkServerOptions["onGatewayKeyReport"];
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
+  private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
   private readonly geminiModeFor: ConnectorUplinkServerOptions["geminiModeFor"];
   private readonly reviewHistory: ReviewHistoryRouter;
@@ -924,6 +931,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayKeyReport = options.onGatewayKeyReport;
     this.onGatewayCa = options.onGatewayCa;
     this.saveMachineName = options.saveMachineName;
+    this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
     this.geminiModeFor = options.geminiModeFor;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
@@ -1594,6 +1602,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -2244,6 +2253,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
+    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });
@@ -2623,6 +2633,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         }
       },
     });
+    if (leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
     this.providerUsage?.controlOpened(leg);
     this.onDiagnostic(JSON.stringify({ action: "control-admit", nodeId, legId: leg.id.slice(0, 8) }));
     this.actionDispatcher.controlAdmitted(leg, [...leg.capabilities]);

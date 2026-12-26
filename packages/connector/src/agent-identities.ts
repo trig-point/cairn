@@ -75,6 +75,8 @@ type AttachedMark = Readonly<{
   otherSession?: true;
   /** The terminal a restart start was last written for; it is never started in twice. */
   tried?: string;
+  /** The folder the agent's own process was in, kept only when it is not the pane's `cwd`. */
+  agentFolder?: string;
 }>;
 
 /** A null mark removes it. */
@@ -660,6 +662,7 @@ function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecor
     ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
     ...(attached.otherSession === true ? { otherSession: true as const } : {}),
     ...(isText(attached.tried) ? { tried: attached.tried } : {}),
+    ...(isText(attached.agentFolder) ? { agentFolder: attached.agentFolder } : {}),
   } };
 }
 

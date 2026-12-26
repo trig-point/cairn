@@ -1262,7 +1262,7 @@ export class ActionExecutor {
         type: "connector.action.request", requestId, nodeId: this.nodeId, fence, daemonGeneration: generation,
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
-          workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
+          workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
           ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
           ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }) },
       }, link);
@@ -5298,7 +5298,7 @@ export class ActionExecutor {
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
-      const posixEnvironment = environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `;
+      const posixEnvironment = `${startFolderLine(this.localResumes.get(entry.request.requestId)?.target)}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
@@ -7672,6 +7672,19 @@ function settleFinalStart(attempts: StartAttempts, attemptId: string, result: un
 function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { accepted: true }>): Pick<AgentStartActionResult, "route"> {
   if (kind !== "gemini") return {};
   return { route: route.childEnv === undefined ? "own-login" : "gateway" };
+}
+
+/**
+ * A one-time `claude` function for the command Herdr types next: only the agent goes to the folder, so the pane's shell
+ * keeps its own and Herdr can restore the pane after that folder is removed. It acts for this session alone, so one left
+ * by a failed start never moves another agent. A person's own alias or function named claude is left as it is.
+ */
+function startFolderLine(target: Readonly<{ startFolder?: string; sessionId: string }> | undefined): string {
+  if (target?.startFolder === undefined) return "";
+  const { startFolder: folder, sessionId } = target;
+  const enter = `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'`;
+  const define = `claude() { unset -f claude; case " $* " in *${shellArguments([` ${sessionId} `])}*) (${enter}; exec claude "$@");; *) command claude "$@";; esac; }`;
+  return `case "$(command -v claude)" in /*) eval ${shellArguments([define])};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
 }
 
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
