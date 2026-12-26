@@ -9,10 +9,13 @@ import { findUpdate, insertUpdate, latestUpdate, latestUpdates, readUpdateOutput
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
+import type { MachineUpdate } from "./update-command.ts";
 
 export type MachineUpdateOptions = AskRunOptions & Readonly<{
   /** Undefined for a machine with nothing to update to, the host and Linux included. Read at the click. */
-  updateFor: (nodeId: string) => Readonly<{ command: string; build: string }> | undefined;
+  updateFor: (nodeId: string) => MachineUpdate | undefined;
+  /** Hears each machine whose `lastUpdateFailed` answer changed. */
+  onFailedChange?: ((nodeId: string) => void) | undefined;
   /** The machines admitted now; undefined while the fleet state cannot be read. */
   admitted: () => ReadonlySet<string> | undefined;
   /** Whether the machine is connected and opens terminals now. */
@@ -36,6 +39,8 @@ export type MachineUpdates = ReturnType<typeof createMachineUpdates>;
 export function createMachineUpdates(options: MachineUpdateOptions) {
   const { diagnostics } = options;
   const listeners = new Set<() => void>();
+  /** The machines whose `lastUpdateFailed` answer is yes, as last told. */
+  const failed = new Set<string>();
   const report = (error: unknown) => diagnostics(`Machine update failed: ${error instanceof Error ? error.message : String(error)}`);
 
   /** Only the output depends on this file, so a broken one stops nothing else. */
@@ -52,6 +57,11 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     const run = latestUpdate(db, nodeId);
     if (run === undefined || machineUpdateOutcome(run) === "updated") withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
     for (const listener of listeners) listener();
+    const isFailed = run !== undefined && machineUpdateOutcome(run) === "failed";
+    if (isFailed === failed.has(nodeId)) return;
+    if (isFailed) failed.add(nodeId);
+    else failed.delete(nodeId);
+    options.onFailedChange?.(nodeId);
   }
 
   const { database, start, ...runs } = createCommandRuns<UpdateRun>(options, {
@@ -90,7 +100,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     }
   }
 
-  function check(nodeId: string): Failure | Readonly<{ command: string; build: string }> {
+  function check(nodeId: string): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
     return options.opensTerminals(nodeId) ? update : NO_TERMINAL;
@@ -172,6 +182,9 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     });
   }
 
+  guarded(undefined, db => {
+    for (const run of latestUpdates(db)) if (machineUpdateOutcome(run) === "failed") failed.add(run.nodeId);
+  });
   // The fleet was loaded before these updates were made, so a machine that left while the host was stopped goes now.
   keepAdmitted();
   for (const [nodeId, build] of options.reportedBuilds ?? []) reported(nodeId, build);

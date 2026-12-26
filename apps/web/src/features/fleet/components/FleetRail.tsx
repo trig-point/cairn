@@ -1,5 +1,6 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
+import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -786,7 +787,7 @@ export function FleetRail({
     renderStuckActions,
     renderRowShell,
     pinnedMachines,
-    machineNames: new Map(machineFeeds.map(feed => [feed.machine, feed.machineName ?? feed.machine])),
+    machineNames: machineNamesFromFeeds(machineFeeds),
     sharedConversations,
     groupItemsFor: named.groupItemsFor,
   };
