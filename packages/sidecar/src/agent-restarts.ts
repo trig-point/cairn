@@ -44,7 +44,7 @@ async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss
   if (settlement.outcome !== "ok") return silent(settlement.outcome === "unsupported" ? "unsupported" : refusalWords(settlement.reason));
   const { result } = settlement;
   const words = result.refused === undefined ? {} : { refused: result.refused };
-  if (result.state !== "listed") return { nodeId, state: result.state, ...words };
+  if (result.state === "waiting" || result.entries === undefined || result.since === undefined) return { nodeId, state: result.state, ...words };
   return { nodeId, state: result.state, since: result.since, entries: result.entries.map((entry) => ({ ...entry })), ...words };
 }
 
