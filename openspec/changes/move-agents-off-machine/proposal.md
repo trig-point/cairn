@@ -4,7 +4,8 @@ Before taking a laptop offline, the operator needs to continue its agents on the
 
 ## What Changes
 
-- Add one plane command to move the Cairn-managed lanes on a named source to operator-selected machines. The command can assign lanes to the machines with the most capacity left.
+- Give each machine a mode: normal, light or off, with an optional end time. No lane starts on a machine that is off, whoever asks.
+- Add one plane command that takes a source and a time. It turns the source off for that time and moves its Cairn-managed lanes to the machines with the most room. The operator can name a target instead. The director has the same command as an MCP tool.
 - Move Claude Code and Codex sessions with their lane identity, working state and orchestrator links. Reuse the existing Claude export, import and commit contract.
 - Report every lane and any action still needed. Give an explicit offline verdict based on confirmed moves and a fresh source inventory. Resume interrupted work by operation ID.
 
@@ -12,7 +13,7 @@ Before taking a laptop offline, the operator needs to continue its agents on the
 
 ### New Capabilities
 
-- `bulk-agent-move` covers fleet placement, the per-lane move, recovery and the offline verdict.
+- `bulk-agent-move` covers machine modes, fleet placement, the per-lane move, recovery and the offline verdict.
 
 ### Modified Capabilities
 

@@ -569,6 +569,12 @@ const hostAnswering = (page: Page, text: string) => page.evaluate((data) => {
       emit({ type: "pane.output", ...pane, epoch, sequence, full: true, epochReason: "resize", geometry, data });
     });
   };
+  window.terminalOutput = (text) => {
+    const { paneId } = sent.findLast((message) => message.type === "pane.attach")!;
+    sequence += 1;
+    emit({ type: "pane.output", paneId, epoch, sequence, full: false, epochReason: "resubscribe", geometry,
+      data: btoa(String.fromCharCode(...new TextEncoder().encode(text))) });
+  };
   // An agent page can send its first attach and size before this host is there.
   sent.forEach(answerOne);
   sent.push = (...messages) => {
@@ -576,6 +582,15 @@ const hostAnswering = (page: Page, text: string) => page.evaluate((data) => {
     return record(...messages);
   };
 }, Buffer.from(text).toString("base64"));
+
+/** Gives the page `to` pixels of height as a phone keyboard does, in either of its two forms. */
+async function shrinkPage(page: Page, kind: "visual viewport" | "window", width: number, to: number): Promise<void> {
+  if (kind === "window") await page.setViewportSize({ width, height: to });
+  else await page.evaluate((shown) => {
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
+    window.visualViewport?.dispatchEvent(new Event("resize"));
+  }, to);
+}
 
 /** Opens the keyboard over one page both ways, taps Enter under it, and closes it again. */
 async function assertKeyBarAboveKeyboard(path: string, screenName: string, covered = 420): Promise<void> {
@@ -588,8 +603,17 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
   if (agent) await page.getByRole("tab", { name: "Terminal" }).click();
   else await page.evaluate((row) => window.terminalPage.list(row), ROW);
   // The page takes its own size, maybe twice, and each can attach again; a key is taken once that is over.
-  await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
-    && document.querySelector('[data-terminal-state="attached"]') !== null);
+  // The pane box can still hold the height it had before the bottom strip stood, so the rows must fit the corrected box.
+  await page.waitForFunction(() => {
+    const region = document.querySelector("[data-soft-keyboard]");
+    const host = region?.querySelector(".xterm")?.parentElement;
+    const grid = host?.querySelector(".xterm-screen")?.getBoundingClientRect().height;
+    const rows = document.querySelectorAll(".xterm-rows > div").length;
+    if (!region || !host || !grid || region.firstElementChild?.firstElementChild?.clientHeight !== region.clientHeight) return false;
+    const spare = host.clientHeight - grid;
+    return spare > -1 && spare < grid / rows && window.terminalAskedRows === rows
+      && document.querySelector('[data-terminal-state="attached"]') !== null;
+  });
   await page.locator(".xterm-helper-textarea").focus();
   // An agent takes no blank paste; the first return below would be counted after it.
   if (agent) {
@@ -605,13 +629,7 @@ async function assertKeyBarAboveKeyboard(path: string, screenName: string, cover
     (document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect().bottom ?? 0) - edge) <= 1, at);
   const openAndClose = async (kind: "visual viewport" | "window"): Promise<void> => {
     const where = `${path} ${screenName}, ${kind} shrinks`;
-    const shrink = async (to: number) => {
-      if (kind === "window") await page.setViewportSize({ width, height: to });
-      else await page.evaluate((shown) => {
-        Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => shown });
-        window.visualViewport?.dispatchEvent(new Event("resize"));
-      }, to);
-    };
+    const shrink = (to: number) => shrinkPage(page, kind, width, to);
     const resizes = (await sentOf(page, "pane.resize")).length;
     const returns = () => page.evaluate(() => window.terminalPage.sent.filter((message) => JSON.stringify(message).includes('"\\r"')).length);
     const sentReturns = await returns();
@@ -655,6 +673,217 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
   await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "inner-portrait-984x1092");
   // Too little room for the header, terminal and composer together, so the agent page itself overflows.
   await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915", 700);
+});
+
+// Drawn with wrapping off, so a rule is as wide as the terminal, whatever that is.
+const RULE = `\u001b[?7l${"─".repeat(200)}\u001b[?7h`;
+const OLDER = Array.from({ length: 80 }, (_, row) => `older output ${String(row)}`);
+/** Screens at a question. The first row under the last rule is where each question starts. */
+const PERMISSION = [RULE, "  Bash command", "", "    rm -r build", "    Remove the build folder", "", "  Do you want to proceed?",
+  "  ❯ 1. Yes", "    2. Yes, and don't ask again", "    3. No", "", "  Esc to cancel · Tab to amend"];
+const CHOICES = [RULE, " ☐ Colour", "", "Which colour do you want?", "", "❯ 1. Red", "     The first", "  2. Blue", "     The second",
+  "  3. Green", "     The third", "  4. Type something.", RULE, "  5. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"];
+const EXITING = ["❯ /exit", "", RULE, "  Background work is running", "  The following will stop:", "",
+  "  shell · first scheduled task", "  shell · second scheduled task", "", "  ❯ 1. Exit and stop tasks", "    2. Stay", "",
+  "  enter to confirm · esc to cancel"];
+// Neither dashes set in from the edge nor a short run of them is one of Claude's rules.
+const LONG_COMMAND = [RULE, "  Bash command", "", "    cat <<'END'", `    ${"─".repeat(20)}`, "──────────",
+  ...Array.from({ length: 10 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
+  "  ❯ 1. Yes", "    2. No", "", "  Esc to cancel"];
+
+/** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */
+const rowsOutOfSight = (page: Page, wanted: readonly string[]) => page.evaluate((texts) => {
+  const edge = Math.min(window.innerHeight, window.visualViewport!.height);
+  const viewBottom = document.querySelector("[data-terminal-view]")!.getBoundingClientRect().bottom;
+  const rows = [...document.querySelectorAll(".xterm-rows > div")];
+  return texts.filter((text) => {
+    const box = rows.findLast((row) => (row.textContent ?? "").trimEnd() === text.trimEnd())?.getBoundingClientRect();
+    return box === undefined || box.top < 0 || box.bottom > Math.min(edge, viewBottom) + 1
+      || document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") == null;
+  });
+}, wanted);
+const inSight = (page: Page, row: string) => page.waitForFunction((text) => {
+  const found = [...document.querySelectorAll(".xterm-rows > div")].findLast((line) => (line.textContent ?? "").trimEnd() === text);
+  const box = found?.getBoundingClientRect();
+  return box !== undefined && document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") != null;
+}, row.trimEnd());
+/** Waits for each of the two signs to be there or gone. */
+async function assertSigns(page: Page, above: boolean, below: boolean): Promise<void> {
+  await page.getByText("More above").waitFor({ state: above ? "visible" : "hidden" });
+  await page.getByText("More below").waitFor({ state: below ? "visible" : "hidden" });
+}
+/** How far the two boxes over the terminal are scrolled. */
+const scrolled = (page: Page) => page.evaluate(() => ["[data-terminal-view]", "[data-terminal-state]"]
+  .map((box) => document.querySelector(box)!.scrollTop));
+
+async function askedPage(screen: readonly string[], agentKind: "claude" | "codex" = "claude") {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true, fontSize: 15, agentKind });
+  await hostAnswering(page, [...OLDER, "", ...screen].join("\r\n"));
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
+    && document.querySelector('[data-terminal-state="attached"]') !== null);
+  const prompt = page.getByPlaceholder("ask the agent to do something");
+  await prompt.fill("half a prompt");
+  await page.evaluate(() => window.terminalPage.ask("question-1"));
+  const answer = page.locator('[data-walk="agent-answer-composer"]');
+  await answer.fill("half an answer");
+  return { page, prompt, answer, keyRow: page.locator("[data-terminal-key-row]") };
+}
+
+/**
+ * The question arrives with the keyboard closed, and the keyboard then opens over it. `rest` says where
+ * the question's last row is then: one swipe away at most, surely out of sight, or far down. How tall a row
+ * is differs by system, so a short question may fit whole on one and not on another.
+ */
+async function assertQuestionAboveKeyboard(screen: readonly string[], kind: "visual viewport" | "window",
+  rest: "fits or one swipe" | "one swipe" | "swipes"): Promise<void> {
+  const where = `${screen[screen.indexOf(RULE) + 1]!.trim()}, ${kind} shrinks`;
+  const [width, height, visible] = [390, 844, 508];
+  const { page, prompt, answer, keyRow } = await askedPage(screen);
+  const resizes = (await sentOf(page, "pane.resize")).length;
+  const shrink = (to: number) => shrinkPage(page, kind, width, to);
+  const wanted = screen.slice(screen.indexOf(RULE)).filter((row) => row !== "" && row !== RULE && row.length < 36);
+  await shrink(visible);
+  await keyRow.waitFor({ state: "hidden" });
+  await prompt.waitFor({ state: "hidden" });
+  await page.locator("[data-agent-notices]").waitFor({ state: "hidden" });
+  await inSight(page, wanted[0]!);
+  const unseen = await rowsOutOfSight(page, wanted);
+  if (rest !== "fits or one swipe") assert.notDeepEqual(unseen, [], `${where}: the case needs a taller question`);
+  await assertSigns(page, false, unseen.length > 0);
+  if (unseen.length > 0) {
+    for (let swipes = 0; swipes < (rest === "swipes" ? 6 : 1); swipes += 1) await swipe(page, -250);
+    await inSight(page, wanted.at(-1)!);
+    await assertSigns(page, true, false);
+    if (rest !== "swipes") assert.deepEqual(await rowsOutOfSight(page, unseen), [], `${where}: not one swipe away`);
+    const left = await scrolled(page);
+    await page.evaluate(() => window.terminalOutput!("\u001b7\u001b[1;1Hnews\u001b8"));
+    await page.getByText("news").first().waitFor({ state: "attached" });
+    await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+    assert.deepEqual(await scrolled(page), left, `${where}: a reader was pulled back`);
+  }
+  for (const control of [answer, page.locator('[data-walk="agent-answer-send"]')]) {
+    const box = await control.boundingBox();
+    assert.ok(box !== null && box.y >= 0 && box.y + box.height <= visible + 1, where);
+  }
+  await shrink(height);
+  await keyRow.waitFor();
+  assert.equal(await prompt.inputValue(), "half a prompt", where);
+  // With the keyboard closed again, the picker's last row is in view, as before.
+  await inSight(page, screen.at(-1)!.length < 36 ? screen.at(-1)! : wanted.at(-1)!);
+  await assertSigns(page, false, false);
+  assert.equal(await answer.inputValue(), "half an answer", where);
+  assert.equal((await sentOf(page, "pane.resize")).length, resizes, where);
+  await page.close();
+}
+
+void test("an open question is read from its start above a phone keyboard, with a sign on the side that is hidden", async () => {
+  await assertQuestionAboveKeyboard(PERMISSION, "window", "fits or one swipe");
+  await assertQuestionAboveKeyboard(PERMISSION, "visual viewport", "fits or one swipe");
+  await assertQuestionAboveKeyboard(CHOICES, "window", "one swipe");
+  await assertQuestionAboveKeyboard(CHOICES, "visual viewport", "one swipe");
+  await assertQuestionAboveKeyboard(EXITING, "window", "fits or one swipe");
+  await assertQuestionAboveKeyboard(LONG_COMMAND, "window", "swipes");
+});
+
+void test("where no question start is known, the view stays at the last line and says there is more above", async () => {
+  const { page } = await askedPage([RULE, ...Array.from({ length: 20 }, (_, line) => `codex ${String(line)}`), "  press enter to confirm"], "codex");
+  await shrinkPage(page, "window", 390, 508);
+  await inSight(page, "  press enter to confirm");
+  await assertSigns(page, true, false);
+  await page.close();
+});
+
+void test("typing into the terminal at a question keeps the line in use, and a tap reaches the prompt box", async () => {
+  const { page, prompt, keyRow } = await askedPage(CHOICES);
+  await shrinkPage(page, "window", 390, 508);
+  await keyRow.waitFor({ state: "hidden" });
+  await page.locator(".xterm-helper-textarea").focus();
+  await keyRow.waitFor();
+  const typed = Array.from({ length: 12 }, (_, line) => `typed ${String(line)}`);
+  await page.evaluate((text) => window.terminalOutput!(`\r\n${text}`), typed.join("\r\n"));
+  await inSight(page, typed.at(-1)!);
+  // Some phones give a tapped button no focus, so losing it must move nothing.
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await prompt.tap();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("placeholder") === "ask the agent to do something");
+  await page.locator('[data-walk="agent-answer-composer"]').tap();
+  await keyRow.waitFor({ state: "hidden" });
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+  assert.equal(await keyRow.isVisible(), false);
+  assert.equal(await prompt.isVisible(), false);
+  // Back in the prompt box, then on to Answer: the button must not move from under the finger.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prompt.tap();
+  await shrinkPage(page, "window", 390, 508);
+  const send = page.locator('[data-walk="agent-answer-send"]');
+  await send.evaluate((button) => button.addEventListener("click", () => button.setAttribute("data-tapped", "")));
+  await send.tap();
+  await page.locator('[data-walk="agent-answer-send"][data-tapped]').waitFor({ state: "attached" });
+  await page.close();
+});
+
+void test("a page too short for the question does not scroll for a key row that gave way", async () => {
+  const { page, keyRow } = await askedPage(PERMISSION);
+  await shrinkPage(page, "window", 390, 370);
+  await keyRow.waitFor({ state: "hidden" });
+  await inSight(page, "  Bash command");
+  assert.equal(await page.locator("[data-agent-surface-layout]").evaluate((surface) => surface.scrollTop), 0);
+  await page.close();
+});
+
+void test("a page scrolled past the question's start says so where the person answers", async () => {
+  const { page, keyRow } = await askedPage(PERMISSION);
+  await shrinkPage(page, "window", 390, 250);
+  await keyRow.waitFor({ state: "hidden" });
+  await inSight(page, "  Bash command");
+  await assertSigns(page, false, true);
+  const surface = page.locator("[data-agent-surface-layout]");
+  await surface.evaluate((box) => { box.scrollTop = box.scrollHeight; });
+  const label = page.getByText("More above");
+  await label.waitFor();
+  const [sign, send] = await Promise.all([label.boundingBox(), page.locator('[data-walk="agent-answer-send"]').boundingBox()]);
+  assert.ok(sign !== null && send !== null && sign.y >= 0 && sign.y + sign.height <= 251 && Math.abs(sign.y - send.y) < send.height,
+    JSON.stringify({ sign, send }));
+  await surface.evaluate((box) => { box.scrollTop = 0; });
+  await label.waitFor({ state: "hidden" });
+  await page.close();
+});
+
+void test("a change of height places the question again, and leaves a reader who swiped where they are", async () => {
+  const { page } = await askedPage(CHOICES);
+  /** A keyboard that changes height, such as for a notice or a suggestion bar, once the page has taken it. */
+  const resize = async (height: number) => {
+    const room = () => page.locator("[data-terminal-view]").evaluate((view) => view.clientHeight);
+    const before = await room();
+    await shrinkPage(page, "window", 390, height);
+    await page.waitForFunction((was) => document.querySelector("[data-terminal-view]")!.clientHeight !== was, before);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
+  await shrinkPage(page, "window", 390, 508);
+  await inSight(page, " ☐ Colour");
+  await resize(470);
+  await inSight(page, " ☐ Colour");
+  await assertSigns(page, false, true);
+  await swipe(page, -250);
+  await assertSigns(page, true, false);
+  const left = await scrolled(page);
+  await resize(440);
+  assert.deepEqual(await scrolled(page), left);
+  await page.close();
+});
+
+void test("typed answer text outlives its question going for a moment, and not another question", async () => {
+  const { page, answer } = await askedPage(PERMISSION);
+  await page.evaluate(() => window.terminalPage.ask(null));
+  await answer.waitFor({ state: "detached" });
+  await page.evaluate(() => window.terminalPage.ask("question-1"));
+  await answer.waitFor();
+  assert.equal(await answer.inputValue(), "half an answer");
+  await page.evaluate(() => window.terminalPage.ask("question-2"));
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-walk="agent-answer-composer"]')?.value === "");
+  await page.close();
 });
 
 /** The text each send carried, in order, over either page's send path. */
@@ -724,7 +953,9 @@ void test("a key of the bar follows the text a phone keyboard is still composing
 const fingerStart = (page: Page) => page.getByLabel("Terminal output").evaluate((screen) => {
   const own = screen.getBoundingClientRect();
   const held = screen.closest("[data-soft-keyboard] > *")?.getBoundingClientRect();
-  const bar = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+  const row = document.querySelector("[data-terminal-key-row]")?.getBoundingClientRect();
+  // A key row that gave way to a question has no box.
+  const bar = row?.height === 0 ? undefined : row;
   const from = Math.max(0, own.top, held?.top ?? 0);
   const to = Math.min(window.innerHeight, own.bottom, held?.bottom ?? window.innerHeight, bar?.top ?? window.innerHeight);
   return { x: own.x + own.width / 2, y: from + (to - from) / 4, height: to - from };
