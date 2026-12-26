@@ -163,7 +163,7 @@ export function railDragSourceProps(
     },
     onDragStart: (event: React.DragEvent<HTMLElement>) => {
       if (event.target !== event.currentTarget) return;
-      if (!enabled) {
+      if (!enabled || memberId === undefined) {
         event.preventDefault();
         return;
       }
