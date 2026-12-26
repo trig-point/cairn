@@ -42,7 +42,7 @@ sync -f /data
 `;
 
 /** Leaves this release's page, checked by its hash, where the balancer serves it from. */
-export async function placeGeminiPage(adapter: ModelGatewayDockerAdapter, target: VolumeTarget, signal?: AbortSignal): Promise<void> {
+async function placeGeminiPage(adapter: ModelGatewayDockerAdapter, target: VolumeTarget, signal?: AbortSignal): Promise<void> {
   const found = (await volumeCommand(adapter, target, true, READ_PAGE, [], "", signal)).slice(0, 64).trim();
   if (found === GEMINI_PAGE_SHA256) return;
   if (found !== "absent" && !/^[0-9a-f]{64}$/u.test(found)) throw new Error(VOLUME_FAILURE);
