@@ -2433,6 +2433,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2445,6 +2446,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
