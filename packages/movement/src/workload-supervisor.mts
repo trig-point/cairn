@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 
 import { resolveCommandLaunch } from "./command-launch.mts";
@@ -28,6 +29,8 @@ export type GateSupervisorRequest = Readonly<{
   environment: NodeJS.ProcessEnv;
   cwd?: string;
   workloadHangCeilingMilliseconds?: number;
+  /** A file that appears when the command itself starts; without one the workload is the command. */
+  startMark?: string;
 }>;
 
 export type GateSupervisorResult = Readonly<{
@@ -51,6 +54,8 @@ export type GateSupervisorDependencies = Readonly<{
     outcome: Promise<WorkloadOutcome>;
   }>;
   hookExited: Promise<void>;
+  /** Absent: the ceiling counts from the spawn. */
+  commandStarted?: Promise<void>;
   scheduleTimer: (delayMilliseconds: number, callback: () => void) => () => void;
   processGroupIsAlive: (processGroupId: number) => boolean;
   listProcessGroup: (processGroupId: number) => readonly ProcessGroupMember[];
@@ -371,11 +376,19 @@ export async function runGateSupervisor(
       dependencies.hookExited.then(() => ({ kind: "hookExited" })),
     ];
     if (request.workloadHangCeilingMilliseconds !== undefined) {
+      let cancelled = false;
       const ceilingTrigger = new Promise<GateTrigger>((resolveCeiling) => {
-        cancelCeiling = dependencies.scheduleTimer(
-          request.workloadHangCeilingMilliseconds!,
-          () => resolveCeiling({ kind: "ceiling" }),
-        );
+        const arm = (): void => {
+          if (cancelled) return;
+          const cancelTimer = dependencies.scheduleTimer(
+            request.workloadHangCeilingMilliseconds!,
+            () => resolveCeiling({ kind: "ceiling" }),
+          );
+          cancelCeiling = () => { cancelled = true; cancelTimer(); };
+        };
+        cancelCeiling = () => { cancelled = true; };
+        if (dependencies.commandStarted === undefined) arm();
+        else void dependencies.commandStarted.then(arm);
       });
       triggers.push(ceilingTrigger);
     }
@@ -486,6 +499,17 @@ function productionProcessTreeReport(processGroupId: number | undefined): void {
   process.stderr.write(lines.length === 0 ? "  no live processes found\n" : `${lines.join("\n")}\n`);
 }
 
+function markAppears(mark: string): Promise<void> {
+  return new Promise<void>((appeared) => {
+    const poll = setInterval(() => {
+      if (!existsSync(mark)) return;
+      clearInterval(poll);
+      appeared();
+    }, GATE_SUPERVISOR_POLL_INTERVAL_MILLISECONDS);
+    poll.unref();
+  });
+}
+
 export async function runProductionSupervisor(
   request: GateSupervisorRequest,
   admission: Pick<GateSupervisorDependencies, "attach" | "release">,
@@ -542,6 +566,7 @@ export async function runProductionSupervisor(
       return { pid: child.pid, outcome };
     },
     hookExited,
+    ...(request.startMark === undefined ? {} : { commandStarted: markAppears(request.startMark) }),
     scheduleTimer: (delayMilliseconds, callback) => {
       const timer = setTimeout(callback, delayMilliseconds);
       return () => clearTimeout(timer);

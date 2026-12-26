@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { DurableRevocationStore, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
+import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
@@ -59,16 +59,6 @@ function inspect(path: string): Seen {
 function checkedVersion(database: DatabaseSync, path: string): number {
   if (database.prepare("PRAGMA quick_check").all().map((row) => row.quick_check).join() !== "ok") throw new Error(`${path} failed its integrity check.`);
   return Number(database.prepare("PRAGMA user_version").get()?.user_version);
-}
-
-/**
- * `mode=rw` opens the file read-write but won't create it if missing. Built by hand because
- * pathToFileURL puts a UNC server in the URI authority, which SQLite rejects.
- */
-function existingDatabaseUri(path: string, mode: "ro" | "rw"): string {
-  const slashed = process.platform === "win32" ? path.replaceAll("\\", "/") : path;
-  const encoded = slashed.split("/").map(encodeURIComponent).join("/");
-  return `file://${encoded.startsWith("/") ? "" : "/"}${encoded}?mode=${mode}`;
 }
 
 function seen(path: string): Seen {

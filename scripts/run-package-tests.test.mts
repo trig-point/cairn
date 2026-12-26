@@ -152,7 +152,9 @@ function readTestScript(scripts: Scripts, name = "test", seen = new Set<string>(
   const found = { unsharded: [] as string[], configs: [] as string[] };
   for (const part of (scripts[name] ?? "").split("&&").map((text) => text.trim())) {
     const vitest = /^vitest run(?: --config (\S+))?$/u.exec(part);
-    const nested = /^pnpm (\S+)$/u.exec(part)?.[1];
+    // heavy.mts runs the `:direct` partner, so that is the text the shard rule is about.
+    const waited = /^node \S*scripts\/heavy\.mts (\S+)$/u.exec(part)?.[1];
+    const nested = waited === undefined ? /^pnpm (\S+)$/u.exec(part)?.[1] : `${waited}:direct`;
     if (vitest) found.configs.push(vitest[1] ?? "vitest.config.ts");
     else if (nested !== undefined && scripts[nested] !== undefined && !seen.has(nested)) {
       const inner = readTestScript(scripts, nested, seen.add(nested));

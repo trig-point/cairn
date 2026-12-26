@@ -246,6 +246,23 @@ function RouteProgressBar(): React.JSX.Element | null {
 }
 
 function RootLayout(): React.JSX.Element {
+  useEffect(() => {
+    const preventFileNavigation = (event: DragEvent): void => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    const rejectFileDragOutsideTargets = (event: DragEvent): void => {
+      if (!event.defaultPrevented && event.dataTransfer?.types.includes("Files")) {
+        event.dataTransfer.dropEffect = "none";
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", rejectFileDragOutsideTargets);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", rejectFileDragOutsideTargets);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
   return (
     <>
       <RouteProgressBar />

@@ -63,6 +63,7 @@ import {
   HerdrDaemonGenerationError,
   HerdrDaemonResponseError,
   monotonicNowMs,
+  readCodexStopScreen,
   type DaemonRequestOptions,
   type MonotonicClock,
 } from "@cairn/herdr-client";
@@ -194,6 +195,7 @@ import {
   imageDraftNumbers,
   promptBaseline,
   readComposer,
+  readClaudeStopScreen,
   readIdleEmptyComposer,
   holdsFirstBrief,
   latestTextTurn,
@@ -1588,6 +1590,9 @@ export class ActionExecutor {
       case "agent.prompt":
         return await this.executePrompt(entry, entry.request.payload);
       case "pane.keys":
+        if (entry.request.payload.stopSessionId !== undefined) {
+          return await this.executeGuardedStop(entry, entry.request.payload);
+        }
         await this.requestDaemon(
           entry,
           "pane.send_keys",
@@ -1774,7 +1779,6 @@ export class ActionExecutor {
         signal: entry.abort.signal,
         remainingMs: () => entry.deadline.remainingMs(),
       });
-      if (kind !== "claude") return result;
       const listed = result.entries.map((session) => {
         try {
           const paidKey = recordedPaidKey(this.paidConversationsPath, session.sessionId);
@@ -1784,7 +1788,8 @@ export class ActionExecutor {
           return { ...session, paidRecord: "unreadable" as const };
         }
       });
-      if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
+      // Profiles are Claude's alone.
+      if (kind !== "claude" || this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
       const entries = [];
       const verified = new Set<string>();
       const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.floor(entry.deadline.remainingMs() / 2))]);
@@ -2180,6 +2185,44 @@ export class ActionExecutor {
       throw error;
     }
     if (current !== expected) throw new ActionRefusalError("not-found", "Another terminal holds this pane");
+  }
+
+  private async executeGuardedStop(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<AcceptedActionResult> {
+    const { paneId, expectedTerminalId, stopSessionId } = payload;
+    const refuse = (message: string): never => { throw new ActionRefusalError("daemon-refused", message); };
+    const notice = (reading: string): string | undefined => ({
+      approval: "An approval is open", question: "A question is open", menu: "A menu is open",
+    })[reading as "approval" | "question" | "menu"];
+    if (payload.keys.length !== 1 || payload.keys[0] !== "escape") refuse("Not sent");
+    const read = async (kind: unknown) => {
+      const reply = await this.requestDaemon(entry, "pane.read",
+        { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
+        "pane_read", undefined, { readOnly: true });
+      const screen = requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
+      return kind === "claude" ? readClaudeStopScreen(screen) : readCodexStopScreen(screen.split(/\r?\n/u));
+    };
+    let kind: unknown;
+    await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["escape"] }, "ok", undefined, {
+      writeWithConnect: true,
+      beforeWrite: async () => {
+        await this.typingCheck(entry, paneId, expectedTerminalId)?.beforeWrite();
+        const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
+        kind = agent?.agent;
+        const session = asOptionalRecord(agent?.agent_session);
+        if ((kind !== "claude" && kind !== "codex") || session?.agent !== kind || session?.value !== stopSessionId) refuse("Not sent");
+        const reading = await read(kind);
+        const blocked = notice(reading);
+        if (reading === "approval" || reading === "question" || reading === "menu") {
+          throw new ActionRefusalError(`stop-${reading}-open`, blocked ?? "Not sent");
+        }
+        if (reading !== "working" || agent?.agent_status !== "working") refuse("Not sent");
+      },
+    });
+    const stopNotice = notice(await read(kind).catch((error: unknown) => {
+      this.onDiagnostic("Could not read the pane after Stop", error);
+      return "unclear";
+    }));
+    return { accepted: true, ...(stopNotice === undefined ? {} : { stopNotice }) };
   }
 
   private typingCheck(entry: PendingAction, paneId: string, expected: string | undefined, writeWithConnect = false): Readonly<{ beforeWrite: () => Promise<void> }> | undefined {

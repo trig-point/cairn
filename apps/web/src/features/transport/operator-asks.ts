@@ -2,6 +2,7 @@ import type { AskOperation, AskResult, ClientMessage, DirectorSnapshot, ErrorMes
 import { createClientRequestId } from "./hello.ts";
 
 type Pending = { settle: (result: AskResult | Error) => void };
+const IMAGE_ANSWER_DEADLINE_MS = 120_000;
 
 /** The host's refusal, with the code that tells an ended sign-in from any other. */
 export class AskRefusal extends Error {
@@ -32,7 +33,9 @@ export function createOperatorAskTransport(send: (text: string) => boolean) {
         if (result instanceof Error) reject(result);
         else resolve(result);
       };
-      const timer = setTimeout(() => settle(new Error("Ask request timed out")), 10_000);
+      const withImages = message.type === "operator.ask.request" && message.operation.action === "answer"
+        && message.operation.attachments !== undefined;
+      const timer = setTimeout(() => settle(new Error("Ask request timed out")), withImages ? IMAGE_ANSWER_DEADLINE_MS : 10_000);
       pending.set(requestId, { settle });
       try {
         if (send(JSON.stringify(message))) return;

@@ -1295,8 +1295,45 @@ void test("a terminal server error opens its details by touch and keyboard", asy
 
 const qualifiedAgent = "/agents/session-invoice-retry?node=orbit&occurrence=occurrence-invoice-retry";
 
+void test("an unconfirmed Stop stays visible through a disconnect and reconnect", async () => {
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude" });
+  try {
+    await page.clock.install();
+    await page.evaluate(() => window.terminalPage.ask(null));
+    const stop = page.getByRole("button", { name: "stop agent", exact: true });
+    await stop.click();
+    await page.evaluate(() => {
+      window.terminalPage.drop();
+      window.terminalPage.agentFleet({ feed: "unreachable" }, false);
+    });
+    const notice = page.locator("[data-keyboard-hint]").getByText("Stop unconfirmed", { exact: true });
+    await notice.waitFor();
+    await page.clock.fastForward(7_000);
+    assert.equal(await notice.isVisible(), true);
+    await page.evaluate(() => {
+      window.terminalPage.reconnect();
+      window.terminalPage.agentFleet({});
+    });
+    await stop.waitFor();
+    assert.equal(await notice.isVisible(), true);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("the working agent offers guarded Stop while another tab holds it", async () => {
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude", leaseOwner: "other-tab" });
+  try {
+    await page.evaluate(() => window.terminalPage.ask(null));
+    await page.getByRole("button", { name: "stop agent", exact: true }).click();
+    assert.equal((await nthSent(page, "agent.keys", 1)).type, "agent.keys");
+  } finally {
+    await page.close();
+  }
+});
+
 void test("an open working agent keeps its screen and draft while its machine is away", async () => {
-  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, agentKind: "claude" });
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude" });
   await page.evaluate(() => window.terminalPage.ask(null));
   await page.getByRole("tab", { name: "Terminal" }).click();
   const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);

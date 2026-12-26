@@ -1453,6 +1453,7 @@ export type SessionKeysMessage = {
   epoch: number;
   data: string;
   effort?: boolean | undefined;
+  guardedStop?: boolean | undefined;
   takeover?: boolean | undefined;
 };
 
@@ -1923,6 +1924,7 @@ export type AgentFeedStatusMessage = {
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
+  guardedStop?: boolean | undefined;
   sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {

@@ -193,7 +193,7 @@ export interface UseLiveFleetSourceResult {
   renewLease: (key: LeaseKey, epoch: number) => boolean;
   releaseLease: (key: LeaseKey, epoch: number) => boolean;
   sendInput: (key: SendKey, epoch: number, text: string) => boolean;
-  sendKeys: (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener) => boolean;
+  sendKeys: (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener, purpose?: "stop") => boolean;
   sendTerminalReply: (key: SendKey, epoch: number, data: string) => boolean;
   takeoverAvailable: () => boolean;
   effortKeysAvailable: () => boolean;
@@ -854,6 +854,7 @@ export function createLiveFleetSocketBridge(
 
   // Close and dispose both end the connection, and no answer comes after either.
   const endConnection = (): void => {
+    keyboardStore.markStopsUnconfirmed();
     wakeProbe.reset();
     wakeCheck = undefined;
     for (const settle of pendingMachineNameSaves.values()) settle(false);
@@ -1128,7 +1129,13 @@ export function createLiveFleetSocketBridge(
     attachments?: readonly EncodedPromptAttachment[],
   ): boolean => sendSessionText(key, epoch, text, "prompt", false, attachments);
 
-  const sendKeys: UseLiveFleetSourceResult["sendKeys"] = (key, epoch, data, onHeldDelivery) => {
+  const sendKeys: UseLiveFleetSourceResult["sendKeys"] = (key, epoch, data, onHeldDelivery, purpose) => {
+    if (purpose === "stop") {
+      const feed = source.snapshot().feeds.find((candidate) => candidate.machine === key.nodeId);
+      if (feed?.guardedStop !== true || key.occurrenceId !== undefined || data !== "\x1b") return false;
+      keyboardStore.clearRefusals(key);
+      return !refusesOccurrenceTarget(key) && sendKeyFrame(key, epoch, data, undefined, true);
+    }
     if (onHeldDelivery !== undefined && !effortKeyPermitted(key, epoch)) {
       return false;
     }
@@ -1194,7 +1201,7 @@ export function createLiveFleetSocketBridge(
     }
   };
 
-  const sendKeyFrame = (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener): boolean => {
+  const sendKeyFrame = (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener, guardedStop = false): boolean => {
     const takeover = onHeldDelivery === undefined && inputTakesOver(key);
     if (!inputPermitted(key, epoch, takeover)) {
       keyboardStore.markRefused(key, "keyboard lease was no longer current");
@@ -1202,7 +1209,7 @@ export function createLiveFleetSocketBridge(
     }
 
     const requestId = createClientRequestId("keys");
-    if (!keyboardStore.begin(requestId, key, onHeldDelivery)) {
+    if (!keyboardStore.begin(requestId, key, onHeldDelivery, guardedStop)) {
       keyboardStore.markRefused(key, "keyboard request could not be tracked");
       return false;
     }
@@ -1238,6 +1245,7 @@ export function createLiveFleetSocketBridge(
           epoch,
           data,
           ...(onHeldDelivery === undefined ? {} : { effort: true }),
+          ...(guardedStop ? { guardedStop: true } : {}),
           ...takeoverField,
         }
       : {
@@ -1250,7 +1258,7 @@ export function createLiveFleetSocketBridge(
           data,
           ...takeoverField,
         };
-    if (onHeldDelivery === undefined) {
+    if (onHeldDelivery === undefined && !guardedStop) {
       terminalInputRequests.set(requestId, key);
     }
     if (message.type === "occurrence.keys" && !machineAcceptsOccurrenceKeys(key.nodeId)) {

@@ -68,6 +68,10 @@ the images.
   at the top says `Photo not added`.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
+- **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
+  approval or menu is open, the page tells you and leaves it open. A prompt returned to the
+  agent's input line stays there for you to review. **Stop** requires a machine that can check
+  the terminal before sending the key.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
   (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
   shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
@@ -83,6 +87,8 @@ and reports **Not delivered**.
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
 - The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
   lets you choose an option, type a reply, or both. Select **Send reply** to submit it.
+  Use **Attach image**, paste, or drop PNG or JPEG images into the reply. Include a note or choose an option.
+  You can open saved images from the answered ask.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads
