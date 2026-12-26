@@ -90,6 +90,7 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
       this.reads += 1;
       return { type: "pane_read", read: { text: "", truncated: false } };
     }
+    if (method === "agent.get") return { type: "agent_info", agent: { agent: "codex", pane_id: PANE_ID } };
     const script = this.scripts.shift() ?? {};
     if (script.refuseAdmission === true) {
       throw new HerdrDaemonClientError("admission-refused", "refused", undefined, { kind: "stale-leg" });

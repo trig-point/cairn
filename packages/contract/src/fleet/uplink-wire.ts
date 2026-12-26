@@ -436,6 +436,7 @@ export const UPLINK_REFUSAL_CODES = [
   "id-already-recorded",
   // A prompt's image could not be written and read back, so nothing was typed.
   "attachment-write-failed",
+  "attachment-paste-failed",
   "parent-write-failed",
   // A bypass start this machine's config does not allow, refused before any daemon call.
   "bypass-not-allowed",
