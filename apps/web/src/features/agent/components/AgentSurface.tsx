@@ -1617,8 +1617,8 @@ function SurfaceHeadSlots({
 /** Keeps the text typed for a question until another question comes or an answer to it is taken. */
 function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfaceProps["question"], record: AnswerRecord | undefined) {
   const held = useRef({ key: "", text: "" });
-  const key = question === null ? null : JSON.stringify([agent.machine, agent.sessionId, question.id]);
-  const taken = question !== null && record?.questionId === question.id && record.status === "accepted";
+  const key = question == null ? null : JSON.stringify([agent.machine, agent.sessionId, question.id]);
+  const taken = question != null && record?.questionId === question.id && record.status === "accepted";
   if (key !== null && (key !== held.current.key || taken)) {
     held.current = { key, text: "" };
   }
