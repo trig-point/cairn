@@ -824,6 +824,24 @@ void test("a page too short for the question does not scroll for a key row that 
   await page.close();
 });
 
+void test("a page scrolled past the question's start says so where the person answers", async () => {
+  const { page, keyRow } = await askedPage(PERMISSION);
+  await shrinkPage(page, "window", 390, 250);
+  await keyRow.waitFor({ state: "hidden" });
+  await inSight(page, "  Bash command");
+  await assertSigns(page, false, true);
+  const surface = page.locator("[data-agent-surface-layout]");
+  await surface.evaluate((box) => { box.scrollTop = box.scrollHeight; });
+  const label = page.getByText("More above");
+  await label.waitFor();
+  const [sign, send] = await Promise.all([label.boundingBox(), page.locator('[data-walk="agent-answer-send"]').boundingBox()]);
+  assert.ok(sign !== null && send !== null && sign.y >= 0 && sign.y + sign.height <= 251 && Math.abs(sign.y - send.y) < send.height,
+    JSON.stringify({ sign, send }));
+  await surface.evaluate((box) => { box.scrollTop = 0; });
+  await label.waitFor({ state: "hidden" });
+  await page.close();
+});
+
 void test("typed answer text outlives its question going for a moment, and not another question", async () => {
   const { page, answer } = await askedPage(PERMISSION);
   await page.evaluate(() => window.terminalPage.ask(null));

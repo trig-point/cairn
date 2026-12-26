@@ -74,13 +74,15 @@ function claudeQuestionRow(rows: readonly Element[]): Element | undefined {
  * Where an open question's view starts and what of it is out of sight. Two boxes scroll over a held
  * pane, the view around it and the terminal's own screen inside it, so one position stands for both.
  */
-function questionView(pane: HTMLElement, outer: HTMLElement, claude: boolean, typing: boolean) {
+function questionView(pane: HTMLElement, outer: HTMLElement, page: HTMLElement, claude: boolean, typing: boolean) {
   const inner = pane.querySelector<HTMLElement>("[data-terminal-state]") ?? outer;
   const start = claude ? claudeQuestionRow([...pane.querySelectorAll(".xterm-rows > div")]) : undefined;
   const scrolled = outer.scrollTop + (inner === outer ? 0 : inner.scrollTop);
   const outerBox = outer.getBoundingClientRect();
   const innerBox = inner.getBoundingClientRect();
   const offset = innerBox.top - outerBox.top + outer.scrollTop;
+  // The page around both boxes scrolls too, and a browser can pan it to bring the answer field in.
+  const pageTop = Math.max(page.getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0);
   const endBottom = pane.getBoundingClientRect().top + lineInUseBottom(pane);
   const end = endBottom - outerBox.top + scrolled - outer.clientHeight;
   // Who types into the terminal needs the line in use, however far the question's start is above it.
@@ -90,7 +92,8 @@ function questionView(pane: HTMLElement, outer: HTMLElement, claude: boolean, ty
   const at = Math.max(0, Math.round(Math.min(end, from)));
   return {
     key: `${String(at)}:${String(outer.clientHeight)}:${String(inner.clientHeight)}`,
-    above: start === undefined ? scrolled > 0 : start.getBoundingClientRect().top < Math.max(outerBox.top, innerBox.top) - 1,
+    above: start === undefined ? scrolled > 0 || outerBox.top < pageTop - 1
+      : start.getBoundingClientRect().top < Math.max(outerBox.top, innerBox.top, pageTop) - 1,
     // Rows only: the hidden input at the cursor is taller than a line, and hides nothing.
     below: (lastWrittenRow(pane)?.getBoundingClientRect().bottom ?? 0) > Math.min(outerBox.bottom, innerBox.bottom) + 1,
     scroll: (): void => {
@@ -169,11 +172,13 @@ export function usePaneHeightHold(
       && pageRef.current.matches('[data-agent-surface-layout="phone"]');
     const questionNow = () => {
       const scroller = pane.parentElement;
-      return scroller === null || !asking() ? undefined : questionView(pane, scroller,
-        pageRef.current?.getAttribute("data-agent-kind") === "claude", pane.contains(document.activeElement));
+      const page = pageRef.current;
+      return scroller === null || page === null || !asking() ? undefined : questionView(pane, scroller, page,
+        page.getAttribute("data-agent-kind") === "claude", pane.contains(document.activeElement));
     };
     const markHidden = (question = questionNow()): void => {
-      region.toggleAttribute("data-more-above", question?.above === true);
+      // Marked on the page, for its sign to stand by the answer, which stays in sight.
+      pageRef.current?.toggleAttribute("data-more-above", question?.above === true);
       region.toggleAttribute("data-more-below", question?.below === true);
     };
     const showLineInUse = (): void => {
@@ -276,6 +281,7 @@ export function usePaneHeightHold(
     page?.addEventListener("focusin", onFocus);
     const box = pane.parentElement;
     box?.addEventListener("scroll", onBoxScroll);
+    page?.addEventListener("scroll", onBoxScroll);
     // The terminal's own screen scrolls too, and its scroll does not bubble.
     pane.addEventListener("scroll", onBoxScroll, true);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
@@ -292,6 +298,7 @@ export function usePaneHeightHold(
       observer?.disconnect();
       output?.disconnect();
       box?.removeEventListener("scroll", onBoxScroll);
+      page?.removeEventListener("scroll", onBoxScroll);
       pane.removeEventListener("scroll", onBoxScroll, true);
       page?.removeEventListener("focusin", onFocus);
       window.removeEventListener("resize", update);
@@ -303,13 +310,14 @@ export function usePaneHeightHold(
   useLayoutEffect(() => {
     const region = regionRef.current;
     const pane = paneRef.current;
+    const page = pageRef.current;
     return () => {
+      page?.removeAttribute("data-more-above");
       region?.removeAttribute("data-soft-keyboard");
-      region?.removeAttribute("data-more-above");
       region?.removeAttribute("data-more-below");
       pane?.style.removeProperty("height");
     };
-  }, [paneRef, regionRef]);
+  }, [pageRef, paneRef, regionRef]);
 
   useLayoutEffect(() => () => {
     endKeyboardHoldRef.current?.();
