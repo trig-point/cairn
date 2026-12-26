@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 
 import { useKeyboardOutcome, useKeyboardRefusal, type SendTransportContextValue } from "../send/index.ts";
 import type { LeaseState } from "../lease/index.ts";
@@ -60,6 +60,15 @@ export function useStopControl(
   const { lastOutcome: outcome, pendingCount } = useKeyboardOutcome(key);
   const refusalReason = useKeyboardRefusal(key);
   const { agent, leaseState, guardedStopAvailable } = target;
+  const occurrenceId = agent?.occurrenceId;
+  const nodeId = agent?.machine;
+  const sessionId = agent?.sessionId;
+  const { keyboardStore } = sendTransport;
+  useEffect(() => {
+    if (nodeId !== undefined && sessionId !== undefined && occurrenceId !== undefined) {
+      keyboardStore.forgetEarlierStops({ nodeId, sessionId }, occurrenceId);
+    }
+  }, [keyboardStore, nodeId, sessionId, occurrenceId]);
   const onStop = useCallback(
     (): boolean => stopAgent({ agent, leaseState, guardedStopAvailable }, sendTransport, key),
     [agent, guardedStopAvailable, key, leaseState, sendTransport],

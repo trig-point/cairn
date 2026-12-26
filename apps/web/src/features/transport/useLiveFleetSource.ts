@@ -1219,7 +1219,7 @@ export function createLiveFleetSocketBridge(
     }
 
     const requestId = createClientRequestId("keys");
-    if (!keyboardStore.begin(requestId, key, onHeldDelivery, guardedStop)) {
+    if (!keyboardStore.begin(requestId, key, onHeldDelivery, guardedStop, guardedStop || data === "\x03")) {
       keyboardStore.markRefused(key, "keyboard request could not be tracked");
       return false;
     }
