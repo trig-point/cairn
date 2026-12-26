@@ -4256,6 +4256,12 @@ export class ActionExecutor {
     dispatch(tree === undefined ? undefined : deadlineAtMs);
     entry.sent = true;
     if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
+    return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs);
+  }
+
+  private async endSwitchTreeOnWindows(entry: PendingAction, saved: SavedSwitch,
+    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number): Promise<boolean | "endLate"> {
+    const { process: target } = saved;
     // A killed Claude leaves the pane's terminal in its own input modes, so on Windows it is first asked to leave.
     if (this.wallClock().getTime() >= deadlineAtMs) {
       entry.sent = false;
@@ -4263,7 +4269,7 @@ export class ActionExecutor {
     }
     await this.askSwitchClaudeToLeave(entry, saved);
     if (!this.processAlive(target.pid)) {
-      const left = tree.targets.filter(({ pid }) => pid !== target.pid);
+      const left = targets.filter(({ pid }) => pid !== target.pid);
       if (left.length > 0) await this.endCapturedProcesses(left);
       return true;
     }
@@ -4271,14 +4277,14 @@ export class ActionExecutor {
       entry.sent = false;
       return false;
     }
-    const outcome = await this.endCapturedProcesses(tree.targets,
+    const outcome = await this.endCapturedProcesses(targets,
       { deadlineAtMs: Math.min(this.wallClock().getTime() + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs), connectorPid: process.pid });
     if (outcome.ended.length === 0) {
       entry.sent = false;
       return outcome.late === true ? "endLate" : false;
     }
     if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
-    const unconfirmed = tree.targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
+    const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
     if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
     return true;
   }
