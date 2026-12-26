@@ -123,11 +123,11 @@ void test("Clear line sends the shown rows for the pane's occupant and answers w
   const frame = fixture.sentPayloads.at(-1)!;
   assert.deepEqual([frame.type, frame.sessionId, frame.occurrenceId, frame.data, frame.clearLine],
     ["session.keys", SHARED_SESSION_ID, firstPane.occurrenceId, "\u0015", { rows: ["half a draft"] }]);
-  fixture.deliver({ type: "keys.accepted", requestId: frame.requestId as string, nodeId: sessionLease.nodeId,
+  fixture.deliver({ type: "keys.accepted", requestId: frame.requestId, nodeId: sessionLease.nodeId,
     sessionId: SHARED_SESSION_ID, inputLine: { rows: ["typed since"] } });
   assert.deepEqual(await stands, { rows: ["typed since"] });
 
   const refused = clear(["typed since"]);
-  fixture.deliver({ type: "error", requestId: fixture.sentPayloads.at(-1)!.requestId as string, code: "delivery-unconfirmed", message: "Clear unconfirmed" });
+  fixture.deliver({ type: "error", requestId: fixture.sentPayloads.at(-1)!.requestId, code: "delivery-unconfirmed", message: "Clear unconfirmed" });
   assert.deepEqual(await refused, { failed: "Clear unconfirmed" });
 });

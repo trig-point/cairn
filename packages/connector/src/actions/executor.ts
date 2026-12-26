@@ -3120,11 +3120,7 @@ export class ActionExecutor {
   }
 
   private logInputLineCheck(requestId: string, outcome: string, elapsedMs: number): void {
-    try {
-      this.onDiagnostic(`${this.wallClock().toISOString()} agent.prompt input-line request=${loggableId(requestId)} outcome=${outcome} elapsedMs=${String(Math.max(0, Math.round(elapsedMs)))}`);
-    } catch {
-      // A failing log sink never stops the send it describes.
-    }
+    this.onDiagnostic(`${this.wallClock().toISOString()} agent.prompt input-line request=${loggableId(requestId)} outcome=${outcome} elapsedMs=${String(Math.max(0, Math.round(elapsedMs)))}`);
   }
 
   private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
