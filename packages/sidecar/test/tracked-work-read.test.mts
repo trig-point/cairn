@@ -27,6 +27,7 @@ import { realSizePullRequestTitle, realSizeWebV1 } from "@cairn/contract/tracked
 import type { DirectorCheck } from "../src/named-director.ts";
 import type { TicketAsk } from "../src/operator-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
+import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
@@ -1108,6 +1109,42 @@ function trackedProject(t: test.TestContext, clock?: SteppedClock) {
   return { ...tracked, reads: projectReads(tracked.call, registered.itemId), itemId: registered.itemId };
 }
 const snapshotOf = (type: string) => type.replace(/\.get$/u, ".snapshot");
+
+void test("the page and each board turn query a role only once", async (context) => {
+  const database = new DatabaseSync(":memory:");
+  const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database });
+  const prepare = database.prepare.bind(database);
+  const membershipQueries: number[] = [];
+  database.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!sql.startsWith("SELECT * FROM observations WHERE role = ?")) return statement;
+    for (const method of ["all", "get"] as const) {
+      const read = statement[method].bind(statement);
+      statement[method] = ((...parameters: Parameters<typeof read>) => {
+        if (parameters[0] === "membership") membershipQueries.push(parameters.length);
+        return read(...parameters);
+      }) as typeof statement[typeof method];
+    }
+    return statement;
+  };
+  const projects = ["project-1", "project-2"].map((externalId, index) => {
+    const reply = register(registration({ projectRef: { connectionId: "linear", externalId } }));
+    assert.ok(reply.type === "tracked-work.registered");
+    seed(store, [{ id: `CAI-${index + 1}`, title: "Ready", open: true, minute: 1 }], new Map(), new Map(), { projectId: externalId });
+    return reply.itemId;
+  });
+  membershipQueries.length = 0;
+  const page = call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: projects[0] }));
+  assert.equal(code(page), "tracked-work.page.snapshot");
+  assert.deepEqual(membershipQueries, [1], "page");
+  assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
+  const board = new BoardPasses({ store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
+    fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
+    diagnostics: (message) => diagnostics.push(message) });
+  membershipQueries.length = 0;
+  await board.pass(() => null, new AbortController().signal);
+  assert.deepEqual([membershipQueries, diagnostics], [[1, 1], []], "board");
+});
 
 void test("a damaged observation only fails a summary that asks for it", (context) => {
   const database = new DatabaseSync(":memory:");
