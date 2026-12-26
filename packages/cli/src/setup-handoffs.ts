@@ -1,3 +1,5 @@
+import type { EventEmitter } from "node:events";
+import type { Readable } from "node:stream";
 import { createInterface } from "node:readline/promises";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -60,8 +62,7 @@ export type PasteFiles = {
 });
 
 /**
- * Undefined unless a person at a terminal can see an editor: not over SSH, not on another platform, and never in a test
- * or CI run, whose stdin and stdout are not terminals. The folder sits in the user's temp folder, outside Cairn's state.
+ * Desktop prompts require a local terminal on Windows or macOS. Editor files stay outside Cairn's state.
  */
 export function desktopPasteFiles(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform): PasteFiles | undefined {
   if (process.stdin.isTTY !== true || process.stdout.isTTY !== true || overSsh(environment)) return undefined;
@@ -78,7 +79,12 @@ function openDesktopEditor(path: string): Promise<boolean> {
   });
 }
 
-function readWindowsPasteWindow(label: string, signal: AbortSignal): Promise<Buffer | undefined> {
+export class WindowsPasteCancelled extends SetupCancelled {}
+
+type StartPasteWindow = (script: string, options: { readonly sta: boolean }) =>
+  Pick<EventEmitter, "on" | "once"> & { stdout: Readable; stderr: Readable; kill: () => void };
+
+export async function readWindowsPasteWindow(label: string, signal: AbortSignal, options: { readonly start?: StartPasteWindow } = {}): Promise<Buffer | undefined> {
   signal.throwIfAborted();
   const prompt = Buffer.from(`Paste the ${label}.`, "utf8").toString("base64");
   const script = `
@@ -129,7 +135,13 @@ try {
   } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
 } finally { $form.Dispose() }
 `;
-  const child = startWindowsScriptProcess(script, { sta: true });
+  let child;
+  try {
+    child = options.start === undefined ? startWindowsScriptProcess(script, { sta: true }) : options.start(script, { sta: true });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const cancel = (): void => { child.kill(); };
@@ -140,8 +152,10 @@ try {
     child.once("close", (code) => {
       signal.removeEventListener("abort", cancel);
       try {
-        if (signal.aborted || code === 2) reject(new SetupCancelled());
-        else if (failed || code !== 0) resolve(undefined);
+        if (signal.aborted) reject(new SetupCancelled());
+        else if (failed) resolve(undefined);
+        else if (code === 2) reject(new WindowsPasteCancelled());
+        else if (code !== 0) resolve(undefined);
         else resolve(Buffer.concat(chunks));
       } finally { for (const chunk of chunks) chunk.fill(0); }
     });
@@ -150,7 +164,7 @@ try {
   });
 }
 
-type PastedValueRead = PasteFiles & PastedValue & Readonly<{
+type PasteReadOptions = PastedValue & Readonly<{
   signal: AbortSignal;
   print: (line: string) => void;
   waitOnPerson?: <Value>(operation: () => Promise<Value>) => Promise<Value>;
@@ -158,36 +172,50 @@ type PastedValueRead = PasteFiles & PastedValue & Readonly<{
   onInvalid?: () => void;
 }>;
 
+type PastedValueRead = PasteFiles & PasteReadOptions;
+type UsePastedValue = (value: Buffer) => Promise<void>;
+
 /**
  * Hands each pasted value to `use` until it is accepted. False means the desktop prompt was unavailable.
  */
-export async function readPastedValue(options: PastedValueRead, use: (value: Buffer) => Promise<void>): Promise<boolean> {
+export async function readPastedValue(options: PastedValueRead, use: UsePastedValue): Promise<boolean> {
   options.signal.throwIfAborted();
   const waitOnPerson = options.waitOnPerson ?? ((operation) => operation());
-  if (options.readWindow !== undefined) {
-    const readWindow = options.readWindow;
-    for (;;) {
-      options.print(`Paste the ${options.label} in the setup window.`);
-      const saved = await waitOnPerson(() => readWindow(options.label, options.signal));
-      if (saved === undefined) return false;
-      const contents = saved.toString("utf8");
-      saved.fill(0);
+  return options.readWindow === undefined
+    ? readEditorPaste(options, options.openEditor, waitOnPerson, use)
+    : readWindowPaste(options, options.readWindow, waitOnPerson, use);
+}
+
+async function readWindowPaste(options: PasteReadOptions, readWindow: typeof readWindowsPasteWindow,
+  waitOnPerson: NonNullable<PasteReadOptions["waitOnPerson"]>, use: UsePastedValue): Promise<boolean> {
+  for (;;) {
+    options.print(`Paste the ${options.label} in the setup window.`);
+    const saved = await waitOnPerson(() => readWindow(options.label, options.signal));
+    if (saved === undefined) {
       options.signal.throwIfAborted();
-      const text = options.normalize === undefined ? contents.trim() : options.normalize(contents);
-      if (text === undefined || text === "") {
-        options.onInvalid?.();
-        options.print(contents.trim() === "" ? "Nothing pasted." : `The ${options.label} was not accepted.`);
-        continue;
-      }
-      const value = Buffer.from(text);
-      try { await use(value); return true; }
-      catch (error) {
-        if (options.signal.aborted) throw error;
-        options.print(publicSetupFailureReason(error, `The ${options.label} was not accepted.`));
-      } finally { value.fill(0); }
+      options.print("The setup window closed or did not open.");
+      return false;
     }
+    const contents = saved.toString("utf8");
+    saved.fill(0);
+    options.signal.throwIfAborted();
+    const text = options.normalize === undefined ? contents.trim() : options.normalize(contents);
+    if (text === undefined || text === "") {
+      options.onInvalid?.();
+      options.print(contents.trim() === "" ? "Nothing pasted." : `The ${options.label} was not accepted.`);
+      continue;
+    }
+    const value = Buffer.from(text);
+    try { await use(value); return true; }
+    catch (error) {
+      if (options.signal.aborted) throw error;
+      options.print(publicSetupFailureReason(error, `The ${options.label} was not accepted.`));
+    } finally { value.fill(0); }
   }
-  const openEditor = options.openEditor;
+}
+
+async function readEditorPaste(options: PastedValueRead, openEditor: NonNullable<PasteFiles["openEditor"]>,
+  waitOnPerson: NonNullable<PasteReadOptions["waitOnPerson"]>, use: UsePastedValue): Promise<boolean> {
   await securePrivateDirectory(options.folder, { platform: options.platform, ...(options.secure === undefined ? {} : { secure: options.secure }) });
   const path = join(options.folder, options.file);
   const fileStamp = (): Promise<string> => stat(path, { bigint: true }).then(

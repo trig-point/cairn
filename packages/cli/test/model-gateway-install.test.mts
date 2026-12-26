@@ -10,6 +10,7 @@ import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
 import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
@@ -982,6 +983,27 @@ void test(`CAI-4034 the TeamClaude code goes from ${editorOpens ? "the opened fi
   assert.deepEqual(output.slice(signIn, signIn + expected.length), expected);
   assert.ok(adapter.calls.some(call => call.argumentsList.includes("-i") && call.argumentsList.includes("login")));
   await assert.rejects(readdir(folder), { code: "ENOENT" });
+}));
+
+void test("TeamClaude window cancellation stops login without a retry prompt", async () => withTemporaryDirectory(async directory => {
+  const setup = new AbortController();
+  const lines: string[] = [];
+  const adapter = Object.assign(new FakeDockerAdapter(), {
+    accountFileExists: false,
+    runWithInput: async (_args: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal = setup.signal) => {
+      await input(signal).then(() => assert.fail("unexpected code"), error => assert.ok(error instanceof WindowsPasteCancelled));
+      assert.equal(signal.aborted, true);
+      return { exitCode: 1, stdout: "" };
+    },
+  });
+  await assert.rejects(installModelGateway({ adapter,
+    record: { ...emptyRecord(), agentKinds: ["claude"] }, stateDirectory: directory,
+    platform: "darwin", rerunCommand: "unused", persist: () => Promise.resolve(), print: line => lines.push(line),
+    confirmTeamClaudeLogin: () => Promise.resolve(true), loginPrompt: () => assert.fail("unexpected retry"),
+    pasteFiles: { folder: directory, platform: "win32", readWindow: () => Promise.reject(new WindowsPasteCancelled()) },
+  }), WindowsPasteCancelled);
+  assert.equal(lines.some(line => /could not be read|sign-in did not finish|^Retry:/u.test(line)), false);
+  assert.equal(adapter.containers.has("teamclaude-login"), false);
 }));
 
 function setupDockerAdapter(adapter: ModelGatewayDockerAdapter, directory: string, setup: AbortController): ModelGatewayDockerAdapter {

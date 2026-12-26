@@ -8,7 +8,7 @@ import type { SetupPrompt, SetupCloudflareQuestions } from "../setup-questions.t
 import { HumanStepRequired, type SetupHandoffs } from "../setup-handoffs.ts";
 import { CloudflareTokenFileError, createCloudflareClient, readCloudflareToken, type CloudflareClient } from "./cloudflare-client.ts";
 import { OutsideCommandFailure, runOutsideCommand, withOutsideCommands, withOutsideCommandStepFallback } from "../outside-command.ts";
-import { SetupStepFailed } from "../setup-types.ts";
+import { SetupCancelled, SetupStepFailed } from "../setup-types.ts";
 import { checkCloudflareToken, checkCloudflareAccount, listCloudflareAccounts, checkCloudflareZone, checkCloudflareZoneLayout, checkCloudflareOrganization, createCloudflareOrganization, checkCloudflareIdentityProvider, createCloudflareIdentityProvider, cloudflareTokenLink, cloudflareTokenInstructions, cloudflareTokenCleanup, listCloudflareZones } from "./cloudflare-account.ts";
 
 export interface CloudflareReadiness {
@@ -65,12 +65,15 @@ export function cloudflareSetup(options: { prompt: SetupPrompt; tokenFile?: stri
     return tokenStatus(signal);
   };
   const tokenAction = (context: TokenContext, handoffs: SetupHandoffs, signal: AbortSignal): Promise<void> => {
-    used = true;
     return handoffs.secret("Create the cairn-setup token, then paste it.", async (token) => {
+      used = true;
       client?.dispose(); client = createCloudflareClient(token, options.fetcher, options.clock, context, options.beforeWrite);
       const result = await tokenStatus(signal);
       if (result.state !== "done-and-ours") throw new SetupStepFailed(result.reason);
-    }, cloudflareTokenLink(), { label: "token", file: "cloudflare-token.txt" }, cloudflareTokenInstructions());
+    }, cloudflareTokenLink(), { label: "token", file: "cloudflare-token.txt" }, cloudflareTokenInstructions()).catch((error: unknown) => {
+      if (!(error instanceof SetupCancelled) && !signal.aborted) used = true;
+      throw error;
+    });
   };
   const steps: SetupStep<SetupAnswers>[] = [
     { id: "cloudflare-token", applies,
