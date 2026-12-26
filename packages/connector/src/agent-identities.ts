@@ -598,8 +598,9 @@ export async function completeAgentSwitch(path: string, switchId: string): Promi
     if (found?.[1].switch === undefined) return false;
     const { permissionMode } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode");
-    records.set(found[0], { ...record, launchSettings: { ...record.launchSettings, permissionMode },
-      ...(permissionMode === "bypass" ? { permissionMode } : {}) });
+    // A record that has moved on keeps its own conversation's mode.
+    records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
+      : { ...record, launchSettings: { ...record.launchSettings, permissionMode }, ...(permissionMode === "bypass" ? { permissionMode } : {}) });
     return true;
   });
 }

@@ -146,7 +146,7 @@ export class RestartSweep {
   public async answer(dismiss?: string, assertWanted: () => void = () => undefined): Promise<AgentRestartsResult> {
     const refused = dismiss === undefined ? undefined : await this.dismiss(dismiss, assertWanted);
     const words = refused === undefined ? {} : { refused };
-    if (!this.worked) return { state: "waiting", ...words };
+    if (!this.worked) return { state: this.options.gate === undefined ? "off" : "waiting", ...words };
     const records = await this.records();
     const { lists } = this;
     // The connection can change during the read.
@@ -165,6 +165,7 @@ export class RestartSweep {
     return this.listOf(await this.records(), kept);
   }
 
+  /** A machine that restarts nothing still answers "off", with the rows of its open switches. */
   private listOf(records: readonly AgentIdentityRecord[], lists: RestartLists): AgentRestartsResult {
     const entries = this.entries(lists).flatMap(({ cairnAgentId, paneId, reason }): AgentNotBack[] => {
       const record = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
@@ -185,7 +186,9 @@ export class RestartSweep {
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
         ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: "switch open", working: false, switch: shownSwitch(saved) }];
     });
-    return { state: "listed", since: this.options.run.since, entries: [...entries, ...rows] };
+    const { since } = this.options.run;
+    if (this.options.gate !== undefined) return { state: "listed", since, entries: [...entries, ...rows] };
+    return rows.length === 0 ? { state: "off" } : { state: "off", since, entries: rows };
   }
 
   private async records(): Promise<readonly AgentIdentityRecord[]> {
@@ -201,13 +204,14 @@ export class RestartSweep {
   private async dismiss(cairnAgentId: string, assertWanted: () => void,
     onClosed: (saved: SavedSwitch) => void = () => undefined): Promise<string | undefined> {
     await this.idle();
-    if (!this.worked) return "still waiting for Herdr";
+    const off = this.options.gate === undefined ? "this machine restarts nothing" : undefined;
+    if (!this.worked) return off ?? "still waiting for Herdr";
     const { run } = this.options;
     const record = (await this.records()).find((candidate) => candidate.cairnAgentId === cairnAgentId);
     if (record !== undefined && run.missing?.has(cairnAgentId) !== true && record.switch !== undefined) {
       return await this.close(record.switch.id, assertWanted, onClosed);
     }
-    if (run.missing?.has(cairnAgentId) !== true || record === undefined) return "not in the list";
+    if (run.missing?.has(cairnAgentId) !== true || record === undefined) return off ?? "not in the list";
     const lists = this.lists;
     // A person may have resumed it since the last pass.
     const back = lists === undefined ? undefined : await this.isBack(record, lists, () => this.options.claudeSessions());

@@ -1110,6 +1110,10 @@ export class FleetConnector {
       update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
       complete: async (switchId: string) => await completeSwitch(switchId),
       readBirth: async (pid: number) => await processReader.readBirth(pid),
+      read: async (switchId: string) => {
+        const store = await identities.port.read();
+        return store.kind === "ok" ? store.records.find((record) => record.switch?.id === switchId)?.switch : undefined;
+      },
       readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
         (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
     };

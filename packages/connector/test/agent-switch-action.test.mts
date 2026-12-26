@@ -409,6 +409,9 @@ void test("start puts only a stopped switch back to waiting", async (t) => {
   const step = { step: "start", switchId: "switch-1" } as const;
   assert.equal((await runAgentSwitch(step, deps)).switch.state, "waiting");
   await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, state: "stopped", reason: "start-unconfirmed", written: true }));
+  // Without the proof that its process is gone, Start invents none.
+  assert.equal((await runAgentSwitch(step, deps)).switch.state, "stopped");
+  await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, goneAtMs: 5 }));
   assert.deepEqual(await runAgentSwitch(step, deps), { switch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } });
   await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, state: "closed", reason: "cancelled" }));
   assert.equal((await runAgentSwitch(step, deps)).switch.state, "closed");
@@ -426,7 +429,7 @@ void test("a list through a connector that restarts nothing gives an open switch
   await made.list([], HOME);
   let rows: unknown;
   assert.equal(await waitUntil(() => {
-    void made.connector.agentRestarts().then((answer) => { rows = answer.state === "listed" && answer.entries.length > 0 ? answer.entries : rows; });
+    void made.connector.agentRestarts().then((answer) => { rows = answer.state === "off" ? answer.entries ?? rows : rows; });
     return rows !== undefined;
   }, CONNECTOR_TEST_HANG_CEILING_MS), true);
   assert.deepEqual((rows as { reason: string; paneId: string }[]).map((row) => [row.reason, row.paneId]), [["switch open", "w1:p1"]]);

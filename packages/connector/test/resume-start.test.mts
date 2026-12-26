@@ -86,6 +86,7 @@ class ResumeDaemon {
   shellChildren: readonly string[] = [];
   shellName = "bash";
   readonly prompts: unknown[] = [];
+  readonly keys: unknown[] = [];
 
   private processInfo() {
     const [pid, only] = this.agyArgv === undefined ? [4242, { name: this.shellName }] as const : [5151, { argv: this.agyArgv }] as const;
@@ -150,6 +151,10 @@ class ResumeDaemon {
       await options?.beforeWrite?.();
       this.prompts.push(params);
       return { type: "agent_prompted", agent: { agent: "agy" } };
+    }
+    if (method === "pane.send_text" || method === "pane.send_keys") {
+      this.keys.push([method, params.text ?? params.keys]);
+      return { type: "ok" };
     }
     if (method === "pane.process_info") return this.processInfo();
     if (method === "workspace.create") {
@@ -3407,4 +3412,13 @@ void test("a saved switch's resume carries its own paid key and route, and asks 
     else await assert.rejects(resumed, refused);
     assert.equal(harness.daemon.starts.length, starts, JSON.stringify(over));
   }
+});
+
+void test("a switch's resume drops whatever stood in the input line before its first key", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  await recordLaunch(harness.path, "claude", undefined);
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true, clearLine: true }, 0);
+  assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]]]);
+  assert.ok(harness.log.indexOf("pane.send_keys") < harness.log.indexOf("agent.start"), harness.log.join());
 });

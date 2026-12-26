@@ -1229,7 +1229,9 @@ export type AgentNotBack = Readonly<{
  * `refused` says why a dismissal took nothing away.
  */
 export type AgentRestartsResult = Readonly<{ refused?: string }> & (
-  | Readonly<{ state: "off" | "waiting" }>
+  | Readonly<{ state: "waiting" }>
+  /** `entries` of a machine that restarts nothing are its open switches. */
+  | Readonly<{ state: "off"; since?: string; entries?: readonly AgentNotBack[] }>
   | Readonly<{ state: "listed"; since: string; entries: readonly AgentNotBack[] }>);
 
 /** Reads what one command wrote into a Claude transcript after byte `from`. */
@@ -3419,7 +3421,7 @@ export function parseAgentRestartsResult(value: unknown): AgentRestartsResult {
   const result = asRecord(value, context);
   const state = oneOf(result, "state", ["off", "waiting", "listed"] as const, context);
   const words = result.refused === undefined ? {} : { refused: requiredString(result, "refused") };
-  if (state !== "listed") return { state, ...words };
+  if (state === "waiting" || (state === "off" && result.entries === undefined)) return { state, ...words };
   if (!Array.isArray(result.entries)) throw new UplinkWireError(`${context} field entries must be an array`);
   const entries = result.entries.map((entryValue) => {
     const entry = asRecord(entryValue, `${context} entry`);

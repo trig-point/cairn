@@ -1054,6 +1054,7 @@ export class ActionExecutor {
   private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
+  private readonly clearedLines = new WeakSet<object>();
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -4870,6 +4871,18 @@ export class ActionExecutor {
     if (terminal !== local.terminalId || typeof cwd !== "string" || !absolute || directory(cwd) !== directory(local.cwd)) {
       throw new ActionRefusalError("not-authorized", "Resume pane changed.");
     }
+    if (local.stillFree !== undefined && !await local.stillFree()) {
+      throw new ActionRefusalError("source-held", "The conversation is open elsewhere.");
+    }
+    if (local.clearLine === true && !this.clearedLines.has(local)) await this.clearPaneLine(entry, local);
+  }
+
+  /** Enter must run our own line alone: an open paste is ended first, then Ctrl+C drops the line in every shell. */
+  private async clearPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
+    const params = { pane_id: local.paneId };
+    await this.requestDaemon(entry, "pane.send_text", { ...params, text: "\u001b[201~" }, "ok", undefined, { readOnly: true });
+    await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
+    this.clearedLines.add(local);
   }
 
   private agentPermissionFlags(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): readonly string[] {
@@ -6211,9 +6224,6 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
-      if (local.stillFree !== undefined && !await local.stillFree()) {
-        throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
-      }
     } };
   }
 

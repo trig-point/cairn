@@ -154,6 +154,10 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
       complete: async (switchId) => await completeAgentSwitch(path, switchId),
       readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
+      read: async (switchId) => {
+        const store = await readAgentIdentities(path);
+        return store.kind === "ok" ? store.records.find((entry) => entry.switch?.id === switchId)?.switch : undefined;
+      },
       readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
     },
     ...changes,
@@ -1561,7 +1565,7 @@ void test("a proved-gone switch is started once with its own mode and route, and
   await made.list([shellPane()]);
   const [first, ...more] = made.state.started as [LocalResume, ...LocalResume[]];
   const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "stillFree"));
-  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, name: "lane-1", paneId: "w1:p1",
+  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, clearLine: true, name: "lane-1", paneId: "w1:p1",
     terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1), permissionMode: "bypass", paidKey: "work", expectedRoute: route }, 0]);
   assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
 });
@@ -1571,6 +1575,10 @@ void test("a machine that restarts nothing after Herdr still starts a saved swit
     [record(1, { lastBoundTerminalId: "new-1" }), record(2)]);
   await made.list([shellPane(), pane(2)]);
   assert.deepEqual(made.state.started.map((target) => target.sessionId), [sessionOf(1)]);
+  // It still says it restarts nothing; only the open switch has a row.
+  const answer = await made.sweep.answer();
+  assert.deepEqual([answer.state, "entries" in answer && answer.entries?.map((entry) => entry.cairnAgentId)], ["off", [idOf(1)]]);
+  assert.equal((await made.sweep.answer(idOf(2))).refused, "this machine restarts nothing");
 });
 
 void test("the reading right before the first key decides, whatever the list showed", async (context) => {
@@ -1715,4 +1723,26 @@ void test("a dismissal that throws leaves the agent listed as not dismissed", as
   await made.list([pane(1)]);
   await assert.rejects(made.sweep.answer(idOf(1)), /disk/u);
   assert.equal(made.run.dismissed.has(idOf(1)), false);
+});
+
+void test("a switch whose record does not take the mark is not started", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { switches: {
+    update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
+    read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
+  } });
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started, []);
+});
+
+void test("a record that moved to another conversation still has its switch judged on the switch's own", async (context) => {
+  const moved = record(1, { tuple: tupleOf(9), lastBoundTerminalId: "new-1" });
+  const made = await switchRig(context, goneSwitch(), { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) }, [moved]);
+  await made.list([shellPane(), pane(2)]);
+  assert.deepEqual([made.state.started, await made.standing()], [[], ["closed", "other-process", undefined]]);
+});
+
+void test("a starting switch is not stopped by an agent listed without a session yet", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }));
+  await made.list([shellPane({ agent: "claude" })]);
+  assert.deepEqual(await made.standing(), ["starting", undefined, undefined]);
 });
