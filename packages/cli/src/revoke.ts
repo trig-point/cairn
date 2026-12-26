@@ -175,8 +175,9 @@ function retryAdvice(nodeId: string, cleanup: RevokeOutcome["cleanup"], registry
   if (registryAndGatewayConfirmed && teardown) {
     return cleanup === "unconfirmed" ? `Fix the named cause, wait a minute, then run plain cairn revoke ${nodeId}. Balancer cleanup confirmed means done` : undefined;
   }
-  if (plainRetry && registryAndGatewayConfirmed && cleanup !== "not-configured") {
-    return `For balancer cleanup, run plain cairn revoke ${nodeId}. To verify teardown, ${restartAdvice}`;
+  if (plainRetry && registryAndGatewayConfirmed) {
+    const teardownAdvice = `To verify teardown, ${restartAdvice}`;
+    return cleanup === "unconfirmed" ? `For balancer cleanup, run plain cairn revoke ${nodeId}. ${teardownAdvice}` : teardownAdvice;
   }
   return reason?.includes(restartAdvice) ? undefined : restartAdvice;
 }

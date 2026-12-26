@@ -335,9 +335,16 @@ void test("gateway cleanup completes only after a fresh sidecar pass confirms bo
   const rerun = await cli(state);
   assert.equal(rerun.code, 1); assert.match(rerun.text, /Balancer cleanup confirmed/u);
   assert.match(rerun.text, /Live teardown unconfirmed/u);
-  assert.match(rerun.text, /For balancer cleanup, run plain cairn revoke member/u);
   assert.match(rerun.text, /To verify teardown, run cairn revoke member --restart-sidecar/u);
-  assert.doesNotMatch(rerun.text, /means done/u);
+  assert.doesNotMatch(rerun.text, /run plain cairn revoke member|means done/u);
+  const statePath = resolveFleetStatePath(undefined, state.service.environment);
+  await rm(gatewayCleanupPaths(statePath).status);
+  const pending = await cli(state);
+  assert.equal(pending.code, 1);
+  assert.match(pending.text, /Balancer cleanup unconfirmed/u);
+  assert.match(pending.text, /For balancer cleanup, run plain cairn revoke member/u);
+  assert.match(pending.text, /To verify teardown, run cairn revoke member --restart-sidecar/u);
+  assert.doesNotMatch(pending.text, /means done/u);
   assert.equal(state.reloads(), 1); assert.equal(state.restarts(), 1);
   assert.equal((await cli(state, ["member", "--restart-sidecar"])).code, 0);
   assert.equal(state.reloads(), 2); assert.equal(state.restarts(), 2);

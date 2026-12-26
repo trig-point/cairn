@@ -286,9 +286,11 @@ admitted machine. The host holds the install lock during this wait.
 If registry revocation and teardown are confirmed and the gateway stayed the same,
 fix the named cleanup issue, wait a minute, then run plain `cairn revoke <node>` on
 the host. In that case, `Balancer cleanup confirmed` means cleanup is done, even
-if the plain retry exits 1. A plain retry checks balancer cleanup. Use
-`cairn revoke <node> --restart-sidecar` to verify teardown. If you only see the
-restart command, follow it. Restore the gateway first if it was removed.
+if the plain retry exits 1. If a plain retry reports cleanup unconfirmed, it
+shows both commands. The plain command checks cleanup, and
+`cairn revoke <node> --restart-sidecar` verifies teardown. If a plain retry
+confirms cleanup, use the restart command to verify teardown. Restore the
+gateway first if it was removed.
 
 If cleanup reports no observed gateway key, check the gateway machine:
 
