@@ -154,6 +154,8 @@ export class LeaseStateStore {
   private readonly settlingListeners = new Set<(settling: boolean) => void>();
   private currentOwnerId: string | null = null;
   private resumeSettling = false;
+  // Set from a subscription until its replay is over, which is judged for ended holds only once.
+  private replayAwaited = false;
   private cancelResumeSettle: LeaseSettleCancel | undefined;
 
   public constructor(options: LeaseStateStoreOptions = {}) {
@@ -185,7 +187,7 @@ export class LeaseStateStore {
     this.cancelResumeSettle?.();
     this.cancelResumeSettle = this.schedule(
       RESUME_SETTLE_TIMEOUT_MILLISECONDS,
-      () => this.endRosterReplay(),
+      () => this.stopAwaitingResumedLeases(),
     );
     this.publishResumeSettling(true);
   }
@@ -196,11 +198,30 @@ export class LeaseStateStore {
     this.publishResumeSettling(false);
   }
 
+  /** The replay is over: a hold from an earlier connection that it did not name has ended. */
+  public endRosterReplay(): void {
+    if (this.replayAwaited) {
+      this.replayAwaited = false;
+      this.endUnnamedHolds();
+    }
+    this.stopAwaitingResumedLeases();
+  }
+
+  // A grant takes its key out of the epoch reset set, so a key still in it was not named. It stays
+  // there, so a later grant from a restarted host applies at any epoch.
+  private endUnnamedHolds(): void {
+    for (const keyValue of this.epochFloorResetKeys) {
+      const currentState = this.states.get(keyValue);
+      if (currentState?.kind !== "held-by-someone-else") continue;
+      this.publish(parseLeaseStateKey(keyValue), createUnclaimedLeaseState(this.now(), currentState.epoch));
+    }
+  }
+
   /**
-   * The replay is over, so a key it did not hand back to this tab with a listed session is no
+   * The wait is over, so a key the replay did not hand back to this tab with a listed session is no
    * longer awaited: its ownership remains unknown and the operator may claim again.
    */
-  public endRosterReplay(): void {
+  private stopAwaitingResumedLeases(): void {
     const observedAt = this.now();
     for (const [keyValue, currentState] of [...this.states]) {
       if (currentState.kind !== "lease-unknown" || currentState.resumePending !== true) {
@@ -222,6 +243,7 @@ export class LeaseStateStore {
    * listed or saw depart does not apply to this one.
    */
   public beginRosterReplay(): void {
+    this.replayAwaited = true;
     this.listingOccurrences.clear();
     this.departedKeys.clear();
     this.stagedGrants.clear();
