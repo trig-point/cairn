@@ -156,6 +156,7 @@ import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-
 import {
   createRemoteDirectoryListing,
   createRemoteDirectoryResolver,
+  type RemoteDirectoryResolver,
   type DirectoryListingPort,
   type DirectoryResolverPort,
 } from "./directory/index.ts";
@@ -566,7 +567,7 @@ type DirectoryListingCompositionOptions = Readonly<{
 
 function createDirectoryResolverPort(
   options: DirectoryListingCompositionOptions,
-): DirectoryResolverPort {
+): RemoteDirectoryResolver {
   return createRemoteDirectoryResolver({
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -1762,7 +1763,7 @@ async function composeStartedSidecar(
   };
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
-    resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
+    resolveFolder: (nodeId, path, requestId) => directoryResolverPort.lookUp({ type: "directory.resolve", requestId, nodeId, path }),
     openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
     inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
@@ -1782,7 +1783,7 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews });
+    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder);
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
