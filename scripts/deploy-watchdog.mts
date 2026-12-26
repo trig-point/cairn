@@ -231,26 +231,37 @@ export async function runCycle(machine: Machine, deps: Deps) {
 
   const sendFailure = await sendPending(outboxFile, outbox, pendingAgents, deps);
   await writeJson(lastCyclePath(machine.folder), { finishedAt: new Date(deps.now()).toISOString() });
+  const waitingForAgents = deps.sendAgents === undefined ? [] : pendingAgents;
+  const unsent = outbox.pending.length + waitingForAgents.length;
   return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome,
-    unsent: outbox.pending.length + pendingAgents.length, sendFailure };
+    unsent, sendFailure,
+    ...(unsent === 0 ? {} : { unsentAlerts: {
+      ...(outbox.pending.length === 0 ? {} : { phone: outbox.pending }),
+      ...(waitingForAgents.length === 0 ? {} : { agents: waitingForAgents }),
+    } }) };
 }
 
 async function sendPending(outboxFile: string, outbox: Outbox, pendingAgents: string[], deps: Deps): Promise<string | undefined> {
   let saved = Promise.resolve();
-  const drain = async (pending: string[], send: Deps["send"] | undefined): Promise<string | undefined> => {
-    if (send === undefined) return pending.length > 0 ? "command missing" : undefined;
-    for (const text of [...pending]) {
+  const persist = () => writeJson(outboxFile, outbox);
+  const drain = async (pending: string[], send: Deps["send"], count: number): Promise<string | undefined> => {
+    for (const text of pending.slice(0, count)) {
       try { await send(text); }
       catch (error) { return message(error); }
       pending.shift();
-      // Both queues share one file, so only one send can save its progress at a time.
-      saved = saved.then(() => writeJson(outboxFile, outbox));
+      // Each save includes both queues and can repair a failed write by the other route.
+      saved = saved.then(persist, persist);
       await saved;
     }
     return undefined;
   };
-  const [phoneFailure, agentFailure] = await Promise.all([drain(outbox.pending, deps.send), drain(pendingAgents, deps.sendAgents)]);
-  const failures = [phoneFailure, agentFailure === undefined ? undefined : `agents: ${agentFailure}`]
+  const [phone, agents] = await Promise.allSettled([
+    drain(outbox.pending, deps.send, outbox.pending.length),
+    deps.sendAgents === undefined ? undefined : drain(pendingAgents, deps.sendAgents, 1),
+  ]);
+  if (phone.status === "rejected") throw phone.reason;
+  if (agents.status === "rejected") throw agents.reason;
+  const failures = [phone.value, agents.value === undefined ? undefined : `agents: ${agents.value}`]
     .filter((failure) => failure !== undefined);
   return failures.length === 0 ? undefined : failures.join("; ");
 }
@@ -309,8 +320,8 @@ function sendAlert(command: string[], text: string): Promise<void> {
   });
 }
 
-async function main(): Promise<number> {
-  const { values } = parseArgs({ options: { config: { type: "string" } } });
+export async function main(args: string[]): Promise<number> {
+  const { values } = parseArgs({ args, options: { config: { type: "string" } } });
   if (values.config === undefined) throw new Error("usage: deploy-watchdog.mts --config <machine file>");
   const machine = readMachine(values.config);
   const { agentCommand } = machine;
@@ -326,6 +337,6 @@ async function main(): Promise<number> {
 }
 
 if (isMainModule(process.argv[1], import.meta.url)) {
-  try { process.exitCode = await main(); }
+  try { process.exitCode = await main(process.argv.slice(2)); }
   catch (error) { console.error(message(error)); process.exitCode = 2; }
 }
