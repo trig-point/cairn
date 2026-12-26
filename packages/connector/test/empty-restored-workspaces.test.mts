@@ -284,6 +284,51 @@ void test("the first text is read no earlier than thirty seconds", { timeout: CO
   assert.equal(run.firstTexts, 1);
 });
 
+void test("a startup child that exits before the reading window does not hold the workspace", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  run.changes.children = true;
+  await run.tick(5_000);
+  assert.deepEqual(run.diagnostics, []);
+  run.changes.children = false;
+  await run.tick(35_000);
+  await run.tick(37_000);
+  assert.equal(run.firstTexts, 2);
+  await run.tick(11 * 60_000);
+  assert.match(await run.decided, /closed \(unchanged restored shell\)/u);
+  assert.deepEqual(run.close, [pane.paneId]);
+});
+
+void test("a child seen during the reading window keeps the workspace after the child exits", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  run.changes.children = true;
+  await run.tick(5_000);
+  run.changes.children = false;
+  await run.tick(35_000);
+  assert.equal(run.firstTexts, 1);
+  run.changes.children = true;
+  await run.tick(40_000);
+  assert.equal(run.firstTexts, 1);
+  assert.match(await run.decided, /kept \(shell has a child\)/u);
+  run.changes.children = false;
+  await run.tick(42_000);
+  await run.tick(11 * 60_000);
+  assert.equal(run.firstTexts, 1);
+  assert.equal(run.finalChecks, 0);
+});
+
+void test("one process table tells the server age until the reading window opens", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  await run.tick(5_000);
+  assert.equal(run.tables, 1);
+  await run.tick(7_000);
+  await run.tick(29_999);
+  assert.equal(run.tables, 1);
+  assert.equal(run.firstTexts, 0);
+  await run.tick(30_000);
+  assert.equal(run.tables, 2);
+  assert.equal(run.firstTexts, 1);
+});
+
 void test("a shell without a reading by two minutes takes no final process table", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const run = await world(context);
   await run.tick(120_001);

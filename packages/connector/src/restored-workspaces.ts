@@ -41,6 +41,7 @@ class KeepPane extends Error {
 export class RestoredWorkspaces {
   private generation: number | undefined;
   private seenAtMs = 0;
+  private serverStartedAtMs: number | undefined;
   private cursor = 0;
   private firstTextCursor = 0;
   private workspaceKey = "";
@@ -75,6 +76,7 @@ export class RestoredWorkspaces {
     if (generation !== this.generation) {
       this.generation = generation;
       this.seenAtMs = this.ports.clock();
+      this.serverStartedAtMs = undefined;
       this.workspaceKey = "";
       this.listError = undefined;
     }
@@ -129,6 +131,7 @@ export class RestoredWorkspaces {
 
   private async firstTexts(panes: readonly Pane[], request: Read, current: () => boolean): Promise<void> {
     if (this.ports.clock() - this.seenAtMs > FIRST_TEXT_UNTIL_MS) return;
+    if (this.serverStartedAtMs !== undefined && this.ports.wallClock() - this.serverStartedAtMs < FIRST_TEXT_FROM_MS) return;
     const pending = panes.filter(pane => pane.restoreError === undefined && pane.agent === undefined
       && !this.decided.has(pane.terminalId) && this.baselines.get(pane.terminalId)?.ready !== true);
     if (pending.length === 0 || !current()) return;
@@ -143,9 +146,14 @@ export class RestoredWorkspaces {
       try {
         const info = await readProcess(request, pane);
         if (info === undefined) continue;
-        const startedAtMs = this.shellStart(info, table);
+        if (!current()) return;
+        const { shell, server } = this.shellServer(info, table);
+        const startedAtMs = server.startedAtMs;
+        this.serverStartedAtMs ??= startedAtMs;
         const age = this.ports.wallClock() - startedAtMs;
-        if (age < FIRST_TEXT_FROM_MS || age > FIRST_TEXT_UNTIL_MS) continue;
+        if (age < FIRST_TEXT_FROM_MS) return;
+        if (age > FIRST_TEXT_UNTIL_MS) continue;
+        this.checkIdleShell(info, table, shell, startedAtMs);
         const text = await readText(request, pane);
         if (!current() || this.ports.wallClock() - startedAtMs > FIRST_TEXT_UNTIL_MS) continue;
         const first = this.baselines.get(pane.terminalId);
@@ -155,7 +163,9 @@ export class RestoredWorkspaces {
         else this.baselines.set(pane.terminalId, { ...first, ready: true });
       } catch (error) {
         if (!(error instanceof KeepPane)) throw error;
-        if (!error.retry) this.finish(pane, "kept", error.message, false);
+        if (!error.retry && this.ports.wallClock() - (this.serverStartedAtMs ?? Infinity) >= FIRST_TEXT_FROM_MS) {
+          this.finish(pane, "kept", error.message, false);
+        }
       }
     }
   }
@@ -221,7 +231,9 @@ export class RestoredWorkspaces {
 
   private async checkShell(pane: Pane, info: Record<string, unknown> | undefined,
     table: readonly ProcessTableRow[], request: Read): Promise<string> {
-    const startedAtMs = this.shellStart(info, table);
+    const { shell, server } = this.shellServer(info, table);
+    const startedAtMs = server.startedAtMs;
+    this.checkIdleShell(info, table, shell, startedAtMs);
     const age = this.ports.wallClock() - startedAtMs;
     if (age < CLOSE_FROM_MS || age > CLOSE_UNTIL_MS) throw new KeepPane("outside cleanup window", age < CLOSE_FROM_MS);
     const baseline = this.baselines.get(pane.terminalId);
@@ -244,21 +256,28 @@ export class RestoredWorkspaces {
       || (!this.ports.windows && /(?:^|\/)-?fish$/iu.test(name));
   }
 
-  private shellStart(info: Record<string, unknown> | undefined, rows: readonly ProcessTableRow[]): number {
+  private shellServer(info: Record<string, unknown> | undefined, rows: readonly ProcessTableRow[]) {
     const pid = info?.shell_pid;
-    const front = info?.foreground_processes;
-    const only = Array.isArray(front) && front.length === 1 ? front[0] as { pid?: unknown; name?: unknown } | null : undefined;
-    if (typeof pid !== "number" || only?.pid !== pid || typeof only.name !== "string" || !this.recognizesShell(only.name)
-      || (!this.ports.windows && info?.foreground_process_group_id !== pid)) throw new KeepPane("shell not alone in front");
+    if (typeof pid !== "number") throw new KeepPane("shell not alone in front");
     const shell = rows.find(row => row.pid === pid);
     if (shell?.kind !== "valid") throw new KeepPane("shell unreadable", true);
+    const server = rows.find(row => row.pid === shell.parentPid);
+    if (server?.kind !== "valid") throw new KeepPane("shell parent unreadable", true);
+    if (!/^herdr(?:\.exe)?$/iu.test(server.basename)) throw new KeepPane("shell not restored");
+    return { shell, server };
+  }
+
+  private checkIdleShell(info: Record<string, unknown> | undefined, rows: readonly ProcessTableRow[],
+    shell: Extract<ProcessTableRow, { kind: "valid" }>, serverStartedAtMs: number): void {
+    const pid = shell.pid;
+    const front = info?.foreground_processes;
+    const only = Array.isArray(front) && front.length === 1 ? front[0] as { pid?: unknown; name?: unknown } | null : undefined;
+    if (only?.pid !== pid || typeof only.name !== "string" || !this.recognizesShell(only.name)
+      || (!this.ports.windows && info?.foreground_process_group_id !== pid)) throw new KeepPane("shell not alone in front");
     if (!this.recognizesShell(shell.basename)) throw new KeepPane("unrecognized shell");
     if (rows.some(row => row.parentPid === pid)) throw new KeepPane("shell has a child");
-    const parent = rows.find(row => row.pid === shell.parentPid);
-    if (parent?.kind !== "valid") throw new KeepPane("shell parent unreadable", true);
-    const gap = shell.startedAtMs - parent.startedAtMs;
-    if (!/^herdr(?:\.exe)?$/iu.test(parent.basename) || gap < 0 || gap > SHELL_START_WINDOW_MS) throw new KeepPane("shell not restored");
-    return parent.startedAtMs;
+    const gap = shell.startedAtMs - serverStartedAtMs;
+    if (gap < 0 || gap > SHELL_START_WINDOW_MS) throw new KeepPane("shell not restored");
   }
 
   private finish(pane: Pane, outcome: "kept" | "closed", reason: string, retry: boolean, error?: unknown): void {
