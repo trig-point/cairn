@@ -2172,7 +2172,7 @@ export class SessionInputHandler {
           askImages ? { ...options, requireImageSubmission: true } : options,
         );
       } catch (failure: unknown) {
-        claimKept = !releaseRefusedPrompt(failure, askImages, onPromptNotTyped);
+        if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
         return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
       }
       confirmWrite();
