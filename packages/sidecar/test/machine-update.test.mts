@@ -65,7 +65,7 @@ function world(context: TestContext) {
     connect();
     const terminal = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, inputDeadlineMs: () => 20,
       fenceTimer: () => () => undefined, nowMs: () => 0, monotonicNow: () => 0,
-      resolveFolder: (_node, path) => Promise.resolve(path === "." ? { absolutePath: "/home/person" } : { reason: "invalid" }) });
+      resolveFolder: (_node, path) => Promise.resolve(path === "." ? { absolutePath: "/machine-root" } : { reason: "invalid" }) });
     const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
     const timers = new Set<() => void>();
     const updates = createMachineUpdates({ database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
@@ -142,7 +142,7 @@ void test("CAI-7075: one click runs the host's command in the machine's root fol
   assert.equal((await sidecar.click(runId)).result!.run!.id, runId);
   assert.deepEqual([state.count("terminal.open"), state.count("terminal.run")], [1, 1]);
   const typed = state.sent.find(({ action }) => action === "terminal.run")!.payload;
-  assert.deepEqual([typed.folder, typed.command], ["/home/person", "SECRET-COMMAND"]);
+  assert.deepEqual([typed.folder, typed.command], ["/machine-root", "SECRET-COMMAND"]);
   const run = (await sidecar.state())!;
   assert.deepEqual(run, { id: runId, nodeId: NODE, state: "running", terminalId: run.terminalId, wantedBuild: "new" });
   assert.deepEqual(state.filesHolding("SECRET-COMMAND"), []);
