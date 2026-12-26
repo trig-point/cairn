@@ -71,7 +71,7 @@ export const TRANSPORT_DROP_CLOSE_CODES = [
 export const TRANSPORT_DROP_CLOSE_REASONS = [
   "", "redacted", "router-closed", "access-assertion-invalid", "connection-handler-failed",
   "hello-failed", "hello-ack-send-failed", "hello-error-send-failed",
-  "validation-failed", "version-mismatch",
+  "validation-failed", "version-mismatch", "service-restart",
 ] as const;
 export const LEASE_RENEW_CAPABILITY = "lease.renew";
 export const GEMINI_KIND_CAPABILITY = "agent.kind.gemini";

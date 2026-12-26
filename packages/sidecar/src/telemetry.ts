@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { validateHeaderName, validateHeaderValue } from "node:http";
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { TransportDropMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
+import { transportDebugEnabled } from "@cairn/host-service";
 
 // Native DNS lookups cannot be cancelled, so delivery runs in a child we can terminate.
 const transportSource = String.raw`
@@ -15,24 +15,24 @@ process.once("disconnect", () => process.exit(0));
 process.once("message", ({ target, headers, payload }) => {
   process.channel?.ref();
   let settled = false;
-  const finish = (delivered) => {
+  const finish = (status) => {
     if (settled) return;
     settled = true;
-    if (process.connected) process.send(delivered, () => process.disconnect());
+    if (process.connected) process.send(status, () => process.disconnect());
   };
   try {
     const request = (target.startsWith("https:") ? httpsRequest : httpRequest)(target, {
       method: "POST", headers, agent: false,
     }, (response) => {
-      response.once("error", () => finish(false));
-      response.once("end", () => finish(response.statusCode >= 200 && response.statusCode < 300));
+      response.once("error", () => finish(0));
+      response.once("end", () => finish(response.statusCode));
       response.resume();
     });
     request.once("socket", (socket) => socket.unref());
-    request.once("error", () => finish(false));
-    request.once("close", () => finish(false));
+    request.once("error", () => finish(0));
+    request.once("close", () => finish(0));
     request.end(payload);
-  } catch { finish(false); }
+  } catch { finish(0); }
 });
 `;
 
@@ -47,38 +47,51 @@ async function exporterSettings(environment: NodeJS.ProcessEnv): Promise<NodeJS.
   }
 }
 
-/** Resolves once the collector took the event or none is configured; rejects when a retry could still deliver it. */
-export async function emitBrowserTransportDrop(id: string, report: Omit<TransportDropMessage, "type" | "requestId">): Promise<void> {
+// The collector answers these for a record it will never accept, so sending it again cannot help.
+const REJECTED_FOR_GOOD: ReadonlySet<number> = new Set([400, 413, 422]);
+
+// Checked without calls that throw, because Node's own messages quote the setting, credentials included.
+function parseSettings(endpoint: string, configuredHeaders: string): { url: URL; headers: Record<string, string> } {
+  const invalid = "Telemetry export settings are invalid";
+  const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
+  if (url === undefined || !["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error(invalid);
+  url.pathname = `${url.pathname.replace(/\/+$/u, "")}/v1/logs`;
+  const headers = new Map<string, string>();
+  for (const entry of configuredHeaders.split(",")) {
+    const separator = entry.indexOf("=");
+    const name = entry.slice(0, separator).trim().toLowerCase();
+    const encoded = entry.slice(separator + 1).trim();
+    if (separator < 1 || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/u.test(name) || /%(?![0-9a-f]{2})/iu.test(encoded)) throw new Error(invalid);
+    const value = decodeURIComponent(encoded);
+    if (!/^[\t\x20-\x7e\x80-\xff]*$/u.test(value)) throw new Error(invalid);
+    headers.set(name, value);
+  }
+  return { url, headers: { ...Object.fromEntries(headers), "content-type": "application/json" } };
+}
+
+/**
+ * Resolves once the collector took the event or none is configured, or with the status of a rejection for good.
+ * Rejects when a retry could still deliver it.
+ */
+export async function emitBrowserTransportDrop(id: string, report: Omit<TransportDropMessage, "type" | "requestId">,
+  cancelled: AbortSignal): Promise<number | undefined> {
   const environment = process.env;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let stopChild: (() => void) | undefined;
+  const listening = new AbortController();
   try {
     const expired = new Promise<never>((_resolve, reject) => {
+      cancelled.addEventListener("abort", () => reject(new Error("Telemetry export cancelled")), { once: true, signal: listening.signal });
       deadline = setTimeout(() => reject(new Error("Telemetry export timed out")), 2_000);
       deadline.unref();
     });
-    await Promise.race([expired, (async () => {
+    cancelled.throwIfAborted();
+    return await Promise.race([expired, (async () => {
       const { OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS } = await exporterSettings(environment);
       if (stopped || !OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || !OTEL_EXPORTER_OTLP_HEADERS?.trim()) return;
-      if (/(?:^|[,\s])(?:https?|net|tls|child_process)(?=$|[,\s])|\*/iu.test(environment.NODE_DEBUG ?? "")) {
-        throw new Error("Telemetry export is off while NODE_DEBUG would print its headers");
-      }
-      const url = new URL(OTEL_EXPORTER_OTLP_ENDPOINT);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-        throw new Error("Telemetry endpoint must be an HTTP URL without credentials");
-      }
-      url.pathname = `${url.pathname.replace(/\/+$/u, "")}/v1/logs`;
-      const headers = new Map<string, string>();
-      for (const entry of OTEL_EXPORTER_OTLP_HEADERS.split(",")) {
-        const separator = entry.indexOf("=");
-        if (separator < 1) throw new Error("Telemetry headers are malformed");
-        const name = entry.slice(0, separator).trim().toLowerCase();
-        const value = decodeURIComponent(entry.slice(separator + 1).trim());
-        validateHeaderName(name);
-        validateHeaderValue(name, value);
-        headers.set(name, value);
-      }
+      if (transportDebugEnabled(environment)) throw new Error("Telemetry export is off while transport debugging would print its headers");
+      const { url, headers } = parseSettings(OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS);
       const fields = {
         "event.name": "cairn.transport_drop", "event.id": id,
         source: report.source, cause: report.cause, hop: report.hop, started_at_ms: report.startedAtMs,
@@ -95,7 +108,7 @@ export async function emitBrowserTransportDrop(id: string, report: Omit<Transpor
         timeUnixNano: String(BigInt(report.startedAtMs) * 1_000_000n), severityNumber: 9,
         body: { stringValue: "cairn.transport_drop" }, attributes,
       }] }] }] });
-      const delivered = await new Promise<boolean>((resolve) => {
+      const status = await new Promise<number>((resolve) => {
         const child = spawn(process.execPath, ["--input-type=module", "--eval", transportSource], {
           stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true,
         });
@@ -106,18 +119,20 @@ export async function emitBrowserTransportDrop(id: string, report: Omit<Transpor
           child.channel?.unref();
           if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         };
-        child.on("message", (message) => resolve(message === true));
-        child.once("exit", () => resolve(false));
-        child.once("close", () => resolve(false));
-        child.once("disconnect", () => resolve(false));
-        child.once("error", () => resolve(false));
-        child.send({ target: url.href, headers: { ...Object.fromEntries(headers), "content-type": "application/json" }, payload },
-          (error) => { if (error) resolve(false); });
+        child.on("message", (message) => resolve(Number(message)));
+        child.once("exit", () => resolve(0));
+        child.once("close", () => resolve(0));
+        child.once("disconnect", () => resolve(0));
+        child.once("error", () => resolve(0));
+        child.send({ target: url.href, headers, payload }, (error) => { if (error) resolve(0); });
       });
-      if (!delivered) throw new Error("Telemetry collector did not accept the event");
+      if (REJECTED_FOR_GOOD.has(status)) return status;
+      if (status < 200 || status >= 300) throw new Error("Telemetry collector did not accept the event");
+      return undefined;
     })()]);
   } finally {
     stopped = true;
+    listening.abort();
     clearTimeout(deadline);
     stopChild?.();
   }

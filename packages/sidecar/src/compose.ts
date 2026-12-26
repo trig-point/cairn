@@ -2079,7 +2079,7 @@ async function composeStartedSidecar(
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,
-      transportDropsHosted: true,
+      transportDropsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
       readFleetOccupancy: readOccupancy,

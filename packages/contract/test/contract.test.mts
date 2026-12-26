@@ -60,6 +60,12 @@ void test("transport reports accept only allowlisted close codes", () => {
   assert.throws(() => parseClientMessage({ ...report, closeCode: 4999 }), ZodError);
 });
 
+void test("transport reports accept the close reason the host sends at a restart", () => {
+  const report = { type: "transport.drop", requestId: "close-reason-test", source: "fleet",
+    hop: "unknown hop", cause: "socket-closed", startedAtMs: 100, durationMs: 250, closeCode: 1012 };
+  assert.equal(parseClientMessage({ ...report, closeReason: "service-restart" }).type, "transport.drop");
+});
+
 const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "hello",
   "transport.drop",

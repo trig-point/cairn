@@ -18,6 +18,7 @@ export function createTransportReports(database: () => DatabaseSync | undefined,
   let closed = false;
   let failing = false;
   let queued = 0;
+  const closing = new AbortController();
   const canAccept = (context: RouterHandlerContext) => canReportTransportDrop(context)
     && context.peerCapabilities.includes(TRANSPORT_DROP_CAPABILITY);
 
@@ -28,7 +29,8 @@ export function createTransportReports(database: () => DatabaseSync | undefined,
       if (reports === undefined || pending === undefined) return;
       const id = String(pending.id);
       // With no exporter configured the report is released too, or the queue would fill and refuse every later one.
-      await emitBrowserTransportDrop(id, JSON.parse(String(pending.payload)) as ReportFields);
+      const rejected = await emitBrowserTransportDrop(id, JSON.parse(String(pending.payload)) as ReportFields, closing.signal);
+      if (rejected !== undefined) diagnostics(new Error(`Transport outage export rejected with status ${rejected}; report released.`));
       failing = false;
       // The ID stays after the payload goes, so a late retry of the same outage is still recognised.
       database()?.prepare("UPDATE transport_reports SET payload = NULL WHERE id = ?").run(id);
@@ -40,9 +42,10 @@ export function createTransportReports(database: () => DatabaseSync | undefined,
     worker = new Promise<void>((resolve) => setImmediate(resolve))
       .then(drain)
       .catch((error: unknown) => {
+        // A cancelled export is not a failure: the row is still there for the next start.
+        if (closed) return;
         if (!failing) diagnostics(new Error("Transport outage export failed; retrying.", { cause: error }));
         failing = true;
-        if (closed) return;
         retry = setTimeout(() => {
           retry = undefined;
           scheduleDrain();
@@ -100,6 +103,7 @@ export function createTransportReports(database: () => DatabaseSync | undefined,
     disposition,
     async close(): Promise<void> {
       closed = true;
+      closing.abort();
       clearTimeout(retry);
       await worker;
     },

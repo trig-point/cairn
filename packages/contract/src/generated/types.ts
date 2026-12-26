@@ -1233,7 +1233,7 @@ export type TransportDropMessage = {
   startedAtMs: number;
   durationMs: number;
   closeCode?: 1000 | 1001 | 1002 | 1003 | 1005 | 1006 | 1007 | 1008 | 1009 | 1010 | 1011 | 1012 | 1013 | 1014 | 1015 | undefined;
-  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | undefined;
+  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | "service-restart" | undefined;
   httpStatus?: number | undefined;
 };
 

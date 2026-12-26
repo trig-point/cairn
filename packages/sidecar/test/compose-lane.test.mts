@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
+import { inspect } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -442,14 +443,14 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
 const outageReport = { type: "transport.drop", requestId: "outage-retry-test", source: "fleet", hop: "origin-to-sidecar",
   cause: "sidecar-unreachable", startedAtMs: 100, durationMs: 250 };
 
-async function transportCollector(context: TestContext, hold = false) {
+async function transportCollector(context: TestContext, holdFirst = false, statuses: number[] = []) {
   const batches: string[] = [];
   const firstResponse = Promise.withResolvers<import("node:http").ServerResponse>();
   const collector = createServer((request, response) => {
     void text(request).then((batch) => {
       batches.push(batch);
       firstResponse.resolve(response);
-      if (!hold) response.writeHead(200).end();
+      if (!holdFirst || batches.length > 1) response.writeHead(statuses.shift() ?? 200).end();
     }, () => { response.writeHead(400).end(); });
   });
   collector.listen(0, "127.0.0.1");
@@ -532,6 +533,67 @@ void test("an acknowledged report is exported after a restart when its first exp
   world.register(() => sidecar.close());
   await waitFor(() => collector.batches.length >= 2, "startup replay of the acknowledged report");
   assert.equal(collector.batches[0], collector.batches[1]);
+  await waitForTransportQueue(world);
+});
+
+const transportLines = (diagnostics: unknown[]) => diagnostics.map(String).filter((line) => line.includes("Transport outage"));
+
+async function restartSidecar(world: World, config = world.config) {
+  await world.sidecar.close();
+  const diagnostics: unknown[] = [];
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { diagnostics.push(message); } });
+  world.register(() => sidecar.close());
+  return { world: { ...world, sidecar }, diagnostics };
+}
+
+void test("unreadable exporter settings are reported without any value from them", async (context) => {
+  await transportCollector(context);
+  const started = await restartSidecar(await startWorld(context));
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization: Basic c2VjcmV0=";
+  await sendOutage(await openReporter(started.world), outageReport.requestId);
+  await waitFor(() => transportLines(started.diagnostics).length > 0, "the header diagnostic");
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=synthetic";
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://user:c2VjcmV0@[collector";
+  const restarted = await restartSidecar(started.world);
+  await waitFor(() => transportLines(restarted.diagnostics).length > 0, "the endpoint diagnostic");
+  assert.doesNotMatch(inspect([started.diagnostics, restarted.diagnostics], { depth: 6 }), /c2vjcmv0/iu);
+});
+
+void test("a report the collector rejects for good is released with its status, and the next one is exported", async (context) => {
+  const { batches } = await transportCollector(context, false, [400]);
+  const started = await restartSidecar(await startWorld(context));
+  const connection = await openReporter(started.world);
+  await sendOutage(connection, outageReport.requestId);
+  await sendOutage(connection, "next-outage");
+  await waitForTransportQueue(started.world);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(transportLines(started.diagnostics), ["Error: Transport outage export rejected with status 400; report released."]);
+});
+
+void test("closing the sidecar ends an export under way, and the next start sends it again", async (context) => {
+  const collector = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
+  // The export deadline never fires on the stopped clock, so only cancellation lets the close finish.
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  connection.socket.send(JSON.stringify(outageReport));
+  await held;
+  const closing = world.sidecar.close();
+  context.mock.timers.reset();
+  await withTestDeadline(closing, "sidecar close while an export is held");
+  const restarted = await restartSidecar(world);
+  await waitFor(() => collector.batches.length >= 2, "the report sent again");
+  await waitForTransportQueue(restarted.world);
+});
+
+void test("a host without a configured uplink does not offer transport reporting", async (context) => {
+  const world = await startWorld(context);
+  const { sidecar } = world.config;
+  const config = { ...world.config, sidecar: { ...sidecar, fleet: { ...sidecar.fleet!, machines: [], uplink: undefined } } };
+  const restarted = await restartSidecar(world, config);
+  const connection = await openReporter(restarted.world);
+  assert.equal(connection.hello.peerCapabilities.includes("transport.drop"), false);
 });
 
 void test("a full transport queue replies with a retryable error", async (context) => {
@@ -569,10 +631,12 @@ void test("a stalled telemetry export does not block the next socket message", a
   const collector = await transportCollector(context, true);
   const world = await startWorld(context);
   const connection = await openReporter(world);
+  // Created before the clock stops, so the hang ceiling still runs.
+  const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
   context.mock.timers.enable({ apis: ["setTimeout"] });
   try {
     connection.socket.send(JSON.stringify(outageReport));
-    const response = await withTestDeadline(collector.firstResponse, "the held telemetry request");
+    const response = await held;
     connection.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-report" }));
     await waitFor(() => connection.messages.some((message) => message.type === "agent.feed.status"), "feed status while export is held");
     assert.equal(response.writableEnded, false);

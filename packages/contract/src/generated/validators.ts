@@ -1185,7 +1185,7 @@ export const transportDropSchema = zod.object({
   "startedAtMs": zod.number().int().min(0),
   "durationMs": zod.number().int().min(0),
   "closeCode": zod.literal([1000, 1001, 1002, 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015]).optional(),
-  "closeReason": zod.enum(["", "redacted", "router-closed", "access-assertion-invalid", "connection-handler-failed", "hello-failed", "hello-ack-send-failed", "hello-error-send-failed", "validation-failed", "version-mismatch"]).optional(),
+  "closeReason": zod.enum(["", "redacted", "router-closed", "access-assertion-invalid", "connection-handler-failed", "hello-failed", "hello-ack-send-failed", "hello-error-send-failed", "validation-failed", "version-mismatch", "service-restart"]).optional(),
   "httpStatus": zod.number().int().min(400).max(599).optional(),
 }).strip();
 export const agentFeedSubscribeSchema = zod.object({

@@ -315,6 +315,21 @@ void test("guarded restore refuses a real ask posted after the asks migration", 
   assert.deepEqual(live(), before);
 });
 
+void test("guarded restore accepts a transport report written after the backup, and still refuses a new ask beside it", async (context) => {
+  const { run, asksPath, folder, live } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  const report = (id: string): void => withDatabase(asksPath, database => { database.prepare("INSERT INTO transport_reports VALUES (?, NULL)").run(id); });
+  report("first-outage");
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  report("second-outage");
+  withDatabase(asksPath, database => insertAsk(database, "ask-2"));
+  const before = live();
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in operator-asks.asks."],
+  });
+  assert.deepEqual(live(), before);
+});
+
 void test("guarded restore returns exit 1 when the backup schema version is ahead", async (context) => {
   const { run, storePath, folder, live } = await fixture(context);
   const migrated = TrackedWorkStore.open(storePath);
