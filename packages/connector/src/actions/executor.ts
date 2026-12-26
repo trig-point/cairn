@@ -5189,8 +5189,8 @@ export class ActionExecutor {
   }
 
   private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<void> {
-    const spare = Math.max(0, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS);
-    const deadline = Deadline.after(Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare), this.clock);
+    // A slow prompt hook runs again after each Ctrl+C, so the wait has all of the start's time but the agent's own.
+    const deadline = Deadline.after(Math.max(0, entry.deadline.remainingMs() - RESUME_AFTER_SHELL_RESERVE_MS), this.clock);
     let state = await readyLine();
     while (state === "busy" && !deadline.expired()) {
       await this.waitForLaunchPoll(deadline);

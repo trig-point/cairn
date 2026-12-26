@@ -3562,3 +3562,24 @@ void test("an ordinary Claude, Codex or Gemini restore sends the requests main s
     assert.deepEqual(harness.daemon.keys, [], kind);
   }
 });
+
+void test("a busy shell before a switch's line is waited for as long as the start has time", async (context) => {
+  for (const [readyAfterMs, over, starts] of [[12_000, "ready", 1], [Infinity, "ready", 0], [0, "refused", 0]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordLaunch(harness.path, "claude", undefined);
+    let waitedMs = 0;
+    context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
+      waitedMs += 1_000;
+      harness.clock.advance(1_000);
+      return Promise.resolve();
+    });
+    const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+      readyLine: () => Promise.resolve(waitedMs >= readyAfterMs ? over : "busy") }, 0);
+    if (starts === 1) await resumed;
+    else await assert.rejects(resumed, LocalResumeRefusal);
+    assert.deepEqual([harness.daemon.starts.length, harness.daemon.keys.length > 0], [starts, starts === 1], `${readyAfterMs} ${over}`);
+    // Busy for good ends inside the start's time, with the agent's own share left; a refusal ends at once.
+    if (starts === 0) assert.ok(over === "refused" ? waitedMs === 0 : waitedMs > 12_000 && waitedMs <= 40_000, String(waitedMs));
+  }
+});
