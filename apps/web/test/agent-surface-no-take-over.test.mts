@@ -67,9 +67,12 @@ void test("the launch line falls back to the node ID when the machine has no nam
 
 void test("a shared machine name leaves the node ID visible", () => {
   const props = surfaceStories.LeaseYours.args;
-  const machineNames = new Map([[props.agent.machine, "Build host"], ["other-node", "Build host"]]);
+  const machineNames = new Map([[props.agent.machine, "Build host"], ["other-node", "BUILD HOST"]]);
   const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineNames }));
   assert.match(markup, /data-agent-launch=""[^>]*>Build host \[orbit\] ·/u);
+  const matchingNodeId = new Map([[props.agent.machine, props.agent.machine], ["other-node", "ORBIT"]]);
+  const matchingMarkup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineNames: matchingNodeId }));
+  assert.match(matchingMarkup, /data-agent-launch=""[^>]*>orbit \[orbit\] ·/u);
 });
 
 void test("lineage shows the name of the remote parent's machine", () => {

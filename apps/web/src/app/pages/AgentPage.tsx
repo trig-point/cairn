@@ -759,6 +759,7 @@ function renderAgentCenter({
     return { fullScreen: false, element: (
       <AgentDeparted
         departure={selectedDeparture}
+        machineNames={machineNames}
         processPanel={<KillProcessReport occurrenceId={selectedDeparture.occurrenceId} variant="departure" />}
         onBackToBoard={onBackToBoard}
       />
@@ -973,6 +974,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
         center={(
           <AgentDeparted
             departure={departure}
+            machineNames={machineNamesFromFeeds(liveSnapshot.feeds)}
             processPanel={<KillProcessReport occurrenceId={departure.occurrenceId} variant="departure" />}
             onBackToBoard={() => void navigate({ to: "/" })}
           />

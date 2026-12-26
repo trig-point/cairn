@@ -21,6 +21,14 @@ export function machineNamesFromFeeds(feeds: readonly MachineFeed[]): ReadonlyMa
   return new Map(feeds.map((feed) => [feed.machine, feed.machineName ?? feed.machine]));
 }
 
+export function hasDuplicateMachineName(nodeId: string, names: ReadonlyMap<string, string>): boolean {
+  const name = (names.get(nodeId) ?? nodeId).toLowerCase();
+  for (const [otherNode, otherName] of names) {
+    if (otherNode !== nodeId && otherName.toLowerCase() === name) return true;
+  }
+  return false;
+}
+
 export function machineRosterComplete(snapshot: FleetSnapshot, machine: string): boolean {
   return snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live" && feed.rosterComplete === true)
     && !snapshot.agents.some((agent) => agent.machine === machine && agent.rosterPending === true);

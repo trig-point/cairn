@@ -1,12 +1,10 @@
+import { hasDuplicateMachineName } from "../../shared/fleet/derive.ts";
 import type { AgentRow } from "../../shared/fleet/model.js";
 
 export function machineLabel(nodeId: string, machineNames?: ReadonlyMap<string, string>): string {
   const name = machineNames?.get(nodeId) ?? nodeId;
-  if (name === nodeId || machineNames === undefined) return name;
-  for (const [otherNode, otherName] of machineNames) {
-    if (otherNode !== nodeId && otherName === name) return `${name} [${nodeId}]`;
-  }
-  return name;
+  if (machineNames === undefined || !machineNames.has(nodeId)) return name;
+  return hasDuplicateMachineName(nodeId, machineNames) ? `${name} [${nodeId}]` : name;
 }
 
 /** A parent elsewhere in the fleet has to name its machine, or the line reads as a local one. */

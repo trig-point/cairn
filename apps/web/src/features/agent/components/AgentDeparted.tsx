@@ -1,3 +1,4 @@
+import { machineLabel } from "../identityText.js";
 import type { DepartedAgent } from "../../../shared/fleet/model.js";
 import {
   departureReasonText,
@@ -7,6 +8,7 @@ import {
 
 export interface AgentDepartedProps {
   departure: DepartedAgent;
+  machineNames?: ReadonlyMap<string, string>;
   killState?: KillState;
   /** The kill's captured survivors, rendered inside the departure banner. */
   processPanel?: React.ReactNode;
@@ -15,6 +17,7 @@ export interface AgentDepartedProps {
 
 export function AgentDeparted({
   departure,
+  machineNames,
   killState = "idle",
   processPanel = null,
   onBackToBoard,
@@ -30,7 +33,7 @@ export function AgentDeparted({
       <div className="grid w-full max-w-5xl gap-4">
         <header className="flex flex-wrap items-baseline gap-3 border-b border-border pb-3">
           <h1 className="m-0 text-step-2 font-semibold text-ink">{departure.name}</h1>
-          <span className="text-step--1 text-ink-2">on {departure.machine}</span>
+          <span className="text-step--1 text-ink-2">on {machineLabel(departure.machine, machineNames)}</span>
           <span className="font-mono text-step--1 text-caution">{resolvedKillState}</span>
         </header>
         <div className="grid gap-1 border border-border bg-bg-sunk px-3 py-2" role="status">
