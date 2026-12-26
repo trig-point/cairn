@@ -92,7 +92,7 @@ function frameOf(data: RawData): Record<string, unknown> {
   return JSON.parse(decodeSocketText(data)) as Record<string, unknown>;
 }
 
-function agentList(status: string, extra?: readonly RawAgentSnapshot[]): string {
+function agentList(status: string, extra?: readonly RawAgentSnapshot[], interactiveReady?: boolean): string {
   return serializeFrame({
     type: "connector.feed",
     event: {
@@ -102,6 +102,7 @@ function agentList(status: string, extra?: readonly RawAgentSnapshot[]): string 
         terminal_id: "lane-target-terminal", agent_status: status, agent: "claude", name: "lane-target",
         agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: SESSION_ID },
         pane_id: PANE_ID, workspace_id: "lane-target-workspace",
+        ...(interactiveReady === undefined ? {} : { interactive_ready: interactiveReady }),
         ...(extra === undefined ? {} : { role: "orchestrator" }),
       }, ...extra ?? []],
     },
@@ -140,6 +141,7 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
+    resolvesFolders?: true;
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
     unsupportedClose?: true;
@@ -148,6 +150,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     parentSet?: true;
     closesLanes?: true;
     screenOf?: (paneId: string) => string | undefined;
+    interactiveReady?: boolean;
     terminalPane?: true;
     savedLanes?: readonly (object | undefined)[];
     killTiming?: Partial<CairnConfig["kill"]>;
@@ -293,14 +296,14 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
-        ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
+        ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     await waitFor(() => fenceRequested, "the lane machine's fence request");
-    control.send(agentList("idle"));
+    control.send(agentList("idle", undefined, report?.interactiveReady));
     return control;
   };
   const control = await openControl("lane-control");
@@ -900,6 +903,41 @@ void test("a lane dial with the machine's credential gets a browser hello and le
   world.control.send(agentList("blocked"));
   await waitFor(() => lane.messages.filter((message) => message.type === "agent.state").length > statesBefore, "a feed update after the lane opened");
   assert.equal(world.control.readyState, WebSocket.OPEN, "the connector leg is still the machine's leg");
+});
+
+void test("CAI-6822: a composed sidecar asks the lane machine for a command folder before it stores the ask", async context => {
+  const world = await startWorld(context, {}, { resolvesFolders: true, holdReply: request => request.action === "directory.resolve" });
+  await waitFor(() => world.sidecar.connectorUplink?.actionCapabilitiesFor(LANE_NODE_ID).includes("directory.resolve") === true,
+    "folder capability");
+  const lane = await openLane(world);
+  const requestId = "post-command";
+  lane.socket.send(serializeFrame({ type: "operator.ask.request", requestId, operation: {
+    action: "post", id: randomUUID(), crew: "build", title: "Push?", body: "Run it.", options: [],
+    command: { nodeId: LANE_NODE_ID, folder: "/nowhere", text: "git push" },
+  } }));
+  const resolving = () => world.actionRequests.find(request => request.action === "directory.resolve");
+  await waitFor(() => resolving() !== undefined, "folder lookup");
+  world.control.send(serializeFrame({ type: "connector.action.reply", requestId: resolving()!.requestId, action: "directory.resolve",
+    outcome: "refused", reason: { code: "not-found" } }));
+  const findReply = () => lane.messages.find(message => "requestId" in message && message.requestId === requestId);
+  await waitFor(() => findReply() !== undefined, "command post reply");
+  const reply = findReply();
+  assert.ok(reply?.type === "error", JSON.stringify(reply));
+  assert.equal(reply.message, "Folder is invalid: /nowhere");
+
+  lane.socket.send(serializeFrame({ type: "operator.ask.request", requestId: "post-unanswered", operation: {
+    action: "post", id: randomUUID(), crew: "build", title: "Push?", body: "Run it.", options: [],
+    command: { nodeId: LANE_NODE_ID, folder: "/repo", text: "git push" },
+  } }));
+  const lookups = () => world.actionRequests.filter(request => request.action === "directory.resolve");
+  await waitFor(() => lookups().length === 2, "second folder lookup");
+  world.control.send(serializeFrame({ type: "connector.action.reply", requestId: lookups()[1]!.requestId, action: "directory.resolve",
+    outcome: "refused", reason: { code: "stale-daemon-generation" } }));
+  const findStored = () => lane.messages.find(message => "requestId" in message && message.requestId === "post-unanswered");
+  await waitFor(() => findStored() !== undefined, "unanswered post reply");
+  const stored = findStored();
+  assert.ok(stored?.type === "operator.ask.result" && stored.result.kind === "detail", JSON.stringify(stored));
+  assert.equal(stored.result.folderUnchecked, true);
 });
 
 void test("a composed sidecar pins a lane review post to the admitted checkpoint", async context => {
@@ -1767,10 +1805,17 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, receipt.attemptId)).status, "written");
 });
 
-void test("a report to an idle agent whose screen holds a draft waits and is not typed", async (context) => {
-  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
-  const world = await startWorld(context, undefined, { screenOf: () => draft });
+void test("a report is held for a ready idle agent with a draft even when the feed says waiting", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-2.1.358-windows-named-draft-ansi.txt", import.meta.url), "utf8");
+  const world = await startWorld(context, undefined, { screenOf: () => draft, interactiveReady: true });
   const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "lane-feed" }));
+  const state = () => lane.messages.findLast(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  await waitFor(() => {
+    const observed = state();
+    return observed?.type === "agent.state" && (observed.state === "waiting" || observed.unknownReason === "prompt-unrecognized");
+  }, "the feed read the draft");
+  assert.partialDeepStrictEqual(state(), { state: "waiting", questionId: null });
   laneReport(lane, "00000021");
   const typed = () => world.actionRequests.some(request => request.action === "agent.prompt");
   await waitFor(() => typed() || lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held or typed");

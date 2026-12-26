@@ -85,11 +85,15 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",
-  "packages/connector/src/actions/executor.ts :: executePrompt :: this.requestDaemon :: agent.prompt":
+  "packages/connector/src/actions/executor.ts :: writeAgentPrompt :: this.requestDaemon :: agent.prompt":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
     "operator session command into the named idle Claude with an empty input line",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
+    "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: pasteClaudeImages :: this.requestDaemon :: pane.send_text":
+    "connector to daemon write",
+  "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   // Test contract corrected because: CAI-2506 adds the Enter agent.prompt presses again while
   // Claude Code's composer still holds an image prompt, inside the same admitted action.
