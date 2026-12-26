@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
+import { toast } from "sonner";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
@@ -168,11 +169,6 @@ export function useComposerImages(options: Readonly<{
     if (files.length === 0) {
       return;
     }
-    // A camera can return after support dropped or a question opened; adding then would reroute the typed text.
-    if (!options.attachmentsAvailable) {
-      options.onNotice("Photo not added");
-      return;
-    }
     // Adding an image is choosing where the draft goes, as typing is.
     options.onRouteChosen();
     void addFiles(files).then(options.onNotice);
@@ -260,10 +256,32 @@ export function AttachImageButton({
   if (!visible && choosing) {
     setChoosing(false);
   }
-  const picked = (changeEvent: ChangeEvent<HTMLInputElement>): void => {
-    const files = Array.from(changeEvent.currentTarget.files ?? []);
-    changeEvent.currentTarget.value = "";
-    onFiles(files);
+  // What a returning photo may go into; null once images can't be added or the composer is gone.
+  const receiver = useRef<typeof onFiles | null>(null);
+  useLayoutEffect(() => {
+    receiver.current = visible ? onFiles : null;
+    return () => {
+      receiver.current = null;
+    };
+  });
+  // Set on the element, not through React, so it still fires after React has removed the input.
+  const listen = (kept: RefObject<HTMLInputElement | null>) => (element: HTMLInputElement | null): void => {
+    kept.current = element;
+    if (element === null) {
+      return;
+    }
+    element.onchange = () => {
+      const files = Array.from(element.files ?? []);
+      element.value = "";
+      if (files.length === 0) {
+        return;
+      }
+      if (receiver.current === null) {
+        toast.error("Photo not added");
+      } else {
+        receiver.current(files);
+      }
+    };
   };
   // Clicked inside the tap itself: a phone's browser refuses to open a file input later.
   const open = (input: RefObject<HTMLInputElement | null>): void => {
@@ -286,12 +304,10 @@ export function AttachImageButton({
         className="hidden"
         data-prompt-attachment-input
         multiple
-        onChange={picked}
-        ref={inputRef}
+        ref={listen(inputRef)}
         tabIndex={-1}
         type="file"
       />
-      {/* Mounted without the button too, so a photo from an already open camera is not lost. */}
       {touch ? (
         <input
           accept={ACCEPTED_IMAGES}
@@ -299,8 +315,7 @@ export function AttachImageButton({
           capture="environment"
           className="hidden"
           data-prompt-camera-input
-          onChange={picked}
-          ref={cameraRef}
+          ref={listen(cameraRef)}
           tabIndex={-1}
           type="file"
         />

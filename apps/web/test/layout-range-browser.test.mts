@@ -276,7 +276,7 @@ void test("a photo is attached like a picked image, and a camera closed without 
   });
 });
 
-type SurfaceState = "ready" | "noImages" | "asked" | "dropped";
+type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "gone";
 
 /** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
 async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
@@ -301,12 +301,16 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
       ready: {},
       noImages: { attachmentsAvailable: false },
       asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question ?? null },
+      queued: { attachmentsAvailable: false, question: { ...stories.LiveQuestionWithTextField.args.question!, needsOpen: true } },
+      gone: {},
       dropped: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
     };
     const changes = table[next];
-    await act(() => held.surfaceRoot!.render(createElement(AgentSurface, {
+    const { Toaster } = await import(`${origin}/src/shared/ui/index.ts`) as typeof import("../src/shared/ui/index.ts");
+    const surface = next === "gone" ? null : createElement(AgentSurface, {
       ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: (_questionId: string, answer: string) => { record("answer")(answer); }, ...changes,
-    })));
+    });
+    await act(() => held.surfaceRoot!.render(createElement("div", { style: { height: "100%" } }, surface, createElement(Toaster, { position: "top-center" }))));
   }, { origin: sharedWebTestServerUrl(), next: state });
   await show("ready");
   return { page, show, sent: () => page.evaluate(() => (window as unknown as { surfaceSent: string[] }).surfaceSent) };
@@ -326,7 +330,7 @@ void test("a photo still arrives when image support drops and returns while the 
     const { page, show } = await openChangingSurface(browser);
     const camera = await openCamera(page);
     await show("noImages");
-    await show("ready");
+    await show("dropped");
     await camera.setFiles(PHOTO);
     await page.getByRole("img", { name: "photo.png" }).waitFor();
     assert.equal(await page.getByText("Photo not added").count(), 0);
@@ -361,5 +365,54 @@ void test("the choice stays closed after image support returns, and its lines ar
     await show("noImages");
     await show("ready");
     assert.equal(await take.count(), 0);
+  });
+});
+
+/** Picks on the input the camera opened, which may no longer be on the page. */
+async function returnPhoto(camera: FileChooser): Promise<void> {
+  await camera.element().evaluate((input) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["photo"], "photo.png", { type: "image/png" }));
+    (input as HTMLInputElement).files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+void test("a photo that returns after the composer is gone says it was not added", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("gone");
+    await returnPhoto(camera);
+    await page.getByText("Photo not added").waitFor();
+  });
+});
+
+void test("the refusal of a late photo is inside the visible page on a phone, however far its rows are scrolled", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    // Without the slide-in, the toast is measured where it rests.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const camera = await openCamera(page);
+    await show("asked");
+    await page.evaluate(() => document.querySelectorAll("*").forEach((element) => { element.scrollLeft = element.scrollWidth; }));
+    await returnPhoto(camera);
+    const toast = page.locator("[data-sonner-toast]", { hasText: "Photo not added" });
+    await toast.and(page.locator("[data-mounted=true]")).waitFor();
+    const box = (await toast.boundingBox())!;
+    assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0, JSON.stringify(box));
+    const composer = (await page.getByRole("form", { name: "Message to the agent" }).boundingBox())!;
+    assert.ok(box.y + box.height <= composer.y, "the toast leaves the message box and Send free");
+  });
+});
+
+void test("a photo that returns while a queued question waits to be opened is refused aloud", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("queued");
+    await returnPhoto(camera);
+    await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
   });
 });

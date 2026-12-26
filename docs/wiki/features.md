@@ -63,8 +63,9 @@ the images.
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
   has a **Remove** button. A machine that can't take images yet says
   `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
-  opens the camera and **Choose photo** opens your existing photos. A photo that arrives while
-  images are unavailable is not added, and the composer says `Photo not added`.
+  opens the camera and **Choose photo** opens your existing photos. A photo that comes back after
+  the composer is gone, or after images can no longer be added to it, is not added, and a message
+  at the top says `Photo not added`.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
