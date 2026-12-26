@@ -459,3 +459,41 @@ void test("CAI-6188: a ticket in the URL opens from the summary or through the C
     }
   });
 });
+
+void test("CAI-7088: each click marks its project at once over a loading line, only the last one's answer shows, a failure is said for it, and a project opened before shows at once", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity" });
+    const shown = () => page.evaluate(() => ({
+      marked: document.querySelector("[aria-current=true][data-project]")?.getAttribute("data-project"),
+      project: document.querySelector(".tracked-issues")?.getAttribute("data-project") ?? null,
+      says: [...document.querySelectorAll("p[role=status]")].map((line) => line.textContent),
+    }));
+    const click = (project: string) => page.locator(`[data-project="${project}"].tracked-work-rail__project`).click();
+    /** Settles the oldest held read, which must be the project's own. */
+    const settle = (project: string, how: "answer" | "fail") => page.evaluate(async ([asked, outcome]) => {
+      const read = window.heldReads?.shift();
+      if (read?.project !== asked) throw new Error(`Held read is for ${String(read?.project)}`);
+      await read[outcome]();
+    }, [project, how] as const);
+    const loading = (marked: string) => ({ marked, project: null, says: ["Loading tracked work"] });
+    await page.locator(".tracked-issues").waitFor();
+    await page.evaluate(() => { window.heldReads = []; });
+    await click("review-service");
+    assert.deepEqual(await shown(), loading("review-service"));
+    await click("muse");
+    assert.deepEqual(await shown(), loading("muse"));
+    await settle("review-service", "answer");
+    assert.deepEqual(await shown(), loading("muse"), "the first click's late answer");
+    await settle("muse", "fail");
+    assert.deepEqual(await shown(), { marked: "muse", project: null, says: ["Could not read tracked work"] });
+    await click("muse");
+    assert.deepEqual(await shown(), loading("muse"), "a click on the failed project asks again");
+    await settle("muse", "answer");
+    assert.deepEqual(await shown(), { marked: "muse", project: "muse", says: [] });
+    await click("antigravity");
+    assert.deepEqual(await shown(), { marked: "antigravity", project: "antigravity", says: [] }, "opened before");
+    await settle("antigravity", "fail");
+    assert.deepEqual(await shown(), { marked: "antigravity", project: "antigravity", says: ["Could not read tracked work"] });
+    await closeDashboardPage(page);
+  });
+});

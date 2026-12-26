@@ -93,6 +93,8 @@ declare global {
     storyRoles?: StoryRoles;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
+    /** Once set, the tracked work host keeps each page read here until the test answers or fails it. */
+    heldReads?: { readonly project: string | null; readonly answer: () => Promise<void>; readonly fail: () => Promise<void> }[];
     /** While true, the tracked work host keeps the reply to a removal or an orchestrator choice until `releaseReply` runs. */
     holdReply?: boolean;
     releaseReply?: () => Promise<void>;
@@ -414,7 +416,13 @@ export async function openDashboardPage(
       const bridge = (module as typeof import("../../src/features/transport/tracked-work.ts")).createTrackedWorkReader((text) => {
         const message = JSON.parse(text) as { type: string; requestId: string; request?: string };
         const reply = answer(message);
-        const deliver = () => harness.act(() => { bridge.receive(reply, JSON.stringify(reply)); });
+        const receive = (frame: object) => harness.act(() => { bridge.receive(frame, JSON.stringify(frame)); });
+        const deliver = () => receive(reply);
+        if (message.type === "tracked-work.page.get" && window.heldReads !== undefined) {
+          const { project } = JSON.parse(message.request ?? "") as TrackedWorkPageRequest;
+          window.heldReads.push({ project, answer: deliver, fail: () => receive({ type: "error", requestId: message.requestId, code: "internal", message: "Refused" }) });
+          return true;
+        }
         if ((message.type === "tracked-work.remove" || message.type === "tracked-work.orchestrator.set") && window.holdReply === true) window.releaseReply = deliver;
         else queueMicrotask(() => void deliver());
         return true;
