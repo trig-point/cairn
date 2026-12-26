@@ -550,7 +550,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   First half of 7.40, split before any code was written. The spawn relay refuses the field, and a start or a permission switch asks for the exact paid key before anything is stopped. The page shows the mark, never offers a plain `claude --resume` for a paid conversation, and shows a record that cannot be read as unreadable. A read-only tool for the director. Nothing on the page can choose a paid key yet.
 
-- [ ] 7.52 The Gemini balancer's install writes the Google model names, turns paid credits off, and refuses a key beside a Google account (CAI-7017)
+- [x] 7.52 The Gemini balancer's install writes the Google model names, turns paid credits off, and refuses a key beside a Google account (CAI-7017)
 
   Second half of 7.50, whose patch was over the review's size limit. It writes only when something differs and keeps every other entry. Adding or rotating a key is refused while an account is there or the list cannot be read; removing one stays possible. A run on the pinned image comes before the merge, which waits for the public cutover.
 
