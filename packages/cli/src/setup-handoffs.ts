@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { securePrivateDirectory } from "@cairn/host-service";
+import { securePrivateDirectory, startWindowsScriptProcess } from "@cairn/host-service";
 import { readHiddenPassword } from "./herdr-signing/password.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
-import { publicSetupFailureReason, type SetupCheck } from "./setup-types.ts";
+import { publicSetupFailureReason, SetupCancelled, type SetupCheck } from "./setup-types.ts";
 import { overSsh, showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
 
@@ -44,16 +44,20 @@ interface HandoffOptions {
   /** Without it, a secret is read from the hidden terminal prompt. */
   readonly pasteFiles?: PasteFiles;
 }
-/** What the person pastes, as named in setup's lines, and the file name it goes into. */
+/** The paste prompt label and the file name for an editor handoff. */
 type PastedValue = Readonly<{ label: string; file: string }>;
-export interface PasteFiles {
+export type PasteFiles = {
   readonly folder: string;
   readonly platform: NodeJS.Platform;
-  /** Resolves to false when the editor does not start. */
-  readonly openEditor: (path: string) => Promise<boolean>;
   readonly secure?: (directories: readonly string[]) => Promise<void>;
   readonly clock?: ToolClock;
-}
+} & ({
+  readonly openEditor: (path: string) => Promise<boolean>;
+  readonly readWindow?: never;
+} | {
+  readonly readWindow: typeof readWindowsPasteWindow;
+  readonly openEditor?: never;
+});
 
 /**
  * Undefined unless a person at a terminal can see an editor: not over SSH, not on another platform, and never in a test
@@ -62,18 +66,87 @@ export interface PasteFiles {
 export function desktopPasteFiles(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform): PasteFiles | undefined {
   if (process.stdin.isTTY !== true || process.stdout.isTTY !== true || overSsh(environment)) return undefined;
   if (platform !== "darwin" && platform !== "win32") return undefined;
-  return { folder: join(tmpdir(), `cairn-paste-${randomUUID()}`), platform, openEditor: (path) => openDesktopEditor(path, platform) };
+  const folder = join(tmpdir(), `cairn-paste-${randomUUID()}`);
+  return platform === "win32" ? { folder, platform, readWindow: readWindowsPasteWindow } : { folder, platform, openEditor: openDesktopEditor };
 }
 
-function openDesktopEditor(path: string, platform: "darwin" | "win32"): Promise<boolean> {
+function openDesktopEditor(path: string): Promise<boolean> {
   return new Promise((resolve) => {
-    // Notepad is where the person pastes, so it starts visible.
-    const child = platform === "darwin"
-      ? spawn("/usr/bin/open", ["-e", path], { shell: false, stdio: "ignore", windowsHide: true })
-      : spawn("notepad.exe", [path], { shell: false, stdio: "ignore", windowsHide: false });
+    const child = spawn("/usr/bin/open", ["-e", path], { shell: false, stdio: "ignore", windowsHide: true });
     child.once("error", () => { resolve(false); });
-    if (platform === "win32") child.once("spawn", () => { child.unref(); resolve(true); });
-    else child.once("close", (code) => { resolve(code === 0); });
+    child.once("close", (code) => { resolve(code === 0); });
+  });
+}
+
+function readWindowsPasteWindow(label: string, signal: AbortSignal): Promise<Buffer | undefined> {
+  signal.throwIfAborted();
+  const prompt = Buffer.from(`Paste the ${label}.`, "utf8").toString("base64");
+  const script = `
+$ErrorActionPreference = 'Stop'
+if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { exit 3 }
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+try {
+  $form.Text = 'Cairn setup'
+  $form.StartPosition = 'CenterScreen'
+  $form.FormBorderStyle = 'FixedDialog'
+  $form.MaximizeBox = $false
+  $form.MinimizeBox = $false
+  $form.TopMost = $true
+  $form.AutoSize = $true
+  $form.AutoSizeMode = 'GrowAndShrink'
+  $layout = New-Object Windows.Forms.FlowLayoutPanel
+  $layout.FlowDirection = 'TopDown'
+  $layout.AutoSize = $true
+  $layout.Padding = New-Object Windows.Forms.Padding(12)
+  $form.Controls.Add($layout)
+  $instruction = New-Object Windows.Forms.Label
+  $instruction.Text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${prompt}'))
+  $instruction.AutoSize = $true
+  $layout.Controls.Add($instruction)
+  $box = New-Object Windows.Forms.TextBox
+  $box.Width = 320
+  $box.UseSystemPasswordChar = $true
+  $layout.Controls.Add($box)
+  $buttons = New-Object Windows.Forms.FlowLayoutPanel
+  $buttons.AutoSize = $true
+  $layout.Controls.Add($buttons)
+  $continue = New-Object Windows.Forms.Button
+  $continue.Text = 'Continue'
+  $continue.DialogResult = 'OK'
+  $buttons.Controls.Add($continue)
+  $cancel = New-Object Windows.Forms.Button
+  $cancel.Text = 'Cancel'
+  $cancel.DialogResult = 'Cancel'
+  $buttons.Controls.Add($cancel)
+  $form.AcceptButton = $continue
+  $form.CancelButton = $cancel
+  $form.Add_Shown({ $form.Activate(); [void]$box.Focus() })
+  if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { exit 2 }
+  $bytes = [Text.Encoding]::UTF8.GetBytes($box.Text)
+  try {
+    [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+  } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+} finally { $form.Dispose() }
+`;
+  const child = startWindowsScriptProcess(script, { sta: true });
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const cancel = (): void => { child.kill(); };
+    let failed = false;
+    child.on("error", () => { failed = true; });
+    child.stdout.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+    child.stderr.resume();
+    child.once("close", (code) => {
+      signal.removeEventListener("abort", cancel);
+      try {
+        if (signal.aborted || code === 2) reject(new SetupCancelled());
+        else if (failed || code !== 0) resolve(undefined);
+        else resolve(Buffer.concat(chunks));
+      } finally { for (const chunk of chunks) chunk.fill(0); }
+    });
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
   });
 }
 
@@ -86,11 +159,35 @@ type PastedValueRead = PasteFiles & PastedValue & Readonly<{
 }>;
 
 /**
- * Creates a private file, opens it in the editor and hands each saved, trimmed value to `use` until it is accepted.
- * An empty save or a rejected value reopens the file. The file is deleted on every exit; false means no editor opened.
+ * Hands each pasted value to `use` until it is accepted. False means the desktop prompt was unavailable.
  */
 export async function readPastedValue(options: PastedValueRead, use: (value: Buffer) => Promise<void>): Promise<boolean> {
   options.signal.throwIfAborted();
+  const waitOnPerson = options.waitOnPerson ?? ((operation) => operation());
+  if (options.readWindow !== undefined) {
+    const readWindow = options.readWindow;
+    for (;;) {
+      options.print(`Paste the ${options.label} in the setup window.`);
+      const saved = await waitOnPerson(() => readWindow(options.label, options.signal));
+      if (saved === undefined) return false;
+      const contents = saved.toString("utf8");
+      saved.fill(0);
+      options.signal.throwIfAborted();
+      const text = options.normalize === undefined ? contents.trim() : options.normalize(contents);
+      if (text === undefined || text === "") {
+        options.onInvalid?.();
+        options.print(contents.trim() === "" ? "Nothing pasted." : `The ${options.label} was not accepted.`);
+        continue;
+      }
+      const value = Buffer.from(text);
+      try { await use(value); return true; }
+      catch (error) {
+        if (options.signal.aborted) throw error;
+        options.print(publicSetupFailureReason(error, `The ${options.label} was not accepted.`));
+      } finally { value.fill(0); }
+    }
+  }
+  const openEditor = options.openEditor;
   await securePrivateDirectory(options.folder, { platform: options.platform, ...(options.secure === undefined ? {} : { secure: options.secure }) });
   const path = join(options.folder, options.file);
   const fileStamp = (): Promise<string> => stat(path, { bigint: true }).then(
@@ -101,7 +198,7 @@ export async function readPastedValue(options: PastedValueRead, use: (value: Buf
     if (line !== undefined) options.print(line);
     await writeFile(path, "", { mode: 0o600 });
     const stamp = await fileStamp();
-    if (!await options.openEditor(path)) return undefined;
+    if (!await openEditor(path)) return undefined;
     options.print(`Paste the ${options.label} into ${path}, then save.`);
     return stamp;
   };
@@ -109,7 +206,7 @@ export async function readPastedValue(options: PastedValueRead, use: (value: Buf
   try {
     let seen = await reopen();
     while (seen !== undefined) {
-      await (options.waitOnPerson ?? ((operation) => operation()))(() => waitForPoll(options.clock ?? SYSTEM_TOOL_CLOCK, options.signal));
+      await waitOnPerson(() => waitForPoll(options.clock ?? SYSTEM_TOOL_CLOCK, options.signal));
       const current = await fileStamp();
       if (current === seen) continue;
       const saved = current === "missing" ? Buffer.alloc(0) : await readFile(path);

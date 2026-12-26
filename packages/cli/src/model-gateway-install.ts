@@ -1477,7 +1477,7 @@ async function readCompanyKey(inputs: ModelGatewayResourceInputs, signal: AbortS
       } }, value => { key = value.toString("utf8"); return Promise.resolve(); });
     if (read) return key;
     signal.throwIfAborted();
-    inputs.print("The editor did not open.");
+    inputs.print(files.readWindow === undefined ? "The editor did not open." : "The setup window did not open.");
   }
   for (let attempt = 0; attempt < remaining; attempt += 1) {
     signal.throwIfAborted();
@@ -1506,7 +1506,7 @@ function pastedTeamClaudeCode(inputs: ModelGatewayResourceInputs, files: PasteFi
   }).then(read => {
     if (read) return code;
     signal.throwIfAborted();
-    inputs.print("The editor did not open.");
+    inputs.print(files.readWindow === undefined ? "The editor did not open." : "The setup window did not open.");
     return (inputs.readCode ?? readHiddenCode)(prompt, signal).then(value => value.trim());
   }).catch((error: unknown) => {
     if (!signal.aborted) inputs.print(publicSetupFailureReason(error, "The code could not be read."));

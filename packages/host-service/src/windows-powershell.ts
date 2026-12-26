@@ -366,10 +366,10 @@ function startScriptHost(executable: string, argumentList: readonly string[]): S
   return startScriptProcess(executable, argumentList, systemRoot ? join(systemRoot, "System32") : undefined);
 }
 
-export function startWindowsScriptProcess(script: string) {
+export function startWindowsScriptProcess(script: string, options: { readonly sta?: boolean } = {}) {
   const program = windowsScriptExecutable(POWERSHELL);
   return startPowerShellScript(script, arguments_ =>
-    spawn(program, [...arguments_], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
+    spawn(program, [...(options.sta ? ["-STA"] : []), ...arguments_], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
 }
 
 type WindowsCliVersionOptions = Readonly<{ cwd?: string; path: string; shell?: string; executionPolicy?: string; budgetMs: number; signal: AbortSignal }>;

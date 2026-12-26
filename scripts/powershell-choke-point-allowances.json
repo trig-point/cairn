@@ -676,6 +676,16 @@
       "arguments": "launch",
       "reason": "createSetupHandoffs: a parameter reaches readPastedValue"
     },
+    "packages/cli/src/setup-handoffs.ts#desktopPasteFiles": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "readWindow"
+      ],
+      "arguments": "data",
+      "reason": "desktopPasteFiles: hands out a PowerShell value"
+    },
     "packages/cli/src/setup-handoffs.ts#readPastedValue": {
       "value": [
         ""
@@ -2911,8 +2921,8 @@
       "reason": "readProtectedText in installedMember"
     },
     "packages/cli/src/model-gateway-install.ts": {
-      "count": 20,
-      "reason": "attemptTeamClaudeLogins in stopAndSignIn; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in signInToTeamClaude (2); createCaDirectory in makeFolderPrivate; createCaDirectory in provisionTeamClaude; guideCodexLogin in provisionModelGatewayInstall; installModelGatewayResources in installModelGateway; pastedTeamClaudeCode in runTeamClaudeLogin; provisionCodexLogins in guideCodexLogin; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogins; securePrivateDirectory in createCaDirectory; signInPersonally in signInToTeamClaude; signInToTeamClaude in provisionTeamClaude; stopAndSignIn in signInPersonally"
+      "count": 26,
+      "reason": "attemptTeamClaudeLogins in stopAndSignIn; configureTeamClaudeCompany in configureTeamClaudeCompanyWithRetry; configureTeamClaudeCompanyWithRetry in signInToTeamClaude (2); createCaDirectory in makeFolderPrivate; createCaDirectory in provisionTeamClaude; desktopPasteFiles in pastedTeamClaudeCode (2); desktopPasteFiles in readCompanyKey (3); desktopPasteFiles in runTeamClaudeLogin; guideCodexLogin in provisionModelGatewayInstall; installModelGatewayResources in installModelGateway; pastedTeamClaudeCode in runTeamClaudeLogin; provisionCodexLogins in guideCodexLogin; provisionModelGatewayInstall in installModelGatewayResources; provisionTeamClaude in provisionModelGatewayInstall; readCompanyKey in configureTeamClaudeCompany; readPastedValue in pastedTeamClaudeCode; readPastedValue in readCompanyKey; runTeamClaudeLogin in attemptTeamClaudeLogins; securePrivateDirectory in createCaDirectory; signInPersonally in signInToTeamClaude; signInToTeamClaude in provisionTeamClaude; stopAndSignIn in signInPersonally"
     },
     "packages/cli/src/model-gateway-update.ts": {
       "count": 35,
@@ -2975,8 +2985,8 @@
       "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); createSetupCommandRunner in uncancelledRunner; runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
-      "count": 55,
-      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedSetupAnswers in readSavedAnswers; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
+      "count": 57,
+      "reason": "adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedSetupAnswers in readSavedAnswers; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
       "count": 14,
@@ -2991,8 +3001,8 @@
       "reason": "memberGatewayKeyAccepted in checkSetupGateway; readProtectedText in checkSetupGateway (2)"
     },
     "packages/cli/src/setup-handoffs.ts": {
-      "count": 2,
-      "reason": "readPastedValue in secret; securePrivateDirectory in readPastedValue"
+      "count": 4,
+      "reason": "readPastedValue in secret; readWindowsPasteWindow in desktopPasteFiles; securePrivateDirectory in readPastedValue; startWindowsScriptProcess in readWindowsPasteWindow"
     },
     "packages/cli/src/setup-host-corpus.ts": {
       "count": 8,
@@ -3047,8 +3057,8 @@
       "reason": "checkSetupReadiness in check (2); createSetupReadinessRuntime in action; createSetupReadinessRuntime in check; createSetupReadinessRuntime in checkSetupReadiness; createSetupReadinessRuntime in createSetupReadinessSteps"
     },
     "packages/cli/src/setup-runner.ts": {
-      "count": 5,
-      "reason": "createSetupHandoffs in runStep; runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
+      "count": 7,
+      "reason": "createSetupHandoffs in runStep; desktopPasteFiles in runStep (2); runStep in timedStep; runSteps in runSetupSteps; takePrivateRunLock in runSteps; timedStep in runSteps"
     },
     "packages/cli/src/setup-tool-install.ts": {
       "count": 10,

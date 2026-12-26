@@ -83,6 +83,36 @@ function assertNoSecret(output: string, environment: NodeJS.ProcessEnv): void {
   assert.equal(output.includes("dummy-private-token"), false, "Secret reached output.");
   assert.equal(Object.values(environment).includes("dummy-private-token"), false, "Secret reached environment.");
 }
+await test("Windows paste retries from the window and consumes the value without a paste file", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const runtime = fixture();
+  const root = await mkdtemp(join(tmpdir(), "setup-paste-window-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const rejected = Buffer.from(" ");
+  const submitted = Buffer.from(" dummy-private-token ");
+  const replies = [rejected, submitted];
+  let consumed: Buffer | undefined;
+  const handoffs = createSetupHandoffs({
+    ...runtime,
+    readSecret: () => assert.fail("must not fall back to the terminal"),
+    pasteFiles: {
+      folder: join(root, "paste"),
+      platform: "win32",
+      secure: () => assert.fail("must not create a paste folder"),
+      readWindow: () => Promise.resolve(replies.shift() ?? assert.fail("unexpected retry")),
+    },
+  });
+  await handoffs.secret("Paste token.", async (value) => {
+    assert.equal(value.toString(), "dummy-private-token");
+    assert.deepEqual(await readdir(root), []);
+    consumed = value;
+  }, undefined, { label: "token", file: "token.txt" });
+  assert.deepEqual(replies, []);
+  assert.ok(submitted.every(byte => byte === 0));
+  assert.ok(rejected.every(byte => byte === 0));
+  assert.ok(consumed?.every(byte => byte === 0));
+  assertNoSecret(runtime.lines.join("\n"), process.env);
+});
+
 await test("secret memory is wiped on success and failure without reaching output or child arguments", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const fail of [false, true]) {
     const runtime = fixture();
