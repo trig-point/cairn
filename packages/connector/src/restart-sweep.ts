@@ -646,7 +646,7 @@ export class RestartSweep {
     });
   }
 
-  private async refused({ cairnAgentId, agentKind }: AgentIdentityRecord, terminalId: string, error: unknown): Promise<Attempt> {
+  private async refused({ cairnAgentId, agentKind, launchSettings }: AgentIdentityRecord, terminalId: string, error: unknown): Promise<Attempt> {
     // One agent's refusals are logged once per connection, however often it is tried.
     if (!this.refusedIds.has(cairnAgentId)) this.options.log("restart sweep: start not confirmed", error);
     this.refusedIds.add(cairnAgentId);
@@ -657,7 +657,10 @@ export class RestartSweep {
       await this.markTried(cairnAgentId, undefined, terminalId);
       return { terminalId, phase: "refused", reason: "waiting for you" };
     }
-    if (error.paid) return { terminalId, phase: "refused", reason: "paid key" };
+    if (error.paid) {
+      const name = launchSettings?.paidKey;
+      return { terminalId, phase: "refused", reason: name === undefined ? "paid key" : `paid key ${name}` };
+    }
     const gemini = agentKind === "gemini" ? geminiRefusalVerdict(error.code, error.refusalCause) : undefined;
     if (gemini?.retry === false) return { terminalId, phase: "refused", reason: gemini.reason };
     if (gemini === undefined && (error.routeMissing || error.final || !PASSING_REFUSALS.has(error.code))) {
