@@ -380,9 +380,9 @@ void test("a pane that never shows a composer is refused as unconfirmed inside i
   assert.ok(time.nowMs < 1998, `refused at ${String(time.nowMs)} ms`);
 });
 
-for (const kind of ["prompt", "image prompt"]) void test(`a ${kind} admitted while the same pane is resizing reads the screen only after the resize settles`, hang, async () => {
-  const attachments = kind === "prompt" ? undefined : {
-    write: async () => [IMAGE_PATH], remove: async () => undefined, forgetPane: async () => undefined,
+for (const label of ["a prompt", "an image prompt"]) void test(`${label} admitted while the same pane is resizing reads the screen only after the resize settles`, hang, async () => {
+  const attachments = label === "a prompt" ? undefined : {
+    write: () => Promise.resolve([IMAGE_PATH]), remove: () => Promise.resolve(), forgetPane: () => Promise.resolve(),
   };
   const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
   let finishResize = (): void => undefined;
