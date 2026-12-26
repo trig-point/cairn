@@ -1,3 +1,4 @@
+import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";
 import { toast } from "sonner";
 import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
@@ -150,6 +151,11 @@ export interface LiveFleetAuth {
   signInExpiry?: AuthContext["signInExpiry"];
 }
 
+type SessionCommandReply = Readonly<{ outcome: "delivered" }> |
+  Readonly<{ outcome: "refused" | "unknown" | "menu-open"; reason: string }>;
+const SESSION_COMMAND_REPLY_WAIT_MS = 30_000;
+const UNKNOWN_SESSION_COMMAND: SessionCommandReply = { outcome: "unknown", reason: "Command delivery unknown" };
+
 export interface UseLiveFleetSourceResult {
   usage: UsageReader;
   trackedWork: TrackedWorkReader;
@@ -191,6 +197,8 @@ export interface UseLiveFleetSourceResult {
   sendTerminalReply: (key: SendKey, epoch: number, data: string) => boolean;
   takeoverAvailable: () => boolean;
   effortKeysAvailable: () => boolean;
+  sessionCommandsAvailable: (nodeId: string) => boolean;
+  sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
   sendPrompt: (
     key: SendKey,
     epoch: number,
@@ -294,6 +302,8 @@ export interface LiveFleetSocketBridge {
   sendTerminalReply: (key: SendKey, epoch: number, data: string) => boolean;
   takeoverAvailable: () => boolean;
   effortKeysAvailable: () => boolean;
+  sessionCommandsAvailable: (nodeId: string) => boolean;
+  sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
   sendPrompt: (
     key: SendKey,
     epoch: number,
@@ -410,6 +420,9 @@ export function createLiveFleetSocketBridge(
   let approvalNodeId: string | undefined;
   let negotiatedProtocolVersion: number | undefined;
   let sidecarOffersAttachments = false;
+  let sidecarOffersSessionCommands = false;
+  const sessionCommandMachines = new Set<string>();
+  const pendingSessionCommands = new Map<string, (reply: SessionCommandReply) => void>();
   let leaseControlsNegotiated = false;
   let joinRoleNegotiated = false;
   // The terminal's own input, so a refusal of it shows Not sent until the operator types again.
@@ -553,6 +566,8 @@ export function createLiveFleetSocketBridge(
     authenticatedSocket = false;
     negotiatedProtocolVersion = undefined;
     sidecarOffersAttachments = false;
+    sidecarOffersSessionCommands = false;
+    sessionCommandMachines.clear();
     leaseControlsNegotiated = false;
     joinRoleNegotiated = false;
     source.setNegotiatedVersion(undefined);
@@ -588,6 +603,7 @@ export function createLiveFleetSocketBridge(
         leaseStore.setConnectionIdentity(acknowledgement.ownerId);
         negotiatedProtocolVersion = acknowledgement.protocolVersion;
         sidecarOffersAttachments = acknowledgement.capabilities.includes(PROMPT_ATTACHMENTS_CAPABILITY);
+        sidecarOffersSessionCommands = acknowledgement.capabilities.includes(SESSION_COMMAND_CAPABILITY);
         leaseControlsNegotiated = acknowledgement.capabilities.includes(LEASE_RENEW_CAPABILITY);
         joinRoleNegotiated = acknowledgement.capabilities.includes(JOIN_ANSWER_ROLE_CAPABILITY);
         source.setNegotiatedVersion(negotiatedProtocolVersion, acknowledgement.capabilities);
@@ -781,7 +797,7 @@ export function createLiveFleetSocketBridge(
     try {
       const message = readUnconsumedMessage(event.data, hostAnswered);
       if (message === undefined) return;
-      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message)) return;
+      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveSessionCommand(message)) return;
       const listingTransportSettled = listingTransport.receive(message, true);
       let corpusMessageReceived = false;
       try {
@@ -813,6 +829,7 @@ export function createLiveFleetSocketBridge(
       }
       if (message.type === "agent.feed.status" && message.nodeId !== undefined) {
         corpusStore.observeInboxAdvertiser(message.nodeId, advertisesCorpusInbox(message));
+        updateSessionCommandAvailability(message, message.nodeId);
       }
       observeDeparture(message);
       source.receive(withNegotiatedAttachments(message, sidecarOffersAttachments));
@@ -858,6 +875,7 @@ export function createLiveFleetSocketBridge(
       markTerminalInputNotSent(requestId);
     }
     pendingOccurrenceKeys.clear();
+    for (const settle of pendingSessionCommands.values()) settle(UNKNOWN_SESSION_COMMAND);
   };
 
   const handleSocketClose: NonNullable<AgentSocketCallbacks["onClose"]> = (): void => {
@@ -869,6 +887,7 @@ export function createLiveFleetSocketBridge(
     authenticatedSocket = false;
     negotiatedProtocolVersion = undefined;
     sidecarOffersAttachments = false;
+    sidecarOffersSessionCommands = false;
     leaseControlsNegotiated = false;
     joinRoleNegotiated = false;
     source.setNegotiatedVersion(undefined);
@@ -962,6 +981,53 @@ export function createLiveFleetSocketBridge(
     const kind = leaseStore.get(key).kind;
     return !leaseControlsNegotiated || (kind !== "yours" && kind !== "release-pending");
   };
+  const sessionCommandsAvailable = (nodeId: string): boolean => authenticatedSocket && sidecarOffersSessionCommands
+    && sessionCommandMachines.has(nodeId);
+
+  function updateSessionCommandAvailability(message: AgentFeedStatusMessage, nodeId: string): void {
+    if (message.status === "feed-available" && message.sessionCommands === true) sessionCommandMachines.add(nodeId);
+    else sessionCommandMachines.delete(nodeId);
+  }
+
+  function receiveSessionCommand(message: ServerMessage): boolean {
+    if (message.type !== "error" && message.type !== "prompt.delivered") return false;
+    const settle = message.requestId === undefined ? undefined : pendingSessionCommands.get(message.requestId);
+    if (settle === undefined) return false;
+    if (message.type === "prompt.delivered") settle({ outcome: "delivered" });
+    else if (message.code === "delivery-unconfirmed") settle(UNKNOWN_SESSION_COMMAND);
+    else settle({ outcome: message.code === "session-command-menu-open" ? "menu-open" : "refused", reason: message.message });
+    return true;
+  }
+
+  const sendSessionCommand: UseLiveFleetSourceResult["sendSessionCommand"] = (key, epoch, text) => {
+    const takeover = inputTakesOver(key);
+    const occurrenceId = key.targetOccurrenceId;
+    if (!sessionCommandsAvailable(key.nodeId)) return Promise.resolve({ outcome: "refused", reason: "Not supported" });
+    if (occurrenceId === undefined || !inputPermitted(key, epoch, takeover) || !occurrenceTargetAvailable(negotiatedProtocolVersion)) {
+      return Promise.resolve({ outcome: "refused", reason: "Agent session changed" });
+    }
+    if (!isSessionCommandText(text)) return Promise.resolve({ outcome: "refused", reason: "Send one slash command" });
+    const requestId = createPromptRequestId();
+    const frame = JSON.stringify({ type: "session.prompt", requestId, nodeId: key.nodeId, sessionId: key.sessionId,
+      occurrenceId, epoch, prompt: text, sessionCommand: true, ...(takeover ? { takeover: true } : {}) });
+    if (!clientFrameFits(frame)) return Promise.resolve({ outcome: "refused", reason: FRAME_TOO_LARGE_TEXT });
+    return new Promise((resolve) => {
+      const settle = (reply: SessionCommandReply) => {
+        clearTimeout(timer);
+        pendingSessionCommands.delete(requestId);
+        resolve(reply);
+      };
+      const timer = setTimeout(() => settle(UNKNOWN_SESSION_COMMAND), SESSION_COMMAND_REPLY_WAIT_MS);
+      pendingSessionCommands.set(requestId, settle);
+      try {
+        if (refs.sendRef.current(frame)) return;
+      } catch (error: unknown) {
+        source.reportProtocolError(redactError(error));
+      }
+      settle(UNKNOWN_SESSION_COMMAND);
+    });
+  };
+
   const effortKeysAvailable = (): boolean => {
     return negotiatedProtocolVersion !== undefined;
   };
@@ -1769,6 +1835,8 @@ export function createLiveFleetSocketBridge(
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    sessionCommandsAvailable,
+    sendSessionCommand,
     sendPrompt,
     attachmentsNegotiated: () => sidecarOffersAttachments,
     sendAnswer,
@@ -1976,6 +2044,8 @@ export function useLiveFleetSource(
     sendTerminalReply: bridge.sendTerminalReply,
     takeoverAvailable: bridge.takeoverAvailable,
     effortKeysAvailable: bridge.effortKeysAvailable,
+    sessionCommandsAvailable: bridge.sessionCommandsAvailable,
+    sendSessionCommand: bridge.sendSessionCommand,
     sendPrompt: bridge.sendPrompt,
     attachmentsNegotiated: bridge.attachmentsNegotiated,
     answerStore,
