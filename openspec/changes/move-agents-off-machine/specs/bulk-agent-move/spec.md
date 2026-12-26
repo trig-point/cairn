@@ -1,8 +1,28 @@
 ## ADDED Requirements
 
+### Requirement: A machine has a mode that every start obeys
+
+The host SHALL keep one share per machine from 0 to 100 percent with its setter, the time it was set and an optional end time, and it MUST survive a restart. At the end time the share MUST count as 100 without further action. At 0 percent the host MUST refuse every new managed start, resume and restart on that machine before anything is created there, whoever asks. Between 1 and 99 percent the share MUST scale the machine's lane limit and its heavy-command limit. A machine without a measured limit MUST allow at most two lanes and no heavy command while it is light. An agent that Cairn restores after its own update keeps its place.
+
+#### Scenario: Start on a machine that is off
+- **WHEN** a lane start names a machine at 0 percent
+- **THEN** it is refused with the end time and the name of an eligible machine that has room, or with the statement that none has confirmed room
+
+#### Scenario: End time passes
+- **WHEN** the end time passes while Cairn is stopped, and Cairn starts again
+- **THEN** the machine admits lanes as before the mode was set
+
+#### Scenario: Automatic choice
+- **WHEN** Cairn chooses a machine for a lane
+- **THEN** a machine at 0 percent is left out and the others count only their allowed share
+
+#### Scenario: Mode set on the machine that runs the host
+- **WHEN** the operator or the director turns that machine off
+- **THEN** the answer names the host, the gateway and the agents that go on running there
+
 ### Requirement: One plane command covers the source inventory
 
-Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. Cairn MUST persist the hold at the managed admission boundary and settle earlier starts and resumes before confirming the source inventory. The hold remains until the operator releases the operation and every affected lane has a confirmed owner. The same command MUST accept an operation ID to recover interrupted work.
+Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way. Credit Genie's lanes MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
 
 #### Scenario: Several lanes on one machine
 - **WHEN** the operator requests a move from a connected source with Claude and Codex lanes
@@ -16,9 +36,13 @@ Cairn SHALL accept one authenticated command to move every Cairn-managed agent o
 - **WHEN** a managed start or resume was accepted before the hold and its process has yet to appear
 - **THEN** Cairn settles that action or confirms it cannot still start before trusting the inventory
 
-#### Scenario: Operator releases an incomplete move
-- **WHEN** the operator abandons a move with an unresolved handoff
-- **THEN** Cairn reconciles the handoff and holds admission until every lane's owner is confirmed, reporting what needs retry when verification fails
+#### Scenario: Operator cancels an incomplete move
+- **WHEN** the operator cancels a move with an unresolved handoff
+- **THEN** Cairn moves no further lane, reconciles the handoff and holds that lane until its owner is confirmed, reporting what needs retry when verification fails
+
+#### Scenario: Director runs on the source
+- **WHEN** the director that asked for the move runs on the source
+- **THEN** it moves last, keeps its role and identity, and the move goes on while it is away
 
 #### Scenario: Source inventory unavailable
 - **WHEN** the source disconnects before its complete inventory is confirmed
@@ -26,7 +50,7 @@ Cairn SHALL accept one authenticated command to move every Cairn-managed agent o
 
 ### Requirement: Placement respects destination choice and capacity
 
-Cairn SHALL accept operator-selected destinations or automatically assign to the eligible destination with the most remaining lane capacity after live counts and in-progress reservations. The source and any other machine under a source admission hold are ineligible. Until measured-capacity enforcement is enabled under fleet-capacity-admission, the operator's per-machine cap supplies capacity. Publishing measurements does not enable enforcement. Once enabled, placement MUST use verified measured capacity through the shared guard and an operator cap can only lower a valid measured limit. Operator caps and destination load admission MUST still apply. Ordinary managed starts and bulk moves MUST reserve capacity atomically at the same admission boundary. A missing required capacity, count or load reading MUST be treated as unknown. A lane MUST have a named reason if placement cannot proceed.
+Cairn SHALL assign each lane to the eligible destination with the most remaining lane capacity, read again for each lane, or to the destination the operator names. A destination is eligible when it has the repository, the provider's sign-in and the permission mode. The source and any machine that is off are ineligible. Until measured-capacity enforcement is enabled under fleet-capacity-admission, the operator's per-machine cap supplies capacity. Publishing measurements does not enable enforcement. Once enabled, placement MUST use verified measured capacity through the shared guard and an operator cap can only lower a valid measured limit. Operator caps and destination load admission MUST still apply. The start on the destination MUST pass the ordinary admission. A move holds no reservation of its own. A missing required capacity, count or load reading MUST be treated as unknown. A lane MUST have a named reason if placement cannot proceed.
 
 #### Scenario: Operator places a lane explicitly
 - **WHEN** a lane names a destination that is at capacity
@@ -34,35 +58,39 @@ Cairn SHALL accept operator-selected destinations or automatically assign to the
 
 #### Scenario: Automatic placement with concurrent requests
 - **WHEN** eligible machines have different remaining capacity and a normal managed start and a bulk move contend for the last slot
-- **THEN** the plane uses confirmed capacity, counts and reservations, admits at most one lane to that slot, and recalculates eligibility and remaining capacity for the other lane
+- **THEN** the ordinary admission lets at most one of them in, and Cairn chooses again for a moved lane that was refused before its source was committed
 
 #### Scenario: Unavailable destination reading
 - **WHEN** a required capacity or count is unknown, or the load check refuses admission
 - **THEN** the destination admits no lane from that attempt and the operator sees the specific reason
 
-### Requirement: Stop waits until the lane is idle
+### Requirement: The stop waits a short time and names what is lost
 
-Cairn MUST refuse new input with a retry message, including attempts to take over the lease, and account for every input accepted before the hold. It MUST confirm that earlier input finished or was cancelled, the current turn and tracked commands finished, and the provider's session files settled before it stops the lane and exports the session. If safe stop cannot be proven before the wait expires, the lane MUST stay on the source with a reason and a retry action.
+Cairn MUST refuse new input with a retry message, including attempts to take over the lease, and account for every input accepted before the hold. It MUST wait up to 60 seconds for the current turn and its commands to finish, then interrupt the turn and end the exact process. It MUST NOT export the session before that process and every child that can write the session or the worktree have ended. The result MUST name what was cut off, and the moved agent MUST be told to check its last action before repeating it. Cairn MUST NOT replay a command.
 
 #### Scenario: Command in flight
 - **WHEN** a tracked command is running on one source lane and another lane is ready to move
-- **THEN** the ready lane can proceed and the busy lane waits until the command finishes and safe stop is verified
+- **THEN** the ready lane proceeds, and the busy lane is interrupted after 60 seconds and moved with a note on what was cut off
 
-#### Scenario: Idle state is uncertain
-- **WHEN** Cairn lacks positive evidence that it can stop the lane safely at the deadline, including when the session is waiting for approval or tool state is unreadable
-- **THEN** it leaves the lane on the source, reports why, and restores ordinary lane input
+#### Scenario: A writer survives the stop
+- **WHEN** the process or a child that can still write the session or the worktree cannot be shown to have ended
+- **THEN** nothing is exported, the lane stays on the source, and the result names what still runs
 
 ### Requirement: Destination has the lane's working state
 
-Cairn MUST verify the destination worktree at the source repository identity and exact commit, preserving its branch or detached HEAD before importing into that working directory. For a clean worktree it SHALL transfer committed branch objects that the destination cannot fetch from the permitted remote. A dirty or unsupported worktree or a conflicting destination checkout MUST remain a visible per-lane failure without discarding source work.
+Cairn MUST verify the destination worktree at the source repository identity and exact commit, preserving its branch or detached HEAD before importing into that working directory. It SHALL transfer committed branch objects that the destination cannot fetch from the permitted remote, the staged changes, the unstaged changes and the untracked files that Git does not ignore. An unsupported worktree or a conflicting destination checkout MUST remain a visible per-lane failure without discarding source work.
 
 #### Scenario: Unpushed branch
 - **WHEN** the source worktree is clean and its branch tip exists only on the source
 - **THEN** the destination worktree contains the same branch and exact commit before resume and no publishing push is needed
 
-#### Scenario: Dirty or conflicting worktree
-- **WHEN** the source has staged, unstaged or untracked work, or the destination has a conflicting checkout
-- **THEN** Cairn identifies the worktree issue, preserves existing work, and leaves the lane running for retry after correction if the issue was discovered before stop
+#### Scenario: Uncommitted work
+- **WHEN** a file has a staged change and a further unstaged change, and another file is untracked
+- **THEN** the destination has the same index, the same file contents and the untracked file, and the source keeps its own
+
+#### Scenario: Conflicting checkout
+- **WHEN** the destination has the branch at another commit or checked out elsewhere
+- **THEN** Cairn names the conflict, changes no ref on the destination and preserves the source work
 
 ### Requirement: Connector transport verifies complete bundles
 
@@ -91,6 +119,10 @@ Claude lanes MUST preserve the existing verified move, including its hash after 
 #### Scenario: Claude session above 1 MiB
 - **WHEN** rewritten Claude session files total more than 1,048,576 bytes
 - **THEN** Cairn skips headless resume and observes the original session ready for input in the managed destination pane before reporting the lane moved
+
+#### Scenario: Lane comes back to a machine it left
+- **WHEN** a Claude lane moved from A to B, moves back to A and later leaves A again
+- **THEN** each move resumes the whole conversation under its original session ID, and the marker of an earlier move blocks none of them
 
 #### Scenario: Interactive resume needs input
 - **WHEN** interactive resume presents an action the operator must take
@@ -134,10 +166,10 @@ Cairn SHALL persist recoverable per-lane progress and verify each uncertain step
 
 ### Requirement: The result states whether the source can go offline
 
-Cairn SHALL show one result for every inventoried lane, with its identity, source, destination when assigned, last confirmed step and the reason or next action when unresolved. The operation MUST report success only when all lanes are confirmed, a fresh complete inventory shows no agents remaining under the source admission hold, and the source hosts no service required by the remaining fleet or the resumed lanes. It MUST return a nonzero CLI result when interrupted or unresolved and expose the operation ID for retry. A confirmed empty source satisfies the inventory requirement. Reopening source admission invalidates any prior offline verdict for that source.
+Cairn SHALL show one result for every inventoried lane, with its identity, source, destination when assigned, last confirmed step and the reason or next action when unresolved. The operation MUST report success only when all lanes are confirmed, a fresh complete inventory shows no agents remaining while the source is off, and the source hosts no service required by the remaining fleet or the resumed lanes. It MUST return a nonzero CLI result when interrupted or unresolved and expose the operation ID for retry. A confirmed empty source satisfies the inventory requirement. Reopening source admission invalidates any prior offline verdict for that source.
 
 #### Scenario: Complete move
-- **WHEN** all destination lanes and links are confirmed, the held source inventory is empty and required services remain available
+- **WHEN** all destination lanes and links are confirmed, the inventory of the source, which is off, is empty and required services remain available
 - **THEN** the command exits successfully and says “Source can go offline.”
 
 #### Scenario: Empty source hosts a required service
