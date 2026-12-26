@@ -1,6 +1,6 @@
 import { sameLaunchSeat, type LaunchSeat } from "@cairn/contract";
 
-import { selectAgent } from "./derive.ts";
+import { machineRosterComplete, selectAgent } from "./derive.ts";
 import type { AgentRow, DepartedAgent, FleetSnapshot, SessionAgentRow } from "./model.ts";
 import { departureMatchesSelection, type AgentSelection } from "./selection.ts";
 
@@ -38,7 +38,7 @@ export function resolveAgentRoute(snapshot: FleetSnapshot, selection: AgentSelec
 function returningSessionTarget(snapshot: FleetSnapshot, selection: AgentSelection): AgentRouteTarget {
   const { machine, occurrenceId, sessionId, unreadable } = selection;
   if (unreadable === true || machine === undefined || occurrenceId === undefined || !usableSessionId(sessionId)
-    || !snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live" && feed.rosterComplete !== false)) {
+    || !machineRosterComplete(snapshot, machine)) {
     return { kind: "not-found" };
   }
   const localRows = snapshot.agents.filter((row) => row.machine === machine);

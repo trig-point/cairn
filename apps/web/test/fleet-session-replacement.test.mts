@@ -52,7 +52,7 @@ function departure(sessionId: string | null, occurrenceId: string, extra: Partia
 function fleet(agents: readonly AgentRow[], departures: readonly DepartedAgent[]): FleetSnapshot {
   return {
     agents: [...agents],
-    feeds: [{ machine: NODE, feed: "live", since: null }],
+    feeds: [{ machine: NODE, feed: "live", since: null, rosterComplete: true }],
     departures: [...departures],
     transport: { state: "live", since: null, reason: null },
   };
@@ -147,6 +147,20 @@ void test("a missing launch waits for the machine to finish listing returning ro
     ...fleet([RETURNED], []),
     feeds: [{ machine: NODE, feed: "live", since: null, rosterComplete: false }],
   }), "not-found");
+});
+
+void test("a different launch replayed first cannot take the original launch's address", () => {
+  const source = new LiveFleetSource({ onProtocolError: (error) => assert.fail(error) });
+  source.setTransportState("live");
+  source.receive({ ...stateFrame("s-old", "o-twin"), agentId: "term-twin" });
+  assert.equal(targetSummary(source.snapshot()), "not-found");
+  source.receive(stateFrame("s-old", "o-old"));
+  source.receive({ ...FEED_AVAILABLE, rosterComplete: true });
+  assert.equal(targetSummary(source.snapshot()), "exact o-old");
+});
+
+void test("a listed launch with a different session blocks reconnect fallback", () => {
+  assert.equal(targetSummary(fleet([row("s-other", "o-old"), RETURNED], [])), "not-found");
 });
 
 void test("a known departure takes precedence over a returning session", () => {

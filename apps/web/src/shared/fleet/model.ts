@@ -253,8 +253,8 @@ export interface MachineFeed {
   isHost?: true;
   feed: FeedState;
   since: string | null;
-  /** False while a reconnected machine is still sending its agent list. */
-  rosterComplete?: false;
+  /** True once the machine reports that its full agent list has arrived. */
+  rosterComplete?: boolean;
   unavailable?: MachineUnavailableState;
   /** Present only with the version-mismatch state; absent there means neither side was reported. */
   versionMismatch?: MachineVersionMismatch;
