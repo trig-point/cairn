@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { fetchPublishedFile, publishedBuild, publishedDigest } from "../packages/journeys/support/install-download.mts";
+import { fetchPublishedFile, publishedBuild, publishedDigest, publishedPlace } from "../packages/journeys/support/install-download.mts";
 import { bootstrapKeys, publicKeys } from "../scripts/archive-names.mts";
 import { isMainModule } from "../scripts/main-module.mts";
 
@@ -16,10 +16,11 @@ async function download(url: string, request: typeof fetch): Promise<Buffer> {
 /** Writes the build's runtime and bootstrap archives and their `.sha256` files flat into `directory`, which must not exist yet. */
 export async function keepInstallBuild(environment: NodeJS.ProcessEnv, directory: string, request: typeof fetch = fetch): Promise<string[]> {
   const selected = publishedBuild(environment);
+  const place = await publishedPlace(selected, request);
   await mkdir(directory);
   try {
     const kept: string[] = [];
-    for (const keys of [publicKeys(selected.build), bootstrapKeys(selected.build)]) {
+    for (const keys of [publicKeys(selected.build, place), bootstrapKeys(selected.build, place)]) {
       const name = basename(keys.archive), checksumUrl = `${selected.downloads}/${keys.checksum}`;
       const checksum = await download(checksumUrl, request);
       const expected = publishedDigest(checksum.toString("utf8"), name, checksumUrl);

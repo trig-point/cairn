@@ -144,10 +144,11 @@ void test("a refused Herdr replacement leaves a missing Windows release link unt
   await writeFile(herdr, "");
   const scheduler = fixture.scheduler!;
   const before = [...scheduler.operations];
-  const outcome = await runHostInstall({ ...rerun, restartHerdr: true, herdr }, candidate);
+  // Test contract corrected because: a host without a model gateway may replace Herdr with consent.
+  const outcome = await runHostInstall({ ...rerun, herdr }, candidate);
   assert.equal(target(fixture), "missing");
   assert.equal(outcome.status, "refused");
-  assert.equal(outcome.reasonCode?.code, "herdr-restore-unavailable");
+  assert.match(outcome.reason, /--restart-herdr/u);
   assert.deepEqual(scheduler.operations, before);
 }));
 

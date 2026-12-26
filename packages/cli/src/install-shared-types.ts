@@ -172,13 +172,11 @@ export type HerdrChangeCause = "definition-changed" | "task-host-changed" | "pen
   | "task-asset-unhealthy" | "not-running" | "antigravity-unverified" | "legacy-removal";
 
 export const HERDR_CONSENT_CODE = "herdr-change-needs-herdr-track";
-export const HERDR_RESTORE_UNAVAILABLE_CODE = "herdr-restore-unavailable";
 
 /** A refusal a runner can match without reading the text. */
-export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; cause: HerdrChangeCause }
-  | { code: typeof HERDR_RESTORE_UNAVAILABLE_CODE; cause: "missing-restore-handler" }>;
+export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; cause: HerdrChangeCause }>;
 
-export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted" | "rerun"; paneId: string; name: string; reason: string }>;
+export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted" | "rerun" | "restarting"; paneId: string; name: string; reason: string }>;
 
 export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
 

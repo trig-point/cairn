@@ -53,6 +53,7 @@ import {
 } from "@cairn/contract/config";
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
+import { codexSessionRoute } from "./codex-paid-session.ts";
 import { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
 import { createCommandProofReader } from "./claude-command-proof.ts";
@@ -65,7 +66,7 @@ import {
   decodeUnixSocketPath,
   monotonicNowMs,
 } from "@cairn/herdr-client";
-import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError, type FleetConnectorOptions } from "./connector.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
@@ -214,7 +215,7 @@ function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccoun
   return {
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
-    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys }),
+    ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
     ...(modelGateway?.endpoints === undefined ? {} : { providerEndpoints: modelGateway.endpoints }),
   };
 }
@@ -486,10 +487,11 @@ export async function buildConnector(
   let resetServer: Awaited<ReturnType<typeof startSettingsResetServer>> | undefined;
   let resetStarting: Promise<void> | undefined;
   const appliedPaneGeometry = new AppliedPaneGeometry({ onDiagnostic });
+  const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const claudeSettingsFiles = new ClaudeSettingsFiles({
     routeDirectory: claudeSettingsDirectory(connectorConfig.paths.stateRoot),
     onDiagnostic,
-    ...(process.platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}),
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
   });
   claudeSettingsFiles.recover();
   const launchRouteTable = new LaunchRouteTable(connectorConfig.agentRoutes);
@@ -601,6 +603,7 @@ export async function buildConnector(
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
   const connector = new FleetConnector({
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
     machineName: () => {
@@ -807,7 +810,9 @@ export async function buildConnector(
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
     ownSignIn: () => fleetGateway.usesOwnSignIn(),
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
-    geminiMode: () => fleetGateway.geminiMode(),
+    codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
+      codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
+    newGeminiStart: () => fleetGateway.newGeminiStart(process.platform),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -820,7 +825,7 @@ export async function buildConnector(
       },
       undefined, managed, requireGateway,
     )),
-    onFleetModelGateway: (fleet, geminiMode) => fleetGateway.acknowledged(fleet, geminiMode),
+    onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
@@ -844,6 +849,7 @@ export async function buildConnector(
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
+      geminiHome: connectorConfig.transcript.geminiHome,
     },
     sessionTokens: createSessionTokensReader({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -933,7 +939,7 @@ export async function buildConnector(
         onDiagnostic: (message) => writeLine(process.stderr, message),
       }, entry),
     },
-  });
+  } satisfies FleetConnectorOptions & { newGeminiStart: FleetConnectorOptions["newGeminiStart"] });
   connectorHolder.connector = connector;
   if (publication.store !== undefined) operationStores.set(connector, publication.store);
   reportLockFailure?.();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -7,7 +7,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { parse } from "smol-toml";
 import { herdrConfigWithRestoreOff, herdrRestoreKept, keepHerdrRestoreOff, putHerdrRestoreBack } from "../src/herdr-restore-setting.ts";
 import { recoverMemberHerdrConfig } from "../src/member-herdr-restore.ts";
-import { returnHerdrRestore, setRestartResume, settleRestartPair } from "../src/herdr-restart-switch.ts";
+import { setRestartResume, settleRestartPair } from "../src/herdr-restart-switch.ts";
 
 /** The parser's tables have no prototype, which a strict comparison tells from a plain object. */
 const plain = (text: string) => JSON.parse(JSON.stringify(parse(text))) as { session?: { resume_agents_on_restore?: boolean }; keys?: object };
@@ -141,13 +141,30 @@ void test("the switch names the installed Herdr files, and is left unwritten whe
   assert.equal(left.connector?.restartResume, undefined);
 });
 
+void test("a config that can no longer be edited keeps an earlier switch, and says which side restores", { skip: process.platform === "win32" }, async (context) => {
+  const made = await machine(context);
+  const real = join(made.paths.home, "real.toml");
+  await writeFile(real, ON.replace("= true", "= false"));
+  await symlink(real, made.path);
+  await written(made.paths.configPath, true);
+  const lines: string[] = [];
+  const config = { connector: {} } as Parameters<typeof setRestartResume>[0];
+  await setRestartResume(config, made.paths, "/bin/herdr", line => lines.push(line));
+  assert.equal(config.connector?.restartResume?.executable, "/bin/herdr");
+  await settleRestartPair(made.paths, { ...switching, print: (line: string) => lines.push(line) });
+  assert.match(lines.join("\n"), /^Herdr's config was not edited: [^\n]+ Its restore is off, so Cairn keeps restarting agents\.$/u);
+  await writeFile(real, ON);
+  await setRestartResume(config, made.paths, "/bin/herdr", line => lines.push(line));
+  assert.match(lines.at(-1) ?? "", /^Herdr keeps restoring agents itself: /u);
+});
+
 void test("Herdr's setting follows the config on disk, both ways", async (context) => {
   const made = await machine(context, ON);
   const lines: string[] = [];
   const saying = { ...switching, print: (line: string) => lines.push(line) };
   await written(made.paths.configPath, true);
   for (let run = 0; run < 2; run += 1) await settleRestartPair(made.paths, saying);
-  assert.deepEqual([lines, await herdrRestoreKept(made.paths)], [["Turned off Herdr's own agent restore; Cairn restarts agents."], true]);
+  assert.deepEqual([lines, await herdrRestoreKept(made.paths)], [["Turned off Herdr's own agent restore. Cairn restarts the agents it started; others come back as a shell."], true]);
   await written(made.paths.configPath, false);
   await settleRestartPair(made.paths, saying);
   assert.deepEqual([await made.read(), await herdrRestoreKept(made.paths)], [ON, false]);
@@ -159,7 +176,8 @@ void test("only a kept value is put back, so an open upgrade's backup stays for 
   const backup = join(made.paths.herdr, "config.toml.cairn-member-restore.json");
   const open = JSON.stringify({ original: ON, disabled: off, mode: 0o600 });
   await writeFile(backup, open, { mode: 0o600 });
-  await returnHerdrRestore(made.paths, switching);
+  await written(made.paths.configPath, false);
+  await settleRestartPair(made.paths, switching);
   assert.deepEqual([await made.read(), await readFile(backup, "utf8")], [off, open]);
 });
 
@@ -175,8 +193,27 @@ void test("a put-back that fails says why and what to do, and an unreadable conf
   assert.equal(await made.read(), off);
   assert.match(lines.splice(0)[0] ?? "", /^Herdr's restore setting was left as it is: .* cannot be read \(SyntaxError\)\. .*by hand; the earlier value is in /u);
   await writeFile(made.path, "not toml [\n");
-  await returnHerdrRestore(made.paths, saying);
+  await written(made.paths.configPath, false);
+  await settleRestartPair(made.paths, saying);
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? "", /^Herdr's restore setting was not put back: .*TOML.*\. Set resume_agents_on_restore in .*config\.toml by hand; the earlier value is in /u);
   assert.doesNotMatch(lines[0] ?? "", /Retry|\n/u);
+  // The same parser error on the way to "off" is cut to its first line too.
+  await written(made.paths.configPath, true);
+  await settleRestartPair(made.paths, saying);
+  assert.match(lines[1] ?? "", /^Herdr still restores agents itself: .*TOML/u);
+  assert.doesNotMatch(lines[1] ?? "", /\n/u);
+});
+
+void test("an unreadable config is spoken of only where a value was kept, and by the error's code", async (context) => {
+  const made = await machine(context, ON);
+  const lines: string[] = [];
+  const saying = { ...switching, print: (line: string) => lines.push(line) };
+  // A folder where the config belongs reads as an error that has a code.
+  await mkdir(made.paths.configPath);
+  await settleRestartPair(made.paths, saying);
+  assert.deepEqual([lines, await made.read()], [[], ON]);
+  await keepHerdrRestoreOff(made.paths, process.platform, nodeConfigWriteOperations);
+  await settleRestartPair(made.paths, saying);
+  assert.match(lines[0] ?? "", /cannot be read \(EISDIR\)/u);
 });

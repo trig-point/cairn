@@ -623,7 +623,7 @@ async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, co
   const held = await heldCacheFiles(plan, context);
   if (held.length > 0) {
     held.forEach((path) => context.print(`In use by another program: ${path}`));
-    context.print("Nothing removed. Close Claude, Codex and the ChatGPT app, then rerun.");
+    context.print("Cairn was not removed. Close Claude, Codex and the ChatGPT app, then rerun.");
     if (preStopped) context.print("Cairn is stopped.");
     return undefined;
   }

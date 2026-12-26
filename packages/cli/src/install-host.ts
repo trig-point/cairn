@@ -62,7 +62,7 @@ import { earlierGatewayPinLines, installModelGateway } from "./model-gateway-ins
 import { hostGatewayRerunCommand, hostTunnelRerunCommand } from "./install-command.ts";
 import { applyThenClearTunnelStrays, TunnelStrayRefusal } from "./tunnel-strays.ts";
 import { plannedHerdrUserVariables, reconcileUserVariables } from "./windows-user-environment.ts";
-import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, missingHerdrRestoreHandler, startsHerdr, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
+import { checkPlannedHerdrRestart, herdrConsentRefusal, HerdrConsentRequired, herdrRerunHint, herdrRestartCheck, herdrResumeLines, startsHerdr, requireHerdrConsent, serviceRestartProgress, withHerdrResume } from "./install-herdr-lanes.ts";
 import { MemberHerdrConfigRecoveryError, memberHerdrRestore, recoverMemberHerdrConfig } from "./member-herdr-restore.ts";
 import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair } from "./herdr-restart-switch.ts";
 
@@ -488,7 +488,7 @@ async function hostServiceChangeRefusal(context: ProgressContext & { guidedSetup
 
 function hostHerdrRestore(plan: Parameters<typeof memberHerdrRestore>[0], config: CairnConfig, context: HostInstallContext,
   stage: PlanStage, consent: boolean) {
-  if (stage === "configuration" || !consent || config.connector?.modelGateway === undefined) return undefined;
+  if (stage === "configuration" || !consent) return undefined;
   return memberHerdrRestore(plan, config, context);
 }
 
@@ -537,10 +537,6 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   // An interrupted Herdr restore is put back only once the Herdr question is past, and before prepare reads its config.
   if (stage !== "check") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
   const restoreHerdr = hostHerdrRestore({ paths, priorText: configPlan.priorConfigText }, config, context, stage, consent);
-  if (stage !== "configuration") {
-    const missingRestore = missingHerdrRestoreHandler(plans, consent, restoreHerdr !== undefined);
-    if (missingRestore !== undefined) return { refusal: missingRestore };
-  }
   const checkHerdrRestart = herdrRestartCheck(manager, consent, restoreHerdr?.prepare);
   const blocked = await hostServiceChangeRefusal({ guidedSetup: context.guidedSetup === true, clock: context.clock ?? admissionClock,
     progress: context.progress, phases: context.phases }, manager, record, config, hostServiceTarget(context, "connector"), plans, stage === "configuration" ? undefined : checkHerdrRestart);

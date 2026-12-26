@@ -1,13 +1,14 @@
 import { transportDebugEnabled } from "@cairn/host-service";
-import { CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
+import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
+import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type ConnectorHelloAckFrame, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -15,7 +16,8 @@ import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } fr
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
-import type { UnroutedGemini } from "./unrouted-gemini.ts";
+import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
+import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
@@ -25,7 +27,8 @@ import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, gi
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
-import { paidAccount, type LaunchAccount } from "../paid-conversations.ts";
+import { paidAccount, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
+import type { CodexSessionRoute } from "../codex-paid-session.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
@@ -35,10 +38,10 @@ import { readSessionSettingsWithin, type SessionSettingsReader } from "../sessio
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
-  CLAUDE_SHIM_REMOVES, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
+  CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
-import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading } from "../pane-cli-probe.ts";
+import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
@@ -109,6 +112,7 @@ import {
   type AgentRenameActionResult,
   type AgentRestartsResult,
   type AgentSettingsReadResult,
+  type AgentPaidModelReadResult,
   type AgentSessionsTokensActionResult,
   type AgentCommandProof,
   type AgentSessionsListActionResult,
@@ -365,6 +369,8 @@ export type ActionExecutorOptions = Readonly<{
   /** `waitMs` is how long the route may take before the action's own reply would be late. */
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   paidConversationsPath?: string;
+  /** Read for a Codex resume with no paid record, in the resumed agent's Codex home; undefined is the connector's own. */
+  codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined) => Promise<CodexSessionRoute>;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
@@ -380,7 +386,7 @@ export type ActionExecutorOptions = Readonly<{
   startProcessReader?: AgentProcessReader | undefined;
   unroutedGemini?: UnroutedGemini | undefined;
   hasGeminiChildEnvironment?: typeof hasGeminiChildEnvironment;
-  windowsPrivacy?: StarterRecordPrivacy;
+  windowsPrivacy?: StarterRecordPrivacy | undefined;
   platform?: NodeJS.Platform;
   /** What terminal.open reads to decide a Windows pane's gh login; tests supply their own. */
   environment?: NodeJS.ProcessEnv;
@@ -418,6 +424,8 @@ export type ActionExecutorOptions = Readonly<{
   identities?: AgentIdentityPort;
   /** Reads what the person changed inside a session being resumed; absent, the saved values apply. */
   sessionSettings?: SessionSettingsReader | undefined;
+  /** Whether a paid key serves a model, asked through this machine's paid port. */
+  readPaidModel?: ((name: string, model: string, waitMs: number, signal: AbortSignal) => Promise<AgentPaidModelReadResult>) | undefined;
   /**
    * The vendor readers for transcript.read and transcript.item.read. Each is offered only while a
    * reader that serves it is registered and controlBufferedBytes is present, since a reply paced by
@@ -462,8 +470,8 @@ export type ActionExecutorOptions = Readonly<{
   }> | undefined;
   /** True only on a machine known to run agents on its own logins. */
   ownSignIn?: (() => boolean) | undefined;
-  /** The fleet's saved Gemini mode, from the last hello acknowledgement. */
-  geminiMode?: (() => ConnectorHelloAckFrame["geminiMode"]) | undefined;
+  /** What a new Gemini start does on this machine now, as its gateway serves. */
+  newGeminiStart?: (() => NewGeminiStart) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -514,6 +522,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
+  /** A Codex resume with no paid record, until its file has been looked at. */
+  codexSession?: { sessionId: string; listUnreadable: boolean };
   /** A resume replaces it once, to add the saved model and effort. */
   request: ConnectorActionRequestFrame;
   readonly link: ActionControlLink;
@@ -522,6 +532,8 @@ type PendingAction = {
   settled: boolean;
   sent: boolean;
   fallbackBusy?: FallbackStartWrite | undefined;
+  /** Cairn typed into the pane, and its shell has not been seen alone in front since. */
+  shellTyped?: boolean;
   finishAfterFallbackCleanup?: (() => void) | undefined;
   madeStart?: { id: string; bound: boolean; release(): void };
   cancelled: boolean;
@@ -550,6 +562,7 @@ type PendingAction = {
 
 type ActionResult =
   | AgentSettingsReadResult
+  | AgentPaidModelReadResult
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
   | StartAttemptActionResult
@@ -624,6 +637,9 @@ const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
 const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const TYPED_SHELL_SETTLE_CEILING_MS = 5_000;
+// Prompt hooks run one after another with gaps of milliseconds, so two readings this far apart see past a gap.
+const TYPED_SHELL_QUIET_WINDOW_MS = 250;
 const LANE_SHELL_UNIDENTIFIED = "Could not identify a supported lane shell.";
 const LANE_SHELL_UNPREPARED = "Could not prepare GitHub lane shell setup.";
 const LANE_SHELL_UNSENT = "Could not send GitHub lane shell setup.";
@@ -670,7 +686,7 @@ type MarkedProcessObservation = Readonly<{
   pidBirthMs: number | null;
   reread: "not-attempted" | "matched" | "changed" | "failed";
   second?: ReturnType<typeof foregroundProcessSummary>;
-  reason?: "marker-not-found" | "birth-unavailable" | "birth-before-write";
+  reason?: "marker-not-found" | "record-pending" | "birth-unavailable" | "birth-before-write";
 }>;
 
 class ManagedLaunchObservationError extends Error {
@@ -680,6 +696,12 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
+/** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
+const WINDOWS_GEMINI_PROOF_MS = 5_000;
+/** From the typed line: node and agy start, the record, the start time and the proof, which alone takes seconds cold. */
+const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
+/** A launch with no running process and unchanged this long is swept, before the next launch here. */
+const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
 const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
 
@@ -802,6 +824,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.restarts": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
+  // It reads the balancer's model list through the paid port.
+  "agent.paid-model.read": new Map(),
   // Reads the session's own transcript file.
   "agent.command.proof": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
@@ -832,6 +856,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "balancer.providerKeys",
   "pane.read",
   "agent.settings.read",
+  "agent.paid-model.read",
   "agent.sessions.tokens",
   "corpus.approval.read",
   "review-round.checkpoint",
@@ -870,6 +895,7 @@ const LANE_SHELL_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 const PAID_RECORD_UNREADABLE = "The paid record for this conversation cannot be read.";
+const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
@@ -941,10 +967,12 @@ export class ActionExecutor {
   private pendingManagedCreates = 0;
   private readonly launchRoute: ActionExecutorOptions["launchRoute"];
   private readonly paidConversationsPath: string | undefined;
+  private readonly codexSessionRoute: ActionExecutorOptions["codexSessionRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
-  private readonly geminiMode: ActionExecutorOptions["geminiMode"];
+  private readonly newGeminiStart: ActionExecutorOptions["newGeminiStart"];
   private readonly identities: ActionExecutorOptions["identities"];
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
+  private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
   private readonly windowsPrivacy: StarterRecordPrivacy | undefined;
@@ -1036,14 +1064,16 @@ export class ActionExecutor {
     this.corpusMcpFlags = options.corpusMcpFlags;
     this.launchRoute = options.launchRoute;
     this.paidConversationsPath = options.paidConversationsPath;
+    this.codexSessionRoute = options.codexSessionRoute;
     this.ownSignIn = options.ownSignIn;
-    this.geminiMode = options.geminiMode;
+    this.newGeminiStart = options.newGeminiStart;
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
     this.probeClaudeNeverOpened = options.probeClaudeNeverOpened;
     this.identities = options.identities;
     this.sessionSettings = options.sessionSettings;
+    this.readPaidModel = options.readPaidModel;
     this.startProcessReader = options.startProcessReader;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.windowsPrivacy = options.windowsPrivacy;
@@ -1072,7 +1102,8 @@ export class ActionExecutor {
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
         && (actionName !== "balancer.accounts" || options.providerAccounts !== undefined)
         && (actionName !== "balancer.gatewayEndpoints" || options.providerEndpoints !== undefined)
-        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)),
+        && (actionName !== "balancer.providerKeys" || options.providerKeys !== undefined)
+        && (actionName !== "agent.paid-model.read" || options.readPaidModel !== undefined)),
     );
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
@@ -1227,7 +1258,7 @@ export class ActionExecutor {
         type: "connector.action.request", requestId, nodeId: this.nodeId, fence, daemonGeneration: generation,
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
-          workingDirectory: target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
+          workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
           ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
           ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }) },
       }, link);
@@ -1245,7 +1276,8 @@ export class ActionExecutor {
     const routeMissing = reason.code === "gateway-unreachable" && reason.cause === GATEWAY_CONFIGURATION_CAUSE;
     const argumentsRefused = reason.code === "daemon-refused"
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
-    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true);
+    throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true,
+      "cause" in reason ? reason.cause : undefined);
   }
 
   // parseSidecarFrame validates pane.read before receive; agent.prompt limits are still checked here.
@@ -1530,6 +1562,8 @@ export class ActionExecutor {
         return await this.executeSessionTokens(entry, entry.request.payload);
       case "agent.settings.read":
         return await this.readResumedSettings(entry, entry.request.payload);
+      case "agent.paid-model.read":
+        return await this.paidModelReading(entry, entry.request.payload.name, entry.request.payload.model);
       case "agent.restarts":
         if (this.agentRestarts === undefined) throw new ActionRefusalError("unsupported-action", "This connector lists no restarts");
         this.assertRunnable(entry);
@@ -1572,6 +1606,7 @@ export class ActionExecutor {
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-configured" };
     if (request.op === "list") return await port.list(signal);
+    if (request.op === "usage") return await accounts.gemini!.usage(signal);
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
@@ -1648,11 +1683,21 @@ export class ActionExecutor {
         signal: entry.abort.signal,
         remainingMs: () => entry.deadline.remainingMs(),
       });
-      if (kind !== "claude" || this.agentProfileStateRoot === undefined) return result;
+      if (kind !== "claude") return result;
+      const listed = result.entries.map((session) => {
+        try {
+          const paidKey = paidAccount(this.paidConversationsPath, session.sessionId);
+          return paidKey === null ? session : { ...session, paidKey };
+        } catch (error: unknown) {
+          this.onDiagnostic(`paid record unreadable for ${session.sessionId}`, error);
+          return { ...session, paidRecord: "unreadable" as const };
+        }
+      });
+      if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
       const entries = [];
       const verified = new Set<string>();
       const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.floor(entry.deadline.remainingMs() / 2))]);
-      for (const session of result.entries) {
+      for (const session of listed) {
         const profileStatus = await this.claudeListProfile(session.sessionId, resolved.absolutePath, signal, verified);
         entries.push({ ...session, profileStatus });
       }
@@ -2137,9 +2182,10 @@ export class ActionExecutor {
         capturedAtMs,
         startResolutionMs: START_TIME_RESOLUTION_MS[processTable.platform],
       };
-      const capture = captureProcessTree({ ...input,
+      const marked = await this.captureMarkedGeminiPid(entry, paneId, report?.agentKind, input.processInfo);
+      const capture = captureProcessTree({ ...input, launcherPid: marked?.launcherPid,
         agentKind: report?.agentKind ?? "unknown", maxProcesses: report?.maxProcesses ?? DEFAULT_KILL_MAX_CAPTURED_PROCESSES,
-        verifiedGeminiPid: await this.captureMarkedGeminiPid(entry, paneId, report?.agentKind, input.processInfo),
+        verifiedGeminiPid: marked?.pid,
       });
       record({
         status: capture.status,
@@ -2276,9 +2322,11 @@ export class ActionExecutor {
     const conversation = conversationId === undefined ? undefined
       : await this.capturedGeminiConversation(entry, request.payload.paneId, conversationId);
     const geminiConversation = conversation === "unrecorded" ? "unreadable" as const : conversation;
+    const marked = await this.captureMarkedGeminiPid(entry, request.payload.paneId, request.payload.agentKind, processInfo);
     const capture = wireCapture(captureProcessTree({
       processInfo,
-      verifiedGeminiPid: await this.captureMarkedGeminiPid(entry, request.payload.paneId, request.payload.agentKind, processInfo),
+      verifiedGeminiPid: marked?.pid,
+      launcherPid: marked?.launcherPid,
       rows: table.rows,
       agentKind: request.payload.agentKind,
       platform: processTable.identityPlatform,
@@ -2295,7 +2343,7 @@ export class ActionExecutor {
   }
 
   private async captureMarkedGeminiPid(entry: PendingAction, paneId: string, kind: string | undefined,
-    info: ReturnType<typeof paneProcessInfoFrom>): Promise<number | undefined> {
+    info: ReturnType<typeof paneProcessInfoFrom>): Promise<Readonly<{ pid: number; launcherPid: number | undefined }> | undefined> {
     if (kind !== "gemini" || !this.mayHoldMarkedGemini(paneId, info)) return undefined;
     const reserveMs = entry.request.action === "pane.close" ? CLOSE_REPLY_RESERVE_MS : 0;
     const deadline = Deadline.at(entry.deadline.atMs - reserveMs, this.clock);
@@ -2310,7 +2358,11 @@ export class ActionExecutor {
         if (typeof pane?.workspace_id !== "string" || typeof pane.terminal_id !== "string") return undefined;
         const proof = await this.readMarkedLaunchProof({ paneId, workspaceId: pane.workspace_id, terminalId: pane.terminal_id },
           { deadline, entry, signal });
-        return proof?.pid;
+        if (proof === undefined) return undefined;
+        // The starter only names a label: failing to read it keeps the agent that is already proven.
+        const launcherPid = this.platform !== "win32" ? undefined : await geminiLaunchOwner(proof.script)
+          .catch((error: unknown) => { this.onDiagnostic("Gemini capture could not read the launch's starter", error); return undefined; });
+        return { pid: proof.pid, launcherPid };
       } catch {
         this.onDiagnostic("Gemini capture could not read the pane");
         return undefined;
@@ -3289,7 +3341,7 @@ export class ActionExecutor {
       if (proof === undefined) return undefined;
       const state = await this.provenProcessState(proof);
       if (state === "exited") {
-        if (sample !== undefined) retireLauncherAfterExit(sample.marker.link, proof.pid, error => this.onDiagnostic("Managed launch claim retirement failed", error));
+        if (sample !== undefined && this.platform !== "win32") retireLauncherAfterExit(sample.marker.link, proof.pid, error => this.onDiagnostic("Managed launch claim retirement failed", error));
         return { kind: "ready", attemptId, process: "exited" };
       }
       if (state !== "running" || sample === undefined || !sameLaunchProcess(sample.process, proof) || !await matches()) return undefined;
@@ -3508,7 +3560,7 @@ export class ActionExecutor {
   }
 
   private async verifyMarkedProcess(marker: LaunchMarker, first: { info: unknown; pid: number | undefined },
-    read: () => Promise<unknown>, observe?: (reading: MarkedProcessObservation) => void, notBeforeMs = -Infinity) {
+    read: () => Promise<unknown>, observe?: (reading: MarkedProcessObservation) => void, notBeforeMs = -Infinity, bounds?: ProcessReadBounds) {
     const birth = first.pid === undefined ? undefined : await this.startProcessReader?.readBirth(first.pid);
     if (birth === undefined || birth.startedAtMs < notBeforeMs) {
       observe?.({ first: foregroundProcessSummary(first.info), pidBirthMs: birth?.startedAtMs ?? null, reread: "not-attempted",
@@ -3520,7 +3572,7 @@ export class ActionExecutor {
       throw error;
     });
     const matched = markedProcess(second, marker) === first.pid
-      && await this.markedEnvironmentMatches(marker, birth);
+      && await this.markedEnvironmentMatches(marker, birth, bounds);
     observe?.({ first: foregroundProcessSummary(first.info), pidBirthMs: birth.startedAtMs, reread: matched ? "matched" : "changed",
       second: foregroundProcessSummary(second) });
     return matched ? birth : undefined;
@@ -3532,7 +3584,9 @@ export class ActionExecutor {
     try {
       return await isMarkedGeminiAgent({ ...marker, childEnv }, agent, {
         platform: this.platform, readEnvironment: this.hasGeminiChildEnvironment, windowsPrivacy: this.windowsPrivacy,
-        onDiagnostic: this.onDiagnostic, bounds,
+        onDiagnostic: this.onDiagnostic,
+        bounds: this.platform !== "win32" ? bounds
+          : { signal: bounds?.signal, timeoutMs: Math.min(bounds?.timeoutMs ?? WINDOWS_GEMINI_PROOF_MS, WINDOWS_GEMINI_PROOF_MS) },
       }) === true;
     } catch (error) {
       this.onDiagnostic("Gemini launch owner could not be read", error);
@@ -3567,7 +3621,7 @@ export class ActionExecutor {
   }
 
   private async sampleMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
-    launcher: PreparedManagedLauncher, expectedTerminal: string, notBeforeMs: number, deadline: Deadline) {
+    launcher: PreparedManagedLauncher, expectedTerminal: string, notBeforeMs: number, deadline: Deadline, actionDeadline: Deadline) {
     const { attempt, paneId } = request.payload;
     let process: ProcessIdentity | undefined;
     let reading: MarkedProcessObservation | "terminal-unread" | "terminal-mismatch" | "read-failed" = "terminal-unread";
@@ -3583,33 +3637,61 @@ export class ActionExecutor {
       const terminalId = asOptionalRecord(pane.pane)?.terminal_id;
       if (typeof terminalId === "string" && terminalId.length > 0) reading = "terminal-mismatch";
       if (terminalId === expectedTerminal) {
-        const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
         reading = "read-failed";
-        do {
-          const info = await read();
-          const pid = markedProcess(info, launcher.marker);
-          if (pid !== undefined) {
-            process = await this.verifyMarkedProcess(launcher.marker, { info, pid }, read,
-              observed => { reading = observed; }, notBeforeMs);
-            break;
-          }
-          reading = { first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted", reason: "marker-not-found" };
-          if (!startingMarkedProcess(info, launcher.marker) && !await launcherStillStarting(info, launcher)) break;
-          await this.waitForLaunchPoll(deadline);
-        } while (!deadline.expired());
+        process = await this.pollMarkedStart(request, launcher, notBeforeMs, deadline, observed => { reading = observed; });
       }
     } catch (error) {
       this.logStartDiagnostic(request.requestId, "sampling", `read_error=${safeErrorName(error)}`);
     }
+    // A proof that lands after the window does not count.
+    if (this.windowsGemini(launcher) && deadline.expired()) process = undefined;
     if (process === undefined) this.logStartDiagnostic(request.requestId, "sampling", `phase=sample notBeforeMs=${notBeforeMs} observation=${JSON.stringify(reading)}`);
     if (initialIdentity !== undefined && captureSocketIdentity() === initialIdentity) daemonIdentity = initialIdentity;
     if (this.platform === "win32" && launcher.kind === "gemini") {
-      daemonIdentity = await this.readWindowsHerdrIdentity(request.daemonGeneration, paneId, Deadline.after(2_000, this.clock));
+      daemonIdentity = await this.readWindowsHerdrIdentity(request.daemonGeneration, paneId,
+        Deadline.after(Math.min(WINDOWS_GEMINI_PROOF_MS, actionDeadline.remainingMs()), this.clock));
     }
     if (attempt !== undefined) {
       this.startAttempts?.sampleStart(attempt.id, request.daemonGeneration, paneId, process, process !== undefined, this.clock(), daemonIdentity);
     }
     return process;
+  }
+
+  /** Reads the pane until the launched process is proven, gone or out of time. */
+  private async pollMarkedStart(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    launcher: PreparedManagedLauncher, notBeforeMs: number, deadline: Deadline,
+    observe: (reading: MarkedProcessObservation) => void): Promise<ProcessIdentity | undefined> {
+    const read = async () => (await this.readStartForeground(request, "pane.process_info", "pane_process_info")).process_info;
+    do {
+      // Asked before the reading: unclaimed then, so whatever it shows was still on the way to the script.
+      const unclaimed = launcher.marker.record === undefined && await launcher.armed();
+      const info = await read();
+      const pid = markedProcess(info, launcher.marker);
+      const recordPending = pid !== undefined && await geminiRecordPending(launcher.marker, this.onDiagnostic);
+      if (pid !== undefined && !recordPending) {
+        const { proven, again } = await this.proveMarkedStart(launcher, { info, pid }, read, observe, notBeforeMs, deadline);
+        if (!again) return proven;
+      } else {
+        observe({ first: foregroundProcessSummary(info), pidBirthMs: null, reread: "not-attempted",
+          reason: recordPending ? "record-pending" : "marker-not-found" });
+        const pending = launcher.marker.record !== undefined ? await windowsLaunchPending(launcher)
+          : unclaimed || startingMarkedProcess(info, launcher.marker) || await launcherInFront(info, launcher);
+        if (!pending) break;
+      }
+      await this.waitForLaunchPoll(deadline);
+    } while (!deadline.expired());
+    return undefined;
+  }
+
+  /** One proof of the process the pane shows; `again` when a slow read on Windows says nothing about the launch. */
+  private async proveMarkedStart(launcher: PreparedManagedLauncher, first: { info: unknown; pid: number },
+    read: () => Promise<unknown>, observe: (reading: MarkedProcessObservation) => void, notBeforeMs: number, deadline: Deadline) {
+    let reason: MarkedProcessObservation["reason"];
+    const proven = await this.verifyMarkedProcess(launcher.marker, first, read,
+      reading => { reason = reading.reason; observe(reading); }, notBeforeMs,
+      // The launch's own time left, which the Windows proof limit never lengthens.
+      this.platform === "win32" ? { timeoutMs: deadline.remainingMs() } : undefined);
+    return { proven, again: proven === undefined && this.windowsGemini(launcher) && reason === "birth-unavailable" };
   }
 
   private async listStartAgents(entry: PendingAction): Promise<readonly RawAgentSnapshot[]> {
@@ -3629,7 +3711,7 @@ export class ActionExecutor {
   }
 
   private async readMarkedLaunchProof(target: LaunchProofTarget, capture?: { deadline: Deadline; entry: PendingAction; signal: AbortSignal }):
-    Promise<{ attemptId: string; pid: number } | undefined> {
+    Promise<{ attemptId: string; pid: number; script: string } | undefined> {
     if (this.platform !== "darwin" && this.platform !== "linux" && this.platform !== "win32") return undefined;
     const { workspaceId, paneId, terminalId } = target;
     if (![workspaceId, paneId, terminalId].every(id => typeof id === "string" && id.length > 0)) {
@@ -3640,7 +3722,8 @@ export class ActionExecutor {
     const { link, generation } = connection;
     const exact = { workspaceId, paneId, terminalId };
     const params = { pane_id: exact.paneId };
-    const options = { expectedGeneration: generation, deadline: capture?.deadline ?? Deadline.after(2_000, this.clock) };
+    const options = { expectedGeneration: generation,
+      deadline: capture?.deadline ?? Deadline.after(this.platform === "win32" ? WINDOWS_GEMINI_PROOF_MS : 2_000, this.clock) };
     const paneMatches = async () => {
       const reply = await this.client.request(this.nodeId, "pane.get", params, "pane_info", options);
       const pane = asOptionalRecord(reply.pane);
@@ -3661,27 +3744,41 @@ export class ActionExecutor {
       const first = await readInfo();
       const pid = agentProcessId(first);
       if (pid === undefined) return undefined;
-      const bounds = () => capture === undefined ? undefined : { timeoutMs: capture.deadline.remainingMs(), signal: capture.signal };
-      const birth = await this.startProcessReader?.readBirth(pid, bounds());
-      if (birth?.pid !== pid || (capture !== undefined && options.deadline.expired())) return undefined;
-      const last = await readInfo();
-      if (!await paneMatches() || options.deadline.expired()) return undefined;
-      const matchesLive = ({ marker, process }: NonNullable<ReturnType<typeof candidates>>[number]) =>
-        sameLaunchProcess(birth, process) && markedProcess(first, marker) === pid && markedProcess(last, marker) === pid;
-      const initial = before.filter(matchesLive);
-      const matches = candidates()?.filter(matchesLive);
-      if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
-      const matched = matches[0]!;
+      const live = await this.matchLiveCandidate(candidates, before, { first, pid, readInfo, paneMatches }, options.deadline, capture);
+      if (live === undefined) return undefined;
+      const { matched, birth, bounds } = live;
       // Claude and Codex have no marked launch on Windows.
       if (this.platform === "win32" && matched.marker.childEnv === undefined) return undefined;
-      if (!await this.markedEnvironmentMatches(matched.marker, birth, bounds())) return undefined;
+      // A Windows proof is slow enough to outlast its limit, so it gets the time left and a late answer counts for nothing.
+      const windows = this.platform === "win32";
+      const left = windows ? { timeoutMs: options.deadline.remainingMs(), signal: capture?.signal } : bounds();
+      if (!await this.markedEnvironmentMatches(matched.marker, birth, left) || (windows && options.deadline.expired())) return undefined;
       const current = this.currentLaunchConnection?.();
       if (current?.link !== link || current.generation !== generation || !currentScope()) return undefined;
-      return { attemptId: matched.id, pid };
+      return { attemptId: matched.id, pid, script: matched.marker.script };
     } catch {
       this.onDiagnostic(capture === undefined ? "Launch recovery proof could not be read" : "Gemini capture proof could not be read");
       return undefined;
     }
+  }
+
+  /** The one recorded launch whose process is the pane's, the same before and after the second read. */
+  private async matchLiveCandidate<Candidate extends Readonly<{ id: string; marker: LaunchMarker; process: ProcessIdentity }>>(
+    candidates: () => readonly Candidate[] | undefined, before: readonly Candidate[],
+    pane: Readonly<{ first: unknown; pid: number; readInfo: () => Promise<unknown>; paneMatches: () => Promise<boolean> }>,
+    deadline: Deadline, capture: { deadline: Deadline; signal: AbortSignal } | undefined) {
+    const { first, pid, readInfo, paneMatches } = pane;
+    const bounds = () => capture === undefined ? undefined : { timeoutMs: capture.deadline.remainingMs(), signal: capture.signal };
+    const birth = await this.startProcessReader?.readBirth(pid, bounds());
+    if (birth?.pid !== pid || (capture !== undefined && deadline.expired())) return undefined;
+    const last = await readInfo();
+    if (!await paneMatches() || deadline.expired()) return undefined;
+    const matchesLive = ({ marker, process }: Candidate) =>
+      sameLaunchProcess(birth, process) && markedProcess(first, marker) === pid && markedProcess(last, marker) === pid;
+    const initial = before.filter(matchesLive);
+    const matches = candidates()?.filter(matchesLive);
+    if (initial.length !== 1 || matches?.length !== 1 || matches[0]!.id !== initial[0]!.id) return undefined;
+    return { matched: matches[0]!, birth, bounds };
   }
 
   private markedProofScope(target: LaunchProofTarget, link: ActionControlLink, generation: number,
@@ -3984,7 +4081,7 @@ export class ActionExecutor {
     if (attempt !== undefined && await this.readPaneTerminalId(entry, paneId) !== attempt.terminalId) {
       throw new ActionRefusalError("not-authorized", "Attempt pane changed");
     }
-    const account = this.startAccount(request.payload);
+    const account = this.noteStartAccount(entry, request.payload);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
     const kind = request.payload.kind;
@@ -4027,6 +4124,8 @@ export class ActionExecutor {
     const route = gemini ?? await resolveRoute();
     this.requirePaidRoute(account, route, request.requestId, resume !== undefined);
     if (!route.accepted) throw launchRouteRefusal(route, needsGateway);
+    const started = this.withPaidCodex(account, request.payload, { pinned: pinned !== undefined, resumed: resume !== undefined },
+      route, launchFlags.flags);
     const launch: LaunchProgress = { recorded: false, written: false };
     let mayHaveStarted = false;
     let releaseProfile: (() => void) | undefined;
@@ -4035,9 +4134,10 @@ export class ActionExecutor {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
       assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
+      await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
-      const result = await this.launchWithIdentity(entry, launch, route, [...launchFlags.flags, ...permissionFlags,
+      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
         ...settingsFlags.flags], corpusMcpFlags.flags, resume, github, pinned);
       mayHaveStarted = true;
       return result;
@@ -4077,9 +4177,21 @@ export class ActionExecutor {
     return gemini;
   }
 
-  private startAccount({ kind, resumeSessionId, paidKey, relayed }: AgentStartActionPayload): LaunchAccount {
+  /** The paid key of this start; a Codex resume with none is noted, so that its file is looked at. */
+  private noteStartAccount(entry: PendingAction, payload: AgentStartActionPayload): LaunchAccount {
+    const listed = this.startAccount(payload);
+    if (payload.kind === "codex" && payload.resumeSessionId !== undefined && !listed) {
+      entry.codexSession = { sessionId: payload.resumeSessionId, listUnreadable: listed === undefined };
+    }
+    return listed ?? null;
+  }
+
+  /** Undefined is a Codex resume whose list can't be read: its session file then decides. */
+  private startAccount({ kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount | undefined {
+    const unrouted = kind === "codex" && paidKey !== undefined && expectedRoute === undefined;
     if (resumeSessionId === undefined) {
       if (relayed === true && paidKey !== undefined) throw startRefusal("Launch it in Cairn Web");
+      if (unrouted) throw startRefusal(PAID_START_UNROUTED);
       return paidKey ?? null;
     }
     let listed: LaunchAccount;
@@ -4087,12 +4199,57 @@ export class ActionExecutor {
       listed = paidAccount(this.paidConversationsPath, resumeSessionId);
     } catch (error: unknown) {
       this.onDiagnostic(`paid record unreadable for ${resumeSessionId}`, error);
+      if (kind === "codex" && paidKey === undefined && this.codexSessionRoute !== undefined) return undefined;
       throw startRefusal(PAID_RECORD_UNREADABLE);
     }
-    const refusal = paidKey !== undefined && (kind !== "claude" || paidKey !== listed) ? "This conversation does not run on that paid key."
+    const paidKind = kind === "claude" || kind === "codex";
+    const refusal = paidKey !== undefined && (!paidKind || paidKey !== listed) ? "This conversation does not run on that paid key."
       : relayed === true && listed !== null ? "Resume it in Cairn Web" : undefined;
     if (refusal !== undefined) throw startRefusal(refusal);
-    return kind === "claude" ? listed : null;
+    if (unrouted) throw startRefusal(PAID_START_UNROUTED);
+    return paidKind ? listed : null;
+  }
+
+  /**
+   * Before the first write of a Codex resume with no paid record. Refused when the file says it ran on a
+   * paid key, or when neither the list nor the file can be read. Runs once, with the first home given.
+   */
+  private async checkCodexSession(entry: PendingAction, codexHome: string | undefined): Promise<void> {
+    const session = entry.codexSession;
+    if (session === undefined || this.codexSessionRoute === undefined) return;
+    delete entry.codexSession;
+    const route = await this.codexSessionRoute(session.sessionId, entry.abort.signal, codexHome);
+    if (route === "ordinary" || route === "unreadable" && !session.listUnreadable) return;
+    const local = this.localResumes.get(entry.request.requestId);
+    if (local !== undefined) local.paidRefused = true;
+    throw startRefusal(route === "paid" ? "This Codex session ran on a paid key that has no record."
+      : "This Codex session's file was not found or cannot be read.");
+  }
+
+  /** For a paid Codex start: the model under the key's prefix, and the record a new agent needs before its pane. */
+  private withPaidCodex(account: LaunchAccount, payload: AgentStartActionPayload,
+    { pinned, resumed }: Readonly<{ pinned: boolean; resumed: boolean }>,
+    route: Extract<LaunchRouteOutcome, { accepted: true }>, launchFlags: readonly string[]) {
+    if (account === null || payload.kind !== "codex") return { route, launchFlags };
+    if (pinned || payload.profileHandoff !== undefined) throw startRefusal("A paid Codex agent cannot use a pinned profile.");
+    const folder = this.paidConversationsPath;
+    const model = payload.model === undefined ? undefined : paidModel(account, payload.model);
+    const launch = buildLaunchFlags(model === undefined ? payload : { ...payload, model });
+    if (model === undefined || model.includes("'") || !launch.accepted || folder === undefined
+      || !resumed && (payload.cairnAgentId === undefined || this.identities === undefined)) {
+      throw startRefusal("A paid Codex agent needs a model and a recorded session.");
+    }
+    const recordSession = (sessionId: string): void => {
+      try {
+        recordPaidSession(folder, sessionId, account);
+      } catch (error: unknown) {
+        this.onDiagnostic(`paid record not written for ${sessionId}`, error);
+        throw startRefusal("This paid agent's session could not be recorded.");
+      }
+    };
+    // A Codex start is never on the Gemini route, whose outcome is the other kind.
+    return { route: { ...route as StandardLaunchRoute, flags: [...route.flags, "-c", `model='${model}'`], recordSession },
+      launchFlags: launch.flags };
   }
 
   private requirePaidRoute(account: LaunchAccount, route: LaunchRouteOutcome, requestId: string, resumed: boolean): void {
@@ -4133,9 +4290,12 @@ export class ActionExecutor {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) {
-      const mode = this.geminiMode?.();
-      if (mode === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["mode-unreadable"]);
-      return requested || mode === "api";
+      const start = this.newGeminiStart?.();
+      if (start === undefined) return requested;
+      if (start.route === "refused") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS[start.reason]);
+      if (start.route === "own-sign-in") return requested;
+      if (payload.expectedRoute !== undefined && !requested) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+      return true;
     }
     const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
     if (conversation === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversations-unreadable"]);
@@ -4210,10 +4370,14 @@ export class ActionExecutor {
   private async agyHasEnded(entry: PendingAction, paneId: string): Promise<boolean> {
     const info = asOptionalRecord((await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info);
+    if (this.platform === "win32") {
+      // The shell's own children are enough: Node puts agy in a job that ends with its starter, so agy never outlives it.
+      const shellPid = info?.shell_pid;
+      return typeof shellPid === "number" && this.processTable !== undefined
+        && windowsShellState(await this.readTable(entry, this.processTable), shellPid).kind === "idle";
+    }
     if (foregroundShellVerdict(info) !== "qualified" || this.processTable === undefined) return false;
-    const table = await this.readTable(entry, this.processTable);
-    return table.kind === "ok" && table.rows.some(row => row.pid === info?.shell_pid)
-      && !table.rows.some(row => row.parentPid === info?.shell_pid && (row.kind !== "valid" || programName(row.basename) === "agy"));
+    return noAgyUnderShell(info, await this.readTable(entry, this.processTable));
   }
 
   private gatewayRecords<Result>(operation: () => Result): Result {
@@ -4370,6 +4534,26 @@ export class ActionExecutor {
       ...(effort === undefined ? {} : { effort }), settingsAreFallback: true }, record?.launchSettings,
     { ...changed, newer: launchedAtMs !== undefined });
     return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
+  }
+
+  private async paidModelReading(entry: PendingAction, name: string, model: string): Promise<AgentPaidModelReadResult> {
+    if (this.readPaidModel === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no paid model list");
+    const limit = new AbortController();
+    const waitMs = Math.floor(entry.deadline.remainingMs() / 2);
+    const cancelTimer = this.timer(() => limit.abort(), waitMs);
+    try {
+      return await this.readPaidModel(name, model, waitMs, AbortSignal.any([entry.abort.signal, limit.signal]));
+    } finally {
+      cancelTimer();
+    }
+  }
+
+  /** A key or a model can go between the host's question and the start, so the start asks again. */
+  private async requirePaidModel(entry: PendingAction, account: LaunchAccount, { kind, model, expectedRoute }: AgentStartActionPayload): Promise<void> {
+    if (typeof account !== "string" || kind !== "codex" || expectedRoute === undefined || model === undefined) return;
+    const { answer } = await this.paidModelReading(entry, account, model);
+    if (answer === "served") return;
+    throw startRefusal(answer === "not-served" ? "This paid key does not serve that model." : "The paid key's model list could not be read.");
   }
 
   /** An unreadable or slow session never holds up a resume: the saved values apply. */
@@ -4675,7 +4859,7 @@ export class ActionExecutor {
       if (foregroundShellVerdict(process.process_info) !== "qualified") throw new Error("Codex launch shell is unavailable.");
       const nonce = randomUUID().replaceAll("-", "");
       await this.requestDaemon(entry, "pane.send_input", { ...paneParams, text: codexPaneProbe(nonce, profile.probeDigest), keys: ["Enter"] },
-        "ok", deadline, { readOnly: true });
+        "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; } });
       while (!deadline.expired()) {
         const result = await call("pane.read", { ...paneParams, source: "recent", lines: 20, format: "text" }, "pane_read");
         const lines = requireString(requireRecord(result.read, "Codex probe"), "text", "Codex probe").split(/\r?\n/u);
@@ -4814,34 +4998,31 @@ export class ActionExecutor {
     const setupBeforeTarget = repo === undefined || (useManagedProbe && pinned === undefined);
     if (setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const daemonIdentity = this.daemonSocketIdentity();
-    let probeTyped = false;
     const target = useManagedProbe
-      ? await this.managedLaunchTarget(entry, paneId, kind,
-        { pinned, gateway: route.gateway, onProbeWritten: () => { probeTyped = true; } })
+      ? await this.managedLaunchTarget(entry, paneId, kind, { pinned, gateway: route.gateway })
       : undefined;
     if (target !== undefined && attempt !== undefined && receipt !== undefined && (kind === "codex" || kind === "claude")) {
+      await this.checkCodexSession(entry, pinned?.launch.environment.CODEX_HOME ?? target.context?.environment.CODEX_HOME);
       const result = await this.writeResolvedMarkedStart(entry, request, launch, args, target, {
         kind, paneId, terminalId: attempt.terminalId, receipt, trustSeeded, repo, announce, pinned, daemonIdentity,
       });
       return { result, unmarked: false };
     }
     if (pinned !== undefined) throw new ActionRefusalError("profile-unverified", "A pinned Codex launch needs the marked launcher.");
-    if (probeTyped && attempt !== undefined) {
-      await this.waitForFallbackShell(entry, paneId, attempt.terminalId);
-    }
     // Herdr's own agent.start inherits the pane shell, so an unmarked start carries its environment there.
     if (!setupBeforeTarget) await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, kind === "claude", announce, startEnvironment);
     const local = this.localResumes.get(request.requestId)?.target;
-    const checked = (local?.duringUpgrade === true || local?.unasked === true) && kind === "codex"
-      ? await this.confirmResumeHookTrust(entry, local, args) : undefined;
-    const probe = await this.checkCodexVersion(entry, { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
+    const { probe, checked } = await this.checkFallbackVersion(entry, local, args,
+      { kind, pinned, paneId, terminalId: attempt?.terminalId, daemonIdentity });
     // A second listing could fail and drop the switch-off the first one passed with, and Codex would ask.
     const unaskedArgs = local?.unasked === true && checked !== undefined ? [...args, ...checked] : undefined;
     const launchArgs = unaskedArgs ?? (kind === "codex" ? await this.checkFallbackHookTrust(entry, probe, args, trustSeeded) : args);
+    await this.checkCodexSession(entry, probe?.reading.cliHome || undefined);
     const fallback = attempt === undefined || receipt === undefined ? undefined : {
       requestId: request.requestId, attemptId: attempt.id, generation: request.daemonGeneration,
       paneId, terminalId: attempt.terminalId, name, receipt,
     };
+    await this.settleTypedShell(entry, paneId);
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
@@ -4884,7 +5065,8 @@ export class ActionExecutor {
   private async gatewayReceipt(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     receipt: AttemptReceipt | undefined): Promise<AttemptReceipt | undefined> {
     const daemonIdentity = this.platform !== "win32" ? this.daemonSocketIdentity()
-      : await this.readWindowsHerdrIdentity(request.daemonGeneration, request.payload.paneId, Deadline.after(2_000, this.clock));
+      : await this.readWindowsHerdrIdentity(request.daemonGeneration, request.payload.paneId,
+        Deadline.after(WINDOWS_GEMINI_PROOF_MS, this.clock));
     return receipt === undefined || daemonIdentity === undefined ? receipt : { ...receipt, daemonIdentity };
   }
 
@@ -4900,6 +5082,14 @@ export class ActionExecutor {
     if (target === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-unavailable"]);
     const verifyRoute = () => verifyGeminiRoute(route);
     await verifyRoute();
+    if (this.platform === "win32") {
+      const windows = await this.prepareWindowsGeminiStart(entry, request, args, route, target.executable, repo, announce);
+      // The table is read again as the line is written, so a command begun since the first look keeps the pane.
+      return await this.writeMarkedLaunch(entry, request, launch, receipt, windows.launcher, undefined, async () => {
+        await verifyRoute();
+        await this.requireIdleWindowsGeminiShell(entry, windows.info);
+      });
+    }
     const directory = this.githubLaneCommands;
     const setup = directory === undefined || repo === undefined ? [] : [githubLaneLaunchSetup(directory, repo, false, announce)];
     const launcher = await prepareManagedLauncher("gemini", target.executable, paneId, args,
@@ -4909,21 +5099,107 @@ export class ActionExecutor {
     return await this.writeMarkedLaunch(entry, request, launch, receipt, launcher, undefined, verifyRoute);
   }
 
+  private async requireIdleWindowsGeminiShell(entry: PendingAction, info: unknown): Promise<WindowsPaneShell> {
+    const record = asOptionalRecord(info);
+    const shell = windowsPaneShell(record);
+    const front = record?.foreground_processes;
+    if (shell === undefined && Array.isArray(front) && front.some(item => asOptionalRecord(item)?.pid !== record?.shell_pid)) {
+      throw new ActionRefusalError("busy", "Pane is running a program.");
+    }
+    if (shell === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
+    await this.requireIdleWindowsGitHubPane(entry, shell, entry.deadline);
+    return shell;
+  }
+
+  /** The Windows half of `writeGeminiStart`: the lane setup, then an idle pane, then the starter's files. */
+  private async prepareWindowsGeminiStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    args: readonly string[], route: GeminiGatewayLaunchRoute, executable: string, repo: string | undefined, announce: boolean) {
+    const { paneId, attempt } = request.payload;
+    const environment = this.startEnvironment(entry, request.payload);
+    const attempts = this.requireStartAttempts(entry);
+    const readShell = async () => {
+      const { process_info: info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+        "pane_process_info", undefined, { readOnly: true });
+      return { info, shell: await this.requireIdleWindowsGeminiShell(entry, info) };
+    };
+    // Before the lane setup types anything: a shell or a path that can't take the line refuses with a clean pane.
+    if (!geminiLaunchQuotable((await readShell()).shell.kind, dirname(attempts.launcherRoot))) {
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
+    }
+    await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, false, announce, environment);
+    const { info, shell } = await readShell();
+    const root = this.windowsPrivacy === undefined ? undefined
+      : await protectGeminiLaunchRoot(dirname(attempts.launcherRoot), this.windowsPrivacy);
+    if (root === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
+    const variables = Object.entries(environment);
+    let launcher: ReturnType<typeof prepareGeminiWindowsLauncher>;
+    try {
+      await expireGeminiLaunches(root, STALE_GEMINI_LAUNCH_MS, this.wallClock().getTime(),
+        error => this.onDiagnostic("An old Gemini launch could not be swept", error));
+      launcher = prepareGeminiWindowsLauncher({ root, shell: shell.kind, executable, args, childEnv: route.childEnv,
+        onError: error => this.onDiagnostic("A Gemini launch could not be cancelled cleanly", error),
+        variables: Object.fromEntries(variables.flatMap(([name, value]) => typeof value === "string" ? [[name, value] as const] : [])),
+        unset: variables.filter(([, value]) => value === undefined).map(([name]) => name) });
+    } catch (error: unknown) {
+      this.onDiagnostic("The files of a Gemini launch could not be prepared", error);
+      throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
+    }
+    if (launcher === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["pane-shell-unsupported"]);
+    return { launcher, info };
+  }
+
+  /** The version reading, and for an unattended or upgrade Codex resume the hook check on the side of it that has the program. */
+  private async checkFallbackVersion(entry: PendingAction, local: PlacedResume | undefined, args: readonly string[],
+    start: Parameters<ActionExecutor["checkCodexVersion"]>[1]) {
+    const resume = (local?.duringUpgrade === true || local?.unasked === true) && start.kind === "codex" ? local : undefined;
+    // Windows gets the pane's program from the version reading, so there the reading comes first.
+    const before = resume !== undefined && this.platform !== "win32" ? await this.confirmResumeHookTrust(entry, resume, args) : undefined;
+    const probe = await this.checkCodexVersion(entry, start);
+    const checked = resume !== undefined && this.platform === "win32" ? await this.confirmResumeHookTrust(entry, resume, args, probe) : before;
+    return { probe, checked };
+  }
+
   /** The flags the passing verdict needs, which never include the trust bypass. */
-  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[]): Promise<readonly string[]> {
+  private async confirmResumeHookTrust(entry: PendingAction, local: PlacedResume, args: readonly string[],
+    probe?: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>): Promise<readonly string[]> {
     const check = this.identities?.codexHookTrust;
     await this.checkLocalResumePane(entry, local);
-    const target = this.platform === "win32" ? undefined : await this.resolvePaneExecutable(entry, local.paneId, "codex");
+    let unread = false;
+    const onUnread = () => { unread = true; };
+    const target = this.platform === "win32" ? await this.paneReadingTarget(probe, onUnread)
+      : await this.resolvePaneExecutable(entry, local.paneId, "codex", { onUnread });
     const context = target?.context;
+    await this.checkCodexSession(entry, context?.environment.CODEX_HOME);
     // Leave the session in its shell when the installed hooks need approval.
     if (check !== undefined && target !== undefined && context !== undefined && await sameCodexHome(context.cwd, local.cwd, this.platform)) {
       const verdict = await check({ ...context, executable: target.executable }, args, entry.abort.signal,
         entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
       this.onDiagnostic(verdict.message);
-      if (verdict.reviewNotNeeded === true) return verdict.flags;
+      unread = verdict.unread === true;
+      if (verdict.reviewNotNeeded === true && !this.shimStripsQuotes(probe?.reading.path, verdict.flags, args)) return verdict.flags;
     }
+    // What was not read is tried again; it is no question for a person.
+    if (unread) throw new ActionRefusalError("budget-expired", "Resume hook trust was not read.");
     this.noteAsks(entry.request.requestId);
     throw new ActionRefusalError("launch-precondition-failed", "Resume hook trust could not be confirmed.");
+  }
+
+  /** The program and launch context of a pane reading; undefined where either did not read. */
+  private async paneReadingTarget(probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>, onUnread?: () => void) {
+    // A cmd pane can never be read and a script program is an answer; anything missing was not read.
+    if (probe !== undefined && this.platform === "win32" && probe.family !== "ps") return undefined;
+    const context = probe === undefined ? undefined : codexPaneContext(probe.reading);
+    const target = context === undefined ? undefined : await nativeLaunchTarget(probe!.reading.path, true);
+    // A script that was read is an answer for a person, as a shebang script is.
+    if (target === undefined && !(context !== undefined && await isForeignWindowsScript(probe!.reading.path))) onUnread?.();
+    return context === undefined || target?.kind !== "native" ? undefined
+      : { executable: target.executable, context: { executable: target.executable, ...context } };
+  }
+
+  /** Herdr runs a script through Windows PowerShell 5.1, which strips embedded double quotes; a native .exe keeps them. */
+  private shimStripsQuotes(path: string | undefined, launchArgs: readonly string[], args: readonly string[]): boolean {
+    return this.platform === "win32" && path !== undefined && !path.toLowerCase().endsWith(".exe")
+      && launchArgs.some(arg => arg.includes("\"") && !args.includes(arg));
   }
 
   private noteAsks(requestId: string): void {
@@ -4943,20 +5219,15 @@ export class ActionExecutor {
       this.onDiagnostic(noHookTrustBypass("cmd and other Windows shells have no matching Herdr lookup probe").message);
       return args;
     }
-    const reading = probe?.reading;
-    const target = reading?.cliHome ? await nativeLaunchTarget(reading.path, true) : undefined;
-    if (reading === undefined || !reading.home || !reading.shellPath || target?.kind !== "native") {
+    const target = await this.paneReadingTarget(probe);
+    if (probe === undefined || target === undefined) {
       this.onDiagnostic(noHookTrustBypass("pane CLI launch context incomplete").message);
       return args;
     }
-    const environment = { ...process.env, HOME: reading.home, PATH: reading.shellPath, CODEX_HOME: reading.cliHome,
-      CODEX_SQLITE_HOME: reading.sqliteHome || undefined };
-    const { launchArgs } = await this.checkLaunchHookTrust(entry, "codex", { executable: target.executable,
-      context: { executable: target.executable, cwd: reading.cwd, environment } }, args, trustSeeded);
-    // Herdr runs a script through Windows PowerShell 5.1, which strips embedded double quotes; a native .exe keeps them.
-    if (this.platform === "win32" && !reading.path.toLowerCase().endsWith(".exe")
-      && launchArgs.some(arg => arg.includes("\"") && !args.includes(arg))) {
-      this.onDiagnostic(noHookTrustBypass(`the script shim ${win32.basename(reading.path)} may strip the plugin hook switch-off quotes`).message);
+    const { launchArgs } = await this.checkLaunchHookTrust(entry, "codex", target, args, trustSeeded);
+    const { path } = probe.reading;
+    if (this.shimStripsQuotes(path, launchArgs, args)) {
+      this.onDiagnostic(noHookTrustBypass(`the script shim ${win32.basename(path)} may strip the plugin hook switch-off quotes`).message);
       return args;
     }
     return launchArgs;
@@ -4999,6 +5270,7 @@ export class ActionExecutor {
     try {
       await this.runGitHubLaneShellSetup(entry, paneId, repo, terminalId, claude, announce, environment);
       this.onDiagnostic(`GitHub lane shell setup confirmed after ${elapsed()} ms`);
+      entry.shellTyped = true;
     } catch (error) {
       this.onDiagnostic(`GitHub lane shell setup refused after ${elapsed()} ms: ${(error as Error).message}`);
       throw error;
@@ -5021,7 +5293,7 @@ export class ActionExecutor {
       directory = await mkdtemp(shell?.kind === "cmd" ? join(commands, "setup-") : join(tmpdir(), "cairn-gh-path-"));
       const ready = join(directory, "ready");
       const check = `: > ${shellArguments([ready])}`;
-      const posixEnvironment = environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `;
+      const posixEnvironment = `${startFolderLine(this.localResumes.get(entry.request.requestId)?.target)}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
           : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
@@ -5182,7 +5454,7 @@ export class ActionExecutor {
 
   /** Apart from Claude's and Codex's, so that opening Windows for Gemini opens nothing for them. */
   private supportsGeminiMarkedStart(entry: PendingAction): boolean {
-    return (this.platform === "darwin" || this.platform === "linux") && this.startProcessReader !== undefined
+    return (this.platform === "darwin" || this.platform === "linux" || this.platform === "win32") && this.startProcessReader !== undefined
       && this.isAdmittedLink?.(entry.link) === true;
   }
 
@@ -5192,9 +5464,9 @@ export class ActionExecutor {
   }
 
   private async managedLaunchTarget(entry: PendingAction, paneId: string,
-    kind: "codex" | "claude", options: Readonly<{ pinned: CheckedCodexLaunch | undefined; gateway?: true | undefined; onProbeWritten?: () => void }>) {
-    const { pinned, gateway, onProbeWritten } = options;
-    const pane = pinned === undefined ? await this.resolvePaneExecutable(entry, paneId, kind, { gateway, onWritten: onProbeWritten }) : undefined;
+    kind: "codex" | "claude", options: Readonly<{ pinned: CheckedCodexLaunch | undefined; gateway?: true | undefined }>) {
+    const { pinned, gateway } = options;
+    const pane = pinned === undefined ? await this.resolvePaneExecutable(entry, paneId, kind, { gateway }) : undefined;
     const executable = pinned?.launch.executable ?? pane?.executable;
     const target = executable === undefined ? undefined : await nativeLaunchTarget(executable, kind === "codex" && pinned === undefined);
     if (target?.kind === "script") {
@@ -5213,13 +5485,21 @@ export class ActionExecutor {
   }
 
   private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude",
-    { gateway, onWritten }: Readonly<{ gateway?: true | undefined; onWritten?: (() => void) | undefined }> = {}) {
+    { gateway, onUnread }: Readonly<{ gateway?: true | undefined; onUnread?: () => void }> = {}) {
     const params = { pane_id: paneId };
     const deadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     try {
-      const info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
+      let info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
+      // A prompt hook of the setup line just typed may still be in front; the first idle reading is enough to type.
+      while (entry.shellTyped === true && this.platform !== "win32" && foregroundShellVerdict(info.process_info) !== "qualified"
+        && !deadline.expired()) {
+        await this.waitForLaunchPoll(deadline);
+        info = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
+      }
       const family = paneCliFamily(this.platform, info.process_info);
+      // "not-yet" means something else is in front of the shell, so nothing was read.
+      if (foregroundShellVerdict(info.process_info) === "not-yet") onUnread?.();
       if (family !== "posix" || foregroundShellVerdict(info.process_info) !== "qualified") return undefined;
       directory = await mkdtemp(join(tmpdir(), "cairn-command-"));
       const output = join(directory, "path");
@@ -5227,29 +5507,36 @@ export class ActionExecutor {
       const local = this.localResumes.get(entry.request.requestId)?.target;
       await this.requestDaemon(entry, "pane.send_input", {
         ...params, text: probe.text, keys: ["Enter"],
-      }, "ok", deadline, { readOnly: true, ...(onWritten === undefined ? {} : { onWritten }),
+      }, "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; },
         ...(local === undefined ? {} : { beforeWrite: () => this.checkLocalResumePane(entry, local) }) });
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
-          if (reading.kind !== "file") return undefined;
-          // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
-          const program = readingPastLaunchShim(kind, reading, gateway);
-          const { path: executable, cwd, home, cliHome, shellPath, sqliteHome } = program;
-          const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
-          if (copy === undefined) return undefined;
-          const environment = { ...process.env, HOME: home, PATH: shellPath, CODEX_HOME: cliHome, CODEX_SQLITE_HOME: sqliteHome || undefined };
-          const context = kind === "codex" && home && cliHome && shellPath ? { cwd, environment } : undefined;
-          return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
+          return await this.paneProgram(family, kind, reading, gateway, onUnread);
         }
         await this.waitForLaunchPoll(deadline);
       }
     } catch (error) {
       this.onDiagnostic("Managed launch executable unavailable", error);
+      onUnread?.();
     } finally {
+      if (deadline.expired()) onUnread?.();
       if (directory !== undefined) await rm(directory, { recursive: true, force: true });
     }
     return undefined;
+  }
+
+  private async paneProgram(family: PaneShellFamily, kind: "codex" | "claude", reading: PaneCliReading,
+    gateway: true | undefined, onUnread: (() => void) | undefined) {
+    if (reading.kind !== "file") return undefined;
+    // Only the gateway route stands in for the shim: it supplies the account, and the launcher unsets what the shim removes.
+    const program = readingPastLaunchShim(kind, reading, gateway);
+    const { path: executable } = program;
+    const copy = await paneCliCopyIdentity(family, executable).catch(() => undefined);
+    const context = kind === "codex" ? codexPaneContext(program) : undefined;
+    if (copy === undefined || (kind === "codex" && context === undefined)) onUnread?.();
+    if (copy === undefined) return undefined;
+    return { executable, context, probe: { reading: program, copy, pastShim: program !== reading } };
   }
 
   private async checkCodexVersion(entry: PendingAction, start: Readonly<{ kind: string; pinned: CheckedCodexLaunch | undefined; paneId: string;
@@ -5262,7 +5549,7 @@ export class ActionExecutor {
     const terminal = terminalId ?? local?.terminalId ?? await this.readPaneTerminalId(entry, paneId);
     const params = { pane_id: paneId };
     const { process_info } = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", undefined, { readOnly: true });
-    if (unrecognizedPaneCliShell(this.platform, process_info)) throw new CodexVersionRefusalError(CODEX_VERSION_UNREADABLE);
+    if (unrecognizedPaneCliShell(this.platform, process_info)) this.refuseUnknownShell(entry, local?.unasked);
     const shell = await this.waitForIdleCodexShell(entry, paneId, terminal);
     const family = shell.kind;
     const directory = await mkdtemp(join(tmpdir(), "cairn-codex-version-"));
@@ -5303,8 +5590,16 @@ export class ActionExecutor {
     }
     const found = codexProbeRefusalValue(reading);
     this.onDiagnostic(`Codex version probe: ${reading?.kind === "file" ? `${reading.path} answered ${found}` : reading?.kind ?? "timed out"}`);
+    if (local?.unasked === true) refuseUnreadVersion(reading);
     if (reading?.kind !== "file" || !isSupportedManagedCodexVersion(found)) throw new CodexVersionRefusalError(found);
     return { family, reading, verify: this.paneCliBinding(entry, paneId, terminal, daemonIdentity, reading.cwd, shell) };
+  }
+
+  /** No later read of this shell can succeed, so an unattended resume leaves it to a person. */
+  private refuseUnknownShell(entry: PendingAction, unasked: boolean | undefined): never {
+    if (unasked !== true) throw new CodexVersionRefusalError(CODEX_VERSION_UNREADABLE);
+    this.noteAsks(entry.request.requestId);
+    throw new ActionRefusalError("launch-precondition-failed", "Codex version cannot be read in this shell.");
   }
 
   private paneCliBinding(entry: PendingAction, paneId: string, terminal: string, daemonIdentity: string | undefined, cwd: string, shell?: PaneCliShell) {
@@ -5334,15 +5629,18 @@ export class ActionExecutor {
     }
   }
 
-  private async waitForFallbackShell(entry: PendingAction, paneId: string, terminalId: string, deadline = entry.deadline): Promise<PaneCliShell> {
+  /** With `quiet`, the shell must stay alone for that long only, and the pane is checked once, at the end. */
+  private async waitForFallbackShell(entry: PendingAction, paneId: string, terminalId: string | undefined, deadline = entry.deadline,
+    quiet?: Readonly<{ windowMs: number }>): Promise<PaneCliShell> {
+    const windowMs = quiet?.windowMs ?? READINESS_STABLE_WINDOW_MS;
     const params = { pane_id: paneId };
     let stable: { shellPid: number; sinceMs: number } | undefined;
     while (!deadline.expired()) {
       const result = await this.requestDaemon(
-        entry, "pane.process_info", params, "pane_process_info", undefined, { readOnly: true },
+        entry, "pane.process_info", params, "pane_process_info", quiet === undefined ? undefined : deadline, { readOnly: true },
       );
       const observedAtMs = this.clock();
-      await this.readBoundLaunchPane(entry, paneId, terminalId);
+      if (quiet === undefined) await this.readBoundLaunchPane(entry, paneId, terminalId!);
       const info = asOptionalRecord(result.process_info);
       const shell = idlePaneCliShell(this.platform, info);
       const shellPid = shell?.pid;
@@ -5351,13 +5649,46 @@ export class ActionExecutor {
       } else {
         if (stable?.shellPid !== shellPid) {
           stable = { shellPid, sinceMs: observedAtMs };
-        } else if (observedAtMs - stable.sinceMs >= READINESS_STABLE_WINDOW_MS) {
+        } else if (observedAtMs - stable.sinceMs >= windowMs) {
+          if (quiet !== undefined && terminalId !== undefined) await this.readBoundLaunchPane(entry, paneId, terminalId, deadline);
+          entry.shellTyped = false;
           return shell;
         }
       }
       await this.waitForReadinessSample(entry, deadline);
     }
     throw readinessDeadlineExceeded();
+  }
+
+  /**
+   * Herdr refuses a start while a prompt hook is in front of the shell. A shell never seen alone is left to
+   * Herdr's own answer, so no start that works today is refused here. Not on Windows, where Herdr counts
+   * every child of the shell, which this sample does not show.
+   */
+  private async settleTypedShell(entry: PendingAction, paneId: string): Promise<void> {
+    if (entry.shellTyped !== true || this.platform === "win32") return;
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    const attempt = entry.request.action === "agent.start" ? entry.request.payload.attempt : undefined;
+    // A plain start names no terminal, so it has none to be held to.
+    const terminal = local?.terminalId ?? attempt?.terminalId;
+    // A resume keeps what its start needs: Herdr's shortest readiness wait, or the whole restart-sweep reserve.
+    const resumes = entry.request.action === "agent.start" && entry.request.payload.resumeSessionId !== undefined;
+    const reserve = local !== undefined ? RESUME_AFTER_SHELL_RESERVE_MS
+      : LAUNCH_ROUTE_REPLY_RESERVE_MS + (resumes ? RESUME_REPLY_MARGIN_MS + HERDR_MIN_READINESS_TIMEOUT_MS : 0);
+    const spare = entry.deadline.remainingMs() - reserve;
+    if (spare <= 0) {
+      this.onDiagnostic("No time to wait for the lane shell after Cairn typed into it; starting anyway");
+      return;
+    }
+    const deadline = Deadline.after(Math.min(TYPED_SHELL_SETTLE_CEILING_MS, spare), this.clock);
+    try {
+      await this.waitForFallbackShell(entry, paneId, terminal, deadline, { windowMs: TYPED_SHELL_QUIET_WINDOW_MS });
+    } catch (error) {
+      // A failed reading says nothing about the shell, so Herdr gives the answer, as with no wait.
+      if (error instanceof ActionRefusalError || entry.cancelled) throw error;
+      this.onDiagnostic(deadline.expired() ? "The lane shell was not seen alone in front after Cairn typed into it; starting anyway"
+        : "The lane shell could not be read after Cairn typed into it; starting anyway", error);
+    }
   }
 
   private async checkMarkedLaunchPane(entry: PendingAction, paneId: string, terminalId: string, name: string) {
@@ -5368,18 +5699,20 @@ export class ActionExecutor {
     if (listed.some(agent => agent.name === name)) {
       throw new ActionRefusalError("name-taken", "Agent name is taken");
     }
+    await this.settleTypedShell(entry, paneId);
     const rows = listed.filter(agent => agent.pane_id === paneId || agent.terminal_id === terminalId);
     const baseline = rows.length === 0 ? null : rows.length === 1 ? rows[0]!.state_change_seq : undefined;
     const runtime = await this.readLaunchRuntime(entry, paneId, terminalId);
-    if (foregroundShellVerdict(runtime.info) !== "qualified") {
+    if (this.platform === "win32") await this.requireIdleWindowsGeminiShell(entry, runtime.info);
+    else if (foregroundShellVerdict(runtime.info) !== "qualified") {
       throw new ActionRefusalError("busy", "Managed launch shell changed");
     }
     return { ...runtime, baseline };
   }
 
-  private async readBoundLaunchPane(entry: PendingAction, paneId: string, terminalId: string) {
+  private async readBoundLaunchPane(entry: PendingAction, paneId: string, terminalId: string, deadline?: Deadline) {
     const params = { pane_id: paneId };
-    const pane = asOptionalRecord((await this.requestDaemon(entry, "pane.get", params, "pane_info", undefined, { readOnly: true })).pane);
+    const pane = asOptionalRecord((await this.requestDaemon(entry, "pane.get", params, "pane_info", deadline, { readOnly: true })).pane);
     if (pane?.terminal_id !== terminalId || (typeof pane.pane_id === "string" && pane.pane_id !== paneId)) {
       throw new ActionRefusalError("launch-precondition-failed", "Managed launch terminal changed", "Managed launch terminal changed");
     }
@@ -5489,14 +5822,14 @@ export class ActionExecutor {
       const onError = (error: unknown) => this.onDiagnostic("Managed launch claim retirement failed", error);
       if (onlyOurs && sent && store !== undefined) {
         // No host reads this attempt back, so its end is settled here, now or when the process exits.
-        const ended = (ran: boolean) => {
+        const ended = (ran = true) => {
           try { store.settleEndedLaunch(requestId, ran); }
           catch (error) { onError(error); }
         };
         await launcher.finish(pid, fenced => {
           if (fenced) ended(false);
           return true;
-        }, onError, () => ended(true));
+        }, onError, ended);
       } else {
         await launcher.finish(pid, !launcher.durable || store === undefined || attemptId === undefined ? undefined : fenced =>
           !sent || (fenced && store.settleFencedLaunch(requestId, attemptId, launcher.marker))
@@ -5535,17 +5868,24 @@ export class ActionExecutor {
           ...(launcher.marker.childEnv === undefined || folder === undefined ? {} : { folder }),
           ...(runtime === undefined ? {} : { runtime }),
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
-        admitProfile, beforeWrite, deadline: Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
+        admitProfile, beforeWrite,
+        // The Windows check before the write reads the process table, which gets the time the lane setup gives that read.
+        deadline: this.windowsGemini(launcher) ? this.laneShellDeadline(entry, this.localResumes.has(request.requestId))
+          : Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
         onWritten: () => {
           sent = true;
           onWritten(this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
-            Deadline.after(Math.min(5_000, entry.deadline.remainingMs()), this.clock)));
+            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline));
         },
       });
     } catch (error) {
       if (!sent) throw error;
       this.onDiagnostic("Managed launch input acknowledgement unavailable", error);
     }
+  }
+
+  private windowsGemini(launcher: PreparedManagedLauncher): boolean {
+    return this.platform === "win32" && launcher.kind === "gemini";
   }
 
   private async writeManagedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -5599,6 +5939,9 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
+      if (local.stillFree !== undefined && !await local.stillFree()) {
+        throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
+      }
     } };
   }
 
@@ -5700,6 +6043,8 @@ export class ActionExecutor {
       ...(githubRepo === undefined ? {} : { githubRepo }),
       ...(profile === undefined ? {} : { journalCodexProfile: (sessionId: string) =>
         profile.journal(sessionId, request.payload.attempt?.id ?? request.requestId, effectiveFlags) }),
+      ...(route.recordSession === undefined ? {} : { listThread: route.recordSession,
+        unrecordedRefusal: () => startRefusal("This paid agent's session could not be recorded.") }),
       openThread: async (workingDirectory) => await this.openThread(entry, identities, workingDirectory, route.flags, profile),
       threadRefusal: (error) => {
         const refusal = codexThreadRefusal(error, this.isAdmittedLink?.(entry.link) === true, entry.deadline);
@@ -7309,6 +7654,19 @@ function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { ac
   return { route: route.childEnv === undefined ? "own-login" : "gateway" };
 }
 
+/**
+ * A one-time `claude` function for the command Herdr types next: only the agent goes to the folder, so the pane's shell
+ * keeps its own and Herdr can restore the pane after that folder is removed. It acts for this session alone, so one left
+ * by a failed start never moves another agent. A person's own alias or function named claude is left as it is.
+ */
+function startFolderLine(target: Readonly<{ startFolder?: string; sessionId: string }> | undefined): string {
+  if (target?.startFolder === undefined) return "";
+  const { startFolder: folder, sessionId } = target;
+  const enter = `cd ${shellArguments([folder])} || echo 'Cairn: cannot enter that folder; starting here'`;
+  const define = `claude() { unset -f claude; case " $* " in *${shellArguments([` ${sessionId} `])}*) (${enter}; exec claude "$@");; *) command claude "$@";; esac; }`;
+  return `case "$(command -v claude)" in /*) eval ${shellArguments([define])};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
+}
+
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
 function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
   const named = flags.indexOf("--model");
@@ -7554,12 +7912,24 @@ function startingMarkedProcess(info: unknown, marker: LaunchMarker): boolean {
     || (argv?.[0] === "/usr/bin/env" && argv.includes(marker.link));
 }
 
-async function launcherStillStarting(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
-  if (foregroundShellVerdict(info) === "qualified") return launcher.armed();
-  const foreground = foregroundProcessSummary(info);
-  if (foreground.foreground !== "non-shell" || foreground.foregroundPid === null) return false;
-  if (await launcher.ownerPid() === foreground.foregroundPid) return true;
-  return foreground.comm === "sh" && foreground.argvCount === null && await launcher.armed();
+async function launcherInFront(info: unknown, launcher: PreparedManagedLauncher): Promise<boolean> {
+  const { foregroundPid } = foregroundProcessSummary(info);
+  return foregroundPid !== null && await launcher.ownerPid() === foregroundPid;
+}
+
+/** Windows: the starter writes its record just after agy appears. */
+async function geminiRecordPending(marker: LaunchMarker, onDiagnostic: (message: string, error?: unknown) => void): Promise<boolean> {
+  return marker.record !== undefined && await stat(marker.record).then(() => false, (error: NodeJS.ErrnoException) => {
+    // A record that can't be looked at yet, as while a scanner holds it, is waited for too.
+    if (error.code !== "ENOENT") onDiagnostic("Gemini launch record could not be read", error);
+    return true;
+  });
+}
+
+/** Windows: a launch is still on its way until its claim names a starter that has ended. */
+async function windowsLaunchPending(launcher: PreparedManagedLauncher): Promise<boolean> {
+  const owner = await launcher.ownerPid();
+  return owner === undefined || isRunning(owner);
 }
 
 function sameLaunchProcess(first: ProcessIdentity | undefined, second: ProcessIdentity | undefined): boolean {
@@ -7753,6 +8123,19 @@ function isShellAlone(processInfo: Record<string, unknown> | undefined): boolean
     return false;
   }
   return isShellProcess(foregroundProcesses[0], shellPid);
+}
+
+/** The restart list names another version only for a version that was read; anything else is tried again. */
+function refuseUnreadVersion(reading: PaneCliReading | undefined): void {
+  if (reading === undefined || (reading.kind === "file" && reading.version.kind !== "version")) {
+    throw new ActionRefusalError("budget-expired", "Codex version was not read.");
+  }
+}
+
+function codexPaneContext(reading: Extract<PaneCliReading, { kind: "file" }>) {
+  const { cwd, home, cliHome, shellPath, sqliteHome } = reading;
+  if (!home || !cliHome || !shellPath) return undefined;
+  return { cwd, environment: { ...process.env, HOME: home, PATH: shellPath, CODEX_HOME: cliHome, CODEX_SQLITE_HOME: sqliteHome || undefined } };
 }
 
 function paneCliFamily(platform: NodeJS.Platform, processInfo: unknown) {

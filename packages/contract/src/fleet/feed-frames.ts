@@ -125,7 +125,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
       ? {}
       : { state_change_seq: requiredCounter(record, "state_change_seq") }),
     ...parseCompletionSeq(record),
-    ...(record.cwd === undefined ? {} : { cwd: nullableString(record, "cwd") }),
+    ...parseFolders(record),
     ...parseAgentNames(record),
     ...(record.parent_agent_id === undefined
       ? {}
@@ -150,8 +150,10 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
       ? {}
       : { observed_launch: parseObservedLaunch(asRecord(record.observed_launch, "observed_launch")) }),
     ...parseCairnAgentIdentity(record),
+    ...parsePaid(record),
     ...parsePermissionMode(record),
     ...parseLivePermissionMode(record),
+    ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),
     ...parseClaudeSessionStatus(record),
@@ -182,6 +184,13 @@ function parseCompletionSeq(record: Record<string, unknown>): Pick<RawAgentSnaps
     ? {} : { completion_seq: requiredCounter(record, "completion_seq") };
 }
 
+function parseFolders(record: Record<string, unknown>): Pick<RawAgentSnapshot, "cwd" | "foreground_cwd"> {
+  return {
+    ...(record.cwd === undefined ? {} : { cwd: nullableString(record, "cwd") }),
+    ...(record.foreground_cwd === undefined ? {} : { foreground_cwd: nullableString(record, "foreground_cwd") }),
+  };
+}
+
 function parseAgentNames(record: Record<string, unknown>): Pick<RawAgentSnapshot, "name" | "restored_name"> {
   return {
     ...(record.name === undefined ? {} : { name: nullableString(record, "name") }),
@@ -196,6 +205,14 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
     throw new UplinkWireError("live_permission_mode is not a supported mode");
   }
   return { live_permission_mode: value as LivePermissionMode };
+}
+
+function parsePaid(record: Record<string, unknown>): Pick<RawAgentSnapshot, "paid_key" | "paid_record"> {
+  const unreadable = record.paid_record === "unreadable" ? { paid_record: "unreadable" as const } : {};
+  const value = record.paid_key;
+  if (value === undefined) return unreadable;
+  if (typeof value !== "string") throw new UplinkWireError("paid_key is not a string");
+  return { ...unreadable, paid_key: value };
 }
 
 function parsePermissionMode(record: Record<string, unknown>): Pick<RawAgentSnapshot, "permission_mode"> {

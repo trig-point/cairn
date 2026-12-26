@@ -2601,6 +2601,13 @@ void test("terminal.run refuses a control character, a long command and a malfor
   assert.throws(() => reply("terminal.run.read", { ended: true, exitCode: 0, output: "x".repeat(4_097) }));
 });
 
+void test("a terminal.run.read result says that the start marker was seen only when the connector did", () => {
+  const resultOf = (result: object) => (parseConnectorFrame(JSON.stringify({
+    type: "connector.action.reply", requestId: "r", action: "terminal.run.read", outcome: "ok", result })) as { result: unknown }).result;
+  assert.deepEqual(resultOf({ ended: false, startSeen: true }), { ended: false, startSeen: true });
+  for (const startSeen of [undefined, false, "yes"]) assert.deepEqual(resultOf({ ended: false, startSeen }), { ended: false });
+});
+
 void test("an agent.start result keeps a repository key, parses without one and refuses a malformed one", () => {
   const parse = (result: object) => parseConnectorFrame(JSON.stringify({
     type: "connector.action.reply", requestId: "request-1", action: "agent.start", outcome: "ok",
@@ -2632,7 +2639,8 @@ void test("the feed keeps an owner/repo, and drops any other repository value wi
 void test("the Gemini gateway refusal table holds exactly these reasons and sentences", () => {
   assert.deepEqual(GEMINI_GATEWAY_REFUSALS, {
     "route-missing": "Gateway route missing.",
-    "mode-unreadable": "Provider mode cannot be read.",
+    "choice-unknown": "Fleet gateway choice is not known.",
+    "kinds-unreadable": "Gateway agent kinds are unreadable.",
     "route-mismatch": "Gateway route does not match fleet mode.",
     "record-pending": "Fleet mode change pending.",
     "record-unreadable": "Fleet mode record unreadable.",
@@ -2642,6 +2650,8 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "model-not-served": "Gemini is not served by the gateway.",
     "key-rejected": "Gateway rejected this machine's key.",
     "start-refused": "Gateway refused the Gemini start.",
+    "agy-settings-unwritten": "Cairn could not write agy's gateway settings.",
+    "agy-option-unsupported": "Update Cairn to use this agy version.",
     "agy-unregistered": "agy path is not registered.",
     "agy-never-opened": "agy was never opened on this machine.",
     "gateway-key-missing": "Gateway key missing.",
@@ -2649,6 +2659,7 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "herdr-native-restore-unverified": "Herdr still restores agents itself.",
     "herdr-config-unverified": "Herdr's restore setting could not be checked.",
     "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+    "pane-shell-unsupported": "This pane's shell can't run the Gemini launcher.",
     "missing-route-key": "Gateway route missing.",
     "unknown-route-key": "Gemini gateway start refused.",
     "bad-label": "Gemini gateway start refused.",
@@ -2670,4 +2681,10 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "conversation-unrecorded": "Gateway conversation was not recorded.",
     "conversations-unreadable": "Conversation records cannot be read.",
   });
+});
+
+void test("a connector's agent list keeps the shell's folder and the agent's own", () => {
+  const listed = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
+  const event = parseRawFeedEvent({ event: "agent.list", agents: [listed] });
+  assert.deepEqual(event.event === "agent.list" ? [event.agents[0]?.cwd, event.agents[0]?.foreground_cwd] : [], ["/work/one", "/work/one/wt"]);
 });

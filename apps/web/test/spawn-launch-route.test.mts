@@ -253,3 +253,36 @@ void test("saving a Gemini catalog model drops the effort carried over from Clau
   handlers.save?.("gemini-low");
   assert.deepEqual(saved, [{ id: "gemini-low", machine: "mac", kind: "gemini", folder: "/workspace", model }]);
 });
+
+void test("a Gemini preview names the gateway or the own sign-in", () => {
+  const gateway = macFeed(snapshotWith({ launchRoutes: { gemini: { route: "configured", label: "Gemini gateway" } } }));
+  const own = macFeed(snapshotWith({ launchRoutes: { gemini: { route: "none" } } }));
+
+  assert.equal(launchRouteView("gemini", gateway)?.route.value, "Gateway");
+  assert.equal(launchRouteView("gemini", own)?.route.value, "Own sign-in");
+});
+
+void test("a resumed Gemini conversation is neither previewed nor refused by the machine's route", () => {
+  const snapshot = snapshotWith({
+    agentCliPresence: { codex: "present", gemini: "present" },
+    launchRoutes: { gemini: { route: "unusable", reason: "kinds-unreadable" }, codex: { route: "configured", label: "codex-lb pool" } },
+  });
+  const resumed = (kind: string): string => renderToStaticMarkup(createElement(spawnFormModule.SpawnForm, {
+    snapshot,
+    initialDraft: { machine: "mac", kind, name: "route-check", workingDirectory: "/workspace/route-check", resumeSessionId: "session-1" },
+  }));
+
+  assert.doesNotMatch(resumed("gemini"), /data-route-state/u);
+  assert.equal(submitDisabled(resumed("gemini")), false);
+  // Controls: a new Gemini start is still refused, and another CLI's resume still previews its route.
+  assert.equal(submitDisabled(renderForm(snapshot, "gemini")), true);
+  assert.match(resumed("codex"), /data-route-state="configured"/u);
+});
+
+void test("a Gemini route's refusal key reads as its sentence", () => {
+  const view = (reason: string): LaunchRouteView | null =>
+    launchRouteView("gemini", macFeed(snapshotWith({ launchRoutes: { gemini: { route: "unusable", reason } } })));
+
+  assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
+  assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
+});

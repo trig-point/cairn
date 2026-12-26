@@ -27,9 +27,7 @@ type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
 type Run = (command: string, argumentsList: string[], interactive?: boolean, timeout?: number, cwd?: string, environment?: NodeJS.ProcessEnv, outputMode?: "stdout") => Promise<Result>;
 type Runtime = Readonly<{
   selection: SetupSelection;
-  platform: string; arch: string; tools: string; node: string; interactive: boolean;
-  /** Set for a public download, which needs no GitHub CLI or sign-in. */
-  downloads?: string;
+  platform: string; arch: string; tools: string; node: string;
   /** `CAIRN_BOOTSTRAP_ROOT_FOUND` and `CAIRN_BOOTSTRAP_TOOLS_FOUND` are the entry script's yes or no, read before it made those folders. */
   environment: ReceiptEnvironment & Readonly<{ CAIRN_BOOTSTRAP_ROOT_FOUND?: string; CAIRN_BOOTSTRAP_TOOLS_FOUND?: string; SystemRoot?: string }>;
   run: Run;
@@ -38,11 +36,6 @@ type Runtime = Readonly<{
   signal: AbortSignal; log: (line: string) => void;
 }>;
 function firstLine(output: string): string { return output.trim().split(/\r?\n/u)[0] ?? ""; }
-
-async function requireSuccess(run: Run, command: string, argumentsList: string[], interactive = false, timeout = 300_000): Promise<void> {
-  const result = await run(command, argumentsList, interactive, timeout);
-  if (result.code !== 0) throw new Error(`${command} failed: ${firstLine(result.output)}`);
-}
 
 async function refreshWindowsPath(runtime: Runtime, initialPath: string): Promise<void> {
   let program: string;
@@ -90,8 +83,7 @@ function timedLoginShell(signal: AbortSignal, write: (line: string) => void): Lo
   };
 }
 
-/** Returns the GitHub CLI path the private release download uses, or undefined for a public download. */
-export async function provisionTools(runtime: Runtime): Promise<string | undefined> {
+export async function provisionTools(runtime: Runtime): Promise<void> {
   if (runtime.platform === "win32") await refreshWindowsPath(runtime, process.env.PATH ?? "");
   const platform = runtime.platform as NodeJS.Platform;
   const environment = runtime.platform === "win32" ? { ...runtime.environment, PATH: process.env.PATH } : runtime.environment;
@@ -114,87 +106,7 @@ export async function provisionTools(runtime: Runtime): Promise<string | undefin
   // After the receipt writes: install.ps1 already made these folders, and a rerun would record them as pre-existing.
   mkdirSync(runtime.tools, { recursive: true, mode: 0o700 });
   process.env.CAIRN_CHECKED_PREREQUISITES = JSON.stringify({ agents: runtime.selection.agents, gateway: runtime.selection.nodeId === runtime.selection.modelGatewayMachine });
-  if (runtime.downloads !== undefined) {
-    runtime.say("Tools ready.");
-    return undefined;
-  }
-  const lookup = await runtime.run(runtime.platform === "win32" ? "where.exe" : "/usr/bin/which", ["gh"]);
-  const gh = lookup.output.trim().split(/\r?\n/u)[0];
-  if (lookup.code !== 0 || gh === undefined || !isAbsolute(gh)) throw new Error("Cannot locate GitHub CLI.");
-  await githubSignIn(runtime, gh);
   runtime.say("Tools ready.");
-  return gh;
-}
-
-async function githubSignIn(runtime: Runtime, gh: string): Promise<void> {
-  const statusArguments = ["auth", "status", "--hostname", "github.com", "--active"];
-  const status = await runtime.run(gh, statusArguments);
-  if (status.code !== 0) {
-    if (!status.output.includes("You are not logged into any GitHub hosts") && !status.output.includes("not logged into any accounts on github.com")) throw new Error(`GitHub sign-in could not be verified: ${firstLine(status.output)}`);
-    if (!runtime.interactive) {
-      const executable = runtime.platform === "win32" ? `& '${gh.replaceAll("'", "''")}'` : `'${gh.replaceAll("'", "'\\''")}'`;
-      throw new Error(`Run ${executable} auth login --hostname github.com --git-protocol https --web, then rerun.`);
-    }
-    runtime.say("Sign in to GitHub in your browser.");
-    await requireSuccess(runtime.run, gh, ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], true, 900_000);
-    await requireSuccess(runtime.run, gh, statusArguments);
-  }
-  const helper = await runtime.run("git", ["config", "--get-all", "--show-scope", "--includes", "credential.https://github.com.helper"]);
-  if (helper.code !== 0 && helper.code !== 1) throw new Error("Cannot check GitHub's git credential helper.");
-  if (!hasGitHubHelper(helper.output, gh)) {
-    const before = await globalHelpers(runtime);
-    await requireSuccess(runtime.run, gh, ["auth", "setup-git", "--hostname", "github.com"]);
-    const verified = await runtime.run("git", ["config", "--get-all", "--show-scope", "--includes", "credential.https://github.com.helper"]);
-    if (verified.code !== 0 || !hasGitHubHelper(verified.output, gh)) throw new Error("GitHub's git credential helper was not configured.");
-    const after = await globalHelpers(runtime);
-    recordHelpers(runtime, before, after);
-    await recordAddedHelpers(runtime, before, after);
-  }
-}
-
-// Recorded after the command because only now are the values it added known; the empty reset value is not a setting.
-async function recordAddedHelpers(runtime: Runtime, before: Record<string, string[]>, after: Record<string, string[]>): Promise<void> {
-  for (const key of GH_HELPER_KEYS) {
-    const added = (after[key] ?? []).filter((value) => value !== "" && !(before[key] ?? []).includes(value));
-    for (const value of added) await recordBootstrapWrite(runtime, { kind: "git-config", key, value }, "shared");
-  }
-}
-
-const GITHUB_HOST = "github.com";
-/** The keys `gh auth setup-git --hostname github.com` replaces in the global Git config: GitHub's and its gist host's. */
-export const GH_HELPER_KEYS = [`credential.https://${GITHUB_HOST}.helper`, `credential.https://gist.${GITHUB_HOST}.helper`] as const;
-/** Where the bootstrap records those keys' values from before and after it ran `gh auth setup-git`; uninstall restores from it. */
-export function helperRecordPath(tools: string): string { return join(dirname(tools), "git-credential-helpers.json"); }
-
-async function globalHelpers(runtime: Runtime): Promise<Record<string, string[]>> {
-  const values = Object.create(null) as Record<string, string[]>;
-  for (const key of GH_HELPER_KEYS) {
-    const result = await runtime.run("git", ["config", "--global", "--get-all", key]);
-    if (result.code !== 0 && result.code !== 1) throw new Error("Cannot read the global Git credential helpers.");
-    values[key] = result.code === 1 ? [] : result.output.replace(/\r?\n$/u, "").split(/\r?\n/u);
-  }
-  return values;
-}
-
-// An earlier record keeps its "before": that run saw the values from before Cairn.
-function recordHelpers(runtime: Runtime, before: Record<string, string[]>, after: Record<string, string[]>): void {
-  const path = helperRecordPath(runtime.tools);
-  const prior = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as { before?: Record<string, string[]> } : {};
-  writeFileSync(path, JSON.stringify({ version: 1, before: prior.before ?? before, after }), { mode: 0o600 });
-}
-
-function hasGitHubHelper(output: string, gh: string): boolean {
-  const entries = output.split(/\r?\n/u);
-  if (entries.at(-1) === "") entries.pop();
-  const values = entries.map((entry) => {
-    const separator = entry.indexOf("\t");
-    if (separator < 0) throw new Error("Cannot read Git credential helper scope.");
-    return entry.slice(separator + 1);
-  });
-  const active = values.slice(values.lastIndexOf("") + 1);
-  const foreign = active.find((line) => line !== `!${gh} auth git-credential` && line !== `!'${gh.replaceAll("'", "'\\''")}' auth git-credential`);
-  if (foreign !== undefined) throw new Error(`Existing GitHub credential helper: ${foreign}`);
-  return active.length > 0;
 }
 
 /** Writes one `[timing]` line per command, naming only the command and its first argument, since later arguments can carry tokens. */
@@ -452,7 +364,7 @@ export function terminalQuestions(signal: AbortSignal, streams: ReadLineOptions 
   return { prompt, signal: AbortSignal.any([signal, interrupted.signal]), close: () => { terminal.close(); } };
 }
 
-async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments>, signal: AbortSignal, tools: string, run: Run, say: (line: string) => void, log: (line: string) => void, entry: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<{ gh?: string; setupRole?: SetupSelection["role"] }> {
+async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments>, signal: AbortSignal, tools: string, run: Run, say: (line: string) => void, log: (line: string) => void, entry: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<{ setupRole?: SetupSelection["role"] }> {
   if (options.launcherOnly !== undefined) return {};
   const environment = process.env;
   const site = { environment, platform: process.platform, tools };
@@ -477,9 +389,8 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
     await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
     await saveSetupSelection(selection, environment, process.platform);
   } catch { say("Cannot save answers for the next run."); }
-  const gh = await provisionTools({ selection, platform: process.platform, arch: process.arch, tools, node: process.execPath, environment, ...options.downloads === undefined ? {} : { downloads: options.downloads },
-    signal, log, run, interactive: process.stdin.isTTY === true && process.stdout.isTTY === true && process.stderr.isTTY === true, say });
-  return { setupRole: selection.role, ...(gh === undefined ? {} : { gh }) };
+  await provisionTools({ selection, platform: process.platform, arch: process.arch, tools, node: process.execPath, environment, signal, log, run, say });
+  return { setupRole: selection.role };
 }
 
 async function main(): Promise<void> {
@@ -493,7 +404,7 @@ async function main(): Promise<void> {
   try {
     if (process.version !== "v22.23.4") throw new Error("Run the bootstrap with Node 22.23.4.");
     if (process.argv.length === 3 && process.argv[2] === "--help") {
-      process.stdout.write(`Usage: install.sh | install.ps1 [--downloads <url>] [--ref <sha>] [--join <host address|join line>] [--answers <file>] [--cloudflare-token-file <file>] [--restart-herdr] [--print-admit-line]\n       install.sh --cli-only [--downloads <url>] [--ref <sha>]\nDefault downloads: ${parseBootstrapArguments([]).downloads}\nCLI-only uses the public release unless --ref selects another public release.\nWith --ref alone outside CLI-only, download the private GitHub release.\n`);
+      process.stdout.write(`Usage: install.sh | install.ps1 [--downloads <url>] [--ref <sha>] [--join <host address|join line>] [--answers <file>] [--cloudflare-token-file <file>] [--restart-herdr] [--print-admit-line]\n       install.sh --cli-only [--downloads <url>] [--ref <sha>]\nDefault downloads: ${parseBootstrapArguments([]).downloads}\n--ref selects another public release.\n`);
       return;
     }
     process.env.PATH = [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter);
@@ -510,13 +421,11 @@ async function main(): Promise<void> {
     const tools = process.platform === "win32"
       ? join(requireEnvironment("LOCALAPPDATA"), "Cairn", "tools") : join(homedir(), ".local", "share", "cairn", "tools");
     const prepared = await bootstrapTools(options, controller.signal, tools, run, say, log, entry);
-    const { gh } = prepared;
     if (process.platform === "darwin" && options.launcherOnly === undefined) {
       const lookup = await run("/usr/bin/which", ["git"]);
       git = lookup.output.trim().split(/\r?\n/u)[0];
       if (lookup.code !== 0 || git === undefined || !isAbsolute(git)) throw new Error("Cannot locate Git.");
     }
-    if (gh !== undefined) process.env.PATH = `${dirname(gh)}${delimiter}${process.env.PATH ?? ""}`;
     process.exitCode = await prepareCheckout({ source: dirname(dirname(fileURLToPath(import.meta.url))), home: homedir(), tools, ...prepared, ...(git === undefined ? {} : { git }),
       node: process.execPath, platform: process.platform, environment: process.env, run, say,
       log, signal: controller.signal }, options);

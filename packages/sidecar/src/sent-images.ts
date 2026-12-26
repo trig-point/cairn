@@ -5,7 +5,7 @@ import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/hos
 
 /** One image of a delivery, numbered from 1 in the order it was sent. */
 export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
-export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender }>;
+export type DeliveryRecord = Readonly<{ deliveryId: string; nodeId: string; sessionId: string; sender: PromptSender; expectsReply?: boolean | undefined }>;
 /** `taken`: an earlier delivery holds the ID. `failed`: the store could not answer. */
 export type DeliveryClaim = "recorded" | "taken" | "failed";
 export type KeptDelivery = Readonly<{ deliveryId: string; sizeBytes: number }>;

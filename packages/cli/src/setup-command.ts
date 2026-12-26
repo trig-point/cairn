@@ -167,7 +167,7 @@ function gatewayLossLines(kinds: readonly ModelBalancerId[], installed: readonly
   if (kinds.length === 0) return [];
   const agents = ([["claude", "Claude Code", "Claude"], ["codex", "Codex", "Codex"]] as const).filter(([kind]) => !kinds.includes(kind))
     .map(([kind, agent, account]) => `${agent} agents will not start on any machine.${installed.includes(kind) ? ` ${account} accounts stay.` : ""}`);
-  return installed.includes("gemini") && !kinds.includes("gemini") ? [...agents, "Small apps and the review judge lose Gemini. Its keys stay."] : agents;
+  return installed.includes("gemini") && !kinds.includes("gemini") ? [...agents, "New Gemini agents use each machine's own sign-in; small apps and the review judge lose Gemini. Its keys stay."] : agents;
 }
 function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, installed: InstalledGateways | undefined): void {
   for (const line of setupSummary(answers, machineName, options.skipScheduledReviews !== true)) options.print(line);

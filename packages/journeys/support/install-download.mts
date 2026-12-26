@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Readable } from "node:stream";
-import { RELEASE_DOWNLOADS, bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
+import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlaces, publicKeys } from "../../../scripts/archive-names.mts";
 
 export type PublishedBuild = { build: string; downloads: string };
 type Unpack = (archive: string, into: string) => Promise<void>;
@@ -48,6 +48,15 @@ export async function fetchPublishedFile(url: string, request: typeof fetch = fe
   throw new Error(`Published download redirected twice: ${url} (HTTP ${asset.status})`);
 }
 
+/** The folder under the downloads base that holds the selected build: the first one that has its last uploaded file. */
+export async function publishedPlace({ build, downloads }: PublishedBuild, request: typeof fetch = fetch): Promise<string> {
+  const [place, older] = buildPlaces(downloads, build);
+  if (older === undefined) return place;
+  const response = await fetchPublishedFile(`${downloads}/${bootstrapKeys(build, place).checksum}`, request);
+  await response.body?.cancel();
+  return response.status === 404 ? older : place;
+}
+
 /** The digest a `.sha256` file holds, refused unless it is one `sha256sum` line naming `name`. */
 export function publishedDigest(text: string, name: string, source: string): string {
   const line = /^([0-9a-f]{64}) {2}(\S+)\n?$/u.exec(text);
@@ -68,7 +77,8 @@ const untar: Unpack = (archive, into) => new Promise((resolveUnpack, reject) => 
  * and unpacks it into a fresh `<kind>-<build>` folder under `directory`. Returns the unpacked root, as the person's `cd` target.
  */
 export async function fetchPublished(kind: "bootstrap" | "runtime", selected: PublishedBuild, directory: string, request: typeof fetch = fetch, unpack = untar): Promise<string> {
-  const keys = kind === "bootstrap" ? bootstrapKeys(selected.build) : publicKeys(selected.build), name = basename(keys.archive);
+  const place = await publishedPlace(selected, request);
+  const keys = kind === "bootstrap" ? bootstrapKeys(selected.build, place) : publicKeys(selected.build, place), name = basename(keys.archive);
   const get = async (key: string) => {
     const url = `${selected.downloads}/${key}`;
     const response = await fetchPublishedFile(url, request);

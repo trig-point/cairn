@@ -24,7 +24,7 @@ import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
-import { KEEL_TICKET_KEY } from "./tracked-work.ts";
+import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY } from "./tracked-work.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
@@ -187,6 +187,12 @@ const askRunFields = {
   exitCode: { kind: "integer", optional: true }, note: { ...nonEmptyStringField, optional: true },
   // For an operator only.
   terminalId: { ...askIdField, optional: true },
+} as const;
+/** A machine's latest update, for an operator only: the run of an ask, and the builds that settle it. */
+const machineUpdateRunFields = {
+  ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
+  // What the machine said about itself after the click.
+  reportedBuild: { ...nonEmptyStringField, optional: true },
 } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
@@ -607,6 +613,7 @@ const actionCapabilitiesField = {
       "agent.sessions.tokens",
       "agent.restarts",
       "agent.settings.read",
+      "agent.paid-model.read",
       "agent.command.proof",
       "gateway.key.issue",
       "gateway.key.store",
@@ -674,6 +681,34 @@ const corpusCommitGraphField = { kind: "enum", values: corpusCommitGraphLabels }
 const countField = { kind: "integer", min: 0 } as const;
 const nullableCountField = { kind: "integer", min: 0, nullable: true } as const;
 const durationField = { kind: "integer", min: 0 } as const;
+
+const boardProjectsField = { kind: "array", items: nonEmptyStringField } as const;
+// No bounds here, so a bad value gets its named refusal, after the sender check.
+const boardSettingChangeFields = {
+  projects: { ...boardProjectsField, optional: true },
+  limit: { kind: "integer", optional: true },
+  operatorFromRound: { kind: "integer", optional: true },
+} as const;
+const storedBoardSettingFields = {
+  /** 0 is the first setting, which no change made. Null when the setting could not be read. */
+  sequence: { kind: "integer", min: 0, nullable: true },
+  /** The projects as they were written, before the limit. */
+  listed: boardProjectsField,
+  limit: { kind: "integer", min: BOARD_SETTING_LIMIT.min, max: BOARD_SETTING_LIMIT.max },
+  operatorFromRound: { kind: "integer", min: BOARD_SETTING_OPERATOR_FROM_ROUND.min, max: BOARD_SETTING_OPERATOR_FROM_ROUND.max },
+  /** The fields that could not be read, each shown with its fallback. */
+  unreadable: { kind: "array", items: { kind: "enum", values: BOARD_SETTING_FIELDS } },
+  setAt: { ...nonEmptyStringField, nullable: true },
+  setBy: { kind: "union", discriminator: "kind", nullable: true, variants: { director: { name: { ...nonEmptyStringField, nullable: true } }, "host-command": {} } },
+} as const;
+const boardSettingField = { kind: "object", fields: {
+  ...storedBoardSettingFields,
+  /** The listed projects within the limit that are tracked, in order. */
+  projects: boardProjectsField,
+  /** The listed projects within the limit that are no longer tracked. */
+  skipped: boardProjectsField,
+  previous: { kind: "object", nullable: true, fields: storedBoardSettingFields },
+} } as const;
 
 const directorInboxReportBody: FieldDefinition = {
   kind: "schema", module: "../director-inbox.ts", schema: "directorInboxReportSchema", type: "DirectorReport",
@@ -1328,6 +1363,43 @@ export const wireMessageTable = {
     direction: "client-to-server",
     fields: { type: { kind: "literal", value: "operator.ask.output" }, requestId: requestIdField, askId: askIdField },
   },
+  // The host makes the command itself, so a click names the machine only.
+  "machine.update.run": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "machine.update.run" },
+      requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // As for an ask: only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
+    },
+  },
+  "machine.update.output": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.output" }, requestId: requestIdField, nodeId: nodeIdField },
+  },
+  "machine.update.subscribe": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.subscribe" }, requestId: requestIdField },
+  },
+  "machine.update.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "machine.update.result" },
+      requestId: requestIdField,
+      result: { kind: "union", discriminator: "kind", variants: {
+        run: { run: { kind: "object", fields: machineUpdateRunFields } },
+        output: { nodeId: requiredIdentifier, runId: askIdField, output: { kind: "string" } },
+      } },
+    },
+  },
+  "machine.update.list": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "machine.update.list" },
+      requestId: requestIdField,
+      runs: { kind: "array", items: { kind: "object", fields: machineUpdateRunFields } },
+    },
+  },
   "operator.ask.result": {
     direction: "server-to-client",
     fields: {
@@ -1631,6 +1703,9 @@ export const wireMessageTable = {
           add: { url: { kind: "string" } },
           "set-orchestrator": { itemId: nonEmptyStringField, name: { kind: "string", nullable: true } },
           "directed-crews": {},
+          "paid-agents": {},
+          "board-setting": {},
+          "set-board-setting": boardSettingChangeFields,
         },
       },
     },
@@ -1650,14 +1725,39 @@ export const wireMessageTable = {
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
+          "paid-agents": { agents: { kind: "array", items: { kind: "object", fields: {
+            machine: nonEmptyStringField, agent: nonEmptyStringField, paidKey: { ...nonEmptyStringField, optional: true },
+            paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
+          } } } },
+          "board-setting": { setting: boardSettingField },
           error: {
             code: { kind: "enum", values: [
               "pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "invalid-project-address",
-              "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable",
+              "workspace-not-connected", "invalid-name", "project-not-found", "busy", "unavailable", "invalid-setting",
             ] },
           },
         },
       },
+    },
+  },
+  /** The host's own command. A lane may not send it, and the host accepts only its own connection. */
+  "tracked-work.board-setting.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.board-setting.request" },
+      requestId: usageRequestIdField,
+      /** Absent for a read. */
+      change: { kind: "schema", module: "../tracked-work.ts", schema: "boardSettingChangeRequestSchema", type: "BoardSettingChangeRequest", optional: true },
+    },
+  },
+  "tracked-work.board-setting.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.board-setting.result" },
+      requestId: usageRequestIdField,
+      setting: boardSettingField,
     },
   },
   "glossary.define": {
@@ -2032,6 +2132,8 @@ export const wireMessageTable = {
       takeover: { kind: "boolean", optional: true },
       // Optional live agent identity on a /lane machine; the sidecar pins its machine to the authenticated lane socket.
       senderRef: promptSenderRefField,
+      // True marks a question, false a message that needs no answer. Absent says neither.
+      expectsReply: { kind: "boolean", optional: true },
     },
   },
   "report.status.get": {
@@ -2052,6 +2154,8 @@ export const wireMessageTable = {
       nodeId: nodeIdField,
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
+      // The paid key's name in Settings. Only the operator's page sends it; the relay and managed starts have no field.
+      paidKey: { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true },
     },
   },
   "agent.spawn.managed": {
@@ -2724,6 +2828,12 @@ export const wireMessageTable = {
       // The mode the agent's launch record asked for; the feed sends it only for bypass (CAI-2458).
       permissionMode: { ...permissionModeField, optional: true },
       livePermissionMode: { kind: "enum", values: LIVE_PERMISSION_MODES, optional: true },
+      // Sent only for a Gemini lane on the gateway, which cannot switch permissions.
+      geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
+      // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
+      paidKey: { ...nonEmptyStringField, optional: true },
+      // The paid record cannot be read, so the key is not known and a switch is refused.
+      paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
       // A lane's ticket from its machine's newest launched attempt. The host sends unknown when
       // that cannot be shown, including from a connector that predates the field.
       ticket: {
@@ -3031,6 +3141,9 @@ export const wireMessageTable = {
             title: nonEmptyStringField,
             lastActiveAt: nonEmptyStringField,
             profileStatus: { kind: "enum", values: CLAUDE_RESUME_PROFILE_STATUSES, optional: true },
+            paidKey: { ...nonEmptyStringField, optional: true },
+            // The paid record is there and cannot be read, so a resume is refused.
+            paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
           },
         },
       },

@@ -438,7 +438,7 @@ void test("CAI-6888 an answers file from before the question leaves an installed
 
 void test("CAI-6888 a person's answer takes a gateway out, says what stops, and needs no --overwrite", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(async () => {
   const rows = [
-    { answer: "claude, codex", expected: TWO_KINDS, says: ["Small apps and the review judge lose Gemini. Its keys stay."] },
+    { answer: "claude, codex", expected: TWO_KINDS, says: ["New Gemini agents use each machine's own sign-in; small apps and the review judge lose Gemini. Its keys stay."] },
     { answer: "claude gemini", expected: ["claude", "gemini"], says: ["Codex agents will not start on any machine. Codex accounts stay."] },
     { answer: "gemini, codex", expected: ["codex", "gemini"], says: ["Claude Code agents will not start on any machine. Claude accounts stay."] },
     { answer: "gemini", first: true, expected: ["gemini"], says: ["Claude Code agents will not start on any machine.", "Codex agents will not start on any machine."] },

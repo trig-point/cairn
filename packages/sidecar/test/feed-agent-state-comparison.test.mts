@@ -43,6 +43,9 @@ const baseMessage: AgentStateMessage = {
   cairnAgentIdStatus: "none",
   permissionMode: "default",
   livePermissionMode: "default",
+  geminiRoute: "gateway",
+  paidKey: "work",
+  paidRecord: "unreadable",
   ticket: { status: "known", key: "CAI-5425" },
   slashCommands: [{ name: "/local", description: "Project command" }],
   // Every optional field is present so its arrival and departure are each a change; this frame is
@@ -113,6 +116,9 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   // The Bypass mark follows the launch record; a change to it alone must reach the rail (CAI-2458).
   permissionMode: { compared: true, changed: "bypass" },
   livePermissionMode: { compared: true, changed: "bypass" },
+  geminiRoute: { compared: true, changed: undefined },
+  paidKey: { compared: true, changed: undefined },
+  paidRecord: { compared: true, changed: undefined },
   // Test contract corrected because: CAI-5425 adds the lane's ticket, and a clear alone must reach the board.
   ticket: { compared: true, changed: { status: "unknown" } },
   slashCommands: { compared: true, changed: [{ name: "/local", description: "Updated project command" }] },

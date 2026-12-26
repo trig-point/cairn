@@ -94,7 +94,9 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 // Test contract corrected because: no connector offers file.read since file reads were archived
 // (CAI-3396).
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
+// Offered only by a connector with a model gateway, which these connectors are not (CAI-7029).
 const NOT_OFFERED_HERE: readonly string[] = [
+  "agent.paid-model.read",
   "balancer.accounts",
   "balancer.gatewayEndpoints",
   "balancer.providerKeys",
@@ -705,7 +707,7 @@ void test("a key of another provider reaches neither store", async () => {
 void test("a pasted Google address goes to the Gemini sign-in, never to Claude's", async () => {
   const taken: unknown[] = [];
   const refuse = () => Promise.reject(new Error("unused"));
-  const port = (name: string) => ({ list: refuse, write: refuse, signIn: (request: unknown) => { taken.push([name, request]); return Promise.resolve({ status: "unconfirmed" as const }); } });
+  const port = (name: string) => ({ list: refuse, usage: refuse, write: refuse, signIn: (request: unknown) => { taken.push([name, request]); return Promise.resolve({ status: "unconfirmed" as const }); } });
   const socket = fakeSocket();
   const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
     undefined, undefined, undefined, { providerAccounts: { claude: port("claude"), gemini: port("gemini") } });
@@ -731,7 +733,7 @@ void test("a Google sign-in is offered in the hello only over TLS or loopback wi
     process.env.NODE_DEBUG = debug;
     let taken = false;
     const refuse = () => Promise.reject(new Error("unused"));
-    const gemini = { list: refuse, write: refuse, signIn: () => { taken = true; return Promise.resolve({ status: "unconfirmed" as const }); } };
+    const gemini = { list: refuse, usage: refuse, write: refuse, signIn: () => { taken = true; return Promise.resolve({ status: "unconfirmed" as const }); } };
     const socket = fakeSocket();
     const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
       undefined, undefined, undefined, { uplinkUrl, providerAccounts: { gemini } });

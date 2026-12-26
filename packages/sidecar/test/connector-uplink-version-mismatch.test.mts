@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { WebSocket } from "ws";
 import { SIDECAR_AUTH_SUBPROTOCOL, type AgentFeedStatusMessage } from "@cairn/contract";
@@ -11,6 +14,7 @@ import { runClientHello } from "../src/handshake/hello.ts";
 import { VersionMismatchError } from "../src/handshake/protocol.ts";
 import { closeTestSidecar, openWebSocket, sidecarConfig, startTestSidecar, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
+import { MachineReports, type MachineReport } from "../src/machine-reports.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import {
@@ -45,18 +49,33 @@ type Fleet = Readonly<{
   statuses: AgentFeedStatusMessage[];
   agentStates: unknown[];
   diagnostics: string[];
+  /** The machine's report now, and as a host started on the same file reads it. */
+  reported: () => Promise<Readonly<{ now: MachineReport | undefined; afterRestart: MachineReport | undefined }>>;
   dial: () => Promise<Leg>;
 }>;
 
 type Leg = Readonly<{
   send: (frame: unknown) => void;
+  drop: () => void;
   closed: Promise<Readonly<{ code: number; reason: string }>>;
   received: Record<string, unknown>[];
 }>;
 
 async function startFleet(register: ResourceRegistrar): Promise<Fleet> {
   const diagnostics: string[] = [];
+  const folder = mkdtempSync(join(tmpdir(), "machine-reports-"));
+  const openReports = () => new MachineReports({ path: join(folder, "reports.json"), admittedGeneration: () => 0, onDiagnostic: (message) => { diagnostics.push(message); } });
+  const reports = openReports();
+  register(async () => {
+    await reports.written();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const reported = async () => {
+    await reports.written();
+    return { now: reports.read(CREDENTIAL.nodeId), afterRestart: openReports().read(CREDENTIAL.nodeId) };
+  };
   const server = await startUplink(register, {
+    saveMachineReport: (nodeId, generation, report) => reports.record(nodeId, generation, report),
     bindHost: "127.0.0.1",
     port: 0,
     verifier: new StaticMachineRegistry([CREDENTIAL]),
@@ -96,9 +115,9 @@ async function startFleet(register: ResourceRegistrar): Promise<Fleet> {
       const text = Array.isArray(data) ? Buffer.concat(data).toString("utf8") : Buffer.from(data).toString("utf8");
       received.push(JSON.parse(text) as Record<string, unknown>);
     });
-    return { send: (frame) => socket.send(JSON.stringify(frame)), closed, received };
+    return { send: (frame) => socket.send(JSON.stringify(frame)), drop: () => socket.terminate(), closed, received };
   };
-  return { server, consumer, statuses, agentStates, diagnostics, dial };
+  return { server, consumer, statuses, agentStates, diagnostics, reported, dial };
 }
 
 function lastStatus(fleet: Fleet): AgentFeedStatusMessage | undefined {
@@ -204,6 +223,25 @@ void test("the mismatch clears when the machine later connects on an accepted ve
   });
 });
 
+void test("the host keeps the system and build of a live, an offline and a refused machine across a restart", async () => {
+  await withBoundedUplinkFixture(startFleet, async (fleet) => {
+    const live = await fleet.dial();
+    live.send(hello(CONNECTOR_PROTOCOL_VERSION, { build: CONNECTOR_BUILD, os: "linux" }));
+    live.send({ type: "connector.feed.status", status: "feed-available" });
+    await waitForUplinkCondition(() => fleet.server.hasControlLeg(CREDENTIAL.nodeId), "the machine's control leg");
+    const first = { os: "linux", build: CONNECTOR_BUILD } as const;
+    assert.deepEqual(await fleet.reported(), { now: first, afterRestart: first }, "live");
+
+    live.drop();
+    await waitForUplinkCondition(() => !fleet.server.hasControlLeg(CREDENTIAL.nodeId), "the machine to go offline");
+    assert.deepEqual(await fleet.reported(), { now: first, afterRestart: first }, "offline");
+
+    await refusedDial(fleet, hello(OTHER_VERSION, { build: PLANE_BUILD, os: "darwin" }));
+    const second = { os: "darwin", build: PLANE_BUILD } as const;
+    assert.deepEqual(await fleet.reported(), { now: second, afterRestart: second }, "refused");
+  });
+});
+
 void test("a mismatch is not recorded over a machine whose accepted leg is still live", async () => {
   await withBoundedUplinkFixture(startFleet, async (fleet) => {
     const live = await fleet.dial();
@@ -214,8 +252,9 @@ void test("a mismatch is not recorded over a machine whose accepted leg is still
       "the live machine to become available",
     );
 
-    const closed = await refusedDial(fleet, hello(OTHER_VERSION, { build: CONNECTOR_BUILD }));
+    const closed = await refusedDial(fleet, hello(OTHER_VERSION, { build: PLANE_BUILD, os: "darwin" }));
     assert.equal(closed.code, 1002);
+    assert.deepEqual((await fleet.reported()).now, { build: CONNECTOR_BUILD });
     assert.equal(lastStatus(fleet)?.status, "feed-available");
     assert.equal(fleet.server.hasControlLeg(CREDENTIAL.nodeId), true);
   });

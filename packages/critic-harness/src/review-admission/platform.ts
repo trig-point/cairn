@@ -3,6 +3,7 @@ import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openS
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { darwinProcessProbeArguments, parseDarwinProcessProbe, readWindowsBootIdentity } from "@cairn/host-service";
+import { processSignal } from "@cairn/host-service/windows-job-tool";
 import { currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "../seat-credential.ts";
 import { sameWindowsPath, windowsDirectory } from "../windows-directory.ts";
 
@@ -23,11 +24,6 @@ type ReviewAdmissionPlatform = Readonly<{
 export class ReviewLaunchLockHeld extends Error { constructor() { super("Review launch lock unavailable"); } }
 
 export type ProcessEvidence = `darwin:${string}` | `linux:${string}` | `win32pid:${number}` | "dead" | "unknown";
-
-export function processSignal(pid: number): "present" | "dead" | "unknown" {
-  try { process.kill(pid, 0); return "present"; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? "dead" : "unknown"; }
-}
 
 function posixProcessIdentity(pid: number, remainingMs = 1_000): ProcessEvidence {
   const timeout = Math.min(1_000, Math.floor(remainingMs));

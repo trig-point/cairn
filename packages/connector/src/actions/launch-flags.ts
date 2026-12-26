@@ -37,10 +37,12 @@ export type CorpusMcpFlagOutcome = Extract<LaunchFlagOutcome, { accepted: true }
  */
 export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv?: never;
   managedRoute?: ManagedRoute; gateway?: true; release?: () => void; resumesRecorded?: () => void;
+  /** Puts a new Codex session on the paid list; runs before its pane starts. */
+  recordSession?: (sessionId: string) => void;
       settle?: () => void; verifySettings?: () => void }>;
 
 export type GeminiGatewayLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv: GeminiChildEnvironment;
-  managedRoute: ManagedRoute; gateway?: true; release?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
+  managedRoute: ManagedRoute; gateway?: true; release?: never; recordSession?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
   verify: () => Promise<StartRefusalCause | undefined> }>;
 
 export type LaunchRouteOutcome =

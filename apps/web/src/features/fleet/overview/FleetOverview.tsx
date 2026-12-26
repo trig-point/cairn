@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
+import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
 import { launchPartsForRow, launchTitleForRow } from "../../../shared/fleet/launchText.ts";
 import { inputUnknownShortReason } from "../../../shared/fleet/inputUnknownCopy.ts";
 import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
@@ -115,6 +116,7 @@ function AgentRowView({
           <span className="fleet-overview__name-line">
             <span className="fleet-overview__name" title={head?.label ?? row.name}>{head?.label ?? row.name}</span>
             <OneShotMark row={row} />
+            <PaidKeyMark row={row} />
           </span>
           {head === undefined ? null : (
             <span className="fleet-overview__sub">

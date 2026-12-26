@@ -23,17 +23,13 @@ To check one member alone, run `cairn setup check --machine <node ID>` on the ho
 
 The node ID is this machine's permanent name in your fleet. It defaults to the machine's short host name. Use up to 64 letters, digits, dots, dashes and underscores, starting with a letter or digit. You can't change it later, and don't rename the machine afterwards either.
 
-## Machine name
-
-The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
-
 ## Claude Code and Codex
 
 Setup asks `Use Claude Code here?` and `Use Codex here?`. You need at least one.
 
 ## Model gateway
 
-On the host, setup asks `Which model gateways (claude, codex, gemini or none)?` for the whole fleet, including agents used only by members. Type one or more names; Enter takes the offered ones. Unless you answer `none`, setup then asks `Gateway machine's node ID?`. If you choose a gateway but leave out Claude or Codex, agents of that kind don't start on any machine; setup says so before you confirm. Gemini is for small apps and the review judge; when you choose it, setup ends with the command that adds its key. [Model routes](reference.md#member-model-routes) and [Gemini on the gateway](reference.md#gemini-on-the-gateway) have the details.
+On the host, setup asks `Which model gateways (claude, codex, gemini or none)?` for the whole fleet, including agents used only by members. Type one or more names; Enter takes the offered ones. Unless you answer `none`, setup then asks `Gateway machine's node ID?`. If you choose a gateway but leave out Claude or Codex, agents of that kind don't start on any machine; setup says so before you confirm. Gemini is for Gemini (`agy`) agents, small apps and the review judge; when you choose it, setup ends with the command that adds its key. [Model routes](reference.md#member-model-routes) and [Gemini on the gateway](reference.md#gemini-on-the-gateway) have the details.
 
 On a rerun, Enter keeps the installed gateways. If you leave one out, setup says what stops before you confirm. Its container and accounts or keys stay on the gateway machine, and choosing it again brings it back. An answers file that doesn't name `gemini` leaves an installed Gemini in place. Setup can't go back to no gateway at all.
 
@@ -47,6 +43,10 @@ The `install` and `agents` parts skip the token and DNS reads. Only plain `cairn
 
 The one email address Cloudflare Access lets into the web app.
 
+## Machine name
+
+The name the web app shows for this machine. It defaults to a name based on the host name, and unlike the node ID, you can change it later with `cairn machine rename <name>`.
+
 ## Scheduled review repository
 
 On a member, setup asks `Repository for scheduled reviews (owner/repo, Enter to skip)?`. It names the GitHub repository that scheduled reviews read, the same value as `--scheduled-review-repository` in [install flags](reference.md#install-flags). Press Enter to leave it unset; setup then prints `Scheduled reviews not set up.`
@@ -57,5 +57,7 @@ On a member, setup asks `Repository for scheduled reviews (owner/repo, Enter to 
 - Run plain `cairn setup --answers <file>` with `scheduledReviewRepository` in the file's answers.
 
 ## Changing an answer
+
+Before it installs anything, setup shows a summary and asks `Continue with host <node ID>? [y/N]`. Answer y to go on.
 
 Setup saves your answers and offers them again on a rerun. To change one, answer n at the summary, then y at `Change the answers? [Y/n]` to go through the questions with your saved answers as defaults. Answer n there to stop without changes.

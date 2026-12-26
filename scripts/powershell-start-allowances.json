@@ -72,8 +72,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-host.test.mts": {
-    "count": 52,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 55,
+    "reason": "the host without a model gateway that replaces Herdr needs a full install and upgrade"
   },
   "packages/cli/test/install-member-config-copy.test.mts": {
     "count": 4,
@@ -369,10 +369,6 @@
   },
   "packages/sidecar/test/connector-uplink-round-trip.test.mts": {
     "count": 10,
-    "reason": "measured when this guard was added; not reduced yet"
-  },
-  "packages/sidecar/test/provider-settings.test.mts": {
-    "count": 3,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/sidecar/test/self-revoke.test.mts": {
