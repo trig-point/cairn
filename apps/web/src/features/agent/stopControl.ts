@@ -72,8 +72,9 @@ export function keyboardOutcomeNotice(outcome: KeyboardOutcome | null): string |
     return "keystroke refused: not authorized for this machine";
   }
   const message = outcome.reason.replace(/^[^:]+:\s*/u, "");
-  if (["An approval is open", "A question is open", "A menu is open", NOT_SENT_NOTICE, "Stop unconfirmed"].includes(message)) {
-    return message;
-  }
-  return `keystroke refused: ${outcome.reason.replace(/^[^:]+:\s*/u, "")}`;
+  return isStopNotice(message) ? message : `keystroke refused: ${message}`;
+}
+
+export function isStopNotice(message: string): boolean {
+  return ["An approval is open", "A question is open", "A menu is open", NOT_SENT_NOTICE, "Stop unconfirmed"].includes(message);
 }

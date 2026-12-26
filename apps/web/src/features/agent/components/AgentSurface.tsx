@@ -93,6 +93,7 @@ import {
   composerRequestsSubmit,
   composerRequestsStop,
   keyboardOutcomeNotice,
+  isStopNotice,
   NOTICE_VISIBLE_MS,
   noticeExpired,
   visibleKeyboardOutcome,
@@ -1209,7 +1210,7 @@ function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.
   const disabledReason = terminal.keyboardDisabledReason ?? null;
   const refusal = terminal.keyboardRefusalReason ?? null;
   const text = disabledReason ?? refusal;
-  const hasRefusalDetails = disabledReason === null && refusal !== null && refusal !== NOT_SENT_NOTICE;
+  const hasRefusalDetails = disabledReason === null && refusal !== null && !isStopNotice(refusal);
   return (
     <p className="text-caution pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] content-center" data-keyboard-hint="" role="status"
       tabIndex={text === null || hasRefusalDetails ? undefined : 0} title={hasRefusalDetails ? undefined : text ?? undefined}>
