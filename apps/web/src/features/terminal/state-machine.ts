@@ -93,7 +93,7 @@ export interface PaneConnectionConfig {
 type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
 
 /** What a page knows about its own lease: the two fields the pane needs out of LeaseState. */
-export type PaneLeaseReading = Readonly<{ kind: string; epoch: number }>;
+export type PaneLeaseReading = Readonly<{ kind: string; epoch: number; reason?: string | null }>;
 
 /**
  * The pane's resize authority is the page's lease reading. The holder's page sizes the pane; with
@@ -142,12 +142,14 @@ function mayViewPane(authority: PaneResizeAuthority | undefined): boolean {
   return authority !== undefined && VIEWING_LEASE_KINDS.has(authority.kind);
 }
 
+// A release by lapse or disconnect reads "stale-owner", but nobody holds the pane after it.
+const LAPSED_HOLD_REASONS: ReadonlySet<string> = new Set(["expired", "disconnected"]);
+
 /** Every lease reading is authoritative, so a page that loses the lease stops at once. */
 export function paneLeaseChangedEvent(reading: PaneLeaseReading | undefined): PaneMachineEvent {
-  return {
-    type: "lease-changed",
-    authority: reading === undefined ? undefined : { kind: reading.kind, epoch: reading.epoch },
-  };
+  if (reading === undefined) return { type: "lease-changed", authority: undefined };
+  const lapsed = reading.kind === "stale-owner" && LAPSED_HOLD_REASONS.has(reading.reason ?? "");
+  return { type: "lease-changed", authority: { kind: lapsed ? "unclaimed" : reading.kind, epoch: reading.epoch } };
 }
 
 /**
@@ -965,9 +967,12 @@ function reduceLeaseChange(
 ): PaneMachineTransition {
   const newHold = holdsLease(authority)
     && (!holdsLease(state.resizeAuthority) || state.resizeAuthority?.epoch !== authority?.epoch);
+  // The end of another page's hold is a new view for the page being looked at.
+  const freed = state.resizeAuthority?.kind === "held-by-someone-else" && authority?.kind === "unclaimed";
   const nextState: PaneMachineState = {
     ...state,
     resizeAuthority: authority,
+    viewPending: state.viewPending || (freed && state.viewFocused),
     ...(newHold ? { latestResizeSend: undefined, sentResizeGeometry: undefined } : {}),
     ...(!holdsLease(authority) ? { resizeRecovery: false, settledResizeGeometry: undefined } : {}),
   };

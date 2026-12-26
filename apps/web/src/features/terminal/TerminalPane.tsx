@@ -468,6 +468,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   }, [waitingForConnector]);
   const leaseKind = options.leaseState?.kind;
   const leaseEpoch = options.leaseState?.epoch;
+  const leaseReason = options.leaseState?.reason;
   const nativeGeometryRef = useRef<TerminalGeometry | undefined>(undefined);
   nativeGeometryRef.current = paneGeometry(nativeColumns, nativeRows);
   const initialDataRef = useRef(options.initialData);
@@ -746,11 +747,11 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       handleMachineEvent(paneLeaseChangedEvent(
         leaseKind === undefined || leaseEpoch === undefined
           ? undefined
-          : { kind: leaseKind, epoch: leaseEpoch },
+          : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
       ));
     }
     terminalAdapterRef.current?.setWatcherPane(paneGrid(watcherPaneColumns, watcherPaneRows), awaitingWatcherWidth);
-  }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, watcherPaneColumns, watcherPaneRows, watcherTarget]);
+  }, [awaitingWatcherWidth, handleMachineEvent, leaseEpoch, leaseKind, leaseReason, watcherPaneColumns, watcherPaneRows, watcherTarget]);
 
   // After the watcher effect, so new rows and columns land as one attach.
   useLayoutEffect(() => {
@@ -1242,7 +1243,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     handleMachineEvent(paneLeaseChangedEvent(
       leaseKind === undefined || leaseEpoch === undefined
         ? undefined
-        : { kind: leaseKind, epoch: leaseEpoch },
+        : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
     ));
   }, [handleMachineEvent, leaseEpoch, leaseKind, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 

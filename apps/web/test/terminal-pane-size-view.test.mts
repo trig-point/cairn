@@ -3,6 +3,7 @@ import test from "node:test";
 import type { PaneSnapshotMessage, ServerMessage } from "@cairn/contract";
 import {
   createPaneMachineState,
+  paneLeaseChangedEvent,
   reducePaneMachine,
   resizeReplyMatches,
   type PaneConnectionConfig,
@@ -118,6 +119,32 @@ void test("a view during another page's hold is kept, and sent once the hold is 
   assert.deepEqual(resizes(held), [], "nothing the sidecar would refuse is sent");
   const released = run(held.state, { type: "lease-changed", authority: { kind: "unclaimed", epoch: 1 } });
   assert.deepEqual(resizes(released).map(({ width, height }) => ({ width, height })), [ownFit]);
+});
+
+void test("another page's hold that lapses sends the open page's own fit once", () => {
+  for (const reason of ["expired", "disconnected"]) {
+    const held = run(attachedPage("held-by-someone-else"), { type: "view-focus-changed", focused: true });
+    assert.deepEqual(resizes(held), []);
+    const lapsed = paneLeaseChangedEvent({ kind: "stale-owner", epoch: 1, reason });
+    const ended = run(held.state, lapsed);
+    assert.deepEqual(resizes(ended).map(({ width, height }) => ({ width, height })), [ownFit], reason);
+    assert.deepEqual(resizes(run(ended.state, lapsed)), [], "one size per change");
+  }
+  const refused = run(attachedPage("held-by-someone-else"), { type: "view-focus-changed", focused: true },
+    paneLeaseChangedEvent({ kind: "stale-owner", epoch: 2, reason: "stale-owner" }));
+  assert.deepEqual(resizes(refused), [], "a refusal does not say the other hold ended");
+});
+
+void test("a focused page that had already viewed sends its fit again when another page's hold ends", () => {
+  const viewed = run(attachedPage("unclaimed"), { type: "view-focus-changed", focused: true });
+  assert.equal(resizes(viewed).length, 1);
+  const taken = run(viewed.state, { type: "lease-changed", authority: { kind: "held-by-someone-else", epoch: 2 } });
+  assert.deepEqual(resizes(taken), [], "looking does not take the pane from its holder");
+  const released = run(taken.state, { type: "lease-changed", authority: { kind: "unclaimed", epoch: 2 } });
+  assert.deepEqual(resizes(released).map(({ width, height }) => ({ width, height })), [ownFit]);
+  const unfocused = run(taken.state, { type: "view-focus-changed", focused: false },
+    { type: "lease-changed", authority: { kind: "unclaimed", epoch: 2 } });
+  assert.deepEqual(resizes(unfocused), [], "a page nobody looks at sends nothing");
 });
 
 void test("a non-holder's fit change is sent while the page is visible and focused, and not otherwise", () => {
