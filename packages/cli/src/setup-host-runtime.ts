@@ -108,17 +108,6 @@ function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallCo
   return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
 }
 
-async function checkedHerdr(request: HostInstallRequest, context: HostInstallContext, manager: ServiceManager) {
-  return request.herdr === undefined && request.restartHerdr !== true ? recordedHerdr(context, () => manager) : undefined;
-}
-
-function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallContext, recorded: Awaited<ReturnType<typeof checkedHerdr>>,
-  lookup: Readonly<{ found: false } | { found: true; directory: string }>): string | undefined {
-  if (request.herdr !== undefined || recorded?.state === "kept") return request.herdr ?? (recorded as { program: string }).program;
-  if (!lookup.found) return undefined;
-  return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
-}
-
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
