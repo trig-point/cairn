@@ -78,7 +78,7 @@ control characters.
 
 | Direction | Frame type | Required fields | Payload or result |
 | --- | --- | --- | --- |
-| Connector to sidecar | `connector.hello` | `protocolVersion`, `forkCommit`, `daemonProtocolVersion` | Optional `capabilities`, a list from the closed action set |
+| Connector to sidecar | `connector.hello` | `protocolVersion`, `forkCommit`, `daemonProtocolVersion` | Optional `capabilities`, a list from the closed action set; optional `build`, the release the connector runs; optional `os`, `darwin`, `linux` or `win32` |
 | Sidecar to connector | `connector.hello.ack` | `protocolVersion`, `nodeId`, `fence` | The non-executing stub value is `0`; a new leg is initialised with the machine's current fence, which may be nonzero after an authority transition |
 | Sidecar to connector | `connector.action.request` | `requestId`, `nodeId`, `budgetMs`, `fence`, `daemonGeneration`, `action`, `payload` | `workspace.create` uses `workingDirectory` and `label`; `agent.start` uses `paneId`, `name`, `kind`, and `args`; `pane.occupancy`, `pane.readiness`, and `pane.close` use `paneId`; `pane.input` uses `paneId` and `text`; `pane.keys` uses `paneId` and `keys`; `directory.list` uses `relativePath`; `cancel` uses `targetRequestId`; `pane.read` uses `paneId`, an explicit `source` of `visible` or `recent`, and a positive `lines` count capped at 200 and returns `text`. The remote answer port uses it to read pane text. |
 | Connector to sidecar | `connector.action.reply` | `requestId`, `action`, `outcome` | `ok` carries the action result; `refused` and `unsupported` carry a redacted `reason.code`, and the one path a refusal may carry is `reason.lastFolder` on a refused `agent.start` with `session-not-found`; `unknown` carries neither |
@@ -176,7 +176,9 @@ neither.
 
 `terminal.run.read` takes `paneId`, `expectedTerminalId` and `nonce`, changes nothing and passes the
 machine fence like the other reads. It reads up to 1000 rows of Herdr's unwrapped text, fewer when
-the reply is too large, and answers `{ ended: false }` or `{ ended: true, exitCode, output }`. A done
+the reply is too large, and answers `{ ended: false }`, `{ ended: false, startSeen: true }` or
+`{ ended: true, exitCode, output }`. `startSeen` says that this read shows the start marker. Without it
+the command may still have started, because the marker can scroll out of the read. A done
 marker counts only as a whole line; `exitCode` is a signed 32-bit integer; `output` is what stands
 between the markers, at most the last 4 KB, cut on a character. Neither command nor output is logged.
 A connector offers both actions with `terminalRun: true` in its hello.

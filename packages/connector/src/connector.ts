@@ -20,7 +20,7 @@ import { geminiSessionOf, UnroutedGemini } from "./actions/unrouted-gemini.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
-import { isSingleUseObservationId } from "@cairn/contract/fleet";
+import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
 import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
@@ -2059,6 +2059,7 @@ export class FleetConnector {
       forkCommit: this.options.daemon.forkCommit,
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
+      ...reportedOs(process.platform),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

@@ -12,11 +12,11 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 
 - [x] 2.1 CAI-6025: fix the four failing Nightly tests and run touched nightly-only tests before merge
 - [x] 2.2 CAI-6026: route scheduled Install runs to home Tart and Hyper-V guests with a fast runner-online check
-- [ ] 2.3 CAI-6029: retire the dead AWS install workflows and recover-run44-windows-state.yml
+- [x] 2.3 CAI-6029: retire the dead AWS install workflows and recover-run44-windows-state.yml
 - [x] 2.4 CAI-6045: repair the remaining Nightly failures
 - [x] 2.5 CAI-6432: the backup-init cases pass on an elevated windows-latest runner (#114, dc49eeca8)
 - [x] 2.6 CAI-6437: the sidecar compose-local-connector file finishes inside the 150 s limit in the Windows nightly
-- [ ] 2.7 CAI-7033: the private install workflows run on the home machines only, without the cloud choice
+- [x] 2.7 CAI-7033: the private install workflows run on the home machines only, without the cloud choice
 
 ## 3. Clean upgrades and restarts
 
