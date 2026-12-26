@@ -62,7 +62,10 @@ the images.
   Paste command or press Ctrl+V in the message box for images. The terminal's Ctrl+Shift+V
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
   has a **Remove** button. A machine that can't take images yet says
-  `This machine can't take images yet.`
+  `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
+  opens the camera and **Choose photo** opens your existing photos. A photo that comes back after
+  the composer is gone, or after images can no longer be added to it, is not added, and a message
+  at the top says `Photo not added`.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
@@ -332,6 +335,7 @@ including `--template` for saved spawn templates.
   in use, the lane gets the next free one, such as `misc-2`. **Rename** and
   **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
   templates, and `cairn lane start --template <id>` uses one.
+- Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of

@@ -15,8 +15,8 @@ import { loadBoardFacts, type BoardSources } from "../../src/tracked-work-board-
 import { boardStep, type BoardInput } from "../../src/tracked-work-board-step.ts";
 import type { FleetReading } from "../../src/tracked-work-owners.ts";
 import { loadItemEvidence } from "../../src/tracked-work-read.ts";
-import { TrackedWorkStore } from "../../src/tracked-work-store.ts";
 import { agent } from "../tracked-work-fleet-fixture.mts";
+import { openFastStore } from "./tracked-work-fast-store.mts";
 import { KEEL_SOURCE } from "./tracked-work-keel-sample.mts";
 
 export const START = Date.parse("2026-12-24T12:00:00.000Z");
@@ -45,7 +45,7 @@ export const unstamped = (lane: AttributedAgentStateMessage) => ({ ...lane, mess
 export function host(context: TestContext, members: Readonly<Record<string, WorkflowCategory>> = { "CAI-1": "unstarted" }, planned: readonly string[] = ["CAI-1"]) {
   const folder = mkdtempSync(join(tmpdir(), "tracked-work-board-facts-"));
   const path = join(folder, "tracked-work.sqlite");
-  const opened = TrackedWorkStore.open(path, { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
+  const opened = openFastStore(path, { busyTimeoutMs: 0 });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });

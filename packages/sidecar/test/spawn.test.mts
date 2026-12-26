@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
+import { parseConnectorFrame, type AgentPaidModelReadResult } from "@cairn/contract/fleet";
+import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
@@ -1192,7 +1194,7 @@ void test("a paid start carries the key's name to the connector, and only for th
   for (const [message, refusal, requester, said] of [
     [claude, "Paid key work is not in Settings.", operator, "Paid key work is not in Settings."],
     [claude, undefined, { ownerId: "lane", fromLane: true }, "Only the operator can start on a paid key."],
-    [{ ...claude, kind: "codex" }, undefined, operator, "A paid key starts Claude only."],
+    [{ ...claude, kind: "codex" }, undefined, operator, "A paid Codex agent starts from the start form."],
     [claude, undefined, { ownerId: "setup-host" }, "Only the operator can start on a paid key."],
   ] as const) {
     const refused = await run(message, refusal, requester);
@@ -1208,7 +1210,7 @@ void test("a paid start Cairn places says why no machine took it", async () => {
   const unusable = "Launch route unavailable (unreadable)";
   const rows = [
     { why: "Only the operator can start on a paid key.", requester: { fromLane: true, operator: false } },
-    { why: "A paid key starts Claude only.", kind: "codex" },
+    { why: "Choose a model for a paid key.", kind: "codex" },
     { why: "A pinned profile cannot use a paid key.", requester: { profile: "work" } },
     { why: "This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
     { why: unusable, reading: unusable },
@@ -1285,6 +1287,66 @@ void test("a managed paid start is checked on the chosen machine and keeps its k
     await confirmed(paid, paid);
     assert.deepEqual([[...new Set(asked)], port.startOptions.map((options) => options.paidKey)], [[`${nodeId} work`], ["work"]]);
   } finally { pool.close(); }
+});
+
+void test("a placed paid Codex start asks its machine before a pane, and takes the route that came over the wire", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "codex" };
+  const route = { label: "Cairn gateway", revision: "a".repeat(64) };
+  const paidRoute = { label: "paid-work", revision: "b".repeat(64) };
+  const wire = (result: unknown): AgentPaidModelReadResult => {
+    const frame = parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "question", nodeId, fence: 1,
+      action: "agent.paid-model.read", outcome: "ok", result }));
+    assert.ok(frame.type === "connector.action.reply" && frame.outcome === "ok" && frame.action === "agent.paid-model.read");
+    return frame.result;
+  };
+  const rows = [
+    ["served, a new start", { model: "gpt-5.5" }, { answer: "served", route: paidRoute }, { name: "work", model: "gpt-5.5" }, undefined],
+    ["served, a resume with no model", { resumeSessionId: "0195b7c4-4b1e-7d4a-9c1f-2f6c8f3a9b10" }, { answer: "served", route: paidRoute },
+      { name: "work", sessionId: "0195b7c4-4b1e-7d4a-9c1f-2f6c8f3a9b10" }, undefined],
+    ["not served", { model: "gpt-5.5" }, { answer: "not-served" }, { name: "work", model: "gpt-5.5" }, "This paid key does not serve that model."],
+    ["thrown", { model: "gpt-5.5" }, "thrown", { name: "work", model: "gpt-5.5" }, "The paid key's model list could not be read."],
+    ["unreadable", { model: "gpt-5.5" }, { answer: "unreadable" }, { name: "work", model: "gpt-5.5" }, "The paid key's model list could not be read."],
+  ] as const;
+  for (const [name, extra, answer, question, refused] of rows) {
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const requesters: SpawnRequester[] = [];
+    const port = new class extends FakeSpawnPort {
+      public override createPane(...args: Parameters<FakeSpawnPort["createPane"]>): Promise<CreatedPane> {
+        requesters.push(args[2]!);
+        return super.createPane(...args);
+      }
+    }();
+    const asked: unknown[] = [];
+    const handler = new SpawnHandler({ accountRefusalFor: () => "No Codex account on this gateway.",
+      // As the host builds it: it knows Claude's keys and routes only, so it holds none for Codex.
+      paidKeyRefusalFor: createPaidKeyRefusal({ launchRoutesFor: () => undefined, listAccounts: () => Promise.resolve(undefined) }),
+      resumeFor: () => true,
+      readPaidModel: (_nodeId, payload) => {
+        asked.push(payload);
+        return answer === "thrown" ? Promise.reject(new Error("link lost")) : Promise.resolve(wire(answer));
+      },
+      machines: new FixedMachineDirectory(true), port, reservations: pool, allowedKinds: ["codex"],
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    const operator = { ownerId: "operator", admissionOwner: "operator", operator: true } as const;
+    const placement = { mode: "explicit", nodeId, version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    const message: AgentSpawnManagedMessage = { ...fields, ...extra, type: "agent.spawn.managed", placement, paidKey: "work" };
+    try {
+      const preview = await handler.handleManagedMessage(message, operator);
+      assert.deepEqual(asked, [question], name);
+      if (refused !== undefined) {
+        assert.partialDeepStrictEqual(preview, { status: "reusable", message: refused }, name);
+        assert.deepEqual(port.calls, [], name);
+        continue;
+      }
+      assert.ok(preview.type === "agent.spawn.placement" && preview.offer !== undefined, name);
+      await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer } }, operator);
+      assert.deepEqual([requesters[0]?.paidCodexKey, requesters[0]?.expectedRoute], ["work", { kind: "codex", route: paidRoute }], name);
+    } finally { pool.close(); }
+  }
 });
 
 class PanePerStartPort extends FakeSpawnPort {

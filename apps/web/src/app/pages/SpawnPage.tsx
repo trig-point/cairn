@@ -1,7 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { PAID_KEY_PREFIX, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
+import { PAID_KEY_PREFIX, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentLaneHistory, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -30,6 +30,7 @@ import {
 } from "../../features/fleet/index.ts";
 import { pinnedMachineNames, reasonText } from "../../features/settings/index.ts";
 import { MachineFeedsStrip } from "../../shared/index.ts";
+import { recentLanesView } from "../../features/spawn/state.ts";
 import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
 import { TerminalForm } from "../../features/spawn/components/TerminalForm.js";
 import { SpawnChoice } from "../../features/spawn/components/SpawnChoice.js";
@@ -87,7 +88,8 @@ export function SpawnPage(): React.JSX.Element {
   );
   const recentLanesQuery = useQuery({
     queryKey: ["spawn", "recent-lanes", recentLanesKey],
-    queryFn: ({ signal }) => requestRecentClosedLanes({ accessToken, signal }),
+    placeholderData: keepPreviousData,
+    queryFn: ({ signal }) => requestRecentLaneHistory({ accessToken, signal }),
     enabled: auth !== null,
     retry: false,
     gcTime: 0,
@@ -236,11 +238,7 @@ export function SpawnPage(): React.JSX.Element {
               snapshot={visibleSnapshot}
               initialDraft={initialDraft}
               pendingRecord={pendingRecord}
-              recentLanes={auth === null ? undefined : {
-                lanes: recentLanesQuery.data,
-                isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,
-                isError: recentLanesQuery.isError,
-              }}
+              recentLanes={auth === null ? undefined : recentLanesView(recentLanesQuery)}
               templates={auth === null ? undefined : {
                 templates: templatesQuery.data,
                 isLoading: templatesQuery.isPending,
