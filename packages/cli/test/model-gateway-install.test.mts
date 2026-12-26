@@ -5717,6 +5717,12 @@ const stopCases: readonly StopCase[] = [
     says: [INTERRUPT_HINT, "codex-lb: Still closing. Do not stop WSL. Run cairn model-gateway start once it has ended.", "Running again: teamclaude, cliproxyapi."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
   { label: "starts again when WSL cannot save its files", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve({ exitCode: 1, stdout: "" }); }, code: 1,
     says: [INTERRUPT_HINT, "WSL could not save its files.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "gives no go-ahead when a server was started while WSL saved its files", arrange: ({ adapter, codex }) => {
+    adapter.syncWsl = () => { codex.running = true; return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  }, code: 1, says: [INTERRUPT_HINT, "codex-lb was started during the stop.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "gives no go-ahead when a server cannot be read after WSL saved its files", arrange: ({ adapter, codex }) => {
+    adapter.syncWsl = () => { failDocker(adapter, (args) => args[1] === "inspect" && args.at(-1) === codex.containerId && !codex.running); return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  }, code: 1, says: [INTERRUPT_HINT, "codex-lb could not be checked.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
   { label: "is clean when nothing ran, and names a bad last end", arrange: ({ claude, codex, gemini }) => { for (const server of [claude, codex, gemini]) server.running = false; codex.exitCode = 1; }, code: 0,
     args: ["stop"], says: ["codex-lb was already down (exit code 1).", "You can stop WSL now."], up: [] },
   { label: "does not start a server that was down before", arrange: ({ adapter, gemini }) => { gemini.running = false; adapter.endings.set("codex-lb", { exitCode: 143 }); }, code: 1,
@@ -5753,6 +5759,8 @@ const stopCases: readonly StopCase[] = [
     says: [INTERRUPT_HINT, "Interrupted.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
   { label: "names a server that WSL will not bring back", arrange: ({ codex }) => { codex.restart = "unless-stopped"; }, code: 0,
     says: [...CLEAN, "codex-lb: run cairn model-gateway start when WSL is back."], up: [], stopped: ALL_GATEWAYS },
+  { label: "names a server that was down before and that WSL will not bring back", arrange: ({ gemini }) => { Object.assign(gemini, { running: false, restart: "unless-stopped" }); }, code: 0,
+    says: [...CLEAN, "cliproxyapi: run cairn model-gateway start when WSL is back."], up: [], stopped: [ALL_GATEWAYS[0]!, ALL_GATEWAYS[1]!] },
   { label: "says nothing of WSL when Docker is not in it", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve(undefined); }, code: 0,
     says: [INTERRUPT_HINT, "Gateways stopped.", "Start them with: cairn model-gateway start"], up: [], stopped: ALL_GATEWAYS },
   { label: "stops a running sign-in helper first", arrange: async ({ adapter, claude, entry, gateway, save }) => {

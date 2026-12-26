@@ -100,12 +100,12 @@ async function stop(run: StopRun, agreed: boolean): Promise<number> {
     const ran = servers.filter((server) => isUp(server.state) && !looping.includes(server));
     const up = [...ran, ...looping];
     for (const { state } of servers) if (!isUp(state) && endedBadly(state)) print(`${state.name} was already down (exit code ${state.exitCode}).`);
-    if (up.length === 0) return finish(run, [], [], { ended: [], closing: [] });
+    if (up.length === 0) return finish(run, [], servers, { ended: [], closing: [] });
     print(`If this is interrupted, run: ${START}`);
     run.failed.line = STOP_UNKNOWN;
     const stopped = await stopAll(run, up);
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
-    return finish(run, ran, up, stopped);
+    return finish(run, ran, servers, stopped);
   });
 }
 
@@ -137,12 +137,12 @@ async function stopAll(run: StopRun, up: readonly Server[]): Promise<Stopped> {
 }
 
 /** Says whether every server closed cleanly; if not, starts again those that ran and have ended. */
-async function finish(run: StopRun, ran: readonly Server[], up: readonly Server[], { ended, closing }: Stopped): Promise<number> {
+async function finish(run: StopRun, ran: readonly Server[], servers: readonly Server[], { ended, closing }: Stopped): Promise<number> {
   const { print } = run.context;
   const judged = ended.filter(({ server }) => ran.includes(server));
   const problems = judged.flatMap(problemOf);
   if (problems.length === 0 && closing.length === 0 && run.signals.count === 0) {
-    const unsaved = await allowStoppingWsl(run, up);
+    const unsaved = await allowStoppingWsl(run, servers);
     if (unsaved === undefined) return 0;
     problems.push(...unsaved);
   }
@@ -161,19 +161,27 @@ function problemOf({ server: { state: { name } }, state }: StoppedServer): reado
 }
 
 /** Every server closed cleanly: saves WSL's files and gives the go-ahead. Otherwise the problems; an interruption is said by the caller. */
-async function allowStoppingWsl(run: StopRun, up: readonly Server[]): Promise<readonly string[] | undefined> {
+async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promise<readonly string[] | undefined> {
   const { print } = run.context;
   const synced = await installWait(run, "saving files", run.clock, async () => run.adapter.syncWsl?.())
     .catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: String(error) }));
+  if (synced !== undefined && synced.exitCode !== 0 && run.signals.count === 0) return ["WSL could not save its files."];
+  // Saving can take a minute, and something else can start a server meanwhile.
+  const states = await installWait(run, "reading the gateways", run.clock, () => Promise.all(servers.map((server) => readState(run.adapter, server.state.id, true))));
   if (run.signals.count > 0) return [];
+  const problems = servers.flatMap(({ state: { name } }, index) => {
+    const state = states[index];
+    if (typeof state !== "object") return [`${name} could not be checked.`];
+    return isUp(state) ? [`${name} was started during the stop.`] : [];
+  });
+  if (problems.length > 0) return problems;
   if (synced === undefined) {
     print("Gateways stopped.");
     print(`Start them with: ${START}`);
     return undefined;
   }
-  if (synced.exitCode !== 0) return ["WSL could not save its files."];
   print("You can stop WSL now.");
-  const staysDown = up.filter((server) => server.state.restart !== "always");
+  const staysDown = servers.filter((server) => server.state.restart !== "always");
   if (staysDown.length > 0) print(`${names(staysDown)}: run ${START} when WSL is back.`);
   return undefined;
 }

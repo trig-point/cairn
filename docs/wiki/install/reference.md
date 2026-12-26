@@ -428,8 +428,9 @@ It asks, closes every gateway and waits until each one has saved its data. Stop 
 `You can stop WSL now.` It then exits 0. With any other ending it exits 1, says what went wrong and
 starts the closed gateways again.
 
-To stop WSL only after a clean stop, run both in one line. Use it only when Docker runs inside WSL on
-this machine:
+To stop WSL only after a clean stop, run both in one line. This line is only for Docker Engine inside
+WSL. With Docker Desktop the command says only `Gateways stopped.` and exits 0 without saving WSL's
+files.
 
 ```powershell
 cairn model-gateway stop --yes; if ($LASTEXITCODE -eq 0) { wsl --shutdown }
