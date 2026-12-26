@@ -77,6 +77,7 @@ import {
   isCorpusOperationId,
   isResumeSessionId,
   isValidAgentName,
+  inputLineRows,
   promptImageTypeOf,
   supportedAgentKindFor,
 } from "@cairn/contract";
@@ -197,6 +198,8 @@ import {
   readComposer,
   readClaudeStopScreen,
   readIdleEmptyComposer,
+  readInputLine,
+  type InputLineReading,
   holdsFirstBrief,
   latestTextTurn,
   readPromptScreen,
@@ -701,6 +704,7 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+const CLEAR_LINE_MAX_REREADS = 10;
 const COMMAND_PROOF_POLL_MILLISECONDS = 250;
 /** Past Claude's own start limit, for it to write the two entries. */
 const COMMAND_PROOF_GRACE_MILLISECONDS = 5_000;
@@ -711,6 +715,26 @@ type PaneScreen = Readonly<{ rows: number | undefined; agent: boolean }>;
 type ResizeMark = Readonly<{ running: number; latestStart: number }>;
 // Running holds the start number of each resize still in flight; each settle calls every listener.
 type PaneResizes = { running: Set<number>; latestStart: number; listeners: Set<() => void> };
+
+/** Ends a clear before its next key: what stands in the line is not what the key was for. */
+class InputLineStands extends Error {
+  public readonly rows: readonly string[];
+  public constructor(rows: readonly string[]) {
+    super("Input line stands");
+    this.rows = rows;
+  }
+}
+
+function sameRows(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((row, index) => row === right[index]);
+}
+
+/** The same text with a part gone, or with a row fewer. Wrapping may move, so spacing is ignored. */
+function gotShorter(before: readonly string[], after: readonly string[]): boolean {
+  const compact = (rows: readonly string[]): string => rows.join("").replace(/\s+/gu, "");
+  const [previous, next] = [compact(before), compact(after)];
+  return after.length > 0 && previous.includes(next) && (next.length < previous.length || after.length < before.length);
+}
 
 class ActionRefusalError extends Error {
   public readonly code: UplinkRefusalCode;
@@ -1563,6 +1587,24 @@ export class ActionExecutor {
   private readonly imagePromptPanes = new Map<string, PendingAction>();
   private readonly panesWithImageDrafts: Set<string>;
 
+  private async executeKeys(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<ActionResult> {
+    if (payload.stopSessionId !== undefined) {
+      return await this.executeGuardedStop(entry, payload);
+    }
+    if (payload.clearLine !== undefined) {
+      return await this.executeClearLine(entry, payload);
+    }
+    await this.requestDaemon(
+      entry,
+      "pane.send_keys",
+      { pane_id: payload.paneId, keys: [...payload.keys] },
+      "ok",
+      undefined,
+      this.typingCheck(entry, payload.paneId, payload.expectedTerminalId),
+    );
+    return { accepted: true };
+  }
+
   private async execute(entry: PendingAction): Promise<ActionResult> {
     switch (entry.request.action) {
       case "bulk-move.hold":
@@ -1602,18 +1644,7 @@ export class ActionExecutor {
       case "agent.prompt":
         return await this.executePrompt(entry, entry.request.payload);
       case "pane.keys":
-        if (entry.request.payload.stopSessionId !== undefined) {
-          return await this.executeGuardedStop(entry, entry.request.payload);
-        }
-        await this.requestDaemon(
-          entry,
-          "pane.send_keys",
-          { pane_id: entry.request.payload.paneId, keys: [...entry.request.payload.keys] },
-          "ok",
-          undefined,
-          this.typingCheck(entry, entry.request.payload.paneId, entry.request.payload.expectedTerminalId),
-        );
-        return { accepted: true };
+        return await this.executeKeys(entry, entry.request.payload);
       case "pane.close":
         return await this.closePane(entry, entry.request.payload);
       case "pane.resize":
@@ -2235,6 +2266,79 @@ export class ActionExecutor {
       return "unclear";
     }));
     return { accepted: true, ...(stopNotice === undefined ? {} : { stopNotice }) };
+  }
+
+  /**
+   * The operator's Clear line: Ctrl+U once per read, only while the text he was shown gets shorter.
+   * Never another key. Once a key is out, anything unexpected settles as unknown.
+   */
+  private async executeClearLine(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<AcceptedActionResult> {
+    const { paneId, expectedTerminalId: terminalId, clearLine } = payload;
+    if (clearLine === undefined || terminalId === undefined || payload.keys.length !== 1 || payload.keys[0] !== "ctrl+u") {
+      throw new ActionRefusalError("invalid-payload", "Not sent");
+    }
+    const answer = (rows: readonly string[]): AcceptedActionResult => ({ accepted: true, inputLine: inputLineRows(rows) });
+    let shown = clearLine.rows;
+    let pressed = false;
+    try {
+      for (;;) {
+        await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok", undefined, {
+          writeWithConnect: true,
+          beforeWrite: async () => {
+            await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId });
+            const line = await this.inputLineOf(entry, paneId);
+            if (line.state === "unclear") throw new ActionRefusalError("prompt-composer-unconfirmed", "Input line unreadable");
+            const rows = line.state === "text" ? line.rows : [];
+            if (rows.length === 0 || !sameRows(rows, shown)) throw new InputLineStands(rows);
+          },
+        });
+        pressed = true;
+        const after = await this.inputLineAfterPress(entry, paneId, shown);
+        // Another occupant's rows, or its empty box, say nothing about the line that was cleared.
+        await this.requireClearTarget(entry, { paneId, sessionId: clearLine.sessionId, terminalId });
+        if (!gotShorter(shown, after) || !this.hasTimeToClear(entry)) return answer(after);
+        shown = after;
+      }
+    } catch (error: unknown) {
+      if (error instanceof InputLineStands) return answer(error.rows);
+      // Anything else would say nothing was typed, which stops being true with the first key.
+      if (pressed) throw new Error("Clear line stopped after a key", { cause: error });
+      throw error;
+    }
+  }
+
+  private async requireClearTarget(entry: PendingAction, target: ClaudeOccupant & Readonly<{ terminalId: string }>): Promise<void> {
+    const agent = await this.paneAgent(entry, target.paneId, { readOnly: true });
+    if (classifyPaneAgent(agent) !== "claude" || !sameClaudeOccupant(agent, target)) {
+      throw new ActionRefusalError("not-found", "Agent session changed");
+    }
+  }
+
+  private async inputLineOf(entry: PendingAction, paneId: string): Promise<InputLineReading> {
+    const reply = await this.requestDaemon(entry, "pane.read",
+      { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+    return readInputLine(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+  }
+
+  private hasTimeToClear(entry: PendingAction): boolean {
+    return entry.deadline.remainingMs() > COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS;
+  }
+
+  /** Reads until the line differs from before the key, for as long as a redraw takes. */
+  private async inputLineAfterPress(entry: PendingAction, paneId: string, before: readonly string[]): Promise<readonly string[]> {
+    for (let reads = 1; ; reads += 1) {
+      const pauseStarted = this.clock();
+      try {
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      } finally {
+        entry.executionDurationMs += Math.max(0, this.clock() - pauseStarted);
+      }
+      const line = await this.inputLineOf(entry, paneId);
+      const rows = line.state === "text" ? line.rows : [];
+      const last = reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry);
+      if (line.state !== "unclear" && (last || !sameRows(rows, before))) return rows;
+      if (last) throw new Error("Input line unreadable after a key");
+    }
   }
 
   private typingCheck(entry: PendingAction, paneId: string, expected: string | undefined, writeWithConnect = false): Readonly<{ beforeWrite: () => Promise<void> }> | undefined {

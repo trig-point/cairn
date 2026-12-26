@@ -2228,7 +2228,7 @@ export class FleetConnector {
       ...resume,
       ...launchModels,
       ...launchStatus,
-      ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const } : {}),
+      ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,

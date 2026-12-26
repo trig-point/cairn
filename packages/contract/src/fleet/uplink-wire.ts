@@ -1,3 +1,4 @@
+import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
@@ -1170,6 +1171,8 @@ export type PromptInputActionPayload = Readonly<{
 
 export type KeysInputActionPayload = Readonly<{
   stopSessionId?: string;
+  /** Set on the operator's Clear line: the session and the rows he was shown. */
+  clearLine?: Readonly<{ sessionId: string; rows: readonly string[] }>;
   paneId: string;
   keys: readonly string[];
 }> & ExpectedTerminal;
@@ -1541,6 +1544,7 @@ export type PaneResizeActionResult = Readonly<{
 
 export type AcceptedActionResult = Readonly<{
   stopNotice?: string;
+  inputLine?: InputLineRows;
   accepted: boolean;
 }>;
 
@@ -1986,6 +1990,8 @@ export type ConnectorHelloFrame = Readonly<{
   /** Present when agent.prompt writes attached images; absent means it would drop them. */
   promptAttachments?: true;
   guardedStop?: true;
+  /** Present when pane.keys reads a Claude input line and clears it on request. */
+  clearLine?: true;
   conditionalPaneClose?: true;
   /** Present when pane.close lists the pane's processes before closing; absent means the sidecar reads them itself. */
   capturesProcessesOnClose?: true;
@@ -3265,8 +3271,27 @@ function parseKeysInputPayload(value: unknown): KeysInputActionPayload {
     paneId: requiredString(payload, "paneId"),
     keys: requiredStringArray(payload, "keys"),
     ...presentFields({ stopSessionId: optionalText(payload, "stopSessionId") }),
+    ...(payload.clearLine === undefined ? {} : { clearLine: parseClearLine(payload.clearLine) }),
     ...expectedTerminalOf(payload),
   };
+}
+
+/** The errors name no row: they reach logs. */
+function parseInputLineRows(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.every((row): row is string => typeof row === "string") || !fitsInputLine(value)) {
+    throw new UplinkWireError("Uplink input line rows are invalid or too long");
+  }
+  return value;
+}
+
+function parseClearLine(value: unknown): NonNullable<KeysInputActionPayload["clearLine"]> {
+  const record = asRecord(value, "Uplink pane.keys clearLine");
+  return { sessionId: requiredString(record, "sessionId"), rows: parseInputLineRows(record.rows) };
+}
+
+function parseInputLine(value: unknown): InputLineRows {
+  const record = asRecord(value, "Uplink pane.keys inputLine");
+  return record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) };
 }
 
 function parseDirectoryListPayload(value: unknown): DirectoryListActionPayload {
@@ -4428,7 +4453,8 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
   const result = asRecord(value, "Uplink action result");
-  return { accepted: requiredBoolean(result, "accepted"), ...presentFields({ stopNotice: optionalText(result, "stopNotice") }) };
+  return { accepted: requiredBoolean(result, "accepted"), ...presentFields({ stopNotice: optionalText(result, "stopNotice") }),
+    ...(result.inputLine === undefined ? {} : { inputLine: parseInputLine(result.inputLine) }) };
 }
 
 function parseDirectoryListResult(value: unknown): DirectoryListActionResult {
@@ -5650,10 +5676,11 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine"> {
   return {
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
     ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
+    ...(record.clearLine === true ? { clearLine: true as const } : {}),
     ...(record.boundPrompt === true ? { boundPrompt: true as const } : {}),
   };
 }

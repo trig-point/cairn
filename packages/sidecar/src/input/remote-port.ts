@@ -2,6 +2,7 @@ import { posix, win32 } from "node:path";
 import {
   ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS,
   type EncodedPromptAttachment,
+  type InputLineRows,
   type ErrorMessage,
   isSlashPrompt,
 } from "@cairn/contract";
@@ -66,6 +67,7 @@ export type RemoteInputPortOptions = Readonly<{
   /** Whether the machine's current connector hello offered prompt images; absent means none do. */
   promptAttachmentsFor?: (nodeId: string) => boolean;
   guardedStopFor?: (nodeId: string) => boolean;
+  clearLineFor?: (nodeId: string) => boolean;
   sessionCommandsFor?: (nodeId: string) => boolean;
   isConnectedFor?: InputConnectionFor;
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
@@ -105,6 +107,7 @@ export function inputCallDeadlineMs(callDeadlineMs: number, transitAllowanceMs: 
 
 export class RemoteInputPort implements DaemonInputPort {
   readonly #guardedStopFor: (nodeId: string) => boolean;
+  readonly #clearLineFor: (nodeId: string) => boolean;
   readonly #authority: InputAuthority;
   readonly #capabilitiesFor: InputCapabilitiesFor;
   readonly #sessionCommandsFor: (nodeId: string) => boolean;
@@ -124,6 +127,7 @@ export class RemoteInputPort implements DaemonInputPort {
     this.#sessionCommandsFor = options.sessionCommandsFor ?? (() => false);
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
     this.#guardedStopFor = options.guardedStopFor ?? (() => false);
+    this.#clearLineFor = options.clearLineFor ?? (() => false);
     this.#isConnectedFor = options.isConnectedFor;
     this.#transitAllowanceFor = options.transitAllowanceFor ?? (() => undefined);
     this.#callDeadlineMs = options.callDeadlineMs;
@@ -148,10 +152,15 @@ export class RemoteInputPort implements DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void | string> {
+  ): Promise<void | string | InputLineRows> {
+    const { sessionId } = admission.inputAdmission;
     const payload = { paneId, keys: [...keys],
-      ...(admission.guardedStop ? { stopSessionId: admission.inputAdmission.sessionId } : {}) };
+      ...(admission.guardedStop ? { stopSessionId: sessionId } : {}),
+      ...(admission.clearLineRows === undefined ? {} : {
+        clearLine: { sessionId, rows: admission.clearLineRows }, expectedTerminalId: admission.expectedTerminalId,
+      }) };
     const result = await this.#dispatch(nodeId, paneId, "pane.keys", payload, admission);
+    if (admission.clearLineRows !== undefined) return (result as { inputLine?: InputLineRows } | undefined)?.inputLine;
     return admission.guardedStop && typeof result === "object" && result !== null && "stopNotice" in result
       && typeof result.stopNotice === "string" ? result.stopNotice : undefined;
   }
@@ -367,6 +376,9 @@ export class RemoteInputPort implements DaemonInputPort {
     if (admission.guardedStop && !this.#guardedStopFor(nodeId)) {
       throw new RemoteInputPortError("Not sent", "validation-failed", undefined, true);
     }
+    if (admission.clearLineRows !== undefined && !this.#clearLineFor(nodeId)) {
+      throw new RemoteInputPortError("Not supported", "validation-failed", undefined, true);
+    }
     // The fence wait may have yielded the machine to a connector that drops images.
     if (attachmentCall !== undefined && !this.#promptAttachmentsFor(nodeId)) {
       throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");
@@ -488,6 +500,11 @@ export class RemoteInputPort implements DaemonInputPort {
       const notice = STOP_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
       return new RemoteInputPortError(notice, "validation-failed", undefined, true);
     }
+    if (admission.clearLineRows !== undefined) {
+      if (outcome === "unknown") return new RemoteInputPortError("Clear unconfirmed", "delivery-unconfirmed");
+      const notice = CLEAR_LINE_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
+      return new RemoteInputPortError(notice, routerCodeForRefusal(reasonText), admissionVerdictForRefusal(admission, reasonText), true);
+    }
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {
@@ -514,6 +531,11 @@ export class RemoteInputPort implements DaemonInputPort {
     );
   }
 }
+
+const CLEAR_LINE_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
+  ["not-found", "Agent session changed"],
+  ["prompt-composer-unconfirmed", "Input line unreadable"],
+]);
 
 /** True when the machine accepted the prompt and returned one absolute path per attached image. */
 type InputReceipt = Readonly<{ outcome: string; result?: { accepted?: boolean } }>;

@@ -578,8 +578,8 @@ function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed,
   return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
-function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop"> {
-  return message.guardedStop === true ? { guardedStop: true } : {};
+function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine"> {
+  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}) };
 }
 
 function reduceFeedStatus(

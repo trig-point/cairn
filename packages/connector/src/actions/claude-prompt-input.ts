@@ -146,6 +146,28 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   return empty ? "ready" : "draft";
 }
 
+export type InputLineReading =
+  | Readonly<{ state: "empty" | "unclear" }>
+  | Readonly<{ state: "text"; rows: readonly string[] }>;
+
+/**
+ * Whether Claude's input box holds typed text: a visible character that is not dim, in any row of the box.
+ * Suggestions and the queued hint are dim. Running turns and open lists do not change it. Needs ANSI.
+ */
+export function readInputLine(screen: string): InputLineReading {
+  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return { state: "unclear" };
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const composer = composerOf(lines);
+  if (composer === undefined) return { state: "unclear" };
+  const typed = composer.contentLines.some((_, offset) => styled[composer.topRuleIndex + 1 + offset]!
+    .filter(({ character }) => character.trim() !== "")
+    // The first row starts with the box's marker.
+    .slice(offset === 0 ? 1 : 0)
+    .some(({ dim }) => !dim));
+  return typed ? { state: "text", rows: composer.contentLines.map((row) => row.trimEnd()) } : { state: "empty" };
+}
+
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */
 function blockAbove(lines: readonly string[], topRuleIndex: number): string[] {
   const block: string[] = [];
