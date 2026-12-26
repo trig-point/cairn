@@ -63,6 +63,8 @@ export {
 } from "./agent-identities.ts";
 export { label, listedTuple, sessionRotations, stamp, stampFeedEvent, type AgentIdentityStamp } from "./agent-identity-binder.ts";
 export { LaneTicketReader, stampLaneTickets } from "./lane-tickets.ts";
+export { stampGeminiRoute } from "./gemini-route-stamp.ts";
+export { StartAttempts } from "./actions/start-attempts.ts";
 export { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 export { AgentParentLinks, resolveAgentParentLinksPath } from "./agent-parent-links.ts";
 export {
@@ -291,3 +293,6 @@ export { prepareWindowsLaneEnvironment } from "./windows-lane-environment.ts";
 export { configuredReviewRoundCheckpoint } from "./review-round-checkpoint.ts";
 
 export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
+export { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
+export { paidPaneReader } from "./model-gateway/launch-route.ts";
+export type { PaidPaneReader } from "./model-gateway/paid-panes.ts";

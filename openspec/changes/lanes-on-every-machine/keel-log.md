@@ -57,3 +57,24 @@
 - 2026-12-25 | 2.2 | dependency | missed | The proof on real machines needs both.
 - 2026-12-25 | 12.78 | added | split | The switch and the permission change are too large for one review.
 - 2026-12-25 | 12.69 | dependency | split | It waits for 12.78.
+- 2026-12-25 | 12.66 | dependency | split | It waits for 12.79, its own first half, split off for its size
+- 2026-12-25 | 12.79 | added | split | The first half of 12.66: Cairn follows a Gemini agent's conversation
+- 2026-12-25 | 12.80 | added | bug | The reboot proof of 12.6 found a wrong "is back" line in the install
+- 2026-12-25 | 12.81 | added | missed | With 12.6 nothing reopens Codex agents on Windows, and 12.32 had left them out
+- 2026-12-25 | 12.21 | dependency | other | It waits for a trigger, because few new empty panes appear now
+- 2026-12-25 | 12.82 | added | missed | The cleanup tool would close the pane of an agent that has not come back
+- 2026-12-25 | 12.83 | added | missed | Lane starts on the host Mac are refused as busy for minutes
+- 2026-12-25 | 12.84 | added | missed | The sync skips the fixed cleanup tool, so no machine gets it
+- 2026-12-25 | 12.85 | added | bug | Lane starts on the M1 fail at random: Cairn looks once, before the shell has run the launch line
+- 2026-12-25 | 12.86 | added | bug | The Windows proof of 12.81 left one agent out, because two old records claimed its pane ID
+- 2026-12-25 | 12.87 | added | bug | Found in the real proof of CAI-6990
+- 2026-12-25 | 12.88 | added | missed | The macOS and Linux half left Windows out
+- 2026-12-25 | 12.89 | added | bug | Windows half of 12.87, tried on Dec 25
+- 2026-12-25 | 12.90 | added | bug | Rewrite of the permission switch after its sixth failure
+- 2026-12-25 | 12.91 | added | bug | Rewrite of the permission switch after its sixth failure
+- 2026-12-25 | 12.92 | added | bug | Rewrite of the permission switch after its sixth failure
+- 2026-12-25 | 12.87 | dependency | bug | It now waits for 12.89 and 12.91, parts of the rewrite of the switch
+- 2026-12-25 | 12.89 | dependency | bug | It now waits for 12.90, which saves the switch first, instead of 12.87
+- 2026-12-25 | 12.93 | added | bug | Split from 12.90 at the line limit
+- 2026-12-25 | 12.91 | dependency | other | Director's decision: built beside 12.90, so it waits for 12.73 only
+- 2026-12-25 | 12.87 | dependency | bug | It now waits for 12.93 too, the start split from 12.90

@@ -20,6 +20,12 @@ export const BUILD_TOKENS_INTERVAL_MS = 60 * 60_000;
 export const BUILD_TOKENS_FINAL_AFTER_MS = 60 * 60_000;
 /** For one request. A machine took 0.7 s for a 450 MB session file, so a full request of 32 such sessions takes about 22 s. */
 export const BUILD_TOKENS_DEADLINE_MS = 30_000;
+/** From the end of one pass over the board's next steps to the next. */
+export const BOARD_PASS_INTERVAL_MS = 60_000;
+/** Longer than this between two passes, and one was missed. */
+export const BOARD_PASS_MISSED_AFTER_MS = 2 * BOARD_PASS_INTERVAL_MS;
+/** How long a stop is the answer without a break before it counts; a step and a stop of normal work count on their second pass. */
+export const BOARD_STOP_COUNTS_AFTER_MS = 5 * BOARD_PASS_INTERVAL_MS;
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */

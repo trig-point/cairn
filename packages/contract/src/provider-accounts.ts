@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { geminiListsShape } from "./fleet/gemini-usage.ts";
 import { MAX_PROVIDER_USAGE_ACCOUNTS } from "./fleet/provider-account-usage.ts";
 
 export const PROVIDER_ACCOUNTS_PATH = "/settings/provider-accounts";
@@ -69,6 +70,8 @@ const renamed = z.enum(["claude", "codex"]);
 const either = z.enum(["claude", "codex", "gemini"]);
 export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer: either, op: z.literal("list") }),
+  // Counts and states only. The host sends it for usage.get; the browser route refuses it.
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("usage") }),
   z.strictObject({ balancer: renamed, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
   z.strictObject({ balancer: either, op: z.literal("remove"), handle }),
   z.strictObject({ balancer: either, op: z.literal("add") }),
@@ -87,6 +90,7 @@ export const providerAccountsResultSchema = z.discriminatedUnion("status", [
   // A refused paste of another account keeps the sign-in waiting, on a new link.
   z.strictObject({ status: z.literal("link"), attemptId, url: z.union([claudeSignInUrl, googleSignInUrl]), wrongAccount: z.boolean() }),
   z.strictObject({ status: z.literal("unconfirmed") }),
+  z.strictObject({ status: z.literal("usage"), ...geminiListsShape }),
 ]);
 
 /** A device code lives this long at most. */

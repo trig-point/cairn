@@ -9,16 +9,17 @@ import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
 import type { UsageReading } from "../src/features/transport/index.ts";
-import type { AccountRow } from "../src/features/usage/index.tsx";
+import type { AccountRow, GeminiAccounts } from "../src/features/usage/index.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let Row: typeof AccountRow;
+let Gemini: typeof GeminiAccounts;
 let Section: typeof ProviderSettingsSection;
 before(async () => {
   const [usagePage, settings] = await loadWebSsrModules([
     "/src/features/usage/index.tsx", "/src/features/settings/providers/ProviderSettingsSection.tsx",
   ]);
-  ({ AccountRow: Row } = usagePage as { AccountRow: typeof AccountRow });
+  ({ AccountRow: Row, GeminiAccounts: Gemini } = usagePage as { AccountRow: typeof AccountRow; GeminiAccounts: typeof GeminiAccounts });
   ({ ProviderSettingsSection: Section } = settings as { ProviderSettingsSection: typeof ProviderSettingsSection });
 });
 
@@ -737,6 +738,27 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   await page.getByText("Removed", { exact: true }).waitFor();
   assert.deepEqual(sent, [{ balancer: "claude", op: "add", name: "spare", key: madeUp }, { balancer: "claude", op: "remove", handle }]);
   assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
+});
+
+void test("the Gemini section has its own line for each state, and unknown counts are never zero", () => {
+  const line = (gemini: Parameters<typeof GeminiAccounts>[0]["gemini"]) =>
+    renderToStaticMarkup(createElement(Gemini, { gemini })).replace(/<time[^>]*>[^<]*<\/time>/gu, "TIME").replace(/<[^>]+>/gu, "|").replace(/\|+/gu, "|");
+  const read = <Row,>(rows: Row[], stale = false) => ({ status: "read" as const, rows, readAt: "2026-11-22T06:00:00.000Z", stale });
+  const available = { status: "available" as const, keys: read([]) };
+  const account = { pausedUntil: null, counts: null };
+  const rows = line({ ...available, accounts: read([
+    { ...account, state: "refused" }, { ...account, state: "sign-in-required" },
+    { ...account, state: "paused", pausedUntil: "2026-11-22T07:00:00.000Z" },
+  ]) });
+  assert.match(rows, /Google account 1\|Blocked by Google\|Requests unknown.*Google account 2\|Needs a new sign-in.*Paused by its quota until TIME/u);
+  assert.match(line({ ...available, accounts: read([{ ...account, state: "active" }]) }), /\|Google account\|Requests unknown/u);
+  assert.match(line({ ...available, accounts: read([]) }), /No accounts and no keys/u);
+  assert.match(line({ ...available, keys: read([], true), accounts: { status: "not-read", reason: "http-server-error" } }),
+    /Accounts not read: Read failed\|.*Keys last read \|?TIME\|Stale/u);
+  assert.equal(line({ status: "unavailable", reason: "reading" }), "|Reading|");
+  assert.match(line({ status: "unavailable", reason: "container-stopped" }), /Balancer is stopped/u);
+  assert.equal(line({ status: "unavailable", reason: "unreachable" }), "|Not read: Gateway unreachable|");
+  assert.equal(line({ status: "not-installed" }), "|Not installed|");
 });
 
 void test("Codex's paid key is added by name, listed, and removed after asking", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {

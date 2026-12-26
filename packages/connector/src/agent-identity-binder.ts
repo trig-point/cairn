@@ -106,6 +106,25 @@ export function label(
   });
 }
 
+/**
+ * A restored shell keeps its last Gemini session, so that session names no record in another
+ * terminal until the terminal's agy is seen holding its lock.
+ */
+function withoutUnprovenSessions(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[],
+  proven: SessionProof | undefined): readonly RawAgentSnapshot[] {
+  if (proven === undefined) return agents;
+  return agents.map((agent) => {
+    const tuple = listedTuple(agent);
+    if (tuple === undefined || supportedAgentKindFor(agent.agent) !== "gemini" || proven(agent.terminal_id, tuple.value)) return agent;
+    const moves = records.some((record) => tupleKey(record.tuple) === tupleKey(tuple) && record.lastBoundTerminalId !== undefined
+      && record.lastBoundTerminalId !== agent.terminal_id && record.launchTerminalId !== agent.terminal_id);
+    return moves ? { ...agent, agent_session: null } : agent;
+  });
+}
+
+/** True where the terminal's agy was seen holding that conversation's lock. */
+export type SessionProof = (terminalId: string, session: string) => boolean;
+
 /** A record whose launch terminal can be read for its process: this herdr session, not muse, has a terminal. */
 export function hasReadableLaunch(record: AgentIdentityRecord, herdrSession: string): boolean {
   return record.herdrSession === herdrSession && record.agentKind !== "muse" && record.launchTerminalId !== undefined;
@@ -347,9 +366,12 @@ function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot): readon
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
-  if (!cwd || (cwd === attached?.cwd && working === attached.working && !attached.otherSession)) return [];
+  const front = record.agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
+  const agentFolder = front === cwd ? undefined : front;
+  if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && !attached.otherSession)) return [];
   const tried = attached?.tried;
-  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }) } }];
+  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(tried === undefined ? {} : { tried }),
+    ...(agentFolder === undefined ? {} : { agentFolder }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */
@@ -411,6 +433,7 @@ export function stampFeedEvent(
   herdrSession: string,
   readings: ProcessReadings = () => undefined,
   view?: AttachmentView,
+  sessionProven?: SessionProof,
 ): Readonly<{
   event: RawFeedEvent;
   hints: readonly IdentityHintUpdate[];
@@ -438,11 +461,12 @@ export function stampFeedEvent(
     };
   }
   const records = bindable(store.records, herdrSession);
-  const stamps = stamp(event.agents, records);
-  const labels = label(event.agents, records, stamps);
+  const agents = withoutUnprovenSessions(event.agents, records, sessionProven);
+  const stamps = stamp(agents, records);
+  const labels = label(agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
-  const { hints, attachment } = recordChanges(event.agents, records, view, readings);
+  const { hints, attachment } = recordChanges(agents, records, view, readings);
   return {
     event: {
       ...event,
@@ -463,12 +487,13 @@ export function stampFeedEvent(
     },
     hints,
     decide: (current) => {
-      const changes = recordChanges(event.agents, bindable(current, herdrSession), view, readings);
+      const now = bindable(current, herdrSession);
+      const changes = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
       if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
       return [...changes.hints, ...changes.attachment?.updates ?? []];
     },
-    launchProcesses: launchProcessUpdates(event.agents, records, readings, herdrSession),
-    sessionRotations: sessionRotations(event.agents, records, readings),
+    launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
+    sessionRotations: sessionRotations(agents, records, readings),
     attachments: attachment?.updates ?? [],
     ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),
   };

@@ -4,11 +4,15 @@ import { createHash } from "node:crypto";
 import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 
 export const TAG_PREFIX = "build-";
+/** The one GitHub pre-release that holds every build's files. */
+export const BUILDS_TAG = "builds";
+/** A tag on a commit whose build a deploy is testing. The clean-up keeps that build. */
+export const NIGHTLY_TAG_PREFIX = "nightly-";
 /** The repository every build comes from. */
 export const REPOSITORY = "trig-point/cairn";
 /** The private repository Install runs are dispatched in and read from. */
 export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
-/** Where public GitHub Releases serve each build's files, under the same `build-<sha>/<file>` keys as the downloads host. */
+/** The base under which public GitHub Releases serve each release's files, as `<tag>/<file>`. */
 export const RELEASE_DOWNLOADS = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/releases/download`;
 
 /** True for a GitHub `owner/name` repository. */
@@ -30,14 +34,23 @@ export function checksumLine(bytes: Uint8Array, name: string): string {
   return `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`;
 }
 
-export function publicKeys(commit: string): { archive: string; checksum: string } {
-  const name = archiveName(commit);
-  return { archive: `${TAG_PREFIX}${commit}/${name}`, checksum: `${TAG_PREFIX}${commit}/${name}.sha256` };
+/**
+ * The folders under a download base that may hold a build, in the order to try them. A build is whole in one of them.
+ * On GitHub, builds from before the shared pre-release keep a release of their own; the downloads host has one folder per build.
+ */
+export function buildPlaces(downloads: string, commit: string): [string, ...string[]] {
+  const own = `${TAG_PREFIX}${commit}`;
+  return downloads.startsWith(`${GITHUB_WEB_ORIGIN}/`) ? [BUILDS_TAG, own] : [own];
 }
 
-export function bootstrapKeys(commit: string): { archive: string; checksum: string } {
+export function publicKeys(commit: string, place = `${TAG_PREFIX}${commit}`): { archive: string; checksum: string } {
+  const name = archiveName(commit);
+  return { archive: `${place}/${name}`, checksum: `${place}/${name}.sha256` };
+}
+
+export function bootstrapKeys(commit: string, place = `${TAG_PREFIX}${commit}`): { archive: string; checksum: string } {
   const name = bootstrapName(commit);
-  return { archive: `${TAG_PREFIX}${commit}/${name}`, checksum: `${TAG_PREFIX}${commit}/${name}.sha256` };
+  return { archive: `${place}/${name}`, checksum: `${place}/${name}.sha256` };
 }
 
 /** Where a build's bootstrap and archive are downloaded from: the downloads host when set, else GitHub Releases. */

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { paidConversationsPath } from "../src/paid-conversations.ts";
 import { closeSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, symlink, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -44,11 +47,15 @@ import { startSpawnRelayListener } from "../src/spawn-relay.ts";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { createTrustSeeder } from "../src/bin.ts";
 import { FleetConnector, readLegacyLaunchSettings } from "../src/index.ts";
+import type { FleetConnectorOptions } from "../src/connector.ts";
 import { claudeProjectKey } from "../src/sessions/claude.ts";
 import { CodexSessionElsewhere, createSessionLister, SessionListRefusal, type SessionLister } from "../src/sessions/index.ts";
 import { clearDispatchRosterParent, forgetDispatchRosterAgent, readWritableDispatchRoster, restoreDispatchRosterParent, setDispatchRosterParent } from "../src/roster-mutation.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
+import { READINESS_SAMPLE_INTERVAL_MS } from "@cairn/contract/config";
+import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
+import { CodexAppServerError } from "../src/transcript/codex/app-server.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { isolateProbeGit } from "./support/probe-git-isolation.mts";
 import { waitUntil } from "./support/settle.mts";
@@ -221,6 +228,19 @@ function hookTrustPort(codexHookTrust: AgentIdentityPort["codexHookTrust"]) {
   return codexHookTrust === undefined ? {} : { codexHookTrust };
 }
 
+const paidGemini = (options: Readonly<{ paidCodex?: true; balancerPort?: number }>) =>
+  options.paidCodex === true ? { gemini: { port: options.balancerPort ?? 14446 } } : {};
+const paidModelPort = (gateway: GatewayLaunchRoute | undefined) => gateway === undefined ? {} : {
+  readPaidModel: (name: string, model: string, _waitMs: number, signal: AbortSignal) => gateway.readPaidModel(name, model, signal),
+};
+const fleetBalancers = (options: Readonly<{ paidCodex?: true; geminiGateway?: boolean }>) => {
+  if (options.paidCodex === true) return { balancers: ["claude" as const, "codex" as const, "gemini" as const] };
+  return options.geminiGateway === true ? { balancers: ["gemini" as const] } : {};
+};
+const stopAfter = (context: test.TestContext, gateway: GatewayLaunchRoute | undefined) => context.after(() => gateway?.stop());
+const sessionRoutePort = (codexSessionRoute: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"]) =>
+  codexSessionRoute === undefined ? {} : { codexSessionRoute };
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -234,6 +254,10 @@ async function world(t: test.TestContext, options: Readonly<{
   gatewayFailureDetail?: string;
   githubLane?: true;
   causes?: true;
+  paidCodex?: true;
+  /** Where the paid port finds the balancer that lists the paid models. */
+  balancerPort?: number;
+  codexSessionRoute?: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"];
   identities?: "absent";
   codexHookTrust?: AgentIdentityPort["codexHookTrust"];
   relaunch?: typeof relaunchAgentIdentity;
@@ -299,7 +323,10 @@ async function world(t: test.TestContext, options: Readonly<{
       log.push("new-claude-session");
       return "00000000-0000-4000-8000-000000000001";
     },
-    archiveCodexThread: () => Promise.resolve(),
+    archiveCodexThread: ({ threadId }) => {
+      log.push(`archive ${threadId}`);
+      return Promise.resolve();
+    },
     openMuseSession: async () => {
       log.push("muse-open");
       if (options.museOpen === undefined) throw new Error("no muse session in this test");
@@ -313,7 +340,7 @@ async function world(t: test.TestContext, options: Readonly<{
     openCodexThread: () => {
       log.push("thread-open");
       return options.newCodexThread === undefined ? Promise.reject(new Error("a resume never opens a thread"))
-        : Promise.resolve({ threadId: options.newCodexThread, reap: () => Promise.resolve() });
+        : Promise.resolve({ threadId: options.newCodexThread, reap: () => { log.push("thread-reap"); return Promise.resolve(); } });
     },
   };
   const claudeHome = join(directory, "claude");
@@ -336,19 +363,23 @@ async function world(t: test.TestContext, options: Readonly<{
   const claudeCaCertPath = join(directory, "gateway-ca.pem");
   const route = options.gatewayMember === "configured" ? {
     mode: "client" as const, relayUrl, clientKeyPath: join(directory, "client-key"), codex: { port: 14444 }, claude: { port: 14445, caCertPath: claudeCaCertPath },
+    ...paidGemini(options),
   } : undefined;
   const follower = new FleetGatewayFollower({ route, recordPath: join(directory, "fleet-mode.json"), onDiagnostic: () => undefined,
     inspectCa: () => ({ kind: "ok", bundle: "", gatewayNodeId: "gateway-node" }) });
   if (options.gatewayMember !== undefined) follower.acknowledged({ mode: "gateway", gatewayNodeId: "gateway-node", relayUrl,
-    ...(options.geminiGateway === true ? { balancers: ["gemini"] } : {}) });
+    ...(fleetBalancers(options)) });
   if (route !== undefined) await writeFile(claudeCaCertPath, "");
   if (options.ownLogins === true) follower.acknowledged({ mode: "own-logins" });
   const gateway = route === undefined ? undefined : new GatewayLaunchRoute({
-    ports: { codex: route.codex.port, claude: route.claude.port }, claudeCaCertPath, routeDirectory: directory,
+    ports: { codex: route.codex.port, claude: route.claude.port, ...(route.gemini === undefined ? {} : { gemini: route.gemini.port }) },
+    claudeCaCertPath, routeDirectory: directory, paidCodexIngressPortPath: join(directory, "paid-codex-ingress-port"),
     clientKeyPath: route.clientKeyPath, readKey: () => ({ kind: "read", key: "sample", identity: "fixture" }),
-    paidConversationsPath: paidConversationsPath(directory),
+    paidConversationsPath: paidConversationsPath(directory), onDiagnostic: message => diagnostics.push(message),
     windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true), writePrivateFile: () => Promise.resolve(true) },
   });
+  gateway?.geminiUpstreamBound();
+  stopAfter(t, gateway);
   const { attempts, unrouted } = startRecords(directory, daemon, options, () => nowMs, diagnostics);
   if (attempts !== undefined) stores.push(attempts);
   const launchTable = new LaunchRouteTable(undefined);
@@ -356,7 +387,9 @@ async function world(t: test.TestContext, options: Readonly<{
   const executor = new ActionExecutor({
     agentProfileStateRoot: directory,
     paidConversationsPath: paidConversationsPath(directory),
+    ...paidModelPort(gateway),
     ownSignIn: () => follower.usesOwnSignIn(),
+    ...sessionRoutePort(options.codexSessionRoute),
     supportsStartRefusalCause: () => options.causes === true,
     corpusMcpFlags: () => options.corpusMcpFlags ?? { accepted: true, flags: [] },
     ...(attempts === undefined ? {} : { startAttempts: attempts, unroutedGemini: unrouted, supportsStartRefusalCause: () => true,
@@ -387,7 +420,16 @@ async function world(t: test.TestContext, options: Readonly<{
     isCurrentLink: (candidate) => options.staleLeg !== true && candidate === link,
     // Only the workspace create is admitted: an admitted agent.start would need a real pane shell.
     ...admission(options, () => frames.length === 0),
-    timer: (callback, delayMs) => { timers.set(callback, nowMs + delayMs); return () => timers.delete(callback); },
+    timer: (callback, delayMs) => {
+      timers.set(callback, nowMs + delayMs);
+      // A shell sample steps the clock by itself, so a start that waits for its shell needs no hand stepping.
+      if (delayMs > POLL_STEP_MS && delayMs <= READINESS_SAMPLE_INTERVAL_MS) setImmediate(() => {
+        if (!timers.delete(callback)) return;
+        nowMs += delayMs;
+        callback();
+      });
+      return () => timers.delete(callback);
+    },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.recordRoster === true ? { rosterMutation: {
       setParent: async (entry) => await setDispatchRosterParent({ rosterPath }, entry),
@@ -426,7 +468,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const replied = async (count = 1): Promise<void> => await until(() => frames.length >= count, `${String(count)} replies`);
   const launchedKeys = async (): Promise<unknown[]> => (await readdir(directory)).filter((name) => /^claude-.*\.json$/u.test(name))
     .map((name) => (JSON.parse(readFileSync(join(directory, name), "utf8")) as { cairnPaidKey?: unknown }).cairnPaidKey);
-  return { clock, directory, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
+  return { clock, directory, gateway, launchedKeys, laneBin, path, rosterPath, log, diagnostics, daemon, finds, frames, receive, reply, records, replied, passDeadline, executor,
     claudeHome, attempts, unrouted, resume: executor.resumeInPane.bind(executor), fenceOutstanding: executor.fenceOutstandingSet };
 }
 
@@ -520,6 +562,18 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   for (const key of unset) assert.ok((await harness.git(harness.cwd, ["config", "--local", "--unset", key], context.signal)).ok);
   return { harness, result: await harness.start() };
 }
+
+void test("a restart into another folder types a one-time claude for that session alone", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
+  const startFolder = join(harness.directory, "w t'$x");
+  await mkdir(startFolder);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0);
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const define = `claude() { unset -f claude; case " $* " in *' ${SESSION} '*) (cd ${quoted(startFolder)} || echo 'Cairn: cannot enter that folder; starting here'; exec claude "$@");; *) command claude "$@";; esac; }`;
+  const line = `case "$(command -v claude)" in /*) eval ${quoted(define)};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
+  assert.equal(harness.daemon.shellInputs[0]?.slice(0, line.length), line);
+});
 
 void test("lane launch names both Git commands when worktree identity is unset", posixLane, async context => {
   const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.email"]);
@@ -1610,9 +1664,10 @@ void test("a connector that cannot look sessions up refuses a resume rather than
   assert.equal(harness.daemon.starts.length, 0);
 });
 
-function helloResume(sessionLister: SessionLister | undefined): unknown {
+function helloConnector(sessionLister: SessionLister | undefined, windowsPrivacy?: FleetConnectorOptions["windowsPrivacy"]) {
   const socket = fakeSocket();
   const connector = new FleetConnector({
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
     uplinkUrl: "ws://127.0.0.1:1/connector",
     credential: { nodeId: NODE_ID, secret: "resume-secret-value-here" },
     daemon: {
@@ -1638,6 +1693,21 @@ function helloResume(sessionLister: SessionLister | undefined): unknown {
     daemonClient: { request: async () => await Promise.reject(new Error("no daemon in this test")) },
     ...(sessionLister === undefined ? {} : { sessionLister }),
   });
+  return { connector, socket };
+}
+
+void test("the connector hands its executor the proof of who may read a Windows launch", () => {
+  const windowsPrivacy = { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) };
+  const { connector } = helloConnector(undefined, windowsPrivacy);
+  try {
+    assert.equal(connector["actionExecutor"]?.["windowsPrivacy"], windowsPrivacy);
+  } finally {
+    void connector.stop();
+  }
+});
+
+function helloResume(sessionLister: SessionLister | undefined): unknown {
+  const { connector, socket } = helloConnector(sessionLister);
   try {
     connector.start();
     socket.open();
@@ -2452,6 +2522,148 @@ for (const [name, verdict, started] of [
   assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes("hooks.state={}")], [false, started === 1]);
 });
 
+const QUOTED_SWITCH_OFF = ["-c", 'hooks.state={"plugin:hooks.json:session_start:0:0"={enabled=false}}'];
+for (const [name, row] of [
+  ["starts a Codex from a PowerShell pane with a native program", { started: 1 }],
+  ["starts a script shim where no flag carries a quote", { program: "codex", started: 1 }],
+  ["starts nothing in a cmd pane", { family: "cmd", started: 0 }],
+  ["starts nothing for a hook that needs review", { verdict: { flags: [], message: "home hook" }, started: 0 }],
+  ["starts nothing through a shim that would strip the switch-off quotes", { program: "codex", flags: QUOTED_SWITCH_OFF, started: 0 }],
+  ["starts a native program with a quoted switch-off", { flags: QUOTED_SWITCH_OFF, started: 1 }],
+  ["tries again where the pane's Codex home did not read", { cliHome: "", started: 0, unread: true }],
+  ["tries again where the program's file did not read", { program: "codex.exe", missing: true, started: 0, unread: true }],
+  ["leaves to a person a script that is not npm's shim", { program: "codex.cmd", script: "@echo off\r\n", started: 0 }],
+] as ReadonlyArray<readonly [string, Readonly<{ started: number; program?: string; family?: "cmd"; flags?: readonly string[]; cliHome?: string;
+  unread?: true; missing?: true; script?: string; verdict?: Readonly<{ flags: readonly string[]; message: string }> }>]>) void test(`on Windows the restart sweep ${name}`, posixLane, async context => {
+  const flags = row.flags ?? SWITCH_OFF;
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32",
+    codexHookTrust: () => Promise.resolve(row.verdict ?? { flags, message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  const program = join(harness.directory, row.program ?? "codex.exe");
+  if (row.script !== undefined) await writeFile(program, row.script);
+  else if (row.missing !== true) await symlink(process.execPath, program);
+  // The fake pane runs no probe, so the pane's reading is given here.
+  context.mock.method(harness.executor as unknown as { checkCodexVersion(): Promise<unknown> }, "checkCodexVersion", () => Promise.resolve({
+    family: row.family ?? "ps", verify: () => Promise.resolve(),
+    reading: { kind: "file", path: program, cwd: harness.directory, home: harness.directory, cliHome: row.cliHome ?? harness.directory,
+      shellPath: harness.directory, sqliteHome: "" },
+  }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const resume = harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0);
+  if (row.started === 1) await resume;
+  else await assert.rejects(resume, (error: unknown) => error instanceof LocalResumeRefusal && error.unwritten
+    && error.asks === (row.unread !== true) && (row.unread !== true || error.code === "budget-expired"));
+  assert.equal(harness.daemon.starts.length, row.started, harness.diagnostics.join("\n"));
+  const args = (harness.daemon.starts[0]?.args ?? []) as string[];
+  assert.deepEqual([args.includes("--dangerously-bypass-hook-trust"), args.includes(flags[1] ?? "")], [false, row.started === 1]);
+});
+
+void test("a hook listing that times out refuses as out of time, and the next resume starts the agent", posixLane, async context => {
+  const verdicts = [{ flags: [], message: "listing timed out", unread: true as const },
+    { flags: SWITCH_OFF, message: "none", reviewNotNeeded: true as const }];
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve(verdicts.shift()!) });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const target = { ...restoreTarget(harness.directory), unasked: true as const };
+  await assert.rejects(harness.resume(target, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+});
+
+void test("the restart sweep tries again where the shell is busy at the program lookup", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "linux",
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.daemon, "processInfo" as never, (() => ({ type: "pane_process_info", process_info: {
+    shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "sleep" }] } })) as never);
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+  assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
+});
+
+for (const [name, shell, code, asks] of [
+  ["tries again a version read that never answers", "powershell.exe", "budget-expired", false],
+  ["leaves to a person a shell whose version can never be read", "bash.exe", "launch-precondition-failed", true],
+] as const) void test(`the restart sweep ${name}`, posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32", admitted: true });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.daemon, "processInfo" as never, (() =>
+    ({ type: "pane_process_info", process_info: { shell_pid: 10, foreground_processes: [{ pid: 10, name: shell }] } })) as never);
+  // The pane takes the probe and never answers it.
+  const request = harness.daemon.request.bind(harness.daemon);
+  context.mock.method(harness.daemon, "request", ((...sent: Parameters<typeof request>) =>
+    sent[1] === "pane.send_input" || sent[1] === "pane.send_keys" ? Promise.resolve({ type: "ok" }) : request(...sent)) as typeof request);
+  // The fake pane holds no real shell to wait for or to bind the probe to.
+  for (const method of ["waitForIdleCodexShell", "readBoundLaunchPane", "verifyPaneCliShell"]) {
+    context.mock.method(harness.executor as never, method as never,
+      (() => Promise.resolve({ pid: 10, name: shell, kind: "ps" })) as never);
+  }
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  let done = false;
+  const refused = assert.rejects(harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === code && error.asks === asks && error.unwritten)
+    .finally(() => { done = true; });
+  while (!done) {
+    await until(() => done || harness.clock.parked(1_000), "the next poll");
+    if (!done) harness.clock.advance(1_000);
+  }
+  await refused;
+  assert.equal(harness.daemon.starts.length, 0, harness.diagnostics.join("\n"));
+});
+
+for (const [name, failed] of [
+  ["answers with a server error", () => Promise.reject(new CodexAppServerError("rpc-error", "refused"))],
+  ["answers with something that is no listing", () => Promise.resolve({ data: 1 })],
+  ["holds a hook entry that is no hook", (cwd: string) => Promise.resolve({ data: [{ cwd, hooks: [{}], warnings: [], errors: [] }] })],
+  ["names a folder that cannot be inspected", (cwd: string) => Promise.resolve({ data: [{ cwd: join(cwd, "gone"), hooks: [], warnings: [], errors: [] }] })],
+] as const) void test(`a hook listing that ${name} is no question for a person, and the next resume starts the agent`, posixLane, async context => {
+  let listings = 0;
+  let directory = "";
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: (launch, args, signal, budget, clock) => checkCodexHookTrust(launch, args, signal, budget, () => ({
+      call: () => listings++ === 0 ? failed(directory) : Promise.resolve({ data: [{ cwd: directory, hooks: [], warnings: [], errors: [] }] }),
+      stopAndWaitForExit: () => Promise.resolve(true),
+    }), clock) });
+  directory = harness.directory;
+  harness.daemon.cwd = directory;
+  context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: directory, environment: { CODEX_HOME: directory } } }));
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  const target = { ...restoreTarget(directory), unasked: true as const };
+  await assert.rejects(harness.resume(target, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
+});
+
+void test("the restart sweep tries again a Codex whose version command failed", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32", admitted: true });
+  harness.daemon.cwd = harness.directory;
+  context.mock.method(harness.daemon, "processInfo" as never, (() =>
+    ({ type: "pane_process_info", process_info: { shell_pid: 10, foreground_processes: [{ pid: 10, name: "powershell.exe" }] } })) as never);
+  const request = harness.daemon.request.bind(harness.daemon);
+  context.mock.method(harness.daemon, "request", (async (...sent: Parameters<typeof request>) => {
+    if (sent[1] !== "pane.send_input") return await request(...sent);
+    const output = /WriteAllText\('([^']+)'/u.exec(String(sent[2].text))?.[1] ?? assert.fail("no version probe");
+    const here = harness.directory;
+    await writeFile(output, ["file", join(here, "codex.exe"), here, here, here, here, "", "1", "", ""].join("\0"));
+    return { type: "ok" };
+  }) as typeof request);
+  for (const method of ["waitForIdleCodexShell", "readBoundLaunchPane", "verifyPaneCliShell"]) {
+    context.mock.method(harness.executor as never, method as never,
+      (() => Promise.resolve({ pid: 10, name: "powershell.exe", kind: "ps" })) as never);
+  }
+  await recordAgentIdentity(harness.path, keptIdentity("codex", previousPane), []);
+  await assert.rejects(harness.resume({ ...restoreTarget(harness.directory), unasked: true }, 0),
+    (error: unknown) => error instanceof LocalResumeRefusal && error.code === "budget-expired" && !error.asks && error.unwritten);
+});
+
 for (const [name, trusted] of [["starts an agent trusted outside the spawn root", true], ["starts nothing for a folder not trusted", false]] as const) {
   void test(`outside the spawn root, the restart sweep ${name}`, posixLane, async context => {
     let home = "";
@@ -2676,5 +2888,300 @@ void test("a paid record that cannot be read refuses the resume instead of billi
     assert.equal(harness.reply().outcome, "refused", name);
     assert.match(JSON.stringify(harness.reply().reason), /paid record for this conversation cannot be read/u, name);
     assert.deepEqual(harness.daemon.starts, [], name);
+  }
+});
+
+// Prompt hooks that never end: what a start does when it cannot see the shell alone.
+for (const [name, resumed, unreadable] of [
+  ["starts where a reading of the shell fails, saying so", false, true],
+  ["of a resume keeps its own time back from the wait for the shell", true, false],
+] as const) void test(`a start ${name}`, posixLane, async (context) => {
+  const budgetMs = 8_000;
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true, budgetMs });
+  let typed = false;
+  harness.daemon.beforeShellSetup = () => { typed = true; };
+  context.mock.method(harness.daemon, "processInfo" as never, (() => {
+    if (typed && unreadable) throw new Error("socket closed");
+    return { type: "pane_process_info", process_info: { shell_pid: 4242, foreground_process_group_id: typed ? 5000 : 4242,
+      foreground_processes: [typed ? { pid: 5000, name: "jenv" } : { pid: 4242, name: "zsh" }] } };
+  }) as never);
+  const allowedMs: number[] = [];
+  const request = harness.daemon.request.bind(harness.daemon);
+  context.mock.method(harness.daemon, "request", ((...sent: Parameters<typeof request>) => {
+    if (typed && sent[1] === "pane.process_info") allowedMs.push(sent[4]!.deadline!.remainingMs());
+    return request(...sent);
+  }) as typeof request);
+  let startedAtMs: number | undefined;
+  const beganAtMs = harness.clock.now();
+  harness.daemon.runStart = () => { startedAtMs = harness.clock.now() - beganAtMs; return Promise.resolve(); };
+  harness.receive(resumed ? resumePayload("claude") : startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.equal(harness.daemon.starts.length, 1);
+  assert.equal(harness.diagnostics.some(line => line.includes(unreadable ? "could not be read" : "not seen alone")), true,
+    harness.diagnostics.join("\n"));
+  // Each reading is given no longer than the wait has, and a resume is left its 4251 ms.
+  assert.ok(allowedMs.every(ms => ms <= 5_000), `allowed ${allowedMs.join(" ")}`);
+  if (resumed) assert.ok(startedAtMs! <= budgetMs - 4_251, `started after ${startedAtMs} ms`);
+});
+
+for (const [name, hookMs] of [
+  ["waits for the prompt hooks after the setup line and starts once", 500],
+  ["starts anyway, saying why, where the shell is never seen alone", Number.POSITIVE_INFINITY],
+] as const) void test(`a start ${name}`, posixLane, async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true, budgetMs: 60_000 });
+  let typedAtMs: number | undefined;
+  const hookRuns = (): boolean => typedAtMs !== undefined && harness.clock.now() < typedAtMs + hookMs;
+  harness.daemon.beforeShellSetup = () => { typedAtMs = harness.clock.now(); };
+  context.mock.method(harness.daemon, "processInfo" as never, (() => ({ type: "pane_process_info", process_info: {
+    shell_pid: 4242, foreground_process_group_id: hookRuns() ? 5000 : 4242,
+    foreground_processes: [hookRuns() ? { pid: 5000, name: "jenv" } : { pid: 4242, name: "zsh" }],
+  } })) as never);
+  let startedDuringHook: boolean | undefined;
+  harness.daemon.runStart = () => { startedDuringHook = hookRuns(); return Promise.resolve(); };
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  assert.deepEqual([harness.daemon.shellSetups, harness.daemon.starts.length, startedDuringHook], [1, 1, hookMs === Number.POSITIVE_INFINITY]);
+  assert.equal(harness.diagnostics.some(line => line.includes("not seen alone")), hookMs === Number.POSITIVE_INFINITY);
+});
+
+/** The balancer behind the paid port. `answer` is what its model list says next; undefined never answers. */
+async function paidBalancer(context: test.TestContext) {
+  const state = { answer: { status: 200, body: JSON.stringify({ data: [{ id: "paid-work/gpt-5.5" }, { id: "paid-other/gpt-5.5" }] }) } as
+    { status: number; body: string; cut?: true } | undefined };
+  const server = createServer((_incoming, response) => {
+    if (state.answer === undefined) return;
+    const { status, body, cut } = state.answer;
+    if (cut !== true) return void response.writeHead(status).end(body);
+    response.writeHead(status, { "content-length": String(body.length + 1) }).write(body, () => response.destroy());
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  return Object.assign(state, { port: (server.address() as AddressInfo).port });
+}
+
+const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" = "ordinary",
+  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string) => {
+  const asked: string[] = [];
+  const homes: Array<string | undefined> = [];
+  const balancer = await paidBalancer(context);
+  const harness = await world(context, { gatewayMember: member, trustWorkspace: true, causes: true, paidCodex: true,
+    balancerPort: balancer.port,
+    newCodexThread: THREAD,
+    // A restored Codex passes its hook-trust check only off Windows.
+    ...(restoring ? { platform: "linux" as const, codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) } : {}),
+    codexSessionRoute: (sessionId, _signal, codexHome) => { asked.push(sessionId); homes.push(codexHome); return Promise.resolve(file); } });
+  harness.daemon.cwd = harness.directory;
+  if (restoring) context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+    Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: paneHome ?? harness.directory } } }));
+  const records = paidConversationsPath(harness.directory);
+  if (listed !== undefined) {
+    await mkdir(records, { recursive: true });
+    await writeFile(join(records, THREAD), listed);
+  }
+  const launched = () => JSON.stringify(harness.daemon.starts);
+  const question = async (name: string, model: string, requestId = "question-1") => {
+    const at = harness.frames.length;
+    harness.receive({ name, model }, requestId, "agent.paid-model.read" as never);
+    await harness.replied(at + 1);
+    return harness.reply(at).result as { answer: string; route?: { label: string; revision: string } };
+  };
+  /** A start on the key as the host sends it, with the route its question was answered with. */
+  const paidStart = async (extra: Readonly<Record<string, unknown>> = {}) => {
+    const { route } = await question("work", "gpt-5.5");
+    assert.ok(route);
+    return { ...startPayload("codex", { paidKey: "work", model: "gpt-5.5", ...extra }), expectedRoute: route };
+  };
+  return { ...harness, balancer, question, paidStart, asked, homes, launched, listedKeys: async () => await Promise.all((await readdir(records).catch(() => []))
+    .map(async name => await readFile(join(records, name), "utf8"))) };
+};
+
+const PAID_FLAGS = [/model_provider='cairn-gateway-paid'/u, /\/paid\/work\/v1/u, /supports_websockets=false/u, /model='paid-work\/gpt-5\.5'/u];
+
+void test("a paid Codex agent starts and resumes on its key, listed before its pane is made", async (context) => {
+  const start = await paidCodexWorld(context, undefined);
+  let listedAtPane: readonly string[] = [];
+  start.daemon.runStart = async () => { listedAtPane = await start.listedKeys(); };
+  const payload = await start.paidStart();
+  start.receive(payload);
+  await start.replied(2);
+  assert.equal(start.reply(1).outcome, "ok", start.diagnostics.join("\n"));
+  assert.deepEqual(listedAtPane, ["work"]);
+  for (const flag of PAID_FLAGS) assert.match(start.launched(), flag);
+
+  // A model sent with the prefix already on it is not prefixed twice.
+  const resumed = await paidCodexWorld(context, "work");
+  resumed.receive(resumePayload("codex", { model: "paid-work/gpt-5.5" }));
+  await resumed.replied();
+  assert.equal(resumed.reply().outcome, "ok", resumed.diagnostics.join("\n"));
+  for (const flag of PAID_FLAGS) assert.match(resumed.launched(), flag);
+  assert.doesNotMatch(resumed.launched(), /paid-work\/paid-/u);
+  assert.deepEqual(resumed.asked, [], "a listed session needs no look at its file");
+});
+
+void test("a Codex resume follows the list and the session file, and is refused only when the file says paid or neither can be read", async (context) => {
+  const UNREADABLE_LIST = "Not A Name";
+  type Row = readonly [string, string | undefined, "paid" | "ordinary" | "unreadable", "key" | "ordinary" | RegExp];
+  const paidFile = /ran on a paid key that has no record/u;
+  const rows: readonly Row[] = [
+    ["list names a key", "work", "ordinary", "key"],
+    ["no entry, file says paid", undefined, "paid", paidFile],
+    ["no entry, file says not paid", undefined, "ordinary", "ordinary"],
+    ["no entry, no file to read", undefined, "unreadable", "ordinary"],
+    ["unreadable list, file says paid", UNREADABLE_LIST, "paid", paidFile],
+    ["unreadable list, file says not paid", UNREADABLE_LIST, "ordinary", "ordinary"],
+    ["neither can be read", UNREADABLE_LIST, "unreadable", /file was not found or cannot be read/u],
+  ];
+  for (const [name, listed, file, expected] of rows) {
+    const harness = await paidCodexWorld(context, listed, file);
+    harness.receive(resumePayload("codex", { model: "gpt-5.5" }));
+    await harness.replied();
+    if (expected instanceof RegExp) {
+      assert.equal(harness.reply().outcome, "refused", name);
+      assert.match(JSON.stringify(harness.reply().reason), expected, name);
+      assert.deepEqual(harness.daemon.starts, [], name);
+    } else {
+      assert.equal(harness.reply().outcome, "ok", `${name} ${harness.diagnostics.join("\n")}`);
+      assert.equal(/cairn-gateway-paid/u.test(harness.launched()), expected === "key", name);
+    }
+  }
+  const unrouted = await paidCodexWorld(context, "work", "ordinary", "missing");
+  unrouted.receive(resumePayload("codex", { model: "gpt-5.5" }));
+  await unrouted.replied();
+  assert.equal(unrouted.reply().outcome, "refused");
+  assert.deepEqual(unrouted.daemon.starts, []);
+});
+
+void test("the session file is looked for in the Codex home the resumed pane will use", async (context) => {
+  const paneHome = "/opt/pane/codex";
+  const paid = await paidCodexWorld(context, undefined, "paid", "configured", true, paneHome);
+  await assert.rejects(paid.resume({ ...restoreTarget(paid.directory), unasked: true }, 0));
+  assert.deepEqual(paid.homes, [paneHome]);
+  assert.deepEqual(paid.daemon.starts, []);
+
+  // Herdr's own start, the usual one on Windows, has only the version probe's reading.
+  const fallback = await paidCodexWorld(context, undefined, "paid");
+  context.mock.method(fallback.executor as unknown as { checkCodexVersion(): Promise<unknown> }, "checkCodexVersion", () =>
+    Promise.resolve({ family: "ps", reading: { kind: "file", path: "codex", cwd: fallback.directory, home: "", cliHome: paneHome, shellPath: "", sqliteHome: "" },
+      verify: () => Promise.resolve() }));
+  fallback.receive(resumePayload("codex", { model: "gpt-5.5" }));
+  await fallback.replied();
+  assert.equal(fallback.reply().outcome, "refused");
+  assert.deepEqual(fallback.homes, [paneHome]);
+  assert.deepEqual(fallback.daemon.starts, []);
+});
+
+void test("a paid Codex start whose session cannot be recorded or listed makes no pane, and its thread is archived", async (context) => {
+  type Harness = Awaited<ReturnType<typeof paidCodexWorld>>;
+  const opened = ["thread-reap", `archive ${THREAD}`];
+  const rows: readonly (readonly [string, (harness: Harness) => Promise<void> | void, readonly string[]])[] = [
+    ["unreadable identity store", async harness => { await writeFile(harness.path, "not json"); }, []],
+    ["session already held", harness => { harness.daemon.listed = [listedSession("codex", THREAD)]; }, opened],
+    ["paid list cannot be written", async harness => { await writeFile(paidConversationsPath(harness.directory), ""); }, opened],
+  ];
+  for (const [name, prepare, expected] of rows) {
+    const harness = await paidCodexWorld(context, undefined);
+    const payload = await harness.paidStart();
+    await prepare(harness);
+    harness.receive(payload);
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply(1).reason), /session could not be recorded/u, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+    assert.deepEqual(harness.log.filter(line => line === "thread-reap" || line.startsWith("archive")), expected, name);
+    if (name.startsWith("paid list")) assert.match(harness.diagnostics.join("\n"), /paid record not written for .*: /u);
+  }
+});
+
+void test("a paid Codex start without a model or a thread to record starts nothing", async (context) => {
+  for (const extra of [{ paidKey: "work" }, { paidKey: "work", model: "gpt-5.5", cairnAgentId: undefined }]) {
+    const harness = await paidCodexWorld(context, undefined);
+    const { route } = await harness.question("work", "gpt-5.5");
+    harness.receive({ ...startPayload("codex", extra), expectedRoute: route });
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused");
+    assert.match(JSON.stringify(harness.reply(1).reason), /needs a model and a recorded session/u);
+    assert.deepEqual(harness.daemon.starts, []);
+  }
+});
+
+void test("a paid model question answers served with the paid route, not-served, or unreadable, and never one for another", async (context) => {
+  const harness = await paidCodexWorld(context, undefined);
+  const served = await harness.question("work", "gpt-5.5");
+  assert.deepEqual([served.answer, served.route?.label], ["served", "paid-work"]);
+  const other = await harness.question("other", "gpt-5.5", "question-2");
+  assert.equal(other.answer, "served");
+  assert.notEqual(other.route?.revision, served.route?.revision);
+  assert.deepEqual(await harness.question("work", "gpt-4", "question-3"), { answer: "not-served" });
+  const rows = [["status", { status: 500, body: "{}" }, "status 500"], ["not JSON", { status: 200, body: "<html>" }, "not JSON"],
+    ["no list", { status: 200, body: "{\"data\":{}}" }, "no model list"], ["broken off", { status: 200, body: "{\"data\":[", cut: true }, "broken off"]] as const;
+  for (const [name, answer, cause] of rows) {
+    harness.balancer.answer = answer;
+    assert.deepEqual(await harness.question("work", "gpt-5.5", name), { answer: "unreadable" }, name);
+    assert.equal(harness.diagnostics.findLast(line => line.includes("paid model list")), `model gateway: the paid model list is unreadable (The balancer's model list is unreadable: ${cause})`, name);
+  }
+  harness.balancer.answer = undefined;
+  const silent = harness.question("work", "gpt-5.5", "silent");
+  await until(() => harness.clock.parked(2_500), "the question's time limit");
+  harness.clock.advance(2_500);
+  assert.deepEqual(await silent, { answer: "unreadable" });
+});
+
+void test("a paid Codex start asks again, so a key removed or unreadable since the question starts nothing", async (context) => {
+  const rows = [["removed", { status: 200, body: "{\"data\":[]}" }, /does not serve that model/u],
+    ["unreadable", { status: 500, body: "{}" }, /model list could not be read/u]] as const;
+  for (const [name, answer, cause] of rows) {
+    const harness = await paidCodexWorld(context, undefined);
+    const payload = await harness.paidStart();
+    harness.balancer.answer = answer;
+    harness.receive(payload);
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply(1).reason), cause, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
+});
+
+void test("a start with the route of another key, or a paid Codex start with no route, is refused, and a paid Claude start needs none", async (context) => {
+  const unrouted = /A paid Codex agent needs its launch route/u;
+  const rows: readonly (readonly [string, Readonly<Record<string, unknown>>, boolean, RegExp])[] = [
+    ["another key's route", startPayload("codex", { paidKey: "other", model: "gpt-5.5" }), true, /invalid-payload/u],
+    ["no paid key, a paid route", startPayload("codex", { model: "gpt-5.5" }), true, /invalid-payload/u],
+    ["a new start with no route", startPayload("codex", { paidKey: "work", model: "gpt-5.5" }), false, unrouted],
+    ["a resume with no route", resumePayload("codex", { paidKey: "work", model: "gpt-5.5" }), false, unrouted],
+  ];
+  for (const [name, payload, sendRoute, cause] of rows) {
+    const harness = await paidCodexWorld(context, name.startsWith("a resume") ? "work" : undefined);
+    const { route } = await harness.question("work", "gpt-5.5");
+    harness.receive(sendRoute ? { ...payload, expectedRoute: route } : payload);
+    await harness.replied(2);
+    assert.equal(harness.reply(1).outcome, "refused", name);
+    assert.match(JSON.stringify(harness.reply(1).reason), cause, name);
+    assert.deepEqual(harness.daemon.starts, [], name);
+  }
+  const claude = await paidWorld(context, {});
+  claude.receive(startPayload("claude", { paidKey: "work" }));
+  await claude.replied();
+  assert.equal(claude.reply().outcome, "ok", claude.diagnostics.join("\n"));
+  assert.deepEqual(await claude.launchedKeys(), ["work"]);
+});
+
+void test("the restart sweep and an upgrade restore keep a paid Codex session on its key or keep it closed", async (context) => {
+  for (const own of [{ unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
+    legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }, {}]) {
+    const paid = await paidCodexWorld(context, "work", "ordinary", "configured", true);
+    const saved = { launchSettings: { permissionMode: "default" as const, model: "gpt-5.5" } };
+    await recordAgentIdentity(paid.path, keptIdentity("codex", { launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID, ...saved }), []);
+    await paid.resume({ ...restoreTarget(paid.directory), ...own }, 0).catch((error: unknown) => { paid.diagnostics.push(String(error)); });
+    assert.match(paid.launched(), /cairn-gateway-paid/u, paid.diagnostics.join("\n"));
+
+    const unrecorded = await paidCodexWorld(context, undefined, "paid", "configured", true);
+    await assert.rejects(unrecorded.resume({ ...restoreTarget(unrecorded.directory), ...own }, 0), (error: Error) => {
+      assert.ok(error instanceof LocalResumeRefusal);
+      assert.equal(error.paid, true);
+      return true;
+    });
+    assert.deepEqual(unrecorded.daemon.starts, []);
   }
 });

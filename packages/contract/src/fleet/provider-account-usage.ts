@@ -1,11 +1,23 @@
 import { z as zod } from "zod";
+import { PAID_KEY_PREFIX } from "../provider-keys.ts";
+import { geminiUsageSchema } from "./gemini-usage.ts";
 
 export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
 export const MAX_PROVIDER_USAGE_BYTES = 256 * 1024;
-export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 4 * 1024;
+export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 128 * 1024;
 /** The switched-off API-key row that keeps a TeamClaude with no account running. No list shows it. */
 export const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = "cairn-placeholder";
+/** The name alone does not make a row the placeholder: a person's own account may carry it. */
+export function isPlaceholderAccount(account: Record<string, unknown>): boolean {
+  return account.name === TEAMCLAUDE_PLACEHOLDER_ACCOUNT && account.type === "apikey" && account.disabled === true;
+}
+/** An API key billed per use: nothing that counts subscriptions reads its row, switched on or off. */
+export function isPaidKeyAccount(account: Record<string, unknown>): boolean {
+  return account.type === "apikey" && typeof account.name === "string" && account.name.startsWith(PAID_KEY_PREFIX)
+    // A company account has an upstream of its own, whatever its name.
+    && !account.upstream;
+}
 export const MAX_USAGE_FRESHNESS_MS = 180_000;
 /** A window measured longer ago than this no longer describes the account. */
 export const MAX_USAGE_MEASUREMENT_AGE_MS = 15 * 60_000;
@@ -109,6 +121,7 @@ const usageSnapshotSchema = zod.strictObject({
   evaluatedAt: timestampSchema,
   nextFreshnessInMs: zod.int().min(0).max(MAX_USAGE_FRESHNESS_MS).transform(positiveZero).nullable(),
   providers: zod.strictObject({ claude: providerStateSchema, codex: providerStateSchema }),
+  gemini: geminiUsageSchema.optional(),
 }).refine(({ providers: { claude, codex }, nextFreshnessInMs }) => {
   const claudeFresh = claude.status === "fresh";
   const codexFresh = codex.status === "fresh";

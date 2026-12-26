@@ -1,13 +1,16 @@
+import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentCliExecutableFor } from "@cairn/contract";
 import { readReleaseBuild, type CairnConfig } from "@cairn/contract/config";
 import { AGY_PATH_KEY } from "@cairn/host-service";
+import { childEnvironment } from "./child-environment.ts";
 import type { GeminiGatewayLaunchRoute } from "./actions/launch-flags.ts";
+import { GEMINI_ACP_FOLDER_ARGUMENT, GEMINI_ACP_FOLDER_OPTION, prepareGeminiAcpFolder, readAgyAcpHelp } from "./gemini-acp-folder.ts";
 import { GeminiGatewayAcpRefusal } from "./gemini-launch-env.ts";
 import { nativeLaunchTarget } from "./managed-pane-launch.ts";
 import { codexAppServerFromConfig, type CodexAppServer } from "./transcript/codex/app-server.ts";
-import { MuseServeClient } from "./transcript/muse/serve-client.ts";
+import { MuseServeClient, type MuseServeChild } from "./transcript/muse/serve-client.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 
 /**
@@ -48,17 +51,34 @@ export function createMuseServeClient(
   });
 }
 
+/** Signed out, a gateway call works only from Cairn's own settings folder, so it is refused by name without one. */
+async function requireGatewayFolder(executable: string, env: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
+  readHelp: typeof readAgyAcpHelp): Promise<void> {
+  let help: string;
+  try {
+    help = await readHelp(executable, env);
+  } catch (error: unknown) {
+    onDiagnostic("Gemini gateway: agy's options could not be read", error);
+    throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["start-refused"]);
+  }
+  if (!help.includes(GEMINI_ACP_FOLDER_OPTION)) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-option-unsupported"]);
+  if (!prepareGeminiAcpFolder(env, onDiagnostic)) throw new GeminiGatewayAcpRefusal(GEMINI_GATEWAY_REFUSALS["agy-settings-unwritten"]);
+}
+
 /** One short-lived `agy acp` client for a conversation create or find, in that session's directory. */
 export async function createGeminiAcpClient(
   cwd: string,
   onDiagnostic: (message: string, error?: unknown) => void,
   environment: NodeJS.ProcessEnv,
   route: GeminiGatewayLaunchRoute | undefined,
+  seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp;
+    startChild?: (args: readonly string[], env: NodeJS.ProcessEnv) => MuseServeChild }> = {},
 ): Promise<MuseServeClient> {
+  const platform = seams.platform ?? process.platform;
   const configured = environment[AGY_PATH_KEY];
   let executablePath = typeof configured === "string" && configured.length > 0 ? configured : agentCliExecutableFor("gemini");
   if (route !== undefined) {
-    if ((process.platform !== "darwin" && process.platform !== "linux") || configured === undefined) {
+    if ((platform !== "darwin" && platform !== "linux") || configured === undefined) {
       throw new GeminiGatewayAcpRefusal();
     }
     const target = await nativeLaunchTarget(configured);
@@ -67,13 +87,15 @@ export async function createGeminiAcpClient(
     if (refusal !== undefined) throw new GeminiGatewayAcpRefusal(refusal);
     executablePath = target.executable;
   }
-  const env = route === undefined ? environment : { ...environment, ...route.childEnv.set };
-  for (const name of route?.childEnv.unset ?? []) delete env[name];
+  const env = route === undefined ? environment : childEnvironment(environment, route.childEnv.set, route.childEnv.unset);
+  if (route !== undefined) await requireGatewayFolder(executablePath, env, onDiagnostic, seams.readHelp ?? readAgyAcpHelp);
+  // agy takes the route's flags only ahead of the subcommand, and the folder only after it.
+  const commandArgs = route === undefined ? ["acp"] : [...route.flags, "acp", GEMINI_ACP_FOLDER_ARGUMENT];
   const clientVersion = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic);
   return new MuseServeClient({
     executablePath,
-    // agy takes these only ahead of the subcommand.
-    commandArgs: [...route?.flags ?? [], "acp"],
+    commandArgs,
+    ...(seams.startChild === undefined ? {} : { startChild: () => seams.startChild!(commandArgs, env) }),
     initializeParams: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cairn_connector", version: clientVersion } },
     sendInitialized: false,
     label: "agy acp",

@@ -17,6 +17,7 @@ import {
   TRACKED_WORK_SLICE_MAX_BYTES,
   TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   TRACKED_WORK_SUMMARY_MAX_BYTES,
+  type DirectorWait,
   type FreeLanes,
   type TrackedWorkSlice,
   type TrackedWorkSliceRequest,
@@ -49,7 +50,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck; directorWait?: () => DirectorWait } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -73,8 +74,8 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const evaluatedAt = Date.parse("2026-12-06T10:00:00.000Z");
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
-  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }) });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request";
+  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -85,6 +86,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
       : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
       : type === "tracked-work.director.request" ? { type, requestId, paneId: "pane-1", operation: JSON.parse(body) as object } as const
+      : type === "tracked-work.board-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
       : { type, requestId, version: "1", request: body } as const;
     void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
     assert.equal(sent.length, 1);
@@ -460,6 +462,12 @@ void test("the summary counts a merged pull request of a started ticket from the
   const before = number()?.incomplete;
   ready.add(JSON.stringify(["linear", "CAI-2"]));
   assert.deepEqual([before, number()?.incomplete], [false, true]);
+});
+
+void test("the summary carries how long questions waited for the director, with nothing read from GitHub", (context) => {
+  const { call } = harness(context, { directorWait: () => ({ state: "not-read" }) });
+  const reply = call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: null }));
+  assert.deepEqual(summaryOf(reply).numbers, { directorWait: { state: "not-read" } });
 });
 
 void test("started PR rows carry current checks and age out while completed delivery and the reducer stay the same", (context) => {
@@ -1456,4 +1464,38 @@ void test("refused director writes are logged by operation, code and machine, up
   clock.at = REFUSAL_LOG_WINDOW_MS;
   direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
+});
+
+void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {
+  const { direct, call, store, path, diagnostics, close } = harness(context, { busyTimeoutMs: 0, checkDirector: () => namedDirector });
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  const projects = [added.itemId];
+  const proof = (current: () => boolean) => ({ setupHostCurrent: current });
+  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.board-setting.request", JSON.stringify(body), proof(current));
+  const setting = (reply: Reply) => (reply.type === "tracked-work.board-setting.result" ? reply.setting : assert.fail(code(reply)));
+  assert.partialDeepStrictEqual(direct({ action: "set-board-setting", projects }), { kind: "board-setting", setting: { sequence: 1, projects, setBy: { kind: "director", name: "example-director" } } });
+  assert.partialDeepStrictEqual(setting(command({})), { sequence: 1, projects });
+  assert.partialDeepStrictEqual(setting(command({ change: { operatorFromRound: 2 } })), { sequence: 2, projects, operatorFromRound: 2, setBy: { kind: "host-command" } });
+  assert.partialDeepStrictEqual(direct({ action: "board-setting" }), { kind: "board-setting", setting: { sequence: 2, operatorFromRound: 2, previous: { sequence: 1 } } });
+
+  assert.deepEqual([direct({ action: "set-board-setting", limit: 0 }), direct({ action: "set-board-setting", projects: ["gone"] })],
+    [{ kind: "error", code: "invalid-setting" }, { kind: "error", code: "project-not-found" }]);
+  assert.deepEqual([command({ change: { limit: 0 } }), command({ change: {} }), command({ change: { projects: ["gone"] } })].map(code), ["validation-failed change", "validation-failed change", "not-found change.projects"]);
+  const change = { change: { limit: 2 } };
+  for (const [who, connection] of Object.entries({ browser: operator, automation, lane: laneConnection() })) {
+    for (const body of [{}, change]) assert.equal(code(call("tracked-work.board-setting.request", JSON.stringify(body), connection)), "unauthorized", who);
+  }
+  assert.equal(code(command(change, () => false)), "unauthorized");
+  let asked = 0;
+  assert.equal(code(command(change, () => { asked += 1; return asked === 1; })), "unauthorized", "the proof ended between the check and the write");
+  const holder = new DatabaseSync(path);
+  holder.exec("BEGIN IMMEDIATE");
+  assert.partialDeepStrictEqual(command(change), { type: "error", code: "operation-capacity-exhausted", message: "Busy, nothing saved. Try again." });
+  holder.exec("ROLLBACK");
+  holder.close();
+  assert.equal(setting(command({})).sequence, 2, "no refusal wrote a row");
+  assert.deepEqual(diagnostics.filter((entry) => !String(entry).includes("refused")), []);
+  close();
+  assert.equal(code(command({})), "internal");
 });

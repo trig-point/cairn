@@ -1,10 +1,11 @@
+import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { SETUP_PROBE_DIRECTORY } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
-import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
+import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { installLockDiagnosticPaths, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberConfigCopyPattern } from "./member-config-copy.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -32,14 +33,14 @@ const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "lo
 const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
-  "fleet-revocation.json.architecture.json"];
+  resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json")];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
 const CONFIG_FILES = ["setup-answers.json", "machine-name.json", "dispatch-roster.json", "dispatch-roster.json.lock", "agent-identities.json", "agent-identities.json.lock",
   "models.env", "models.env.installed.json", "models.env.lock", "models.env.lock.break"];
 const CONFIG_TREES = ["final-check", "macos-screen-recording", "logs"];
 // Whole-name matching keeps a person's models.env.backup outside cleanup.
-const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.architecture\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
+const REVOCATION_SIDE_FILE = /^fleet-revocation\.json(?:\.next|\.(?:architecture|machine-reports)\.json\.\d+\.[0-9a-f-]{36}\.tmp|(?:\.lock)?\.reclaim|\.lock(?:\.reclaim)?\.(?:claim-[0-9a-f-]{36}|stale-\d+-\d+-[0-9a-f-]{36}))$/u;
 const MODELS_SIDE_FILE = /^models\.env(?:\.installed\.json)?(?:\.lock(?:\.break)?)?(?:\.\d+)?\.[0-9a-f-]{36}\.(?:installing|tmp|stale)$/u;
 
 /** Search caches that rebuild from the corpus: the vector database, the embedding model and cockpit handoffs. */
@@ -60,10 +61,11 @@ async function configuredEntries(configured: ConfiguredState, kept: KeptPath[]):
     groups.push(["notifications.stateDirectory", notifications, [...withJournals(join(notifications, "notifications.db")), join(notifications, "notifications.log")]]);
   }
   if (configured.fleetState !== undefined && isAbsolute(configured.fleetState)) {
-    const store = resolveArchitectureStorePath(configured.fleetState);
-    const folder = dirname(store);
-    const staged = (await directoryNames(folder)).filter((name) => name.startsWith(basename(store)) && WRITER_STAGE.test(name.slice(basename(store).length)));
-    groups.push(["sidecar.fleet.statePath", folder, [store, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
+    const stores = [resolveArchitectureStorePath(configured.fleetState), resolveMachineReportsPath(configured.fleetState)];
+    const folder = dirname(configured.fleetState);
+    const staged = (await directoryNames(folder)).filter((name) => stores.map((store) => basename(store))
+      .some((store) => name.startsWith(store) && WRITER_STAGE.test(name.slice(store.length))));
+    groups.push(["sidecar.fleet.statePath", folder, [...stores, ...staged.map((name) => join(folder, name)), ...runLockFiles(configured.fleetState)], [`${configured.fleetState}${SENT_IMAGES_SUFFIX}`]]);
   }
   const entries: StateEntry[] = [];
   for (const [setting, folder, files, trees = []] of groups) {
@@ -175,6 +177,19 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
   return files;
 }
 
+/** Cairn's settings folder inside agy's home, which a person may have linked elsewhere or keep in Git: then it stays, and only it. */
+async function agyFolderEntry(home: string, kept: KeptPath[]): Promise<StateEntry[]> {
+  const path = agyAcpFolder(home);
+  try {
+    if (await entryAt(path) === undefined) return [];
+    await qualifyPath(dirname(path), []);
+    return [{ path, kind: "tree" }];
+  } catch (error) {
+    kept.push({ path, reason: error instanceof Error ? error.message : String(error), removable: true });
+    return [];
+  }
+}
+
 /** Every path setup and install write outside the install record, by name; nothing else under these folders is touched. */
 export async function stateLayout(paths: Paths, environment: UninstallEnvironment, platform: NodeJS.Platform, protectedRoots: readonly string[],
   runningProgram: string, recordedPaths: readonly string[], producerKeys: boolean, proofs: readonly KeptPath[], configured: ConfiguredState = {}): Promise<StateLayout> {
@@ -204,6 +219,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...legacyProducerEntries(paths, platform, producerKeys),
     { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
+    ...await agyFolderEntry(home, kept),
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),

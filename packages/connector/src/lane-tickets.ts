@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
-import { readLaneTickets, startAttemptsPath } from "./actions/start-attempts.ts";
+import { readGeminiGatewayLane, readLaneTickets, startAttemptsPath, type GeminiListedLane } from "./actions/start-attempts.ts";
 
 export type ReadLaneTickets = (cairnAgentIds: readonly string[]) => ReadonlyMap<string, string>;
 
@@ -35,15 +35,23 @@ export class LaneTicketReader {
   public constructor(stateRoot: string, nodeId: string) { this.#path = startAttemptsPath(stateRoot, nodeId); }
 
   public read(cairnAgentIds: readonly string[]): ReadonlyMap<string, string> {
-    if (this.#database === undefined) {
-      if (cairnAgentIds.length === 0 || !existsSync(this.#path)) return new Map();
-      const sqlite = process.getBuiltinModule("node:sqlite");
-      if (sqlite === undefined) throw new Error("SQLite is unavailable");
-      const database = new sqlite.DatabaseSync(this.#path, { readOnly: true });
-      database.exec("PRAGMA busy_timeout = 100");
-      this.#database = database;
-    }
-    return readLaneTickets(this.#database, cairnAgentIds);
+    const database = cairnAgentIds.length === 0 ? this.#database : this.#open();
+    return database === undefined ? new Map() : readLaneTickets(database, cairnAgentIds);
+  }
+
+  public runsOnGeminiGateway(lane: GeminiListedLane): boolean {
+    const database = this.#open();
+    return database !== undefined && readGeminiGatewayLane(database, lane);
+  }
+
+  #open(): DatabaseSync | undefined {
+    if (this.#database !== undefined || !existsSync(this.#path)) return this.#database;
+    const sqlite = process.getBuiltinModule("node:sqlite");
+    if (sqlite === undefined) throw new Error("SQLite is unavailable");
+    const database = new sqlite.DatabaseSync(this.#path, { readOnly: true });
+    database.exec("PRAGMA busy_timeout = 100");
+    this.#database = database;
+    return database;
   }
 
   public close(): void {
