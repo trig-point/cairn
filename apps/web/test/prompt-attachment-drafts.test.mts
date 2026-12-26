@@ -204,6 +204,7 @@ void test("a refused text comes back into an empty box with its short reason", a
     await box.holds("");
     await box.press("Refuse A's send");
     await box.holds("Look.");
+    assert.equal(await box.input.inputValue(), "Look.");
     await page.getByText("a menu or question is open", { exact: true }).waitFor();
   });
 });
@@ -242,6 +243,7 @@ void test("two refused messages both come back, the first one first", async () =
     await box.holds("First.");
     await box.input.press("Enter");
     await box.holds("Second.");
+    assert.equal(await box.input.inputValue(), "Second.");
   });
 });
 
@@ -297,6 +299,7 @@ void test("a refusal that arrives under another agent waits for its own", async 
     await box.press("Open draft-agent-a");
     await page.setViewportSize({ width: 390, height: 844 });
     await box.holds("For A.");
+    assert.equal(await box.input.inputValue(), "For A.");
   });
 });
 

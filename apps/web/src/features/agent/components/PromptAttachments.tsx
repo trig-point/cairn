@@ -24,7 +24,7 @@ interface PromptAttachmentsControl {
   readonly holdForSend: (text: string, route: string, requestId: string | undefined) => void;
 }
 
-export type RefusedSend = Readonly<{ requestId: string; text: string; notice: string }>;
+type RefusedSend = Readonly<{ requestId: string; text: string; notice: string }>;
 
 /**
  * Holds sent messages until the machine replies; a refused one returns to an empty composer, in the
