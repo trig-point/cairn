@@ -457,6 +457,10 @@
         "count": 1,
         "reason": "child: spawn launches a child process in a unit test."
       },
+      "packages/movement/test/ledger-workload.test.mts": {
+        "count": 6,
+        "reason": "Boundary file: runs the real starter and runLedgerWorkload with a stand-in task-ledger, because the start mark, exit codes and a killed push cross processes."
+      },
       "packages/movement/test/movement.test.mts": {
         "count": 2,
         "reason": "test \"a publish crash cannot expose an incomplete transcript\": executeFile(...) (child launch); test \"CLI emits rewrite, hash, model, and resume output\": executeFile(...) (child launch)."
@@ -548,6 +552,10 @@
       "scripts/ci-runner.test.mts": {
         "count": 1,
         "reason": "runScript: spawnSync launches a child process in a unit test."
+      },
+      "scripts/heavy.test.mts": {
+        "count": 2,
+        "reason": "Boundary file: runs heavy.mts as a package script would, with a stand-in package manager and task-ledger."
       },
       "scripts/launchd-bootout-sites.test.mts": {
         "count": 1,
