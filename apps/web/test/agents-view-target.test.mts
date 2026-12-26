@@ -14,6 +14,7 @@ import {
   type AgentsViewStorage,
   type AgentsViewTarget,
 } from "../src/app/layout/agentsViewTarget.ts";
+import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { signOut } from "../src/app/signOut.ts";
 import type { AgentRow, DepartedAgent, FeedState, FleetSnapshot, SessionAgentRow } from "../src/shared/fleet/model.ts";
 
@@ -60,7 +61,7 @@ interface SnapshotShape {
 function snapshotOf({ agents = [], feed = "live", departures = [], transport = "live" }: SnapshotShape): FleetSnapshot {
   return {
     agents,
-    feeds: feed === "none" ? [] : [{ machine: "mac", feed, since: null }],
+    feeds: feed === "none" ? [] : [{ machine: "mac", feed, since: null, rosterComplete: true }],
     departures,
     transport: { state: transport, since: null, reason: null },
   };
@@ -113,6 +114,38 @@ void test("Back follows a session replaced in the same pane to its new session",
     kind: "follow",
     target: { kind: "session", selection: { sessionId: "session-b", machine: "mac", occurrenceId: "occurrence-b" } },
   });
+});
+
+void test("Back keeps the remembered launch through an incomplete roster and follows its return", () => {
+  const storage = memoryStorage();
+  rememberAgent(sessionTarget, storage);
+  assert.deepEqual(settleRememberedAgent({
+    ...snapshotOf({}),
+    feeds: [{ machine: "mac", feed: "live", since: null, rosterComplete: false }],
+  }, storage), sessionTarget);
+  assert.deepEqual(settleRememberedAgent(snapshotOf({
+    agents: [{ ...agent, occurrenceId: "occurrence-b" }],
+  }), storage), {
+    kind: "session", selection: { sessionId: "session-a", machine: "mac", occurrenceId: "occurrence-b" },
+  });
+});
+
+void test("Back keeps the original launch while other rows replay before status", () => {
+  const source = new LiveFleetSource({ onProtocolError: (error) => assert.fail(error) });
+  const storage = memoryStorage();
+  rememberAgent(sessionTarget, storage);
+  source.setTransportState("live");
+  const frame = {
+    type: "agent.state", nodeId: agent.machine, paneId: "w1:p1", name: "lane",
+    state: "waiting", questionId: null, parentAgentId: null,
+  } as const;
+  source.receive({ ...frame, agentId: "term-other", sessionId: "session-other", occurrenceId: "occurrence-other" });
+  assert.deepEqual(settleRememberedAgent(source.snapshot(), storage), sessionTarget);
+  source.receive({ ...frame, agentId: "term-b", sessionId: agent.sessionId, occurrenceId: "occurrence-b" });
+  assert.deepEqual(settleRememberedAgent(source.snapshot(), storage), sessionTarget);
+  source.receive({ ...frame, agentId: agent.id, sessionId: agent.sessionId, occurrenceId: "occurrence-a" });
+  source.receive({ type: "agent.feed.status", nodeId: agent.machine, status: "feed-available", rosterComplete: true });
+  assert.deepEqual(settleRememberedAgent(source.snapshot(), storage), sessionTarget);
 });
 
 void test("a departure clears the stored agent, so a later socket drop cannot bring it back", () => {

@@ -11,8 +11,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -141,7 +141,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
     unsupportedClose?: true;
-    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer">;
+    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer" | "drainTimer">;
     diagnostics?: string[];
     parentSet?: true;
     closesLanes?: true;
@@ -151,6 +151,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
+    release?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "releaseBuild" | "bootstrapUrl">;
   }): Promise<World> {
   const releases: Array<() => void | Promise<void>> = [];
   const register = (release: () => void | Promise<void>): void => {
@@ -195,6 +196,11 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  if (report?.release !== undefined) {
+    // The host is the machine with the live connector, and its operator signs in with the passphrase, which needs no PowerShell.
+    config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
+    config.sidecar = { ...config.sidecar, authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+  }
   const corpus = join(root, "profile-corpus");
   const keys = profile === undefined ? undefined : await generateKeyPair("RS256", { extractable: true });
   const profileConfig = join(root, "corpus.json");
@@ -212,7 +218,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
-  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing,
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
@@ -1510,6 +1516,35 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, receipt.attemptId)).status, "written");
 });
 
+void test("a report to an idle agent whose screen holds a draft waits and is not typed", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
+  const world = await startWorld(context, undefined, { screenOf: () => draft });
+  const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  laneReport(lane, "00000021");
+  const typed = () => world.actionRequests.some(request => request.action === "agent.prompt");
+  await waitFor(() => typed() || lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held or typed");
+  assert.equal(typed(), false);
+  assert.partialDeepStrictEqual(await reportStatus(lane, "00000021"), { status: "queued", held: true });
+});
+
+void test("a held report is answered as not sent before the stopping host closes its sender's socket", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
+  let endDrain: (() => void) | undefined;
+  const world = await startWorld(context, undefined, { screenOf: () => draft, timing: { drainTimer: (callback) => { endDrain = callback; return () => undefined; } } });
+  const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  const answeredBeforeClose = new Promise<boolean>((resolve) => {
+    lane.socket.once("close", () => resolve(replyTo(lane.messages, reportRequest, "error") !== undefined));
+  });
+  laneReport(lane, "00000022");
+  await waitFor(() => lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held");
+  const closing = world.sidecar.close();
+  await waitFor(() => endDrain !== undefined, "the shutdown drain starts");
+  endDrain?.();
+  assert.equal(await withTestDeadline(answeredBeforeClose, "the lane socket closes"), true);
+  assert.partialDeepStrictEqual(replyTo(lane.messages, reportRequest, "error"), { code: "no-lease" });
+  await withTestDeadline(closing, "the sidecar closes");
+});
+
 void test("a fresh report claim and delivery reuse the acknowledged fence and settle once with no pending reply", async (context) => {
   const world = await startWorld(context);
   const lane = await openLane(world, undefined, OTHER_SECRET);
@@ -2005,3 +2040,121 @@ void test("profile replace refuses expired operator approval and a changed head 
   assert.equal((await profileReply(refused)).error, "Profile head changed");
   assert.deepEqual(await readFile(approvedPath), priorBytes);
 }));
+
+/** What a connector of that release reports; the higher generation is the newer one. */
+const harness = (release: string, generation: number): HarnessReport => ({
+  cairn: { status: "read", value: { version: "0.1.0", build: release, generation } },
+  claudeConfig: { status: "unknown", reason: "not-tracked" }, claudeCode: { status: "unknown", reason: "not-installed" },
+  codex: { status: "unknown", reason: "not-installed" }, codexConfig: { status: "unknown", reason: "not-tracked" },
+  routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
+});
+
+void test("the operator's status of an out-of-date machine carries its update command, and a lane's never does", async (context) => {
+  const build = "a".repeat(40);
+  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
+  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const lane = await openLane(world);
+  const statusFor = ({ messages }: { messages: ServerMessage[] }, node = OTHER_NODE_ID) => messages
+    .filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === node).at(-1);
+  for (const { socket } of [operator, lane]) socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  const dial = async (hello: object) => {
+    const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
+    member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32", ...hello }));
+    return member;
+  };
+  const both = (reached: (status: ReturnType<typeof statusFor>) => boolean, what: string) =>
+    waitFor(() => reached(statusFor(operator)) && reached(statusFor(lane)), what);
+  const check = (offered: boolean, state: string) => {
+    const command = statusFor(operator)?.updateCommand;
+    if (offered) assert.ok(command?.includes(`'${bootstrapUrl}'`) && command.includes("install.ps1"), `${state}: ${command}`);
+    else assert.equal(command, undefined, state);
+    assert.equal(statusFor(lane)?.updateCommand, undefined, `${state}, lane`);
+  };
+
+  // Without a build, only its protocol number can say that this machine is behind.
+  await dial({ protocolVersion: CONNECTOR_PROTOCOL_VERSION_MIN - 1 });
+  await both((status) => status?.unavailable === "version-mismatch", "the refused machine");
+  check(true, "refused");
+  const older = await dial({ build: "b".repeat(40), harness: harness("b".repeat(40), 8) });
+  older.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  await both((status) => status?.harness?.drift.cairn.state === "behind" && status.status === "feed-available", "the machine behind");
+  check(true, "behind");
+  assert.equal(statusFor(operator, LANE_NODE_ID)?.updateCommand, undefined, "the host");
+  older.terminate();
+  await both((status) => status?.unavailable === "offline", "the machine offline");
+  check(true, "offline");
+  const updated = await dial({ build, harness: harness(build, 9) });
+  updated.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  await both((status) => status?.harness?.drift.cairn.state === "current" && status.status === "feed-available", "the updated machine");
+  check(false, "updated");
+});
+
+void test("CAI-7075: a click updates an out-of-date machine, a failed one is offered again, and the command goes with the new build", async (context) => {
+  const [build, oldBuild] = ["a".repeat(40), "b".repeat(40)];
+  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
+  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
+  const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
+  const sent: ConnectorActionRequestFrame[] = [];
+  let exitCode: number | undefined;
+  const dial = async (release: string, generation: number) => {
+    const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
+    member.on("message", (data: RawData) => {
+      const frame = frameOf(data);
+      if (frame.type === "connector.fence") member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
+      if (frame.type !== "connector.action.request") return;
+      const request = frame as unknown as ConnectorActionRequestFrame;
+      sent.push(request);
+      const closed = sent.findLast(({ action }) => action === "terminal.close" || action === "terminal.open")?.action === "terminal.close";
+      const results: Partial<Record<ConnectorActionRequestFrame["action"], object>> = {
+        "directory.resolve": { relativePath: ".", absolutePath: "/machine-root" },
+        "terminal.open": { workspaceId: "w1", paneId: "p1", terminalId: "t1" },
+        "terminal.list": closed ? { terminals: [], panes: [{ paneId: "p1", state: "gone" }] } : { terminals: [], panes: [] },
+        "terminal.run": { sent: true },
+        "terminal.run.read": exitCode === undefined ? { ended: false } : { ended: true, exitCode, output: "" },
+        "terminal.close": { alreadyGone: false },
+      };
+      member.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action, outcome: "ok", result: results[request.action] } as ConnectorActionReplyFrame));
+    });
+    member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32",
+      build: release, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true }));
+    member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+    return member;
+  };
+  operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  operator.socket.send(JSON.stringify({ type: "machine.update.subscribe", requestId: "updates" }));
+  const old = await dial(oldBuild, 8);
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true, "the command of the machine behind");
+  const { updateCommand } = status()!;
+  const click = async (runId: string, endedRunId?: string) => {
+    operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId }));
+    await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");
+  };
+  const heartbeat = (release: string, generation: number) =>
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2, harness: harness(release, generation) }));
+  const failedRun = randomUUID();
+  await click(failedRun);
+  const typed = sent.filter((request) => request.action === "terminal.run").map(({ payload }) => payload);
+  assert.deepEqual(typed.map(({ folder, command }) => ({ folder, command })), [{ folder: "/machine-root", command: updateCommand }]);
+  // The installer put the new release in place and then failed: the old connector still runs.
+  heartbeat(build, 9);
+  await waitFor(() => status()?.updateCommand === undefined, "a machine that reads as current");
+  exitCode = 1;
+  await waitFor(() => run()?.state === "exited" && status()?.updateCommand === updateCommand, "the failed update offered again");
+  heartbeat(oldBuild, 8);
+  await waitFor(() => status()?.harness?.drift.cairn.state === "behind", "the machine behind again");
+  exitCode = undefined;
+  await click(randomUUID(), failedRun);
+  exitCode = 0;
+  await waitFor(() => run()?.state === "exited", "the update's exit code");
+  assert.equal(machineUpdateOutcome(run()!), "waiting");
+  assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
+  old.terminate();
+  await dial(build, 9);
+  await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
+  assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
+});

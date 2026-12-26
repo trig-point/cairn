@@ -53,6 +53,11 @@ export function bootstrapKeys(commit: string, place = `${TAG_PREFIX}${commit}`):
   return { archive: `${place}/${name}`, checksum: `${place}/${name}.sha256` };
 }
 
+/** The address of a build's bootstrap under a download base, in the first place that holds new builds. */
+export function bootstrapUrl(downloads: string, commit: string): string {
+  return `${downloads}/${bootstrapKeys(commit, buildPlaces(downloads, commit)[0]).archive}`;
+}
+
 /** Where a build's bootstrap and archive are downloaded from: the downloads host when set, else GitHub Releases. */
 export function bootstrapDownloads(environment: NodeJS.ProcessEnv): { url: string; source: string } {
   const repository = environment.GITHUB_REPOSITORY ?? REPOSITORY;

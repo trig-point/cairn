@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { readComposer } from "./actions/claude-prompt-input.ts";
+export { readComposer, readIdleEmptyComposer } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
 export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, type ReviewClaudeRoute, type ReviewCodexRoute } from "./model-gateway/launch-route.ts";
@@ -278,7 +278,7 @@ export { readPosixProcessStartedAtMs } from "./process-table.ts";
 export { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 export { agentProcessId, agyPaneConversation, readLegacyLaunchSettings } from "./launch-readback.ts";
 export { createPaneReaders, stampAgentReadings, type AgentReadings } from "./agent-readings.ts";
-export { claudeTranscriptReaderFromConfig } from "./transcript/claude/mapping.ts";
+export { claudePermissionModeReaderFromConfig } from "./transcript/claude/mapping.ts";
 export { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
 export { herdrHookSequence } from "./actions/executor.ts";
 export { listedTupleOfAgentRecord, prepareLaunchIdentity, type LaunchIdentity, type LaunchIdentityRequest } from "./launch-identity.ts";

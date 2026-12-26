@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
@@ -16,6 +16,7 @@ import {
 import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { RelayClock } from "@cairn/model-relay";
 import { withWindowsScriptSignal } from "@cairn/host-service";
+import { generatedGatewayKey } from "./client-key.ts";
 import { systemKeyAcceptanceProbes, systemKeyVerdictProbes, type KeyAcceptanceProbes, type KeyVerdict, type KeyVerdictProbes } from "./acceptance.ts";
 import type { DockerRunner } from "./docker-exec.ts";
 import type { FindGemini, GeminiInstall } from "./gemini-keys.ts";
@@ -240,7 +241,7 @@ export class BalancerKeyAdmin {
   }
 
   async #issueMaterial(nodeId: string, inUseFingerprint: string | undefined, budget: Budget, only?: "gemini"): Promise<BalancerKeyOutcome<IssueMaterial>> {
-    if (this.#options.keyRecords === undefined) return { kind: "ok", value: { key: (this.#options.generateKey ?? generatedKey)(), reused: false } };
+    if (this.#options.keyRecords === undefined) return { kind: "ok", value: { key: (this.#options.generateKey ?? generatedGatewayKey)(), reused: false } };
     try {
       const storage = new GatewayKeyRecords(this.#options.keyRecords);
       const records = await this.#recordOperation(budget, () => storage.read());
@@ -256,7 +257,7 @@ export class BalancerKeyAdmin {
       for (const entry of owned) if ("key" in entry && entry.issuedAt !== undefined
         && (newest === undefined || entry.issuedAt > newest.issuedAt)) newest = { key: entry.key, issuedAt: entry.issuedAt };
       if (newest !== undefined && inUseFingerprint !== fingerprintOf(newest.key)) return { kind: "ok", value: { key: newest.key, reused: true, ...ownership } };
-      const key = (this.#options.generateKey ?? generatedKey)();
+      const key = (this.#options.generateKey ?? generatedGatewayKey)();
       const fingerprint = fingerprintOf(key);
       if (records.some((entry) => entry.fingerprint === fingerprint)) return refused("gateway-key-unwritable");
       const issuedAt = new Date(Math.max(Date.now(), newest === undefined ? 0 : Date.parse(newest.issuedAt) + 1)).toISOString();
@@ -817,10 +818,6 @@ function refused(code: GatewayKeyRefusal): Readonly<{ kind: "refused"; code: Gat
 function recordWriteRefusal(error: unknown): Extract<BalancerKeyOutcome<never>, { kind: "refused" }> {
   return error instanceof ConfigPublicationError
     ? { kind: "refused", code: "gateway-key-unwritable", publication: error } : refused("gateway-key-unwritable");
-}
-
-function generatedKey(): string {
-  return `cairn-gw-${randomBytes(24).toString("hex")}`;
 }
 
 function parseJsonFields(text: string): readonly unknown[] {
