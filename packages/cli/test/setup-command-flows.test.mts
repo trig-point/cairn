@@ -534,7 +534,7 @@ await test("an update reuses the host and member answers and keeps the terminal 
   const browser = { open: () => Promise.resolve(true), highlight: (line: string) => line };
   const lines: string[] = [];
   const run = () => runSetupCommand([CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), browser,
-    prompt: async question => assert.fail(question) });
+    prompt: question => Promise.reject(new Error(question)) });
   const attempt = await takePrivateRunLock(resolveSetupLockPath(environment));
   assert.equal(attempt.kind, "held");
   try {
@@ -544,9 +544,10 @@ await test("an update reuses the host and member answers and keeps the terminal 
   for (const answers of [hostAnswers(), updateMember]) {
     await writeFile(path, JSON.stringify(answers), { mode: 0o600 });
     let selected: SetupAnswers | undefined;
-    afterSteps = async (_steps, setupContext, options) => {
+    afterSteps = (_steps, setupContext, options) => {
       assert.equal(options?.mode, "interactive");
       selected = setupContext.answers;
+      return Promise.resolve();
     };
     assert.equal(await run(), 0, lines.join("\n"));
     assert.equal(selected?.nodeId, answers.nodeId);
@@ -604,7 +605,7 @@ await test("an update refuses options that replace saved answers or bypass setup
     ["--adopt-connector", "connector"], ["--adopt-herdr", "herdr"], ["--print-join"], ["--print-admit-line"], ["--save-admit-line"], ["check"]]) {
     const lines: string[] = [];
     assert.equal(await runSetupCommand([...flags, CONFIRM_UPDATE], { ...updateSetupOptions(root, { HOME: root }, lines),
-      prompt: async question => assert.fail(question), readJoin: async () => assert.fail("join lookup ran") }), 1);
+      prompt: question => Promise.reject(new Error(question)), readJoin: () => Promise.reject(new Error("join lookup ran")) }), 1);
     assert.deepEqual(lines, [`${CONFIRM_UPDATE} cannot be used with ${flags[0] === "check" ? "setup check" : flags[0]}.`]);
   }
 });
