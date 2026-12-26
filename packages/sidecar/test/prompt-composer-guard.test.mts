@@ -586,6 +586,26 @@ void test("a report is typed once on an idle named Claude session, and to a Code
   }
 });
 
+void test("a report is typed at once on an idle Muse line on Windows, and waits while the line holds a draft", hang, async () => {
+  const empty = readPromptFixture("muse-1.5.5-windows-empty-ansi.txt");
+  const idle = noticeReportPath("", false, true, () => [], restingPane("muse", empty));
+  idle.reports.submit(reportMessage, senderContext);
+  await drainMicrotasks();
+  assert.deepEqual(idle.payloads, [sentReport]);
+
+  const pane = restingPane("muse", readPromptFixture("muse-1.5.5-windows-draft-ansi.txt"));
+  const { reports, payloads, clock } = noticeReportPath("", false, true, () => [], pane);
+  reports.submit(reportMessage, senderContext);
+  await drainMicrotasks();
+  clock.advance(OCCUPIED_LINE_RETRY_MS);
+  await drainMicrotasks();
+  assert.deepEqual(payloads, []);
+  pane.screen = empty;
+  clock.advance(OCCUPIED_LINE_RETRY_MS);
+  await drainMicrotasks();
+  assert.deepEqual(payloads, [sentReport]);
+});
+
 void test("a refused first brief or setup marker is typed once the line is empty, or not at all when its start ends", hang, async () => {
   for (const [name, kickoff] of [["lane", true], ["setup-check-0123456789abcdef0123", false]] as const) {
     for (const end of ["emptied", "aborted"] as const) {

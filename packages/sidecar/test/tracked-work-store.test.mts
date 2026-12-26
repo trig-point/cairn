@@ -35,9 +35,9 @@ function stored<Role extends EvidenceRole>(observation: Observation<Role>): Stor
   return observation;
 }
 
-function scratch(context: TestContext): string {
+function scratch(context: TestContext, close?: () => void): string {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-store-"));
-  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  context.after(() => { close?.(); rmSync(directory, { recursive: true, force: true }); });
   return join(directory, "state", "tracked-work.sqlite");
 }
 
@@ -204,6 +204,93 @@ void test("CAI-5370: scope rows list newest first, and unknown versions and malf
   raw.exec(`PRAGMA user_version = ${MIGRATIONS.length + 2}`);
   raw.close();
   assert.throws(() => TrackedWorkStore.open(path), /version unsupported/u);
+});
+
+void test("an observation read takes a role once, keeps scope order and reuses the statement", (context) => {
+  let prepared = 0;
+  const roles: SQLInputValue[] = [];
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (databasePath) => {
+    const database = new DatabaseSync(databasePath);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes("FROM observations WHERE role = ? ORDER BY")) return statement;
+      prepared += 1;
+      const all = statement.all.bind(statement);
+      statement.all = (...parameters: SQLInputValue[]) => {
+        roles.push(parameters[0]!);
+        return all(...parameters);
+      };
+      return statement;
+    };
+    return database;
+  } });
+  const subject = ref("ISSUE-1");
+  const other = ref("ISSUE-1", "linear-other");
+  const older = { role: "links", completion: completion(1) } as const;
+  const newer = { role: "links", completion: completion(2) } as const;
+  for (const [member, scope] of [[subject, older], [subject, newer], [other, older]] as const) {
+    assert.equal(store.commitRefresh(begin(store, member, scope), read({ links: [] })).kind, "accepted");
+  }
+  const expected = [store.listObservations("links", subject), store.listObservations("links", other), store.readObservation(subject, older)];
+  const grouped = () => store.withObservationRows(() => [store.listObservations("links", subject), store.listObservations("links", other), store.readObservation(subject, older)]);
+  assert.deepEqual(grouped(), expected);
+  assert.deepEqual(grouped(), expected);
+  assert.deepEqual({ roles, prepared }, { roles: ["links", "links"], prepared: 1 });
+});
+
+void test("an unchanged observation reuses a deeply frozen parsed row", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "membership" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read({ members: [completedMember] })).kind, "accepted");
+  const grouped = () => store.withObservationRows(() => stored(store.readObservation(subject, scope)));
+  const first = grouped();
+  const member = first.lastGood!.snapshot.members[0]!;
+  assert.ok([first, first.scope, first.latest, first.confirmed, first.lastGood, first.lastGood!.snapshot.members, member, member.issueRef, member.blockedBy].every(Object.isFrozen));
+  assert.strictEqual(grouped(), first);
+});
+
+void test("the next grouped observation read sees writes from either connection", (context) => {
+  const path = scratch(context, () => { raw.close(); store.close(); });
+  const store = openStore(path);
+  const raw = new DatabaseSync(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  const write = (name: string) => assert.equal(store.commitRefresh(begin(store, subject, scope), read({ ...project, name })).kind, "accepted");
+  const grouped = () => store.withObservationRows(() => stored(store.readObservation(subject, scope)));
+  write("First read");
+  assert.equal(grouped().lastGood?.snapshot.name, "First read");
+  write("Second read");
+  const second = grouped();
+  assert.equal(second.lastGood?.snapshot.name, "Second read");
+  assert.equal(raw.prepare("UPDATE observations SET good_snapshot = ?").run(JSON.stringify({ ...project, name: "Other connection" })).changes, 1);
+  const changed = grouped();
+  assert.equal(changed.latest.sequence, second.latest.sequence);
+  assert.equal(changed.lastGood?.snapshot.name, "Other connection");
+});
+
+void test("a full role read drops parsed rows for a removed project", (context) => {
+  const path = scratch(context, () => { raw.close(); store.close(); });
+  const store = openStore(path);
+  const raw = new DatabaseSync(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  const firstId = itemId(store.register(registration(subject.externalId)));
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  raw.exec("CREATE TEMP TABLE saved_observation AS SELECT * FROM observations");
+  const grouped = () => store.withObservationRows(() => store.readObservation(subject, scope));
+  const first = grouped();
+  assert.ok("latest" in first);
+  assert.deepEqual(store.remove(firstId), { kind: "removed", found: true, itemIds: [firstId] });
+  assert.notEqual(itemId(store.register(registration(subject.externalId))), firstId);
+  assert.deepEqual(grouped(), { outcome: "unread" });
+  raw.exec("INSERT INTO observations SELECT * FROM saved_observation");
+  const restored = grouped();
+  assert.deepEqual(restored, first);
+  assert.notStrictEqual(restored, first, "a full read of the empty role evicted the original parsed row");
 });
 
 void test("CAI-5370: overlapping and retried registration give one item ID", (context) => {

@@ -17,7 +17,8 @@ import {
   isOpaqueTransportFailure,
   isUnauthenticatedFailure,
   isNamedHelloRefusal,
-  parseServerMessageFrame,
+  decodeServerMessageFrame,
+  parseDecodedServerMessageFrame,
   probeSidecarReachability,
   type ClientHelloFailure,
   type OpaquePreHelloGate,
@@ -25,6 +26,7 @@ import {
   type SignInExpiryGuard,
 } from "../hello.ts";
 import { readResumeToken } from "../ownerIdentity.ts";
+import { isTransportReportReply } from "../transport-report-queue.ts";
 import { createSidecarSocketProtocols } from "../sidecar.ts";
 
 import {
@@ -58,6 +60,7 @@ export type SidecarSocketFailure =
 
 export interface UseSidecarSocketOptions
   extends Omit<UseAgentSocketOptions, "callbacks"> {
+  readonly onOpen?: () => void;
   readonly onAuthenticated?: () => void;
   readonly onFailure?: (failure: SidecarSocketFailure) => void;
   readonly onMessage?: (message: ServerMessage) => void;
@@ -132,6 +135,7 @@ export function useSidecarSocket(
   options: UseSidecarSocketOptions,
 ): UseSidecarSocketResult {
   const {
+    onOpen,
     onAuthenticated,
     onFailure,
     onMessage,
@@ -149,6 +153,8 @@ export function useSidecarSocket(
   const closeForReconnectRef = useRef<() => void>(() => undefined);
   const negotiatedVersionRef = useRef<number | undefined>(undefined);
   const closeSocketRef = useRef<() => void>(() => undefined);
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
   const onAuthenticatedRef = useRef(onAuthenticated);
   const onFailureRef = useRef(onFailure);
   const onMessageRef = useRef(onMessage);
@@ -163,7 +169,7 @@ export function useSidecarSocket(
   }, []);
 
   opaquePreHelloGateRef.current ??= createOpaquePreHelloGate({
-    probe: () => probeSidecarReachability(socketUrlRef.current, undefined, undefined, signInExpiry !== undefined),
+    probe: async () => (await probeSidecarReachability(socketUrlRef.current, undefined, undefined, signInExpiry !== undefined)).reading,
     signInExpiry,
     onRefused: (failureCount) => {
       reportFailure({
@@ -199,6 +205,7 @@ export function useSidecarSocket(
     closeForReconnect: () => void,
   ): void => {
     cancelCurrentHelloExchange();
+    onOpenRef.current?.();
     const socketIdentity = openEvent.currentTarget ?? openEvent.target;
     currentSocketIdentityRef.current = socketIdentity;
     closeForReconnectRef.current = closeForReconnect;
@@ -237,10 +244,12 @@ export function useSidecarSocket(
     cancelCurrentHelloExchange();
   }, [cancelCurrentHelloExchange]);
 
-  const handleMessage = useCallback((messageEvent: MessageEvent): void => {
+  const handleMessage = useCallback((messageEvent: MessageEvent, hostAnswered?: () => void): void => {
     let message: ServerMessage;
     try {
-      message = parseServerMessageFrame(messageEvent.data, negotiatedVersionRef.current);
+      const frame = decodeServerMessageFrame(messageEvent.data);
+      if (isTransportReportReply(frame)) return;
+      message = parseDecodedServerMessageFrame(frame, negotiatedVersionRef.current);
     } catch (error: unknown) {
       const parseFailure: ClientHelloFailure = {
         type: "parse-failed",
@@ -260,6 +269,7 @@ export function useSidecarSocket(
       return;
     }
 
+    if ("requestId" in message && message.requestId !== undefined) hostAnswered?.();
     const exchange = helloExchangeRef.current;
     if (exchange === null) {
       reportFailure({
@@ -325,6 +335,7 @@ export function useSidecarSocket(
   const socketOptions: UseAgentSocketOptions = {
     ...agentSocketOptions,
     protocols: socketProtocols,
+    reportTransport: "terminal",
     callbacks,
   };
   const {
