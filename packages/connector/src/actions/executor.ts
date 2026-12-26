@@ -2789,17 +2789,18 @@ export class ActionExecutor {
     let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
     try {
+      this.refuseHeldImageDraft(textBaseline?.composerHasImages);
       const agent = payload.expectedAgent !== undefined || images !== undefined
-        ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
-      if (images === undefined) await this.refuseHeldImageDraft(entry, payload.paneId, claudeOccupantOf(agent) ?? textBaseline?.occupant);
+        ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent, images === undefined && textBaseline === undefined) : undefined;
+      const claudeImages = images !== undefined && classifyPaneAgent(agent) === "claude";
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
         transcriptMark = await this.refuseUnlessIdleAndEmpty(entry, payload.paneId, payload.requireIdleEmpty.claudeSessionId);
-      } else if (payload.composerGuard === true) {
+      } else if (payload.composerGuard === true && !claudeImages) {
         const first = this.platform === "win32" && images === undefined ? payload.firstClaudeBrief : undefined;
         firstBriefTarget = await this.refuseUnlessComposerReady(entry, payload.paneId, first);
       }
-      if (images !== undefined && classifyPaneAgent(agent) === "claude") {
+      if (claudeImages) {
         const result = await this.executeClaudeImagePrompt(entry, payload, images.result, claudeOccupantOf(agent));
         return transcriptMark === undefined ? result : { ...result, transcriptMark };
       }
@@ -2808,8 +2809,8 @@ export class ActionExecutor {
       await images?.afterFailure();
       throw error;
     }
-    if (firstBriefTarget !== undefined && sameClaudeOccupant(prompted.agent, firstBriefTarget)) {
-      await this.submitHeldFirstBrief(entry, firstBriefTarget, payload.text);
+    if (firstBriefTarget !== undefined) {
+      await this.submitHeldFirstBrief(entry, firstBriefTarget, payload.text, prompted.agent);
     }
     // A marked prompt carries its mark out on every way, or its proof has nowhere to read from.
     const mark = transcriptMark === undefined ? {} : { transcriptMark };
@@ -2824,17 +2825,15 @@ export class ActionExecutor {
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
   }
 
-  private async refuseHeldImageDraft(entry: PendingAction, paneId: string, occupant: ClaudeOccupant | undefined): Promise<void> {
-    if (occupant !== undefined && (await this.promptBaselineOf(entry, paneId))?.composerHasImages === true) {
-      throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
-    }
+  private refuseHeldImageDraft(hasImages: boolean | undefined): void {
+    if (hasImages === true) throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
   }
 
   private async executeClaudeImagePrompt(entry: PendingAction, payload: PromptInputActionPayload, result: PromptActionResult,
     occupant: ClaudeOccupant | undefined): Promise<PromptActionResult> {
     const { paneId } = payload;
     const baseline = await this.promptBaselineOf(entry, paneId);
-    if (baseline?.composerHasImages) throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
+    this.refuseHeldImageDraft(baseline?.composerHasImages);
     if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
     const imagePaths = result.attachmentPaths ?? [];
     const imageNumbers = await this.pasteClaudeImages(entry, occupant, imagePaths, baseline);
@@ -2957,12 +2956,13 @@ export class ActionExecutor {
     }
   }
 
-  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: PromptInputActionPayload["expectedAgent"]) {
+  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: PromptInputActionPayload["expectedAgent"], checkDraft: boolean) {
     const occupant = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
     if (expectedAgent !== undefined && (occupant?.pane_id !== paneId || occupant.terminal_id !== expectedAgent.terminalId
       || asOptionalRecord(occupant.agent_session)?.value !== expectedAgent.sessionId)) {
       throw new ActionRefusalError("not-found", "Posting agent no longer occupies this pane");
     }
+    if (checkDraft && claudeOccupantOf(occupant) !== undefined) this.refuseHeldImageDraft((await this.promptBaselineOf(entry, paneId))?.composerHasImages);
     return occupant;
   }
 
@@ -3009,7 +3009,7 @@ export class ActionExecutor {
   }
 
   private async textPromptBaseline(entry: PendingAction, paneId: string): Promise<Readonly<{
-    occupant: ClaudeOccupant; turn: string | null;
+    occupant: ClaudeOccupant; turn: string | null; composerHasImages: boolean;
   }> | undefined> {
     const deadline = Deadline.at(Math.min(this.clock() + TEXT_PROMPT_BASELINE_LIMIT_MS,
       entry.deadline.atMs - TEXT_PROMPT_WRITE_RESERVE_MS), this.clock);
@@ -3019,7 +3019,7 @@ export class ActionExecutor {
       const occupant = claudeOccupantOf(agent);
       if (classifyPaneAgent(agent) !== "claude" || occupant?.paneId !== paneId || !occupant.terminalId || !occupant.sessionId) return undefined;
       const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline);
-      return { occupant, turn: latestTextTurn(screen) };
+      return { occupant, turn: latestTextTurn(screen), composerHasImages: promptBaseline(screen).composerHasImages };
     } catch (error: unknown) {
       this.onDiagnostic("Could not read the pane before sending the text prompt", error);
       return undefined;
@@ -3104,7 +3104,8 @@ export class ActionExecutor {
     return reading === "held" ? "held" : "unconfirmed";
   }
 
-  private async submitHeldFirstBrief(entry: PendingAction, occupant: ClaudeOccupant, brief: string): Promise<void> {
+  private async submitHeldFirstBrief(entry: PendingAction, occupant: ClaudeOccupant, brief: string, agent: unknown): Promise<void> {
+    if (!sameClaudeOccupant(agent, occupant)) return;
     const deadline = Deadline.at(entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS, this.clock);
     if (deadline.expired()) return;
     try {

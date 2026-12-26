@@ -204,7 +204,7 @@ type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frame
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: boolean }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -221,7 +221,7 @@ function promptWorld(
     promptAttachments: imagePaths === undefined ? attachmentStore : { ...attachmentStore, write: () => Promise.resolve(imagePaths) },
   });
   const payload = options.withImage === false
-    ? { paneId: PANE_ID, text: PROMPT_TEXT, verifySubmission: options.verifySubmission }
+    ? { paneId: PANE_ID, text: PROMPT_TEXT, ...(options.verifySubmission === true ? { verifySubmission: true as const } : {}) }
     : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })) };
   executor.receive({
     type: "connector.action.request",
@@ -376,7 +376,7 @@ void test("another input cannot press Enter between the two image pastes", hang,
     assert.equal(enterPresses(daemon), 0);
     assert(world.frames.some(frame => (JSON.parse(frame) as ConnectorActionReplyFrame).outcome === "refused"));
     world.executor.receive({ type: "connector.action.request", requestId: "overlapping-read", nodeId: NODE_ID,
-      budgetMs: BUDGET_MILLISECONDS, fence: 3, daemonGeneration: 7, action: "pane.read", payload: { paneId: PANE_ID, source: "visible", lines: 20, format: "text" } }, world.link);
+      budgetMs: BUDGET_MILLISECONDS, fence: 3, daemonGeneration: 7, action: "pane.read", payload: { paneId: PANE_ID, source: "visible", lines: 20 } }, world.link);
     await settle();
     assert(world.frames.some(frame => { const reply = JSON.parse(frame) as ConnectorActionReplyFrame; return reply.requestId === "overlapping-read" && reply.outcome === "ok"; }));
   } finally { release.resolve(); await runUntilReply(world); }
