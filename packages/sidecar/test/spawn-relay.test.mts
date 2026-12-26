@@ -994,7 +994,7 @@ void test("a fleet-only waiting reading does not send the first brief or hide th
   const diagnostics: Error[] = [];
   options.timeoutSignal = () => timeout.signal;
   options.observer = { readRecent: () => Promise.resolve("Unrecognized startup screen") };
-  options.onDiagnostic = error => diagnostics.push(error);
+  options.onDiagnostic = (error: Error) => { diagnostics.push(error); };
   options.feed.subscribe = (listener, view) => {
     const waiting = state("new", "waiting");
     listener({ nodeId: "target", message: view?.screenOnly === true
