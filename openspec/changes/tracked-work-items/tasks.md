@@ -484,7 +484,7 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.28", "ticket": "CAI-7053", "noPr": null, "dependsOn": ["9.25", "9.27"], "complexity": "standard", "gate": "none" },
     { "task": "9.29", "ticket": "CAI-7054", "noPr": null, "dependsOn": ["9.18"], "complexity": "standard", "gate": "none" },
     { "task": "9.30", "ticket": "CAI-7055", "noPr": null, "dependsOn": ["9.8", "9.28", "9.34"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.31", "ticket": "CAI-7056", "noPr": null, "dependsOn": ["9.29"], "complexity": "standard", "gate": "none", "waitsFor": "the Cairn release with 9.29 is installed on the host" },
+    { "task": "9.31", "ticket": "CAI-7056", "noPr": null, "dependsOn": ["9.29"], "complexity": "standard", "gate": "none" },
     { "task": "9.32", "ticket": "CAI-7057", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
     { "task": "9.33", "ticket": "CAI-7059", "noPr": null, "dependsOn": ["9.18"], "complexity": "standard", "gate": "none" },
     { "task": "9.34", "ticket": "CAI-7060", "noPr": null, "dependsOn": ["9.8"], "complexity": "judgment", "gate": "none" }
