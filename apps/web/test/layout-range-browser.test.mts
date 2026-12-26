@@ -276,7 +276,7 @@ void test("a photo is attached like a picked image, and a camera closed without 
   });
 });
 
-type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "gone";
+type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "offline" | "gone";
 
 /** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
 async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
@@ -303,6 +303,8 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
       asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question ?? null },
       queued: { attachmentsAvailable: false, question: { ...stories.LiveQuestionWithTextField.args.question!, needsOpen: true } },
       gone: {},
+      // As a cut connection leaves the page: the feed dropped and no word on images.
+      offline: { attachmentsAvailable: false, agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
       dropped: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
     };
     const changes = table[next];
@@ -318,10 +320,10 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
 
 const PHOTO = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64") };
 
-async function openCamera(page: Page): Promise<FileChooser> {
+async function openCamera(page: Page, line = "Take photo"): Promise<FileChooser> {
   await page.getByRole("button", { name: "Attach image" }).tap();
   const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Take photo" }).tap();
+  await page.getByRole("button", { name: line }).tap();
   return chooser;
 }
 
@@ -370,22 +372,72 @@ void test("the choice stays closed after image support returns, and its lines ar
 
 /** Picks on the input the camera opened, which may no longer be on the page. */
 async function returnPhoto(camera: FileChooser): Promise<void> {
-  await camera.element().evaluate((input) => {
+  await camera.element().evaluate((input, bytes) => {
     const transfer = new DataTransfer();
-    transfer.items.add(new File(["photo"], "photo.png", { type: "image/png" }));
+    transfer.items.add(new File([new Uint8Array(bytes)], "photo.png", { type: "image/png" }));
     (input as HTMLInputElement).files = transfer.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, [...PHOTO.buffer]);
+}
+
+for (const line of ["Take photo", "Choose photo"]) {
+  void test(`${line}: a photo that returns while the connection is down is in the box and stays`, ceiling, async () => {
+    await withBrowser(async (browser) => {
+      const { page, show, sent } = await openChangingSurface(browser);
+      await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+      const picker = await openCamera(page, line);
+      await show("offline");
+      await returnPhoto(picker);
+      const photo = page.getByRole("img", { name: "photo.png" });
+      await photo.or(page.getByText("Photo not added")).waitFor();
+      assert.equal(await photo.count(), 1);
+      assert.equal(await page.getByText("Photo not added").count(), 0);
+      await show("ready");
+      assert.equal(await photo.count(), 1);
+      assert.equal(await page.locator("textarea").inputValue(), "Look.");
+      assert.deepEqual(await sent(), [], "nothing is sent by itself");
+    });
   });
 }
 
-void test("a photo that returns after the composer is gone says it was not added", ceiling, async () => {
+void test("a photo that returns as the connection comes back is in the box", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("offline");
+    await Promise.all([show("ready"), returnPhoto(camera)]);
+    const photo = page.getByRole("img", { name: "photo.png" });
+    await photo.or(page.getByText("Photo not added")).waitFor();
+    assert.equal(await photo.count(), 1);
+  });
+});
+
+void test("a page loaded anew under the camera keeps the text and says Photo not added until an edit", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const box = page.getByRole("combobox", { name: "Message to the agent" });
+    await box.fill("Look.");
+    await openCamera(page);
+    await page.reload({ waitUntil: "load" });
+    await show("ready");
+    assert.equal(await box.inputValue(), "Look.");
+    const words = page.getByRole("status").filter({ hasText: "Photo not added" });
+    await words.waitFor();
+    await box.fill("Look again.");
+    await words.waitFor({ state: "detached" });
+  });
+});
+
+void test("a photo that returns after the composer is gone is in that agent's box", ceiling, async () => {
   await withBrowser(async (browser) => {
     const { page, show } = await openChangingSurface(browser);
     const camera = await openCamera(page);
     await show("gone");
     await returnPhoto(camera);
-    await page.getByText("Photo not added").waitFor();
-    assert.equal(await page.locator("textarea").count(), 0);
+    await show("ready");
+    const photo = page.getByRole("img", { name: "photo.png" });
+    await photo.or(page.getByText("Photo not added")).waitFor();
+    assert.equal(await photo.count(), 1);
   });
 });
 

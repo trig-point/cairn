@@ -1,0 +1,30 @@
+/** Text only, so a page that was loaded anew while a picker was open can say the photo was lost. */
+export type PhotoNote = Readonly<{ pane: string; text: string; route: string | null; at: number }>;
+
+const PHOTO_NOTE_KEY = "cairn.photo-pending";
+
+export function writePhotoNote(note: PhotoNote): void {
+  try {
+    sessionStorage.setItem(PHOTO_NOTE_KEY, JSON.stringify(note));
+  } catch {
+    // Storage can be blocked or full; the photo still arrives when the page survives.
+  }
+}
+
+export function clearPhotoNote(): void {
+  try {
+    sessionStorage.removeItem(PHOTO_NOTE_KEY);
+  } catch {
+    // As above.
+  }
+}
+
+export function takePhotoNote(): PhotoNote | null {
+  try {
+    const note = JSON.parse(sessionStorage.getItem(PHOTO_NOTE_KEY) ?? "null") as Partial<PhotoNote> | null;
+    sessionStorage.removeItem(PHOTO_NOTE_KEY);
+    return typeof note?.pane === "string" && typeof note.text === "string" ? note as PhotoNote : null;
+  } catch {
+    return null;
+  }
+}

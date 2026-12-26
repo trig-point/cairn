@@ -11,6 +11,7 @@
  */
 import { useEffect, useSyncExternalStore } from "react";
 
+import { takePhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import { useFleetSource } from "../../shared/fleet/source.js";
@@ -22,6 +23,11 @@ export type HeldDraft = Readonly<{ requestId: string; text: string; route: strin
 export interface ComposerDraft {
   /** Changes only when a released pane starts a new draft, so the composer remounts empty. */
   readonly id: number;
+  readonly paneKey: string;
+  /** A photo was lost with the page; said until the draft is next edited. */
+  photoLost: boolean;
+  /** The agent is gone, so nothing added now would be seen. */
+  released: boolean;
   text: string;
   /** The route the draft was last edited for; null while the draft is empty. */
   route: string | null;
@@ -58,6 +64,8 @@ class ComposerDrafts {
   readonly #listeners = new Set<() => void>();
   readonly #createImages: () => DraftImageList;
   #nextId = 1;
+  readonly #lostPhoto = takePhotoNote();
+  #restored = false;
 
   public constructor(createImages: () => DraftImageList) {
     this.#createImages = createImages;
@@ -75,7 +83,12 @@ class ComposerDrafts {
     if (existing !== undefined) {
       return existing;
     }
-    const created: ComposerDraft = { id: this.#nextId, text: "", route: null, images: this.#createImages(), held: [] };
+    const lost = this.#lostPhoto?.pane === paneKey && !this.#restored ? this.#lostPhoto : null;
+    this.#restored ||= lost !== null;
+    const created: ComposerDraft = {
+      id: this.#nextId, paneKey, photoLost: lost !== null, released: false,
+      text: lost?.text ?? "", route: lost?.route ?? null, images: this.#createImages(), held: [],
+    };
     this.#nextId += 1;
     this.#drafts.set(paneKey, created);
     return created;
@@ -140,6 +153,7 @@ class ComposerDrafts {
       return false;
     }
     this.#drafts.delete(paneKey);
+    draft.released = true;
     draft.images.dispose();
     for (const held of draft.held) {
       draft.images.discard(held.drafts);

@@ -26,6 +26,7 @@ import {
 import { encodedBatch } from "../../send/index.ts";
 import {
   AttachImageButton,
+  PHOTO_NOT_ADDED,
   AttachmentStrip,
   imageSubmitRefusal,
   useComposerImages,
@@ -990,8 +991,11 @@ function PromptInput({
     draft,
     pageRef,
     attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
+    // A question takes no images even while its box is shut.
+    refusesImages: !attachmentsAvailable && (!promptIsDisabled || sendRoute !== "prompt"),
     onRouteChosen: () => {
       onDraftEdit();
+      draft.photoLost = false;
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
@@ -1032,6 +1036,7 @@ function PromptInput({
     setSubmissionNotice(successNotice ?? null);
     setSubmittedAt(new Date().toISOString());
     onDraftEdit();
+    draft.photoLost = false;
     draft.route = null;
     replacePrompt("");
     images.holdForSend(prompt.trim(), sendRoute, typeof submissionResult === "object" ? submissionResult.requestId : undefined);
@@ -1062,7 +1067,7 @@ function PromptInput({
 
   const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
   const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
-  const statusNotice = composerStatusNotice(unavailableReason, rowNotice);
+  const statusNotice = composerStatusNotice(unavailableReason, rowNotice ?? (draft.photoLost ? PHOTO_NOT_ADDED : null));
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
     <div className="absolute inset-x-0 bottom-[calc(100%+var(--spacing-2))] z-20">
       <SlashCommandPicker
@@ -1087,6 +1092,7 @@ function PromptInput({
       const nextPrompt = changeEvent.currentTarget.value;
       // Editing the draft is the operator choosing where it goes now.
       onDraftEdit();
+      draft.photoLost = false;
       draft.route = nextPrompt.length === 0 ? null : sendRoute;
       handlePromptChange(nextPrompt);
     },
@@ -1125,6 +1131,7 @@ function PromptInput({
         disabled={promptIsDisabled}
         sizeClass={composerClasses.button}
         onFiles={images.addImages}
+        onOpen={images.openPicker}
       />
       <div className={composerClasses.column}>
         <AttachmentStrip attachments={images.attachments} disabled={promptIsDisabled} onRemove={(id) => {
