@@ -318,3 +318,13 @@ void test("a hold learned after the replay is over survives a later status", () 
   page.store.endRosterReplay();
   assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
 });
+
+void test("this page's own hold, named for a row not listed yet, is not read as ended", () => {
+  const page = reconnectedPage();
+  page.store.receive({ ...holdGrant(4), ownerId: "page-b" });
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+  page.store.observeListed(agentKey, "occurrence-1");
+  assert.equal(page.store.get(agentKey).kind, "yours");
+});

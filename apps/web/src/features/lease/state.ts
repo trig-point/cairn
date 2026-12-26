@@ -207,10 +207,11 @@ export class LeaseStateStore {
     this.stopAwaitingResumedLeases();
   }
 
-  // A grant takes its key out of the epoch reset set, so a key still in it was not named. It stays
-  // there, so a later grant from a restarted host applies at any epoch.
+  // A key still in the epoch reset set was not named, unless its grant is staged until the row is
+  // listed. An ended key stays in the set, so a restarted host's later grant applies at any epoch.
   private endUnnamedHolds(): void {
     for (const keyValue of this.epochFloorResetKeys) {
+      if (this.stagedGrants.has(keyValue)) continue;
       const currentState = this.states.get(keyValue);
       if (currentState?.kind !== "held-by-someone-else") continue;
       this.publish(parseLeaseStateKey(keyValue), createUnclaimedLeaseState(this.now(), currentState.epoch));
