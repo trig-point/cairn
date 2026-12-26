@@ -70,7 +70,7 @@ function world(context: TestContext) {
     const timers = new Set<() => void>();
     const updates = createMachineUpdates({ database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
-      updateFor: () => machine.update, isAdmitted: () => machine.admitted, opensTerminals: () => machine.terminals,
+      updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals,
       timer: (expire) => {
         const fire = () => { timers.delete(fire); expire(); };
         timers.add(fire);
@@ -92,7 +92,7 @@ function world(context: TestContext) {
         socketOpen: () => machine.signedIn, send: (frame: unknown) => { frames.push(serverMessageSchema.parse(frame)); } };
       return { frames, caller };
     };
-    const call = async (message: Reply & { type: keyof typeof updates.dispositions | "terminal.keys" }, page = operator()) => {
+    const call = async (message: Reply & { type: keyof typeof updates.dispositions | "terminal.keys" | "terminal.close" }, page = operator()) => {
       const handler = { ...terminal.dispositions, ...updates.dispositions }[message.type] as unknown as { handle(message: unknown, caller: unknown): unknown };
       await handler.handle({ requestId: "r", ...message }, page.caller);
       return page.frames.at(-1) ?? assert.fail("no reply");
@@ -174,13 +174,16 @@ void test("CAI-7075: the machine's report and the exit code settle an update in 
     const read = Promise.withResolvers<Reply>();
     state.answer("terminal.run.read", read.promise);
     await sidecar.tick();
-    sidecar.updates.reported(NODE, "old");
-    if (reports[0]) sidecar.updates.reported(NODE, "new");
+    if (reports[0]) {
+      sidecar.updates.reported(NODE, "old");
+      sidecar.updates.reported(NODE, "new");
+    }
     state.ends(0);
     read.resolve(exitedWith(0));
     await settle();
     const run = (await sidecar.state())!;
-    assert.deepEqual([run.state, run.exitCode, run.reportedBuild], ["exited", 0, reports[0] ? "new" : "old"], name);
+    assert.deepEqual([run.state, run.exitCode, run.reportedBuild], ["exited", 0, reports[0] ? "new" : undefined], name);
+    assert.equal(sidecar.updates.lastUpdateFailed(NODE), false, `${name}: no report yet is no failure`);
     assert.equal((await sidecar.output()).type, reports[0] ? "error" : "machine.update.result", `${name}: output stays until the update succeeded`);
     sidecar.stop();
     const next = state.start();
@@ -239,6 +242,18 @@ void test("CAI-7075: a failure that comes after the new build reported stays, an
   assert.equal(sidecar.updates.lastUpdateFailed(NODE), true);
 });
 
+void test("CAI-7075: a terminal closed before the exit code was read fails nothing on a machine that reported the new build", async (context) => {
+  const state = await clicked(context);
+  const { sidecar } = state;
+  state.answer("terminal.close", ok({ alreadyGone: false }));
+  state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+  await sidecar.call({ type: "terminal.close", id: (await sidecar.state())!.terminalId });
+  await sidecar.tick();
+  assert.deepEqual([(await sidecar.state())!.state, sidecar.updates.lastUpdateFailed(NODE)], ["ended", true]);
+  sidecar.updates.reported(NODE, "new");
+  assert.equal(sidecar.updates.lastUpdateFailed(NODE), false);
+});
+
 void test("CAI-7075: every open page of a live operator hears each change, until it closes", async (context) => {
   const state = await clicked(context);
   const { sidecar } = state;
@@ -282,5 +297,6 @@ void test("CAI-7075: a start removes output that a crash left, and a broken data
   next.updates.reported(NODE, "new");
   next.updates.keepAdmitted();
   assert.equal(next.updates.lastUpdateFailed(NODE), false);
-  assert.equal(state.logs.filter((line) => line.startsWith("Machine update failed: no such table")).length, 3);
+  for (const reply of [await next.output(), await next.click(randomUUID())]) assert.equal(reply.message, "Machine updates unavailable");
+  assert.equal(state.logs.filter((line) => line.startsWith("Machine update failed: no such table")).length, 5);
 });

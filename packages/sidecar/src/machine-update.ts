@@ -13,7 +13,8 @@ import type { RouterDispositionTable } from "./router/router.ts";
 export type MachineUpdateOptions = AskRunOptions & Readonly<{
   /** Undefined for a machine with nothing to update to, the host and Linux included. Read at the click. */
   updateFor: (nodeId: string) => Readonly<{ command: string; build: string }> | undefined;
-  isAdmitted: (nodeId: string) => boolean;
+  /** The machines admitted now; undefined while the fleet state cannot be read. */
+  admitted: () => ReadonlySet<string> | undefined;
   /** Whether the machine is connected and opens terminals now. */
   opensTerminals: (nodeId: string) => boolean;
   /** Each machine's build from the hellos that came before these updates were made. */
@@ -90,7 +91,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   }
 
   function check(nodeId: string): Failure | Readonly<{ command: string; build: string }> {
-    const update = options.isAdmitted(nodeId) ? options.updateFor(nodeId) : undefined;
+    const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
     return options.opensTerminals(nodeId) ? update : NO_TERMINAL;
   }
@@ -124,26 +125,24 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       const fail = ({ code, message: text }: { code: ErrorMessage["code"]; message: string }) =>
         context.send({ type: "error", requestId, code, message: text });
       if (!live(context)) return fail(SIGN_IN);
-      const db = database();
-      if (db === undefined) return fail(UNAVAILABLE);
-      const begun = begin(db, message);
+      const begun = guarded<ReturnType<typeof begin>>(UNAVAILABLE, db => begin(db, message));
       if ("code" in begun) return fail(begun);
       context.send({ type: "machine.update.result", requestId, result: { kind: "run", run: view(begun.run) } });
       if (begun.command === undefined) return;
       // An earlier run's output goes at the click that replaces it.
       withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
-      changed(db, nodeId);
+      guarded(undefined, db => changed(db, nodeId));
       start(begun.run, { nodeId, folder: ".", text: begun.command }, requestId, context);
     } },
     "machine.update.output": { kind: "handler", handle({ requestId, nodeId }, context) {
       if (!live(context)) return context.send({ type: "error", requestId, ...SIGN_IN });
-      const db = database();
-      const outputs = db === undefined ? undefined : options.outputs();
-      if (db === undefined || outputs === undefined) return context.send({ type: "error", requestId, ...UNAVAILABLE });
-      const run = latestUpdate(db, nodeId);
-      const output = run === undefined ? undefined : readUpdateOutput(outputs, run);
-      context.send(run === undefined || output === undefined ? { type: "error", requestId, code: "not-found", message: "Output not kept" }
-        : { type: "machine.update.result", requestId, result: { kind: "output", nodeId, runId: run.runId, output } });
+      context.send(guarded<ServerMessage>({ type: "error", requestId, ...UNAVAILABLE }, db => {
+        const run = latestUpdate(db, nodeId);
+        const outputs = options.outputs();
+        const output = run === undefined || outputs === undefined ? undefined : readUpdateOutput(outputs, run);
+        return run === undefined || output === undefined ? { type: "error", requestId, code: "not-found", message: "Output not kept" }
+          : { type: "machine.update.result", requestId, result: { kind: "output", nodeId, runId: run.runId, output } };
+      }));
     } },
     "machine.update.subscribe": { kind: "handler", handle({ requestId }, context) {
       if (live(context)) list.subscribe(requestId, context);
@@ -160,6 +159,21 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       changed(db, nodeId);
     });
   }
+  /** A removed machine takes its updates with it. */
+  function keepAdmitted(): void {
+    const admitted = options.admitted();
+    if (admitted === undefined) return;
+    guarded(undefined, db => {
+      for (const { nodeId } of latestUpdates(db)) {
+        if (admitted.has(nodeId)) continue;
+        removeUpdates(db, nodeId);
+        changed(db, nodeId);
+      }
+    });
+  }
+
+  // The fleet was loaded before these updates were made, so a machine that left while the host was stopped goes now.
+  keepAdmitted();
   for (const [nodeId, build] of options.reportedBuilds ?? []) reported(nodeId, build);
 
   return {
@@ -171,15 +185,6 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       const run = latestUpdate(db, nodeId);
       return run !== undefined && machineUpdateOutcome(run) === "failed";
     }),
-    /** A removed machine takes its updates with it. */
-    keepAdmitted(): void {
-      guarded(undefined, db => {
-        for (const { nodeId } of latestUpdates(db)) {
-          if (options.isAdmitted(nodeId)) continue;
-          removeUpdates(db, nodeId);
-          changed(db, nodeId);
-        }
-      });
-    },
+    keepAdmitted,
   };
 }

@@ -239,11 +239,13 @@ folder, and the line names that folder resolved. Only the latest run of a machin
 
 A run carries `wantedBuild`, saved at the click, and `reportedBuild`, the build in the newest hello
 after it, from a refused connector too. The two and the exit code may come in any order. The update is
-done with exit code 0 and both builds equal, and no later build changes that. Exit code 0 without a
-report waits, with no time limit. Everything else that ended has failed, also when the machine reports
-the wanted build. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
+done with exit code 0 and both builds equal, and no later build changes that. It is also done when the
+run ended without an exit code, as after its terminal was closed, and the machine reports the wanted
+build. Exit code 0 without a report waits, with no time limit. Everything else that ended has failed,
+and an exit code other than 0 stays a failure when the machine reports the wanted build. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
 at once and at every change. `machine.update.output` reads the latest run's output from the file that
-no backup copies; it goes when the update is done, at the next click, or with the machine. No lane,
+no backup copies; it goes when the update is done, at the next click, or with the machine. A start also
+removes the runs and output of a machine that is no longer admitted, unless the fleet state cannot be read. No lane,
 automation or setup host may send or receive any of these.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`

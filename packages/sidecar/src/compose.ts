@@ -1790,7 +1790,7 @@ async function composeStartedSidecar(
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
     // Every click is refused until the host builds the command (CAI-7073).
     updateFor: () => undefined,
-    isAdmitted: nodeId => machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
+    admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
