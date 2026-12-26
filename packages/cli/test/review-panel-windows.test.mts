@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
-import { connect, createServer as createTcpServer, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -22,7 +22,6 @@ import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts
 import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
-import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 
 const windows = { skip: process.platform !== "win32" };
@@ -436,54 +435,33 @@ void test("a Windows Codex round without a repository answers when it starts in 
   assert.equal(round.exitCode, 0, round.answers.join("\n"));
 });
 
-void test("a Windows approach round sends Codex through the shared accounts and ends a Claude reviewer they cannot take", {
+// No key file, so the route is refused before Windows is asked who may read it.
+void test("a Windows approach round ends Claude and Codex with the reason the shared accounts give, on no other sign-in", {
   skip: process.platform !== "win32" || fileSymlinkSkip,
 }, async context => {
   const { run, home } = await approachSandbox(context, () => undefined);
   const scratch = dirname(home);
   const npm = join(home, "npm"), codex = join(npm, "node_modules", "@openai", "codex");
   const native = join(codex, "vendor", process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc", "bin");
-  // No auth.json: this machine has no Codex sign-in of its own.
   for (const directory of [join(codex, "bin"), native, join(home, ".codex")]) mkdirSync(directory, { recursive: true });
   writeFileSync(join(native, "codex.exe"), "fixture");
+  // The machine's own sign-in works, and would answer if it were used.
+  writeFileSync(join(home, ".codex", "auth.json"), "fixture");
   writeFileSync(join(npm, "codex.cmd"), '"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
-  const sentTo = join(scratch, "codex-base-url");
   writeFileSync(join(codex, "bin", "codex.js"), `
     const args = process.argv.slice(2);
     if (args[0] === "--version") console.log("codex-cli 0.172.0");
+    else if (args.includes("login")) console.log("Logged in using ChatGPT");
     else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
     else process.stdin.resume().on("end", () => {
-      const url = args.find(arg => arg.includes(".base_url=")).split("'")[1];
-      require("node:fs").writeFileSync(${JSON.stringify(sentTo)}, url);
-      require("node:http").get(url + "/reviewer", response => {
-        response.resume();
-        if (response.statusCode !== 200) process.exit(1);
-        require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
-        console.log(JSON.stringify({ type: "turn.completed" }));
-      });
+      require("node:fs").writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
     });
   `);
-  const requests: string[] = [];
-  const balancer = createTcpServer(socket => socket.on("error", () => undefined).once("data", head => {
-    requests.push(head.toString("latin1"));
-    socket.end(["HTTP/1.1 200 OK", "Content-Length: 0", "", ""].join("\r\n"));
-  }));
-  const gateway = createTcpServer(socket => socket.on("error", () => undefined).once("data", () => {
-    socket.end(["HTTP/1.1 407 Proxy Authentication Required", "Content-Length: 0", "", ""].join("\r\n"));
-  }));
-  for (const server of [balancer, gateway]) {
-    context.after(() => server.close());
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-  }
-  const keys = await privateTempDirectory(join(scratch, "keys-"));
-  const keyPath = join(keys, "gateway-key"), caPath = join(keys, "ca.pem");
-  writeFileSync(keyPath, "fixture-gateway-key");
-  writeFileSync(caPath, "fixture");
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: home }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
-  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
-    claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath }, codex: { port: (balancer.address() as AddressInfo).port } };
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(scratch, "absent-key"),
+    claude: { port: 9, caCertPath: join(scratch, "absent-ca") }, codex: { port: 10 } };
   config.connector!.reviewSeatsUsePool = true;
   mkdirSync(join(scratch, "cairn"), { recursive: true });
   writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config));
@@ -493,11 +471,7 @@ void test("a Windows approach round sends Codex through the shared accounts and 
   });
   Object.assign(process.env, { PATH: npm, CODEX_HOME: join(home, ".codex") });
   context.mock.method(process, "cwd", () => home);
-  const round = await run("approach-shared", "codex,claude-opus", []);
-  assert.equal(round.exitCode, 0, round.answers.join("\n"));
-  assert.match(round.answers[0]!, /^BILLING_PATH: Codex standard subscription, gateway shared accounts$/mu);
-  assert.match(round.answers[1]!, /^SEAT_STATUS: UNAVAILABLE The gateway answered HTTP 407$/mu);
-  assert.equal(requests.filter(head => head.startsWith("GET /backend-api/codex/reviewer ") &&
-    head.includes("Authorization: Bearer fixture-gateway-key")).length, 1);
-  await assert.rejects(once(connect(Number(new URL(readFileSync(sentTo, "utf8")).port), "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+  const round = await run("approach-refused", "codex,claude-opus", []);
+  assert.equal(round.exitCode, 2, round.answers.join("\n"));
+  for (const answer of round.answers) assert.match(answer, /^SEAT_STATUS: UNAVAILABLE The pool route is unusable: /mu);
 });
