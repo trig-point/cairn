@@ -4,6 +4,7 @@ import { ClaudeAccounts } from "./ClaudeAccounts.tsx";
 import { CodexAccounts } from "./CodexAccounts.tsx";
 import { GatewayEndpoints } from "./GatewayEndpoints.tsx";
 import { GeminiKeys } from "./GeminiKeys.tsx";
+import { GeminiRow } from "./GoogleAccounts.tsx";
 
 export function ProviderSettingsSection({ accessSession = false, usage, fleetLive }: {
   readonly accessSession?: boolean;
@@ -27,7 +28,7 @@ export function ProviderSettingsSection({ accessSession = false, usage, fleetLiv
           <GeminiKeys operator={accessSession} balancer="codex" />
         </li>
       </ul>
-      <GeminiKeys operator={accessSession} />
+      <GeminiRow operator={accessSession} />
       <GatewayEndpoints operator={accessSession} />
       {reading.kind === "ready" ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{usageStatusText(reading, fleetLive)}</p>}
     </section>
