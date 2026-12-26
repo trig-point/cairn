@@ -147,6 +147,10 @@
     "count": 8,
     "reason": "measured when this guard was added; not reduced yet; the cases of a configured spawn root share one session"
   },
+  "packages/cli/test/setup-handoffs.test.mts": {
+    "count": 2,
+    "reason": "one case runs the real paste window script and one process that asks Windows about that window"
+  },
   "packages/cli/test/setup-parts.test.mts": {
     "count": 103,
     "reason": "measured when this guard was added; not reduced yet; CAI-4986 runs five whole check commands"
