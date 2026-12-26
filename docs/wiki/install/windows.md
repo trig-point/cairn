@@ -12,8 +12,8 @@ Use these steps on a PC without Docker Desktop.
 
 1. In your Windows desktop session, open PowerShell as administrator and run `wsl --install -d Ubuntu`.
 2. Restart Windows if you just installed WSL or Windows prompts you to restart.
-3. Open Ubuntu, create your Linux username and password, and make Ubuntu the default WSL distribution. If another distribution is the default, run `wsl --set-default Ubuntu` in PowerShell.
-4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Then install Docker Engine and enable its service:
+3. Open Ubuntu, create your Linux username and password, and make Ubuntu the default WSL distribution. If Ubuntu is not there after the restart, run the command from step 1 again. If another distribution is the default, run `wsl --set-default Ubuntu` in PowerShell.
+4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). On that page, only set up the repository, then come back here. Then install Docker Engine and enable its service:
 
    ```bash
    sudo apt install docker-ce docker-ce-cli
