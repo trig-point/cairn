@@ -200,8 +200,8 @@ void test("a numbered start takes the first free name, and two at once never tak
   assert.deepEqual(started(typed.port), ["misc"]);
 
   const full = world(["misc", ...Array.from({ length: 9 }, (_unused, index) => `misc-${index + 2}`)]);
-  await full.start(1);
-  assert.deepEqual(started(full.port), ["misc"]);
+  assert.partialDeepStrictEqual(await full.start(1), { type: "agent.spawn.placement", status: "reusable", message: "misc to misc-10 are all taken" });
+  assert.deepEqual(started(full.port), []);
 
   const unmanaged = world(["misc"]);
   assert.partialDeepStrictEqual(await unmanaged.handler.handleClientMessage(

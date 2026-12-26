@@ -576,7 +576,7 @@ export class LaneReservations {
     };
   }
 
-  /** The name, else its first of nine numbered forms that no agent on the machine and no open start holds. */
+  /** The name, else its first of nine numbered forms that no agent on the machine and no open start holds. Refuses when all are held. */
   private freeName(nodeId: string, name: string, own: string): string {
     const live = this.#liveFleet?.(nodeId);
     const inventory = typeof live === "object" ? live : this.#observations.get(nodeId);
@@ -590,8 +590,7 @@ export class LaneReservations {
       while (stem.length > 1 && !isValidAgentName(`${stem}${suffix}`)) stem = stem.slice(0, -1);
       if (!taken.has(`${stem}${suffix}`)) return `${stem}${suffix}`;
     }
-    // All ten are held, so the machine refuses the name as it does a typed one.
-    return name;
+    throw new ReservationRefused(`${name} to ${name}-10 are all taken`);
   }
 
   private repeatRefusal(existing: Row): ReservationRefused {

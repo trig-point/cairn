@@ -292,7 +292,8 @@ including `--template` for saved spawn templates.
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
 
-- **Templates** lists saved forms. Select one, then **Confirm and start**, to start a lane from it,
+- **Templates** lists saved forms. Select one, then **Confirm and start**, to start a lane from it (a
+  Gemini template that names a machine starts on the click),
   or fill the form and use **Save this form as** with **Save template**. When the template name is
   in use, the lane gets the next free one, such as `misc-2`. **Rename** and
   **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same

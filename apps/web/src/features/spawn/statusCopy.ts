@@ -25,7 +25,7 @@ export function spawnStartUnconfirmedNotice(record: SpawnRecord): string | null 
   if (record.resumeSessionId !== undefined) {
     return "Still opening; history may be loading.";
   }
-  return "Start unconfirmed";
+  return record.givenName === undefined ? "Start unconfirmed" : `Start unconfirmed: ${record.givenName}`;
 }
 
 export function spawnAcknowledgedNotice(
@@ -165,7 +165,8 @@ export function spawnErrorNotice(record: SpawnRecord): string {
     const reason = startFailureReason(record.unknownReason);
     const notice = profileRefusalNotice(reason) ?? reason;
     const detail = notice && `${notice}${/[.!?]$/u.test(notice) ? "" : "."}`;
-    return [spawnDeliveredNotice(record), detail, action].filter(Boolean).join(" ");
+    const named = record.givenName === undefined ? undefined : `Start unconfirmed: ${record.givenName}.`;
+    return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
   }
   if (record.status === "reusable") {
     switch (record.errorMessage) {

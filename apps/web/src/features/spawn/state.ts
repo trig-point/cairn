@@ -377,6 +377,7 @@ export function updateSpawnDraft(
       return {
         ...draftWithoutBypass(currentDraft),
         ...(currentDraft.oneShot === true ? { oneShot: true } : {}),
+        ...(currentDraft.numberTakenName === true ? { numberTakenName: true } : {}),
         machine: fieldValue ?? "",
         workingDirectory: "",
       };
@@ -463,7 +464,8 @@ export function writeSpawnDraft(
 }
 
 function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
-  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}) };
+  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
+    ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
 
 function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
@@ -584,7 +586,9 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const payload = continuing ?? draft;
+    const chosen = continuing ?? draft;
+    // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
+    const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;
     const message = agentSpawnMessage(payload, requestId, continuing?.startId, confirmation);
     return this.begin({ ...draftWithoutBypass(payload),
@@ -593,6 +597,7 @@ export class SpawnStateStore {
       ...(payload.numberTakenName === true ? { numberTakenName: true } : {}),
       ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: payload.resumeSessionId }),
       requestId,
+      ...(continuing?.givenName === undefined ? {} : { givenName: continuing.givenName }),
       ...(message.type === "agent.spawn.managed" ? { startId: message.placement.startId } : {}),
       ...(confirmation === undefined ? {} : { confirmation }),
     }) ? message : undefined;
@@ -606,7 +611,7 @@ export class SpawnStateStore {
     return true;
   }
 
-  public begin(draft: SpawnDraft & Pick<SpawnRecord, "requestId" | "startId" | "confirmation">): boolean {
+  public begin(draft: SpawnDraft & Pick<SpawnRecord, "requestId" | "startId" | "confirmation" | "givenName">): boolean {
     if (this.records.has(draft.requestId)) {
       this.onProtocolError(new Error(`Spawn request ${draft.requestId} was already recorded`));
       return false;
