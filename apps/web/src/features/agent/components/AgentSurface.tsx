@@ -84,6 +84,8 @@ import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
+import { AgentCompactControl } from "./AgentCompactControl.tsx";
+import { agentIsIdle, type SendCompact } from "../compactRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
@@ -471,6 +473,8 @@ interface AgentSurfaceBaseProps {
   onAnswer?: (questionId: string, answer: string, freeText?: boolean, open?: boolean) => string | null | void;
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
+  /** Absent where the agent takes no session command. */
+  onCompact?: SendCompact | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -1374,6 +1378,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     keyboardPendingCount = 0,
     onStop,
     onSendEffortKey,
+    onCompact,
     onBack,
     backCount,
   } = props;
@@ -1462,6 +1467,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     && leaseState.resumePending !== true
     && question === null
     && effortInputIsSafe(agent);
+  const compactSend = agent.agentKind === "claude" ? onCompact : undefined;
 
   const identity: SurfaceTopBarProps = {
     agent,
@@ -1499,14 +1505,27 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             backCount={backCount}
             chat={terminal.chat ?? null}
             classes={classes}
-            effortControls={hasEffortControls ? (
-              <AgentEffortControls
-                key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
-                disabled={!canChangeEffort}
-                send={onSendEffortKey}
-                noticeTarget={noticeTarget}
-              />
-            ) : null}
+            effortControls={<>
+              {hasEffortControls ? (
+                <AgentEffortControls
+                  key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+                  disabled={!canChangeEffort}
+                  send={onSendEffortKey}
+                  noticeTarget={noticeTarget}
+                />
+              ) : null}
+              {compactSend === undefined || agent.sessionId === null ? null : (
+                <AgentCompactControl
+                  key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+                  nodeId={agent.machine}
+                  sessionId={agent.sessionId}
+                  send={compactSend}
+                  disabled={!canChangeEffort || !agentIsIdle(agent)}
+                  idle={agentIsIdle(agent)}
+                  noticeTarget={noticeTarget}
+                />
+              )}
+            </>}
             identity={identity}
             notices={phone ? null : notices}
             onBack={phone ? onBack : undefined}

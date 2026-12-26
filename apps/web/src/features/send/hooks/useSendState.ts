@@ -46,6 +46,10 @@ export interface SendTransportContextValue {
   /** Whether the operator's input takes control in the same request on this connection. Absent means no. */
   readonly takeoverAvailable?: () => boolean;
   readonly effortKeysAvailable?: () => boolean;
+  readonly sessionCommandsAvailable?: (nodeId: string) => boolean;
+  /** One slash command for an idle agent; the answer says only how far it got. */
+  readonly sendSessionCommand?: (key: SendKey, epoch: number, text: string) => Promise<
+    Readonly<{ outcome: "delivered" }> | Readonly<{ outcome: "menu-open" | "refused" | "unknown"; reason: string }>>;
   readonly sendPrompt: (
     key: SendKey,
     epoch: number,

@@ -58,8 +58,12 @@ export function promptBaseline(screen: string): PromptBaseline {
     && composer.contentLines.length === 1
     && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
   return { composerEmpty, composerReading, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
-    imagePasting: composer !== undefined && lines.slice(composer.topRuleIndex + composer.contentLines.length + 2).some(line => line.trim() === "Pasting…"),
+    imagePasting: composer !== undefined && pastingBelow(lines, composer),
     imageNumbers: new Set(imageNumbersIn(withoutWhitespace(lines.join("")))) };
+}
+
+function pastingBelow(lines: readonly string[], composer: Composer): boolean {
+  return lines.slice(composer.topRuleIndex + composer.contentLines.length + 2).some(line => line.trim() === "Pasting…");
 }
 
 export function imageDraftNumbers(screen: string, baseline: PromptBaseline, previous: readonly number[]): readonly number[] | undefined {
@@ -137,6 +141,8 @@ export function readIdleEmptyComposer(screen: string): IdleEmptyReading {
   const composer = composerOf(lines);
   if (reading !== "ready" || composer === undefined) return reading === "ready" ? "unconfirmed" : reading;
   if (turnWorking(lines, composer)) return "busy";
+  // The image lands in the box when it loads, so the box is not empty yet.
+  if (pastingBelow(lines, composer)) return "draft";
   const content = composer.contentLines.join("\n").trim();
   // Queued messages are painted dim like a suggestion, so they are refused by their words first.
   if (QUEUED_MESSAGES.test(content)) return "queued";

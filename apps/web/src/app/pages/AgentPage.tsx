@@ -105,6 +105,7 @@ import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/f
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
+import { compactSender } from "../../features/agent/compactRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -311,6 +312,7 @@ function createAgentSurfaceProps({
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
+    onCompact: compactSender(agent, leaseState, sendTransport),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
         return null;

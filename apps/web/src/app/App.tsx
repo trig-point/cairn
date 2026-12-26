@@ -208,6 +208,8 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    sessionCommandsAvailable,
+    sendSessionCommand,
     sendPrompt,
     attachmentsNegotiated,
     sendAnswer,
@@ -285,6 +287,8 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         sendTerminalReply={sendTerminalReply}
         takeoverAvailable={takeoverAvailable}
         effortKeysAvailable={effortKeysAvailable}
+        sessionCommandsAvailable={sessionCommandsAvailable}
+        sendSessionCommand={sendSessionCommand}
         sendPrompt={sendPrompt}
         attachmentsNegotiated={attachmentsNegotiated}
         sendAnswer={sendAnswer}
@@ -353,6 +357,8 @@ function AppContent({
   sendTerminalReply,
   takeoverAvailable,
   effortKeysAvailable,
+  sessionCommandsAvailable,
+  sendSessionCommand,
   sendPrompt,
   attachmentsNegotiated,
   sendAnswer,
@@ -418,6 +424,8 @@ function AppContent({
   sendTerminalReply?: SendTransportContextValue["sendTerminalReply"];
   takeoverAvailable?: SendTransportContextValue["takeoverAvailable"];
   effortKeysAvailable?: SendTransportContextValue["effortKeysAvailable"];
+  sessionCommandsAvailable?: SendTransportContextValue["sessionCommandsAvailable"];
+  sendSessionCommand?: SendTransportContextValue["sendSessionCommand"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
@@ -523,6 +531,8 @@ function AppContent({
     ...(sendTerminalReply === undefined ? {} : { sendTerminalReply }),
     ...(takeoverAvailable === undefined ? {} : { takeoverAvailable }),
     ...(effortKeysAvailable === undefined ? {} : { effortKeysAvailable }),
+    ...(sessionCommandsAvailable === undefined ? {} : { sessionCommandsAvailable }),
+    ...(sendSessionCommand === undefined ? {} : { sendSessionCommand }),
     sendPrompt: sendPrompt ?? (() => false),
     attachmentsNegotiated: attachmentsNegotiated ?? (() => false),
   }), [
@@ -535,6 +545,8 @@ function AppContent({
     sendTerminalReply,
     takeoverAvailable,
     effortKeysAvailable,
+    sessionCommandsAvailable,
+    sendSessionCommand,
   ]);
   const answerTransport = useMemo<AnswerTransportContextValue>(() => ({
     store: activeAnswerStore,

@@ -90,3 +90,17 @@ void test("the degraded feed tooltip shows the machine name", () => {
   const markup = renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, machineFeed, machineNames }));
   assert.match(markup, /title="Build host feed dropped[^"]*">Machine feed dropped/u);
 });
+
+void test("Compact stands in the header for Claude and is on only while the agent is idle with no question", () => {
+  const story = surfaceStories.LeaseYours.args;
+  const idle: AgentSurfaceProps["agent"] = { ...story.agent, agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, background: false } as unknown as AgentSurfaceProps["agent"];
+  const button = (overrides: Partial<AgentSurfaceProps>) => renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
+    ...story, question: null, agent: idle, onCompact: async () => ({ outcome: "delivered" }), ...overrides,
+  } as AgentSurfaceProps)).match(/<button[^>]*>Compact<\/button>/u)?.[0];
+  assert.doesNotMatch(button({}) ?? "disabled", /disabled=""/u);
+  assert.match(button({ agent: { ...idle, assignment: "working", liveness: "live" } }) ?? "", /disabled=""/u);
+  assert.match(button({ question: { id: "question-1" } as never }) ?? "", /disabled=""/u);
+  assert.match(button({ leaseState: { ...story.leaseState!, resumePending: true } }) ?? "", /disabled=""/u);
+  assert.equal(button({ agent: { ...idle, agentKind: "codex" } }), undefined);
+  assert.equal(button({ onCompact: undefined }), undefined);
+});

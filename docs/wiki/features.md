@@ -68,6 +68,10 @@ the images.
   at the top says `Photo not added`.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
+- A Claude Code agent's page has a **Compact** button on a machine that takes session commands.
+  It sends `/compact`, which frees context and keeps the same conversation. It is off while the
+  agent works, while a question or approval is open, and while another device holds the input.
+  The page says `Compacted` once the conversation shows the new compaction.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
