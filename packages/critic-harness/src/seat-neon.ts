@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
-import { ConfigResolutionError, loadConfigSync } from "@cairn/contract/config";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, setViewDirectories } from "./approach-view.ts";
+import type { GeminiGatewayRoute } from "./seat-cli-profile.ts";
 import { classifyCompletedReview } from "./seat-cli-output.ts";
 import { resolveReviewExecutable } from "./review-launcher.ts";
 import { checkoutGit, checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
@@ -15,7 +15,7 @@ import { trustedSeatPath } from "./seat-tools.ts";
 
 // Medium, not higher: the account is a small plan.
 const NEON_AGY_MODEL = "gemini-4-neon-medium";
-// Only this owner's code may reach the personal Google account.
+// Only this owner's code may reach the operator's Google account.
 const NEON_REPOSITORY_OWNER = "trig-point";
 // Far below the round's limit, so a hung agy leaves this seat out instead of stopping the round.
 const SEAT_LIMIT_MS = 5 * 60_000;
@@ -24,7 +24,7 @@ const AGENT = "neon-seat";
 const PROMPT_ARGUMENT_LIMIT = 100 * 1024;
 
 export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "timeoutMs" | "signal"
-  | "processGate" | "preparationGate" | "drainClock"> & { readonly signInFolder?: string };
+  | "processGate" | "preparationGate" | "drainClock"> & { readonly geminiRoute?: GeminiGatewayRoute };
 
 type Line = {
   readonly init?: { readonly model?: unknown };
@@ -44,8 +44,20 @@ function neonUsage(usage: Record<string, unknown> | undefined): SeatUsage {
     costUnavailable: "Subscription account" };
 }
 
+/** agy retries a limit or an outage until its print timeout, so only its log names the status. */
+function gatewayFailure(logPath: string | undefined, failure: string): SeatOutcome | undefined {
+  let log = "";
+  // Without a log the reason falls back to what agy printed.
+  try { if (logPath !== undefined) log = readFileSync(logPath, "utf8"); } catch (error) { log = (error as Error).name; }
+  const status = [...`${log}\n${failure}`.matchAll(/\bError (\d{3}), Message:/gu)].at(-1)?.[1];
+  if (status === "429" || /quota|RESOURCE_EXHAUSTED/iu.test(failure)) return unavailable("The Neon account is at its usage limit");
+  if (status === "401" || status === "403") return unavailable("The Gemini gateway refused this machine's key");
+  if (status === "502" || status === "503") return unavailable("The Gemini gateway gave no usable answer");
+  return undefined;
+}
+
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
-export function captureNeonOutput(patchPath: string): CliSeatCapture {
+export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatCapture {
   let patchRead = false;
   let model: unknown;
   let result: Line["result"];
@@ -72,8 +84,8 @@ export function captureNeonOutput(patchPath: string): CliSeatCapture {
         return { ...classifyCompletedReview(answer, neonUsage(result.usage), NEON_AGY_MODEL), toolCalls: Object.fromEntries(toolCalls) };
       }
       const failure = `${typeof result?.error === "string" ? result.error : ""}\n${diagnostic}`;
-      if (/quota|RESOURCE_EXHAUSTED/iu.test(failure)) return unavailable("The Neon account is at its usage limit");
-      if (/authentication (?:failed|required)|not (?:signed|logged) ?in/iu.test(failure)) return unavailable("agy is not signed in");
+      const gateway = gatewayFailure(logPath, failure);
+      if (gateway !== undefined) return gateway;
       // A denied read ends a headless turn with a success status and no text.
       if (result?.denied_actions !== undefined && result.denied_actions !== null) return empty("agy answered nothing after a denied action");
       if (result?.status === "SUCCESS") return empty("agy returned an empty answer");
@@ -84,32 +96,18 @@ export function captureNeonOutput(patchPath: string): CliSeatCapture {
 
 /** The seat's settings. Not "strict": that asks before every read, and a headless run cannot answer. */
 function neonSettings(folder: string) {
-  return { modelProvider: "", useG1Credits: false, toolPermission: "request-review", agentMode: "", trustedWorkspaces: [folder],
+  return { modelProvider: "gemini", useG1Credits: false, toolPermission: "request-review", agentMode: "", trustedWorkspaces: [folder],
     permissions: { allow: [`read_file(${folder})`],
       // command(*) covers unsandboxed commands too; agy ignores an "unsandboxed" rule.
       deny: ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] } };
 }
 
-/** An allowlist, so no Google, Gemini or proxy variable, and so no paid key, reaches agy. */
-function neonEnvironment(signInFolder: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { HOME: signInFolder, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR, USER: source.USER, LANG: "en_US.UTF-8",
-    // The file store keeps this sign-in out of the keychain that other agy sessions read.
+/** An allowlist: no Google or proxy variable of this process reaches agy, only the round's own route. */
+function neonEnvironment(home: string, route: GeminiGatewayRoute, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...route.env, HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: source.TMPDIR, USER: source.USER, LANG: "en_US.UTF-8",
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true",
     // An update in the middle of a review would change what the permissions mean.
     AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
-}
-
-function configuredSignInFolder(override: string | undefined): { folder: string } | { refusal: string } {
-  let folder = override;
-  try { folder ??= loadConfigSync().connector?.reviewNeonSignInFolder; }
-  catch (error) {
-    if (!(error instanceof ConfigResolutionError && error.failure === "missing")) return { refusal: `The Cairn config could not be read (${error instanceof ConfigResolutionError ? error.failure : "unknown"})` };
-  }
-  if (folder === undefined) return { refusal: "No Neon sign-in folder is configured (connector.reviewNeonSignInFolder)" };
-  if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
-    return { refusal: "The Neon sign-in folder is not on this machine" };
-  }
-  return { folder };
 }
 
 function neonPrompt(input: NeonReviewSeatInput, folder: string, omitted: readonly string[]): string {
@@ -163,8 +161,8 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const preparation = reviewPreparation(input.preparationGate, signal);
     const refusal = await repositoryRefusal(repo, args => checkoutGit(repo, deadline, args, gitEnv, git, preparation));
     if (refusal !== undefined) return done(unavailable(refusal));
-    const signIn = configuredSignInFolder(input.signInFolder);
-    if ("refusal" in signIn) return done(unavailable(signIn.refusal));
+    const route = input.geminiRoute;
+    if (!route) return done(unavailable("This machine's config has no Gemini gateway route"));
     const command = resolveReviewExecutable(repo, paths, "agy");
     if (!command) return done(unavailable("agy CLI is unavailable"));
     await resolveCheckout(input, deadline, gitEnv, git, preparation);
@@ -181,20 +179,24 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     mkdirSync(agents, { recursive: true, mode: 0o700 });
     writeFileSync(join(agents, `${AGENT}.md`), `---\nname: ${AGENT}\ndescription: Reviews one change by reading files.\n`
       + "excludeDefaultComponents: true\ntools: [read_file]\n---\nYou review one change. Read files only inside your working folder.\n");
+    const home = join(scratch, "home");
+    mkdirSync(home, { mode: 0o700 });
     const settings = join(scratch, "settings.json");
+    const log = join(scratch, "agy.log");
     writeFileSync(settings, JSON.stringify(neonSettings(view.root)), { mode: 0o600 });
     const prompt = neonPrompt(input, view.root, snapshot.omitted);
     if (Buffer.byteLength(prompt) > PROMPT_ARGUMENT_LIMIT) return done({ status: "truncated", reason: "The prompt exceeds the argument limit", usage: null });
     signal.throwIfAborted();
-    const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(signIn.folder), drainClock: input.drainClock,
+    const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(home, route), drainClock: input.drainClock,
       // agy ends itself at the print timeout even if the kill is missed; --no-server leaves nothing running after it.
       args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", NEON_AGY_MODEL,
-        "--output-format", "stream-json", "--log-file", join(scratch, "agy.log"),
+        "--output-format", "stream-json", "--log-file", log,
         "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`, `--print=${prompt}`] },
-    signal, captureNeonOutput(join(view.root, NEON_PATCH_FILE)), input.processGate);
+    signal, captureNeonOutput(join(view.root, NEON_PATCH_FILE), log), input.processGate);
     preserveScratch ||= !launched.canRemoveScratch;
     if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };
-    const late = ownLimit();
+    // A named refusal explains a run that used its whole time better than the limit does.
+    const late = launched.outcome.status === "unavailable" ? undefined : ownLimit();
     return done(late ?? launched.outcome, late !== undefined || launched.timedOut);
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;

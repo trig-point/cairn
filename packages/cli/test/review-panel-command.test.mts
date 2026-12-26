@@ -1936,6 +1936,10 @@ void test("a hung Neon seat is left out at its own limit and the round passes", 
     if (existsSync(started)) return limit.abort(new DOMException("fixture", "TimeoutError"));
     if (!context.signal.aborted) setImmediate(expire);
   };
+  const gemini = createHttpServer((_request, response) => response.end("{}"));
+  context.after(() => gemini.close());
+  gemini.listen(0, "127.0.0.1");
+  await once(gemini, "listening");
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
     prepare: (scratch, repo, bin) => {
       started = join(scratch, "agy-started");
@@ -1944,7 +1948,10 @@ void test("a hung Neon seat is left out at its own limit and the round passes", 
       mkdirSync(join(scratch, "cairn"), { recursive: true });
       const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
         environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
-      config.connector!.reviewNeonSignInFolder = scratch;
+      const clientKeyPath = join(scratch, "cairn", "client-key");
+      writeFileSync(clientKeyPath, "fixture-gateway-key\n", { mode: 0o600 });
+      config.connector!.modelGateway = { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath,
+        gemini: { port: (gemini.address() as { port: number }).port } };
       writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
       expire();
     },
@@ -2383,13 +2390,13 @@ void test("a checkout made with CRLF line endings is clean until its content cha
   assert.equal(await review("crlf-untracked"), refused);
 });
 
-void test("the Neon seat runs only when named and does not vote", () => {
+void test("a default panel has the Neon seat with a vote, and --exclude takes it out", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
   const full = parseReviewPanelOptions(args);
-  const named = parseReviewPanelOptions([...args, "--include", "neon-agy"]);
-  if (full === "help" || named === "help") assert.fail("Expected review options");
-  assert.equal(full.seats.some(seat => seat.id === "neon-agy"), false);
-  assert.deepEqual(named.seats.map(seat => [seat.id, seat.voteWeight, seat.pool]), [["neon-agy", 0, null]]);
+  const without = parseReviewPanelOptions([...args, "--exclude", "neon-agy"]);
+  if (full === "help" || without === "help") assert.fail("Expected review options");
+  assert.deepEqual(full.seats.filter(seat => seat.id === "neon-agy").map(seat => [seat.voteWeight, seat.pool]), [[undefined, null]]);
+  assert.equal(without.seats.some(seat => seat.id === "neon-agy"), false);
 });
 
 void test("a transport's words reach the seat's reason and the round's", () => {

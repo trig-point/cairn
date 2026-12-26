@@ -165,7 +165,7 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
   if (login.refusal !== undefined) return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   // The operator's shared rules are left off the personal account on purpose.
-  if (seat.kind === "neon") return launchNeonReviewSeat(context);
+  if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
   if (seat.kind !== "direct" && seat.kind !== "gateway") {
     const expectedLauncher = profile[seat.kind];
     return launchSignedInReviewSeat({ ...context, kind: seat.kind, model: seat.model, expectedLauncher,

@@ -6,11 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { dispatchReviewHistoryTool, openReviewHistory, type ReviewToolStore } from "../src/index.ts";
 import { loadSql } from "./support.mts";
+import { serializeRoundPayload } from "../src/round/payload.ts";
 
 type Seat = { id: string; status?: string; reason?: string; vote?: string; start?: string; minutes?: number; usage?: object; model?: string };
 type Round = {
   label?: string; commit?: string; repo?: string; pr?: number; verdict?: string; recordedAt?: string; supersedes?: string | undefined;
-  selected?: string[]; seats?: Seat[]; findings?: unknown;
+  selected?: string[]; seats?: Seat[]; findings?: unknown; neonVotes?: boolean;
 };
 
 const later = "2026-12-30T12:00:00.000Z";
@@ -35,6 +36,7 @@ function store(context: TestContext) {
       census: seats.map(({ id, status = "reviewed", reason, vote, usage, model }) =>
         ({ seatId: id, outcome: { status, reason, verdict: vote, usage, observedModel: model } })),
       findings: "findings" in round ? round.findings : [],
+      neonVotes: round.neonVotes,
     };
     writer.prepare(`INSERT INTO review_round (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable,
       comparability_reason, changed_files_json, payload_json, supersedes_round_key) VALUES (?, ?, ?, ?, ?, 'judge', 1, '', '[]', ?, ?)`)
@@ -169,6 +171,14 @@ void test("a seat outside the vote reports no vote and no lone hold, and keeps i
   const neon = report().day.seats.find((seat) => seat.seat === "neon-agy");
   assert.deepEqual([neon?.votes, neon?.findings, neon?.onlyHoldThenNewCommit],
     [{ ship: 0, hold: 0, notRecorded: 0 }, { accepted: 1, assessed: 1 }, { withAcceptedFinding: 0, without: 0 }]);
+});
+
+void test("a Neon vote counts only in a round stored with the mark", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  add({ pr: 1, commit: "one", seats: [{ id: "neon-agy", vote: "HOLD", start }] });
+  add({ pr: 2, commit: "two", neonVotes: true, seats: [{ id: "neon-agy", vote: "SHIP", start }] });
+  assert.deepEqual(report().day.seats.find((seat) => seat.seat === "neon-agy")?.votes, { ship: 1, hold: 0, notRecorded: 0 });
 });
 
 void test("each round's judge is counted once by its furthest result", (context) => {
@@ -474,4 +484,10 @@ void test("the review tokens of a pull request count all its rounds, keep unknow
   const answer = tokens(noon("2026-12-20"), ...cases.map(([, repository, number]): [string, number] => [repository, number]));
   for (const [index, [name, repository, number, expected]] of cases.entries()) assert.partialDeepStrictEqual(answer.pullRequests[index], { repository, number, ...expected }, name);
   assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
+});
+
+void test("a stored round is marked only when the Neon seat was in it", () => {
+  const stored = (seatId: string) => JSON.parse(serializeRoundPayload({ repo: "owner/repo", targetRef: "sha", correlationId: "c", changedFiles: [], findings: [],
+    census: [{ seatId, outcome: { status: "reviewed" }, inspected: [] }] } as unknown as Parameters<typeof serializeRoundPayload>[0])) as { neonVotes?: boolean };
+  assert.deepEqual([stored("neon-agy").neonVotes, stored("codex").neonVotes], [true, undefined]);
 });
