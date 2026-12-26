@@ -42,7 +42,7 @@ attach detaches at once.
 | `attached` | nothing | A live terminal. Output arrives as it's produced. | Output keeps flowing. Not every error ends it: a server error that answers some other request is noted and you stay attached. |
 | `resyncing` | `Reconnecting` | The last picture, frozen, while a fresh one is fetched. | The app threw away its position and attached again from scratch. That happens when the sidecar asks for it, when a frame breaks the chain, or when the terminal's size changes. A new snapshot puts you back to `attached`. |
 | `backing-off` | `Reconnecting` | The last picture, frozen. | Either the socket itself is reconnecting, or the sidecar refused the attach with `resync-required` and the pane is waiting to try again. If the attach is refused again after five retries, the pane lands in `detached`. |
-| `detached` | `Disconnected` | The last picture, frozen, and a reason. | When the socket comes back, the pane attaches again, unless you detached it, the sidecar detached it, or the terminal couldn't be created. |
+| `detached` | `Disconnected` or a failure message | The last picture, frozen, and a reason. | When the socket comes back, the pane attaches again, unless you detached it, the sidecar detached it, or the terminal couldn't be created. |
 
 When output was dropped on the way, the strip adds `Some output was dropped`, for example
 `Reconnecting · Some output was dropped`. The next snapshot clears it.
@@ -53,7 +53,7 @@ the word `Reconnecting`; hover it, or use a screen reader, for the word.
 When the pane can't get a connection back, the strip shows a failure message with a
 **Retry** button instead of the state line. That happens after three failed attempts while
 `backing-off`, or when the pane is `detached` with `socket-closed`, `socket-failure`,
-`reconnect-disabled` or `reconnect-exhausted`. Hover the text for the reason.
+`reconnect-disabled` or `reconnect-exhausted`. Click or tap the message to see the reason.
 
 `detached` always carries an exit reason: `requested` when you asked, `server-detached` when the
 sidecar closed it, `socket-closed`, `missing-auth`, `disabled`, `socket-failure`,

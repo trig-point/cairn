@@ -1229,11 +1229,13 @@ function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): 
   const failure = terminal.protocolError;
   if (terminal.notConnected === true && terminal.onRetry !== undefined) {
     return (
-      <div data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex items-center text-caution">
-        <TerminalFailureNotice failure={typeof failure === "object" && failure !== null ? failure : {
-          line: "The terminal is disconnected.",
-          details: failure ?? "The stream from this machine is not open.",
-        }} />
+      <div data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex max-w-[calc(100%-5rem)] items-center text-caution">
+        <div className="min-w-0 truncate">
+          <TerminalFailureNotice failure={typeof failure === "object" && failure !== null ? failure : {
+            line: "The terminal is disconnected.",
+            details: failure ?? "The stream from this machine is not open.",
+          }} />
+        </div>
         <Button className="ms-1 shrink-0" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
       </div>
     );

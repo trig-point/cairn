@@ -130,12 +130,19 @@ const endStream = async (page: Page, code: string, message: string): Promise<voi
 void test("a stream that ends after the attach stops the page and keeps the reason", async () => {
   const page = await attachedPage();
   await endStream(page, "feed-unavailable", "The terminal's pane is gone");
-  await page.getByRole("alert").filter({ hasText: "The terminal's pane is gone" }).waitFor();
+  const notice = page.getByRole("button", { name: "The host reported a terminal error." });
+  const details = page.getByRole("dialog", { name: "Terminal error details" });
+  await notice.click();
+  assert.equal(await notice.getAttribute("aria-expanded"), "true");
+  assert.equal(await details.innerText(), "Server error (feed-unavailable): The terminal's pane is gone");
+  await notice.press("Escape");
   await page.waitForFunction(() => window.terminalPage.closed() > 0);
   await page.getByRole("button", { name: "Retry" }).waitFor();
   await page.evaluate(() => window.terminalPage.list());
   await page.getByRole("button", { name: "Retry" }).waitFor({ state: "detached" });
-  await page.getByRole("alert").filter({ hasText: "The terminal's pane is gone" }).waitFor();
+  await notice.click();
+  assert.equal(await notice.getAttribute("aria-expanded"), "true");
+  assert.equal(await details.innerText(), "Server error (feed-unavailable): The terminal's pane is gone");
   assert.equal((await sentOf(page, "pane.attach")).length, 1);
   await page.close();
   const signedOut = await attachedPage();
