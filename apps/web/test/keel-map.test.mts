@@ -79,6 +79,16 @@ void test("one unread prerequisite is named once, also while this project's tick
   assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2), ["2.2 Step 2.2", "  After CAI-9 (not read)"]);
 });
 
+void test("CAI-7089: a waiting card with a known reason leaves out Waiting, and one without keeps it", () => {
+  const chips = (more: Partial<MapInput["tasks"][number]>) => mapKeel({ ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, ...more } : task)) }, { kind: "wave", wave: 3 })
+    .nodes.find((node) => node.id === "task:2.2")?.chips?.map((chip) => chip.text);
+  assert.deepEqual(chips({ waitsFor: "the operator" }), ["Waits for: the operator"]);
+  assert.deepEqual(chips({ afterUnread: [{ ticket: "CAI-9", state: "not-read" }] }), ["After CAI-9 (not read)"]);
+  // An open earlier task is only an arrow here, so the card has no words for it.
+  assert.deepEqual(chips({}), ["Waiting"]);
+  assert.deepEqual(chips({ state: "in-flight", waitsFor: "the operator" }), ["In flight", "Waits for: the operator"]);
+});
+
 void test("the map takes its marked path from the page's longest chain of open work", () => {
   const detail = webV1WorstCasePage.selection.kind === "project" ? webV1WorstCasePage.selection.detail : assert.fail("no project");
   const keel = { ...detail.keel!, criticalPath: ["9.1"], openCriticalPath: ["9.2", "9.3"] };
@@ -188,5 +198,5 @@ void test("CAI-6174: a task the page says has no ticket shows its title and No t
   ]);
   assert.deepEqual([...map.targets.keys()], ["task:2.5"]);
   const split = mapKeel({ criticalPath: [], tasks: [{ ...tasks[0]!, dependsOn: [] }, { ...tasks[0]!, task: "2.6", state: "waiting", part: "A", waitsFor: "a reply", dependsOn: ["2.3"] }] }, { kind: "section", section: tasks[0]!.section.id });
-  assert.deepEqual(split.nodes[1]?.chips?.map((chip) => [chip.text, chip.title]), [["Waiting", undefined], ["Wave 1A", undefined], ["No ticket", "No ticket"], ["Waits for: a reply", "Waits for: a reply"]]);
+  assert.deepEqual(split.nodes[1]?.chips?.map((chip) => [chip.text, chip.title]), [["Wave 1A", undefined], ["No ticket", "No ticket"], ["Waits for: a reply", "Waits for: a reply"]]);
 });
