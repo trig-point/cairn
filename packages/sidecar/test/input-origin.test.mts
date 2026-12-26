@@ -32,6 +32,7 @@ import {
   type DaemonInputPort,
   type InputAdmissionValidator,
 } from "../src/input/index.ts";
+import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
 import { MessageRouter } from "../src/router/router.ts";
@@ -94,12 +95,13 @@ function createInputHandler(
   leases: LeaseRegistry,
   port: FencedPort,
   states: Readonly<{ session: () => InputState; agent: () => InputState }>,
+  occurrenceSessionId: string | null = null,
 ): SessionInputHandler {
   return new SessionInputHandler({
     leases,
     locator: { locate: () => ({ paneId: PANE_ID }) },
     occurrenceLocator: {
-      locateOccurrence: () => ({ paneId: PANE_ID, agentId: AGENT_ID, sessionId: null, agentStatus: "idle" }),
+      locateOccurrence: () => ({ paneId: PANE_ID, agentId: AGENT_ID, sessionId: occurrenceSessionId, agentStatus: "idle" }),
     },
     port,
     observer: { readRecent: async () => await Promise.resolve("") },
@@ -604,13 +606,27 @@ void test("only a live operator can send one text command to the listed launch",
   const target = harness.consumer.getRoster().find(({ message }) => message.sessionId === SESSION_ID)?.message;
   assert.ok(target);
   const leases = new LeaseRegistry({ ttlMs: 20_000, schedule: () => () => undefined });
-  const port = new FencedPort();
+  const writes: string[] = [];
+  const commandDispatched = Promise.withResolvers<void>();
+  const commandReceipt = Promise.withResolvers<void>();
+  const authority = { dispatch: (_nodeId: string, _caller: unknown, _action: string, { text }: { text: string }) => {
+    const settle = () => {
+      writes.push("prompt:" + text);
+      return { settlement: { outcome: "ok", result: { accepted: true, sessionCommand: "delivered" } } };
+    };
+    if (text !== "/compact") return { kind: "dispatched", settled: Promise.resolve(settle()) };
+    commandDispatched.resolve();
+    return { kind: "dispatched", settled: commandReceipt.promise.then(settle) };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const port = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: TEST_HANG_CEILING_MILLISECONDS,
+    capabilitiesFor: () => ["agent.prompt"], sessionCommandsFor: () => true });
   const inputHandler = new SessionInputHandler({ leases, port, occurrenceLocator: harness.consumer,
     locator: { locate: (nodeId, sessionId) => harness.consumer.locateSession(nodeId, sessionId) },
     observer: { readRecent: () => Promise.resolve("") }, deliveryTimeoutMs: 20, pollIntervalMs: 1, observationLines: 40 });
   const controller = new FeedLeaseRouterController(harness.consumer, leases, () => undefined, { inputHandler, sessionCommandRecords: records });
+  const closed = Promise.withResolvers<void>();
   const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: NODE_ID,
-    onConnectionOpen: (connection) => controller.openConnection(connection), onConnectionClose: (connection) => controller.closeConnection(connection) });
+    onConnectionOpen: (connection) => controller.openConnection(connection), onConnectionClose: (connection) => { controller.closeConnection(connection); closed.resolve(); } });
   const keys = await buildAssertionKeys();
   const handle = await startHandshakeTestSidecar({ ...sidecarConfig({ authToken: VALID_TOKEN }),
     access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: OPERATOR_EMAIL } },
@@ -628,26 +644,42 @@ void test("only a live operator can send one text command to the listed launch",
       { attachments: [{ data: "AA==" }] }, { occurrenceId: "old-launch" } ].entries()) {
       assert.equal((await operator.request({ ...command, ...invalid, requestId: `invalid-${String(index)}` })).type, "error");
     }
-    assert.deepEqual(port.writes, []);
+    assert.deepEqual(writes, []);
     const firstInput = Promise.withResolvers<void>();
     const previous = inputHandler.runInAgentOrder(NODE_ID, undefined, target.occurrenceId, async () => {
       await firstInput.promise;
-      port.writes.push("prior input");
+      writes.push("prior input");
     });
     try {
       operator.socket.send(JSON.stringify(command));
       await operator.request({ type: "hello", requestId: "while-prior-input", capabilities: [],
         protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX } });
-      assert.deepEqual(port.writes, []);
+      assert.deepEqual(writes, []);
     } finally { firstInput.resolve(); }
     await previous;
     await operator.replyTo(command.requestId, "prompt.delivered");
     operator.socket.send(JSON.stringify(command));
     operator.socket.send(JSON.stringify({ ...command, requestId: "command-b", prompt: "/clear" }));
     await operator.replyTo("command-b", "prompt.delivered");
-    assert.deepEqual(port.writes, ["prior input", "prompt:/model  haiku ", "prompt:/clear"]);
+    assert.deepEqual(writes, ["prior input", "prompt:/model  haiku ", "prompt:/clear"]);
     assert.equal(operator.framesOfType("prompt.delivered", "prompt.pending", "prompt.accepted").length, 2);
+    operator.socket.send(JSON.stringify({ ...command, requestId: "command-disconnect", prompt: "/compact" }));
+    await withTestDeadline(commandDispatched.promise, "command dispatched");
+    await closeWebSocket(operator.socket);
+    await withTestDeadline(closed.promise, "host observed the close");
+    const reload = await connect(handle, { assertion: await signOperatorAssertion(keys) });
+    clients.push(reload);
+    assert.partialDeepStrictEqual(await reload.request(command), { type: "error", code: "delivery-unconfirmed" });
+    const later = { ...command, requestId: "later-prompt", prompt: "/cost", sessionCommand: undefined };
+    reload.socket.send(JSON.stringify(later));
+    await reload.request({ type: "hello", requestId: "while-receipt-pending", capabilities: [],
+      protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX } });
+    assert.deepEqual(writes, ["prior input", "prompt:/model  haiku ", "prompt:/clear"]);
+    commandReceipt.resolve();
+    await reload.replyTo(later.requestId);
+    assert.deepEqual(writes.slice(-2), ["prompt:/compact", "prompt:/cost"]);
   } finally {
+    commandReceipt.resolve();
     await Promise.all(clients.map((client) => closeWebSocket(client.socket)));
     await closeTestSidecar(handle);
     router.close(); controller.close(); harness.close(); records.close();
@@ -658,14 +690,14 @@ void test("only a live operator can send one text command to the listed launch",
 void test("a session command reports a launch that changed while waiting", async () => {
   const leases = new LeaseRegistry({ ttlMs: 20_000, schedule: () => () => undefined });
   const port = new FencedPort();
-  const input = createInputHandler(leases, port, { session: () => "waiting", agent: () => "waiting" });
+  const input = createInputHandler(leases, port, { session: () => "waiting", agent: () => "waiting" }, SESSION_ID);
   const lease = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OPERATOR_EMAIL, "hold");
   assert.equal(lease.type, "lease.granted");
   const prior = Promise.withResolvers<void>();
   const waiting = input.runInAgentOrder(NODE_ID, SESSION_ID, OCCURRENCE_ID, () => prior.promise);
   let launch = "listed";
   const command = input.handleClientMessage({ type: "session.prompt", nodeId: NODE_ID, sessionId: SESSION_ID,
-    requestId: "launch-changed", epoch: lease.epoch, prompt: "/clear", sessionCommand: true }, OPERATOR_EMAIL,
+    requestId: "launch-changed", occurrenceId: OCCURRENCE_ID, epoch: lease.epoch, prompt: "/clear", sessionCommand: true }, OPERATOR_EMAIL,
   undefined, undefined, undefined, "operator", undefined, undefined, undefined,
   { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true }, canDispatch: () => launch === "listed" });
   launch = "replacement";

@@ -1243,7 +1243,7 @@ export class FeedLeaseRouterController {
     try {
       const recorded = this.sessionCommandRecords.beginAgentCommand({ requestId: `web:${requestId}`, nodeId, occurrenceId, command: "session-command",
         caller: { nodeId, paneId: context.ownerId, sender: { kind: "operator", via: "web" } } });
-      if (recorded !== "new") return;
+      if (recorded !== "new") { refuse("delivery-unconfirmed", "Command delivery unknown"); return; }
     } catch (error: unknown) {
       this.diagnostics(error);
       refuse("internal", "Could not record command");
@@ -1267,8 +1267,9 @@ export class FeedLeaseRouterController {
       return active?.occurrenceId === occurrenceId && active.paneId === target.paneId
         && active.terminalId === target.terminalId && active.sessionId === sessionId;
     };
+    // A closed page drops its reply, but the agent queue still waits for the machine.
     const reply = await this.inputHandler!.handleClientMessage(message, context.ownerId, undefined, undefined,
-      this.connectionSignal(context), "operator", this.takeoverStep(message, { nodeId, sessionId }, context), undefined, undefined,
+      undefined, "operator", this.takeoverStep(message, { nodeId, sessionId }, context), undefined, undefined,
       { current, canDispatch, expectedTerminalId: target.terminalId, receiptOnly: true, idleEmpty: { claudeSessionId: sessionId, sessionCommand: true } });
     if (this.isLiveConnection(context)) context.send(reply);
   }
