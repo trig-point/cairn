@@ -93,7 +93,7 @@ export interface PaneConnectionConfig {
 type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
 
 /** What a page knows about its own lease: the two fields the pane needs out of LeaseState. */
-export type PaneLeaseReading = Readonly<{ kind: string; epoch: number; reason?: string | null }>;
+export type PaneLeaseReading = Readonly<{ kind: string; epoch: number; reason?: string | null | undefined }>;
 
 /**
  * The pane's resize authority is the page's lease reading. The holder's page sizes the pane; with

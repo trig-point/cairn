@@ -1245,7 +1245,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         ? undefined
         : { kind: leaseKind, epoch: leaseEpoch, reason: leaseReason },
     ));
-  }, [handleMachineEvent, leaseEpoch, leaseKind, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
+  }, [handleMachineEvent, leaseEpoch, leaseKind, leaseReason, maxReconnectAttempts, nodeId, occurrenceId, paneId, reconnect, sessionId]);
 
   // Opening a pane in a visible page views it. This runs after the config change above, so it names this pane.
   useEffect(() => {
