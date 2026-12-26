@@ -5549,6 +5549,11 @@ void test("a rerun on a gateway with only a paid key, or only the placeholder, l
     assert.equal(offeredWhileRunning, offersSignIn ? keepsRunning : undefined);
     assert.equal(exit, offersSignIn ? 1 : 0);
     if (!owned) {
+      let companyOffered = false;
+      await installModelGatewayProduction({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState, platform: "darwin",
+        askForSignIn: true, rerunCommand: "unused", persist: () => Promise.resolve(), print,
+        confirmTeamClaudeCompany: () => { companyOffered = true; return Promise.resolve(false); } });
+      assert.equal(companyOffered, true, "company sign-in is still offered");
       assert.ok(output.includes("Sign in to Claude inside your TeamClaude server."));
       assert.equal((await readInstallRecord(paths.recordPath, [])).modelGateway?.unfinished, undefined);
     }

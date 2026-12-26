@@ -956,10 +956,6 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
     return { problem: needsAccount ? `${running.reason} Sign in with: ${GATEWAY_LOGIN_COMMAND}` : running.reason };
   }
   if (!inputs.askForSignIn) return {};
-  if (account.state === "paid-only" && server?.exists && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, server.id)) {
-    inputs.print("Sign in to Claude inside your TeamClaude server.");
-    return {};
-  }
   const signIn = await signInToTeamClaude(inputs, plan, account.state, running?.id);
   if (running !== undefined || signIn !== undefined) return { signIn };
   const started = await start("configured");
@@ -1050,7 +1046,9 @@ async function runTeamClaudePrepare(inputs: ModelGatewayResourceInputs, plan: Mo
 /** Asks for the accounts. With `serverId` the server runs without one; otherwise it cannot start before one is saved. */
 async function signInToTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, account: ClaudeReading, serverId: string | undefined): Promise<string | undefined> {
   const addCompany = await confirmCompanySetup(inputs);
-  const personal = account !== "configured" && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
+  const ownerSignsIn = account === "paid-only" && serverId !== undefined && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, serverId);
+  if (ownerSignsIn) inputs.print("Sign in to Claude inside your TeamClaude server.");
+  const personal = !ownerSignsIn && account !== "configured" && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
   const problem = personal ? await signInPersonally(inputs, plan, serverId, addCompany) : undefined;
   if (problem !== undefined || !addCompany) return problem;
   return serverId === undefined ? withLoginHelper(inputs, plan, helperId => configureTeamClaudeCompanyWithRetry(inputs, helperId, false))
