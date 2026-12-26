@@ -2020,6 +2020,13 @@
           "github\u002ecom"
         ],
         "reason": "The test checks setup hints that link to Docker Desktop and Cairn's Windows install guide\u002e"
+      },
+      {
+        "className": "hostname",
+        "values": [
+          "docker\u002esock"
+        ],
+        "reason": "Test fixtures retain exact example values for boundary checks\u002e"
       }
     ]
   ],

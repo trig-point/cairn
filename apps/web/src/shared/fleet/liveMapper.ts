@@ -585,8 +585,8 @@ function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "ter
   };
 }
 
-function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop"> {
-  return message.guardedStop === true ? { guardedStop: true } : {};
+function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine"> {
+  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}) };
 }
 
 function reduceFeedStatus(

@@ -339,7 +339,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "8.5", "ticket": "CAI-3200", "noPr": null, "dependsOn": [], "waitsFor": "The operator adds a Linux machine to the fleet.", "complexity": null, "gate": "none" },
     { "task": "8.6", "ticket": "CAI-2498", "noPr": null, "dependsOn": [], "waitsFor": "The operator wants a Linux host.", "complexity": "standard", "gate": "none" },
     { "task": "8.7", "ticket": "CAI-2441", "noPr": null, "dependsOn": [], "waitsFor": "An old Claude Code or Codex on a fleet machine causes trouble and is updated by hand.", "complexity": "judgment", "gate": "none" },
-    { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "waitsFor": "Every fleet machine runs a build that contains CAI-6034, and an install run has passed on such a build.", "complexity": "standard", "gate": "none" },
+    { "task": "8.8", "ticket": "CAI-7009", "noPr": null, "dependsOn": ["8.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.9", "ticket": "CAI-7013", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-4735", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-4742", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

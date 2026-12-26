@@ -3,6 +3,7 @@ import test from "node:test";
 import type { PaneSnapshotMessage, ServerMessage } from "@cairn/contract";
 import {
   createPaneMachineState,
+  paneLeaseChangedEvent,
   reducePaneMachine,
   resizeReplyMatches,
   type PaneConnectionConfig,
@@ -10,6 +11,7 @@ import {
   type PaneMachineEvent,
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
+import { LeaseStateStore, type LeaseState } from "../src/features/lease/state.ts";
 
 const paneConfig: PaneConnectionConfig = { nodeId: "node-1", sessionId: "session-1", paneId: "pane-1" };
 const ownFit = { width: 150, height: 44 } as const;
@@ -120,6 +122,51 @@ void test("a view during another page's hold is kept, and sent once the hold is 
   assert.deepEqual(resizes(released).map(({ width, height }) => ({ width, height })), [ownFit]);
 });
 
+void test("another page's hold that lapses sends the open page's own fit once", () => {
+  for (const reason of ["expired", "disconnected"]) {
+    const held = run(attachedPage("held-by-someone-else"), { type: "view-focus-changed", focused: true });
+    assert.deepEqual(resizes(held), []);
+    const lapsed = paneLeaseChangedEvent({ kind: "stale-owner", epoch: 1, reason });
+    const ended = run(held.state, lapsed);
+    assert.deepEqual(resizes(ended).map(({ width, height }) => ({ width, height })), [ownFit], reason);
+    assert.deepEqual(resizes(run(ended.state, lapsed)), [], "one size per change");
+  }
+  const refused = run(attachedPage("held-by-someone-else"), { type: "view-focus-changed", focused: true },
+    paneLeaseChangedEvent({ kind: "stale-owner", epoch: 2, reason: "stale-owner" }));
+  assert.deepEqual(resizes(refused), [], "a refusal does not say the other hold ended");
+});
+
+const look: PaneMachineEvent = { type: "view-focus-changed", focused: true };
+const away: PaneMachineEvent = { type: "view-focus-changed", focused: false };
+
+/** Another page's hold lapses while this page is not looked at; then it is looked at again. */
+function lapseUnseen(...events: readonly PaneMachineEvent[]): void {
+  const lapsed = paneLeaseChangedEvent({ kind: "stale-owner", epoch: 1, reason: "disconnected" });
+  const ended = run(attachedPage("held-by-someone-else"), ...events, lapsed);
+  assert.deepEqual(resizes(ended), []);
+  assert.deepEqual(resizes(run(ended.state, look)).map(({ width, height }) => ({ width, height })), [ownFit]);
+}
+
+void test("a page focused and then blurred sends no size at the lapse, and one at the next look", () => {
+  lapseUnseen(look, away);
+});
+
+void test("a page viewed without focus and then hidden sends no size at the lapse, and one at the next look", () => {
+  lapseUnseen(away, { type: "viewed" }, away);
+});
+
+void test("a focused page that had already viewed sends its fit again when another page's hold ends", () => {
+  const viewed = run(attachedPage("unclaimed"), { type: "view-focus-changed", focused: true });
+  assert.equal(resizes(viewed).length, 1);
+  const taken = run(viewed.state, { type: "lease-changed", authority: { kind: "held-by-someone-else", epoch: 2 } });
+  assert.deepEqual(resizes(taken), [], "looking does not take the pane from its holder");
+  const released = run(taken.state, { type: "lease-changed", authority: { kind: "unclaimed", epoch: 2 } });
+  assert.deepEqual(resizes(released).map(({ width, height }) => ({ width, height })), [ownFit]);
+  const unfocused = run(taken.state, { type: "view-focus-changed", focused: false },
+    { type: "lease-changed", authority: { kind: "unclaimed", epoch: 2 } });
+  assert.deepEqual(resizes(unfocused), [], "a page nobody looks at sends nothing");
+});
+
 void test("a non-holder's fit change is sent while the page is visible and focused, and not otherwise", () => {
   const page = attachedPage("unclaimed");
   const narrower = { width: 120, height: 44 } as const;
@@ -188,4 +235,96 @@ void test("a reply from a previous occurrence with a coincidentally equal geomet
   const reply = resized(earlierId, { outcome: "reverted", geometry: ownFit });
   assert.equal(resizeReplyMatches(moved, reply), false);
   assert.notEqual(run(moved, { type: "server-message", message: reply }).state.resizeReverted, true);
+});
+
+const agentKey = { nodeId: "node-1", sessionId: "session-1" } as const;
+
+function holdGrant(epoch: number) {
+  return {
+    type: "lease.granted", ...agentKey, requestId: "lease-replay", ownerId: "page-a", epoch,
+    expiresAt: "2026-09-05T12:05:00.000Z",
+  } as const;
+}
+
+/**
+ * A viewed page that read another page's hold, lost its connection and is subscribed again. Its
+ * resizes are the ones the pane machine sends for the readings the lease store publishes.
+ */
+function reconnectedPage(): Readonly<{
+  store: LeaseStateStore;
+  sent: () => unknown[];
+  runTimeLimit: () => void;
+}> {
+  let timeLimit = (): void => assert.fail("no replay wait was started");
+  const store = new LeaseStateStore({
+    schedule: (_delayMs, callback) => {
+      timeLimit = callback;
+      return () => undefined;
+    },
+  });
+  let page = attachedPage(undefined);
+  const commands: PaneMachineCommand[] = [];
+  const feed = (...events: readonly PaneMachineEvent[]): void => {
+    const step = run(page, ...events);
+    page = step.state;
+    commands.push(...step.commands);
+  };
+  store.subscribe((_key, reading: LeaseState) => feed(paneLeaseChangedEvent(reading)));
+  store.setConnectionIdentity("page-b");
+  store.receive(holdGrant(3));
+  feed({ type: "viewed" });
+  store.markConnectionLost();
+  store.beginResumeSettling();
+  store.beginRosterReplay();
+  store.setConnectionIdentity("page-b");
+  return {
+    store,
+    sent: () => resizes({ state: page, commands }).map(({ width, height }) => ({ width, height })),
+    runTimeLimit: () => timeLimit(),
+  };
+}
+
+void test("a hold that ended while the page was offline sends the page's size once the replay is over", () => {
+  const page = reconnectedPage();
+  assert.deepEqual(page.sent(), []);
+  page.store.endRosterReplay();
+  page.store.endRosterReplay();
+  assert.deepEqual(page.sent(), [ownFit]);
+});
+
+void test("a hold the replay names again, at a lower epoch, stays another page's", () => {
+  const page = reconnectedPage();
+  page.store.receive(holdGrant(1));
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+});
+
+void test("a replay wait that reaches its time limit ends no hold", () => {
+  const page = reconnectedPage();
+  page.runTimeLimit();
+  assert.equal(page.store.isResumeSettling(), false);
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+});
+
+void test("a hold learned after the replay is over survives a later status", () => {
+  const page = reconnectedPage();
+  page.store.endRosterReplay();
+  page.store.beginClaim(agentKey, "claim-b");
+  page.store.receive({
+    type: "lease.rejected", ...agentKey, requestId: "claim-b", reason: "already-owned", ownerId: "page-c", epoch: 3,
+  });
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+});
+
+void test("this page's own hold, named for a row not listed yet, is not read as ended", () => {
+  const page = reconnectedPage();
+  page.store.receive({ ...holdGrant(4), ownerId: "page-b" });
+  page.store.endRosterReplay();
+  assert.equal(page.store.get(agentKey).kind, "held-by-someone-else");
+  assert.deepEqual(page.sent(), []);
+  page.store.observeListed(agentKey, "occurrence-1");
+  assert.equal(page.store.get(agentKey).kind, "yours");
 });
