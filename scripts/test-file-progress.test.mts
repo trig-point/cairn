@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -224,4 +224,37 @@ void test("--only limits expected packages to the named ones and refuses an unkn
   writeFileSync(selection, JSON.stringify({ tasks: ["@cairn/cli", "@cairn/sidecar"].map(name => ({ task: "test", package: name, command })) }));
   assert.deepEqual(expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/cli"])), ["@cairn/cli"]);
   assert.throws(() => expectedPackagesFromSelection(selection, new Set(), new Set(["@cairn/absent"])), /--only names no test task/u);
+});
+
+void test("the packages that must report are read from the real manifests, through heavy.mts", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-manifests-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  const root = new URL("../", import.meta.url);
+  const tasks = ["apps", "packages"].flatMap(group => readdirSync(new URL(group, root)).flatMap(name => {
+    const manifest = new URL(`${group}/${name}/package.json`, root);
+    if (!existsSync(manifest)) return [];
+    const { name: packageName, scripts } = JSON.parse(readFileSync(manifest, "utf8")) as { name: string; scripts: Record<string, string> };
+    return scripts.test === undefined ? [] : [{ task: "test", package: packageName, directory: `${group}/${name}`, command: scripts.test }];
+  }));
+  const expected = (names: readonly string[]) => {
+    writeFileSync(selection, JSON.stringify({ tasks: tasks.filter(task => names.includes(task.package)) }));
+    return expectedPackagesFromSelection(selection, new Set(["@cairn/journeys"]));
+  };
+  const all = expected(tasks.map(task => task.package));
+  assert.ok(["@cairn/cli", "@cairn/sidecar", "@cairn/notify"].every(name => all.includes(name)), all.join(", "));
+  assert.deepEqual(expected(["@cairn/core", "@cairn/web", "@cairn/journeys"]), []);
+  writeFileSync(selection, JSON.stringify({ tasks: [{ task: "test", package: "@cairn/x", command: "node ../../scripts/some-new-wrapper.mts test" }] }));
+  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter[^@]*@cairn\/x/u);
+});
+
+void test("one package that would drop out of the expected list is an error, beside others that report", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-one-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  writeFileSync(selection, JSON.stringify({ tasks: [
+    { task: "test", package: "@cairn/cli", command: "node --test-reporter=../../scripts/test-file-progress.mts" },
+    { task: "test", package: "@cairn/x", command: "node --test test/*.test.mts" },
+  ] }));
+  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter[^@]*@cairn\/x/u);
 });
