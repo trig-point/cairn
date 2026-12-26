@@ -70,7 +70,9 @@ export function cloudflareSetup(options: { prompt: SetupPrompt; tokenFile?: stri
       client?.dispose(); client = createCloudflareClient(token, options.fetcher, options.clock, context, options.beforeWrite);
       const result = await tokenStatus(signal);
       if (result.state !== "done-and-ours") throw new SetupStepFailed(result.reason);
-    }, cloudflareTokenLink(), { label: "token", file: "cloudflare-token.txt" }, cloudflareTokenInstructions()).catch((error: unknown) => {
+    }, cloudflareTokenLink(), { label: "token", file: "cloudflare-token.txt" }, cloudflareTokenInstructions()).then(() => {
+      if (!signal.aborted) used = true;
+    }, (error: unknown) => {
       if (!(error instanceof SetupCancelled) && !signal.aborted) used = true;
       throw error;
     });
