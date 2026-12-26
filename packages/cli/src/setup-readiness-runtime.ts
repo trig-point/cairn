@@ -11,6 +11,7 @@ import type { SetupToolCheck, SetupToolContext } from "./setup-tool-spec.ts";
 import { SetupStepFailed } from "./setup-types.ts";
 import { createSetupCommandRunner } from "./setup-command-runner.ts";
 import { dockerGroupHint } from "./model-gateway-install.ts";
+import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
 import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
 
 export const WSL_HOLDER_TASK = "cairn-wsl-holder";
@@ -36,9 +37,14 @@ export function wslHolderSpec(context: HolderContext): ServiceSpec {
 
 /** `socketPlatform` is set only when the probe went through a Unix socket, the one failure a docker group fixes. */
 export function dockerServerCheck(result: Pick<ReadinessResult, "exitCode" | "stdout"> & Partial<Pick<ReadinessResult, "stderr">>, backend: "native" | "wsl", socketPlatform?: NodeJS.Platform): SetupToolCheck & { backend?: "native" | "wsl" } {
-  const refused = socketPlatform === undefined ? undefined : dockerGroupHint(result, socketPlatform);
-  if (refused !== undefined) return { state: "conflicting", reason: refused };
-  if (result.exitCode !== 0) return { state: "absent", reason: "Start Docker with a running server" };
+  if (result.exitCode !== 0) {
+    const refused = backend === "wsl"
+      ? wslDockerPermissionHint(`${result.stderr ?? ""}\n${result.stdout}`)
+      : socketPlatform === undefined ? undefined : dockerGroupHint(result, socketPlatform);
+    return refused === undefined
+      ? { state: "absent", reason: "Start Docker with a running server" }
+      : { state: "conflicting", reason: refused };
+  }
   if (!/^\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?$/u.test(result.stdout.trim())) return { state: "unknown", reason: "Docker server version unconfirmed" };
   return { state: "done-and-ours", reason: "Docker server ready", backend };
 }

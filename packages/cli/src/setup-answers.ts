@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { configSchema, DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
@@ -18,6 +18,7 @@ import { SetupStepFailed } from "./setup-types.ts";
 import { planWebhookRoute } from "./webhook-route-plan.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
+import type { InstalledGateways } from "./setup-selection.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 
 const MAX_ANSWERS_BYTES = 16_384;
@@ -45,39 +46,22 @@ export async function readSavedSetupAnswers(environment: ConfigEnvironment, plat
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 }
-function readInstalledRelayConfig(environment: ConfigEnvironment): Promise<CairnConfig | Readonly<{ unreadable: unknown }>> {
-  return readFile(resolveConfigFilePath(environment), "utf8").then((text) => configSchema.parse(JSON.parse(text)))
-    .catch((error: unknown) => ({ unreadable: error }));
-}
-/** An unreadable config reads as none; the answers step reports it. */
-export async function hasInstalledGateway(environment: ConfigEnvironment): Promise<boolean> {
-  const config = await readInstalledRelayConfig(environment);
-  return !("unreadable" in config) && config.modelRelay !== undefined;
-}
 /**
- * Setup never asks about Gemini, so the installed host config decides it; an answers file may also add it.
- * An unreadable config changes nothing here, and the answers step reports it.
+ * Unasked choices follow the installed gateways: all of them for the saved answers that Enter confirms,
+ * and Gemini for an answers file that does not name it, since setup did not always ask about Gemini.
  */
-export async function followInstalledGemini(answers: SetupAnswers, environment: ConfigEnvironment, fromFile: boolean): Promise<SetupAnswers> {
-  if (answers.role !== "host") return answers;
-  const config = await readInstalledRelayConfig(environment);
-  if ("unreadable" in config || config.modelRelay === undefined) return answers;
-  const installed = config.modelRelay.balancers ?? DEFAULT_MODEL_BALANCER_IDS;
-  if (answers.destination.modelGatewayMachine === null) {
-    const relayHostname = config.tunnel.relayHostname;
-    // Other installed kinds were answered no, and setup removes nothing by itself.
-    if (installed.length !== 1 || installed[0] !== "gemini" || relayHostname === undefined) return answers;
-    // Neither can change after installation, and the summary shows both before the person confirms.
-    return parseSetupAnswers({ ...answers, gatewayKinds: ["gemini"], destination: { ...answers.destination, modelGatewayMachine: config.modelRelay.gatewayNodeId },
-      cloudflare: { ...answers.cloudflare, relayHostname } });
-  }
-  const named = answers.gatewayKinds.includes("gemini");
-  const wanted = installed.includes("gemini") || fromFile && named;
-  if (wanted === named) return answers;
-  const others = answers.gatewayKinds.filter((kind) => kind !== "gemini");
-  if (wanted) return { ...answers, gatewayKinds: [...others, "gemini"] };
-  // A gateway needs a kind, so answers that named only Gemini take the installed ones.
-  return { ...answers, gatewayKinds: others.length > 0 ? others : [...installed] };
+export function followInstalledGateways(answers: SetupAnswers, installed: InstalledGateways | undefined, fromFile: boolean, print: (line: string) => void): SetupAnswers {
+  if (answers.role !== "host" || installed === undefined) return answers;
+  const named = answers.gatewayKinds;
+  const kept = fromFile ? installed.kinds.filter((kind) => kind === "gemini" || named.includes(kind)) : installed.kinds;
+  const gatewayKinds = fromFile ? [...new Set([...named, ...kept])] : kept;
+  if (gatewayKinds.length === named.length && gatewayKinds.every((kind) => named.includes(kind))) return answers;
+  const ownLogins = answers.destination.modelGatewayMachine === null;
+  // Setup cannot remove a whole gateway, so a file that turns Claude and Codex off stops at the answers step.
+  if (ownLogins && (installed.relayHostname === undefined || kept.length < installed.kinds.length)) return answers;
+  print(fromFile ? "Gemini stays in the gateway." : `Installed gateways stay: ${gatewayKinds.join(", ")}.`);
+  return parseSetupAnswers({ ...answers, gatewayKinds, ...(ownLogins ? { destination: { ...answers.destination, modelGatewayMachine: installed.machine },
+    cloudflare: { ...answers.cloudflare, relayHostname: installed.relayHostname } } : {}) });
 }
 async function installedAnswers(answers: SetupAnswers, environment: ConfigEnvironment, previous: SetupAnswers | undefined): Promise<CairnConfig | undefined> {
   let raw: unknown;
