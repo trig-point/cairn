@@ -1,7 +1,7 @@
 import type { AgentSessionsListedMessage, ServerMessage } from "@cairn/contract";
 import type { MachineFeed } from "../../shared/fleet/model.js";
 
-const SESSION_LIST_ACTION_CAPABILITY = "agent.sessions.list" as const;
+export const SESSION_LIST_ACTION_CAPABILITY = "agent.sessions.list" as const;
 const SESSION_LIST_KINDS = ["claude", "codex"] as const;
 export type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 
@@ -79,6 +79,14 @@ export class PastConversationsStore {
   #publish(): void {
     for (const listener of this.#listeners) listener();
   }
+}
+
+/** A resume waits for the list, which holds the key that it is billed to. */
+export function savedChoiceReading(state: PastConversationsState | undefined, listed: boolean,
+  { kind, resumeSessionId, workingDirectory }: Readonly<{ kind: string; resumeSessionId?: string | undefined; workingDirectory: string }>): boolean {
+  // With no folder there is no list to ask for, so there is nothing to wait on.
+  return listed && kind === "claude" && resumeSessionId !== undefined && workingDirectory.trim() !== ""
+    && (state === undefined || state.kind === "pending");
 }
 
 /** openIn names the agent already running the conversation, which cannot be opened twice. */

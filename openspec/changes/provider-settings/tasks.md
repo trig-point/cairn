@@ -506,9 +506,13 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.34 and 7.38. The key gets the prefix `paid-<name>`. First `force-model-prefix` is on and an entry that catches the model name `auto` is in, both read back; then the key is written. Shown on the pinned image: a plain model name, `auto`, an unknown prefix and an empty name do not reach it, even after a restart. New endpoint names may not start with `paid-`. The page says that a spending limit is set at OpenAI, and that a removed key is also deleted there. codex-lb was the first choice; there, a request that compacts a conversation goes to a subscription even with a tied client key.
 
-- [ ] 7.40 A Claude agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6928)
+- [x] 7.40 A Claude agent on a paid key keeps it, and never changes to it by itself (CAI-6928)
 
-  Starts after 7.54. The choice in the start form, for the operator only and locked on a resume, and the guide. Before it, the merged 7.54 runs once with a real Claude Code, a made-up key and a stand-in upstream, on macOS and on Windows.
+  Starts after 7.54. The merged 7.54 runs once with a real Claude Code, a made-up key and a stand-in upstream, on macOS and on Windows.
+
+- [x] 7.55 The start page offers paid keys and shows a conversation's saved one (CAI-7070)
+
+  Starts after 7.40. The account field, locked on the saved key of a listed resume and open on "Subscriptions" for one the list doesn't hold, the key in the confirmation, a line where the key list can't be read, and the guide.
 
 - [ ] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
 
@@ -745,6 +749,7 @@ Their numbers are not used again.
     { "task": "7.52", "ticket": "CAI-7017", "noPr": null, "dependsOn": ["7.50"], "complexity": "judgment", "gate": "none" },
     { "task": "7.53", "ticket": "CAI-7029", "noPr": null, "dependsOn": ["7.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.54", "ticket": "CAI-7034", "noPr": null, "dependsOn": ["7.51"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.55", "ticket": "CAI-7070", "noPr": null, "dependsOn": ["7.40"], "complexity": "judgment", "gate": "none" },
     { "task": "7.56", "ticket": "CAI-7099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },

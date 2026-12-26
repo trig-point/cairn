@@ -14,6 +14,9 @@ import { claudeRefusesHomeFolder } from "./trust/claude-trust.ts";
 import { CodexPermissionModeReader, LivePermissionModeReader } from "./live-permission-mode.ts";
 import { resolveCodexHome, type CodexAppServerClient } from "./transcript/codex/app-server.ts";
 
+import { PaidPaneReader } from "./model-gateway/paid-panes.ts";
+import { paidConversationsPath } from "./paid-conversations.ts";
+
 type Stamp = Readonly<{ apply: (event: RawFeedEvent) => RawFeedEvent }>;
 
 // Every key is required, so a caller with no source for a reading has to say so.
@@ -53,13 +56,15 @@ export function createPaneReaders(options: Readonly<{
   codexServer: CodexAppServerClient | undefined;
   readProcessInfo: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string, error?: unknown) => void;
-}>): Readonly<{ launchReadback: LaunchReadback; livePermissionMode: LivePermissionModeReader }> {
+}>): Readonly<{ launchReadback: LaunchReadback; livePermissionMode: LivePermissionModeReader; paidPanes: PaidPaneReader }> {
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
   const geminiHome = join(homedir(), ".gemini", "antigravity-cli");
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
   return {
+    paidPanes: new PaidPaneReader({ conversations: paidConversationsPath(options.stateRoot),
+      readProcessInfo, onDiagnostic: (message) => onDiagnostic(message) }),
     launchReadback: new LaunchReadback({
       cairnSettings: [gateway.connector, gateway.profile, claudeSettingsDirectory(options.stateRoot),
         ...(operatorFile === undefined ? [] : [operatorFile])],

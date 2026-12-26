@@ -52,6 +52,8 @@ class GuardDaemon implements ActionDaemonRequestClient {
   public afterPrompt: (() => void | Promise<void>) | undefined;
   public recoveryDeadlines: number[] = [];
   public promptFailure: Error | undefined;
+  public promptWritesWithConnect: boolean | undefined;
+  public atPromptConnect: (() => void) | undefined;
   /** Runs after agent.get answers, before the screen is read: how a menu opens mid-send. */
   public afterAgentGet: (() => void) | undefined;
   /** Replaces the agent record agent.get returns, to model an identity the daemon could not read. */
@@ -68,13 +70,18 @@ class GuardDaemon implements ActionDaemonRequestClient {
     this.screen = screen;
   }
 
-  public request(
+  public async request(
     _nodeId: string,
     method: string,
     params: Readonly<Record<string, unknown>>,
     _expectedResultType: string,
     options: DaemonRequestOptions = {},
   ): Promise<Readonly<Record<string, unknown>>> {
+    if (method === "agent.prompt") {
+      this.promptWritesWithConnect = options.writeWithConnect;
+      this.atPromptConnect?.();
+    }
+    if (options.beforeWrite !== undefined) await options.beforeWrite();
     if (this.typed() && options.deadline !== undefined) this.recoveryDeadlines.push(options.deadline.atMs);
     options.onAdmitted?.(7);
     this.calls.push({ method, params });
@@ -147,7 +154,7 @@ type SendOptions = Readonly<{
   budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
   verifySubmission?: true;
   expectedAgent?: { terminalId: string; sessionId: string };
-  commandProof?: CommandProofReader; requireIdleEmpty?: string;
+  commandProof?: CommandProofReader; requireIdleEmpty?: string; sessionCommand?: string;
   beforePrompt?: (executor: ActionExecutor, link: ActionControlLink) => Promise<void>; afterPrompt?: () => Promise<void>;
 }>;
 
@@ -169,7 +176,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     ...(options.attachments === undefined ? {} : { promptAttachments: options.attachments }),
     ...(options.diagnostics === undefined ? {} : { onDiagnostic: (message: string) => options.diagnostics?.push(message) }),
   });
-  const base = { paneId: PANE_ID, text: options.firstBrief ?? REPORT_TEXT, ...(options.firstBrief === undefined ? {} : { firstClaudeBrief: { sessionId: SESSION_ID, terminalId: "term_fixture" } }) };
+  const base = { paneId: PANE_ID, text: options.sessionCommand ?? options.firstBrief ?? REPORT_TEXT, ...(options.firstBrief === undefined ? {} : { firstClaudeBrief: { sessionId: SESSION_ID, terminalId: "term_fixture" } }) };
   const prompt = { ...base, ...(options.expectedAgent === undefined ? {} : { expectedAgent: options.expectedAgent }), ...(options.verifySubmission ? { verifySubmission: true as const } : {}) };
   const withImages = options.attachments === undefined ? prompt : { ...prompt, attachments: [{ data: PNG_BASE64 }] };
   await options.beforePrompt?.(executor, link);
@@ -183,7 +190,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
     daemonGeneration: 7,
     action: "agent.prompt",
     payload: { ...(guarded ? { ...withImages, composerGuard: true } : withImages),
-      ...(options.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: options.requireIdleEmpty } }) },
+      ...(options.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: options.requireIdleEmpty, ...(options.sessionCommand === undefined ? {} : { sessionCommand: true as const }) } }) },
   }, link);
   await options.afterPrompt?.();
   const replyOf = () => frames
@@ -380,12 +387,16 @@ void test("a pane that never shows a composer is refused as unconfirmed inside i
   assert.ok(time.nowMs < 1998, `refused at ${String(time.nowMs)} ms`);
 });
 
-void test("a prompt admitted while the same pane is resizing reads the screen only after the resize settles", hang, async () => {
+for (const label of ["a prompt", "an image prompt"]) void test(`${label} admitted while the same pane is resizing reads the screen only after the resize settles`, hang, async () => {
+  const attachments = label === "a prompt" ? undefined : {
+    write: () => Promise.resolve([IMAGE_PATH]), remove: () => Promise.resolve(), forgetPane: () => Promise.resolve(),
+  };
   const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
   let finishResize = (): void => undefined;
   let readsDuringResize = -1;
   const reply = await sendPrompt(daemon, true, {
-    budgetMs: 1998,
+    budgetMs: attachments === undefined ? 1998 : BUDGET_MILLISECONDS,
+    ...(attachments === undefined ? {} : { attachments }),
     resizePane: () => new Promise((resolve) => {
       finishResize = () => resolve({ kind: "applied", geometry: { columns: 109, rows: 20 } });
     }),
@@ -405,7 +416,7 @@ void test("a prompt admitted while the same pane is resizing reads the screen on
   });
   assert.equal(readsDuringResize, 0);
   assert.equal(reply.outcome, "ok");
-  assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+  assert.deepEqual(daemon.methods().slice(0, 3), ["agent.get", "pane.read", attachments === undefined ? "agent.prompt" : "pane.send_text"]);
 });
 
 void test("a command admitted while its pane is resizing reads the screen only after the resize settles", hang, async () => {
@@ -598,6 +609,25 @@ void test("a Windows Claude first brief still in the same composer gets only one
 
 });
 
+void test("a dim suggestion lets a Windows first brief recover a swallowed Enter", hang, async () => {
+  const brief = "Reply with READY";
+  class SuggestionDaemon extends GuardDaemon {
+    public override request(...args: Parameters<GuardDaemon["request"]>) {
+      if (args[1] === "pane.read" && !this.typed()) {
+        const suggestion = 'Try "npm test"';
+        const painted = args[2].format === "ansi" ? `\u001b[2m${suggestion}\u001b[0m` : suggestion;
+        this.screen = `${RULE}\n❯\u00a0${painted}\n${RULE}`;
+      }
+      return super.request(...args);
+    }
+  }
+  const daemon = new SuggestionDaemon("claude", IDLE_SCREEN);
+  daemon.afterPrompt = () => { daemon.screen = `${RULE}\n❯\u00a0${brief}\n${RULE}`; };
+  assert.equal((await sendPrompt(daemon, true, { firstBrief: brief, platform: "win32" })).outcome, "ok");
+  assert(daemon.calls.some(call => call.method === "pane.read" && call.params.format === "ansi"));
+  assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["enter"]]);
+});
+
 const PROOF: CommandProofReader = { mark: () => Promise.resolve(42), read: () => Promise.resolve(undefined) };
 
 void test("a prompt that requires an idle empty composer types once over one, and otherwise types nothing", hang, async () => {
@@ -631,6 +661,64 @@ void test("a prompt that requires an idle empty composer types once over one, an
   menu.status = "idle";
   assert.equal(refusalCode(await sendPrompt(menu, false, { commandProof: PROOF, requireIdleEmpty: SESSION_ID })), "prompt-menu-open");
   assert.equal(menu.typed(), false);
+});
+
+const SESSION_COMMAND = "/model  haiku ";
+const SESSION_COMMAND_OPTIONS = {
+  commandProof: PROOF, requireIdleEmpty: SESSION_ID, sessionCommand: SESSION_COMMAND,
+  expectedAgent: { terminalId: "term_fixture", sessionId: SESSION_ID },
+};
+
+void test("a session command checks the live pane at the write and preserves every byte", hang, async () => {
+  const idle = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  idle.status = "idle";
+  const delivered = await sendPrompt(idle, false, SESSION_COMMAND_OPTIONS);
+  assert.equal(delivered.outcome, "ok");
+  assert.equal(idle.promptWritesWithConnect, true);
+  assert.deepEqual(idle.calls.find(({ method }) => method === "agent.prompt")?.params, { target: PANE_ID, text: SESSION_COMMAND });
+  assert.deepEqual(idle.methods(), ["agent.get", "pane.read", "agent.prompt", "pane.read"]);
+  for (const name of ["bash-permission-prompt", "claude-single-question-plain", "slash-autocomplete", "idle-draft-ansi", "image-prompt-held", "queued-while-busy", "turn-running-ansi"]) {
+    const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+    daemon.status = "idle";
+    daemon.atPromptConnect = () => { daemon.screen = fixture(name); };
+    assert.equal((await sendPrompt(daemon, false, SESSION_COMMAND_OPTIONS)).outcome, "refused", name);
+    assert.equal(daemon.typed(), false, name);
+  }
+  const replaced = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  replaced.status = "idle";
+  replaced.atPromptConnect = () => {
+    replaced.agentRecordSet = true;
+    replaced.agentRecord = { agent: "claude", pane_id: PANE_ID, terminal_id: "replacement", agent_status: "idle",
+      agent_session: { agent: "claude", value: "replacement" } };
+  };
+  assert.equal((await sendPrompt(replaced, false, SESSION_COMMAND_OPTIONS)).outcome, "refused");
+  assert.equal(replaced.typed(), false);
+});
+
+void test("a session command refuses a working agent over an empty line", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "working";
+  assert.equal(refusalCode(await sendPrompt(daemon, false, SESSION_COMMAND_OPTIONS)), "busy");
+  assert.equal(daemon.typed(), false);
+});
+
+void test("a session command refuses a different terminal with the same pane and session", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.agentRecordSet = true;
+  daemon.agentRecord = { agent: "claude", pane_id: PANE_ID, terminal_id: "replacement", agent_status: "idle",
+    agent_session: { agent: "claude", value: SESSION_ID } };
+  assert.equal(refusalCode(await sendPrompt(daemon, false, SESSION_COMMAND_OPTIONS)), "not-found");
+  assert.equal(daemon.typed(), false);
+});
+
+void test("a question appearing after a session command write replaces the delivered result", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  daemon.afterPrompt = () => { daemon.screen = QUESTION_SCREEN; };
+  const time = new SteppedTime();
+  const reply = await sendPrompt(socketDaemon(daemon, time, () => undefined), false, { ...SESSION_COMMAND_OPTIONS, time });
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { accepted: true, sessionCommand: "menu-open" });
+  assert.equal(daemon.calls.filter(({ method }) => method === "agent.prompt").length, 1);
 });
 
 void test("an ordinary guarded prompt reads, types and answers as before on a connector that can check for commands", hang, async () => {

@@ -47,7 +47,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
-import { isNoAccountRefusal } from "../gateway-accounts.ts";
+import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -212,9 +212,15 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
+function placementOffer(nodeId: string, startId: string, { kind, paidKey }: AgentSpawnManagedMessage,
+  route: ManagedRoute): PlacementOffer {
+  return { nodeId, startId, kind, route, ...(paidKey === undefined ? {} : { paidKey }) };
+}
+
 function matchesPlacementOffer(confirmation: PlacementOffer | undefined, offer: PlacementOffer): boolean {
   return confirmation?.nodeId === offer.nodeId && confirmation.startId === offer.startId
-    && confirmation.kind === offer.kind && sameManagedRoute(confirmation.route, offer.route);
+    && confirmation.kind === offer.kind && confirmation.paidKey === offer.paidKey
+    && sameManagedRoute(confirmation.route, offer.route);
 }
 
 function refusedPlacementStatus(error: ReservationRefused, reservation: LaneReservation | undefined): "consumed" | "reusable" {
@@ -697,6 +703,8 @@ export class SpawnHandler {
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
+  /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
+  readonly #paidRefusals = new WeakMap<ErrorMessage, "machine" | "start">();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -914,7 +922,7 @@ export class SpawnHandler {
       }
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
-      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route };
+      const offer = placementOffer(nodeId, placement.startId, selected, route);
       if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
         return response("confirm", { offer });
       }
@@ -1008,7 +1016,11 @@ export class SpawnHandler {
     try {
       const reading = placementPort.read(message.nodeId, message.kind);
       if (message.kind === "gemini" && (typeof reading === "string" || !isGeminiGatewayRoute(reading.route))) return "gemini-unqualified";
-      if (typeof reading === "string") return reading;
+      if (typeof reading === "string") {
+        // An unusable route ends a paid start before any preflight, and no other machine's key answers for it.
+        const unusable = message.paidKey !== undefined && this.#launchRouteFor?.(message.nodeId, message.kind)?.route === "unusable";
+        return unusable ? this.startRefusal(message, reading, true) : reading;
+      }
       const expectedRoute = message.kind === "gemini" ? { kind: message.kind, route: reading.route } : undefined;
       const preflight = await this.preflightSpawn(message, { ...requester, requestId: message.requestId,
         ...(expectedRoute === undefined ? {} : { expectedRoute }) });
@@ -1053,10 +1065,7 @@ export class SpawnHandler {
     });
     const ready = checked.filter(candidate => typeof candidate !== "string" && "candidate" in candidate);
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
-    const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
-      ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
-        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message)))
-      : undefined;
+    const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0 ? this.#fleetRefusal(checked) : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
@@ -1066,6 +1075,15 @@ export class SpawnHandler {
       code: ready.length === 0
         ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate)?.code : undefined,
     };
+  }
+
+  /** What to say when no machine can take an automatic start; a machine's own reason speaks only when all gave one. */
+  #fleetRefusal(checked: readonly unknown[]): ErrorMessage | undefined {
+    const refusals = checked.filter((entry): entry is ErrorMessage => typeof entry === "object" && entry !== null && "code" in entry);
+    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || isNoAccountRefusal(entry.message)
+      || this.#paidRefusals.get(entry) === "start");
+    const everyMachines = refusals.length === checked.length && refusals.every(entry => this.#paidRefusals.get(entry) === "machine");
+    return shared ?? (everyMachines ? refusals[0] : undefined);
   }
 
   private async spawn(
@@ -1561,7 +1579,7 @@ export class SpawnHandler {
     const refusal = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
       ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester));
     if (refusal !== undefined) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", refusal) };
+      return { kind: "error", response: this.startRefusal(message, refusal, refusal === NO_PAID_GATEWAY) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1593,6 +1611,12 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private startRefusal(message: AgentSpawnMessage, refusal: string, thisMachine: boolean): ErrorMessage {
+    const response = this.preSendError(message, "validation-failed", refusal);
+    if (message.paidKey !== undefined) this.#paidRefusals.set(response, thisMachine ? "machine" : "start");
+    return response;
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {

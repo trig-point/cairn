@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
@@ -342,7 +342,8 @@ export type IdentityHarness = Readonly<{
 }>;
 
 export async function identityHarness(
-  options: Readonly<{ laneTickets?: true; allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean }> = {},
+  options: Readonly<{ laneTickets?: true; allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean;
+    paidSessions?: Readonly<Record<string, string>> }> = {},
 ): Promise<IdentityHarness> {
   const directory = await mkdtemp(join(tmpdir(), "cairn-identity-harness-"));
   const storePath = resolveAgentIdentitiesPath(join(directory, "dispatch-roster.json"));
@@ -360,6 +361,11 @@ export async function identityHarness(
   });
   server.useAuthority(authority);
   const world = new IdentityWorld();
+  const paidFolder = join(directory, "paid-sessions");
+  for (const [sessionId, key] of Object.entries(options.paidSessions ?? {})) {
+    await mkdir(paidFolder, { recursive: true });
+    await writeFile(join(paidFolder, sessionId), key);
+  }
   const threadOpens: string[] = [];
   let sessionCount = 0;
   const agentIdentities: ConnectorAgentIdentities = {
@@ -420,6 +426,7 @@ export async function identityHarness(
     reconnectMaxDelayMs: 5,
     socketFactory: uplink.connectorSocketFactory,
     agentIdentities,
+    paidConversationsPath: paidFolder,
     ...(options.laneTickets === undefined ? {} : { startAttemptStateRoot: directory }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
     ...(options.sessionFind === undefined

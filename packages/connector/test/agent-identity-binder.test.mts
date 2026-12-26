@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -23,7 +24,7 @@ import { fakeSockets } from "./support/fake-socket.mts";
 import { awaitWithDeadline } from "./support/await-with-deadline.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
-import { shutdownFixture } from "./support/shutdown-fixture.mts";
+import { nextShutdownMessage, shutdownFixture } from "./support/shutdown-fixture.mts";
 
 const CLAUDE_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
 const CODEX_ID = "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d";
@@ -769,11 +770,29 @@ void test("a second Gemini in a pane takes it over from the first", () => {
 void test("through the connector, the list that shows an agy gone is judged with what the sync last read",
   { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" }, async (context) => {
     const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-connector-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
     const geminiHome = join(directory, "gemini");
     await mkdir(join(geminiHome, "presence"), { recursive: true });
-    // This process stands in for agy: it holds the lock of the conversation it moved to.
-    const lock = await open(join(geminiHome, "presence", `${CLEARED}.lock`), "w");
-    context.after(async () => { await lock.close(); await rm(directory, { recursive: true, force: true }); });
+    // macOS ps needs the fixture's pane marker in its startup environment.
+    const agyProcess = spawn(process.execPath, ["-e", `
+      const { openSync, closeSync } = require("node:fs");
+      const lock = openSync(process.argv[1], "w");
+      process.once("disconnect", () => closeSync(lock));
+      process.send("ready");
+    `, join(geminiHome, "presence", `${CLEARED}.lock`)], {
+      env: { HERDR_PANE_ID: "w1:p1" },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      windowsHide: true,
+    });
+    const exited = agyProcess.pid === undefined ? Promise.resolve() :
+      new Promise<void>((resolve) => agyProcess.once("exit", () => resolve()));
+    context.after(async () => {
+      if (agyProcess.connected) agyProcess.disconnect();
+      await exited;
+    });
+    assert.equal(await awaitWithDeadline(nextShutdownMessage(agyProcess), "the agy lock fixture"), "ready");
+    const agyPid = agyProcess.pid;
+    assert.ok(agyPid);
     const summaries = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
     summaries.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
     summaries.prepare("INSERT INTO conversation_summaries VALUES (?, 2)").run(CLEARED);
@@ -787,22 +806,28 @@ void test("through the connector, the list that shows an agy gone is judged with
     let listedSession = MINE;
     // The sync asks for a list when it first reads the lock, and again when its pass has reported.
     const reported = Promise.withResolvers<void>();
+    const diagnostics: string[] = [];
+    const onDiagnostic = (message: string, error?: unknown) => {
+      diagnostics.push(error instanceof Error ? `${message} ${error.message}` : message);
+      if (message.startsWith("Gemini ") && error !== undefined) reported.reject(new Error("the sync pass failed"));
+    };
     let asked = 0;
     const rotations: SessionRotation[] = [];
     const sockets = fakeSockets();
-    const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), onDiagnostic: () => undefined,
+    const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), onDiagnostic,
       startCodexThreadServer: () => assert.fail("unexpected Codex process"), startMuseSessionServer: () => assert.fail("unexpected Muse process") });
     const hintWriter = new IdentityHintWriter((updates) => rewriteIdentityHints(path, updates), () => undefined);
     const daemon = { request: (_node: string, method: string) => {
       if (method === "pane.get") return Promise.resolve({ pane: { terminal_id: "term-1", workspace_id: "w1", agent_session: geminiTuple(listedSession) } });
       if (method === "pane.process_info") {
-        return Promise.resolve({ process_info: { foreground_process_group_id: process.pid,
-          foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } });
+        return Promise.resolve({ process_info: { foreground_process_group_id: agyPid,
+          foreground_processes: [{ pid: agyPid, name: "agy", argv: ["agy"] }] } });
       }
       if (method === "pane.report_agent_session") listedSession = CLEARED;
       return Promise.resolve(method === "agent.get" ? { agent: {} } : {});
     } };
     const connector = shutdownFixture({
+      onDiagnostic,
       socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), transcript: { geminiHome },
       daemonClient: daemon as unknown as HerdrDaemonClient,
       feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; },
@@ -829,9 +854,11 @@ void test("through the connector, the list that shows an agy gone is judged with
       return read.records[0]?.attached?.otherSession;
     };
 
-    await list([agy(MINE)]);
     // The helper also keeps the loop alive: reading a process start time holds nothing open.
-    await awaitWithDeadline(reported.promise, "the sync pass");
+    const syncPass = awaitWithDeadline(reported.promise, "the sync pass").catch((error: Error) => {
+      throw new Error([error.message, ...diagnostics].join("\n"), { cause: error });
+    });
+    await Promise.all([syncPass, list([agy(MINE)])]);
     // One turn of the loop, so the pass has ended and the next list starts one of its own.
     await new Promise((done) => setImmediate(done));
     await list([]);

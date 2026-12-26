@@ -1,6 +1,7 @@
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
@@ -356,6 +357,8 @@ export type FleetConnectorOptions = Readonly<{
   parentLinks?: AgentParentLinks;
   /** When absent, every agent is forwarded without a model or effort read from its pane. */
   launchReadback?: LaunchReadback;
+  /** Marks each row whose conversation is recorded on a paid key, and tells its record what it runs on. */
+  paidPanes?: PaidPaneReader;
   livePermissionMode?: LivePermissionModeReader;
   slashCommands?: SlashCommandReader;
   /** Absent where this machine cannot read Claude Code's session files; the hello then says nothing. */
@@ -592,6 +595,7 @@ function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): v
 
 export class FleetConnector {
   private readonly checkedTerminals = new Map<string, string>();
+  private readonly panesWithImageDrafts = new Set<string>();
   private readonly options: FleetConnectorOptions;
   private readonly socketFactory: UplinkSocketFactory | undefined;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
@@ -795,6 +799,7 @@ export class FleetConnector {
           githubLaneReady: options.githubLaneReady,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
+          panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
           agentProfileStateRoot: options.agentProfileStateRoot,
           ...starts,
@@ -2267,8 +2272,8 @@ export class FleetConnector {
     return this.options.daemonClient === undefined || this.options.sessionTokens === undefined ? {} : { agentSessionsTokens: true };
   }
 
-  private commandProofHello(): Readonly<{ agentCommandProof?: true }> {
-    return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true };
+  private commandProofHello(): Readonly<{ agentCommandProof?: true; sessionCommands?: true }> {
+    return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true, sessionCommands: true };
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
@@ -2301,8 +2306,7 @@ export class FleetConnector {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
       identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
-      // The gateway route marks its own rows, in the feed tap it wraps around this one.
-      paidPanes: undefined,
+      paidPanes: this.options.paidPanes === undefined ? undefined : { apply: (list) => this.stampPaid(list) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,
@@ -2313,6 +2317,15 @@ export class FleetConnector {
       slashCommands: this.options.slashCommands,
       activeRuns: this.options.activeRuns,
     });
+  }
+
+  private stampPaid(event: RawFeedEvent): RawFeedEvent {
+    const reader = this.options.paidPanes;
+    if (reader === undefined) return event;
+    const stamped = reader.apply(event);
+    const seen = stamped.event === "agent.list" ? reader.seen(stamped.agents) : [];
+    if (seen.length > 0) this.options.agentIdentities?.hintWriter.write(seen);
+    return stamped;
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
@@ -2368,7 +2381,10 @@ export class FleetConnector {
     let checkedGeneration: number | undefined;
     this.feedUnsubscribe = this.options.feedSource.subscribe(
       (event: RawFeedEvent) => {
-        if (event.event === "pane.closed" || event.event === "pane.exited") this.checkedTerminals.delete(event.data.pane_id);
+        if (event.event === "pane.closed" || event.event === "pane.exited") {
+          this.checkedTerminals.delete(event.data.pane_id);
+          this.panesWithImageDrafts.delete(event.data.pane_id);
+        }
         if (this.controlLink === link) {
           if (event.event === "agent.list") {
             this.latestAgentList = event;
