@@ -33,7 +33,10 @@ import {
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
   ATTACHMENT_WRITE_FAILED_TEXT,
+  MENU_OPEN_TEXT,
   NO_ATTACHMENT_SUPPORT_TEXT,
+  NO_CLAUDE_COMPOSER_TEXT,
+  PANE_UNREAD_TEXT,
   PROMPT_HELD_TEXT,
   PromptAttachmentRefusal,
 } from "./prompt-attachment-refusal.ts";
@@ -564,9 +567,9 @@ export function createRemoteInputPort(options: RemoteInputPortOptions): RemoteIn
 
 /** The connector's refusals of a prompt made before anything was typed; daemon-refused is herdr's agent_blocked. */
 const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
-  ["prompt-menu-open", "a menu or question is open"],
-  ["prompt-composer-unconfirmed", "no ready Claude composer was recognised"],
-  ["prompt-pane-unread", "the pane could not be read"],
+  ["prompt-menu-open", MENU_OPEN_TEXT],
+  ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
+  ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 

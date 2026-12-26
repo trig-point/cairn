@@ -1,0 +1,12 @@
+
+
+
+
+
+
+
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────── sample session name ─[0m
+❯ [0m[2mTry "edit <filepath> to…"[0m
+[0m[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;255;193;7m⏵⏵ auto mode on [0m[38;2;168;168;168m(shift+tab to cycle) · ← 2 agents[0m
+  [0m[38;2;255;193;7m⚠ claude.ai connectors are disabled because ANTHROPIC_API_KEY or another auth source is set and takes precedence o…[0m

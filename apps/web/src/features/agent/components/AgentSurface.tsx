@@ -780,6 +780,7 @@ function PaneWithChat({
             {paneContent}
           </div>
         </div>
+        {phone ? <span className="pointer-events-none absolute end-1 bottom-1 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-below:block">More below</span> : null}
       </div>
       {chat === null ? null : (
         <div
@@ -1276,7 +1277,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
     ? killControlState(agent.occurrenceId).notice
     : null;
   return (
-    <div className={`${props.phone ? PHONE_NOTICES : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
+    <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
       <InputReadingNotice agent={agent} />
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
@@ -1384,6 +1385,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
 
   const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt });
 
+  const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
   // The phone's row and the header's line have a fixed height, so a notice that comes or goes cannot refit the terminal.
   const notices = <SurfaceNotices {...props} terminal={effectiveTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
@@ -1458,7 +1460,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   // the terminal nor the composer. On the phone the wrappers are display:contents and each slot
   // takes its own grid row.
   return (
-    <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"}>
+    <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"} data-agent-kind={agent.agentKind}>
       <div className={classes.grid}>
         <div className={classes.head}>
           <SurfaceHeadSlots
@@ -1486,15 +1488,13 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             </div>
           ) : null}
           {answer === null ? null : (
-            <div className={classes.question}>
-              <SurfaceQuestion answer={answer} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
-            </div>
+            <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget} />
           )}
         </div>
         <div className={classes.columns} data-agent-surface-columns>
           <div className={classes.mainColumn} data-agent-main-column>
             <div className={classes.frameSlot} data-agent-frame-slot="">{terminalFrame}</div>
-            <div className={classes.composerSlot}>{promptInput}</div>
+            <div className={classes.composerSlot} data-composer-slot="">{promptInput}</div>
           </div>
         </div>
         <KeyBarSlot keyRow={viewState.view === "terminal" ? terminal.keyRow : null} phone={phone} />
@@ -1508,7 +1508,7 @@ function KeyBarSlot({ keyRow, phone }: Readonly<{ keyRow: ReactNode; phone: bool
   if (keyRow === null || keyRow === undefined) {
     return null;
   }
-  return <div className={phone ? "sticky bottom-0 z-30 row-start-7" : "row-start-3"}>{keyRow}</div>;
+  return <div className={phone ? `sticky bottom-0 z-30 row-start-7 ${GIVES_WAY}` : "row-start-3"}>{keyRow}</div>;
 }
 
 interface SurfaceClasses {
@@ -1524,6 +1524,10 @@ interface SurfaceClasses {
   readonly composerSlot: string;
 }
 
+// While an answer is typed on a phone, these leave their room to the question. They stay where the operator
+// last went to the composer or the terminal. Each class is written out whole, for Tailwind to find it.
+const GIVES_WAY = "in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
+const EMPTY_GIVES_WAY = "not-has-[>:not(:empty)]:in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
 const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0";
 // The rest of the header's line, with room for "Send failed" kept free: a long notice is cut, and its tooltip has the full text.
 // The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
@@ -1555,7 +1559,7 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   columns: "contents",
   mainColumn: "contents",
   frameSlot: "row-start-4 grid min-h-0 pt-2",
-  composerSlot: "row-start-6",
+  composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
 
 function SurfaceHeadSlots({
@@ -1607,9 +1611,33 @@ function SurfaceHeadSlots({
   );
 }
 
+/** Keeps the text typed for a question until another question comes or an answer to it is taken. */
+function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfaceProps["question"], record: AnswerRecord | undefined) {
+  const held = useRef({ key: "", text: "" });
+  const key = question == null ? null : JSON.stringify([agent.machine, agent.sessionId, question.id]);
+  const taken = question != null && record?.questionId === question.id && record.status === "accepted";
+  if (key !== null && (key !== held.current.key || taken)) {
+    held.current = { key, text: "" };
+  }
+  return held;
+}
+
+/** The answer box in its row, with the sign that the question starts out of sight where the person answers. */
+function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+  return (
+    <div className={`relative ${className}`} data-question-id={answer.question.id}>
+      {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
+      <SurfaceQuestion answer={answer} draft={draft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
+    </div>
+  );
+}
+
 /** The answer's text and send state live here, above the range's classes, so unfolding keeps them. */
-function SurfaceQuestion({ answer, wide, noticeTarget }: { answer: AnswerFormInput; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
-  const form = useAnswerForm(answer);
+function SurfaceQuestion({ answer, draft, wide, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+  const form = useAnswerForm({ ...answer, initialAnswer: draft.current.text });
+  useLayoutEffect(() => {
+    draft.current.text = form.answer;
+  }, [draft, form.answer]);
   // The box takes rows from the terminal, and a pane refit to fewer rows can push the question off
   // the agent screen, which closes the box. The fit waits until the box closes. CAI-3785.
   useLayoutEffect(() => beginLayoutMove("question"), []);
