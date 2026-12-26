@@ -328,6 +328,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   The full text stays in the tooltip, and the colour that marks a waiting box stays. Tests: a known reason; no reason; the list below the map.
 - [ ] 9.37 The review store sends when a round started, so a round counts at its start and not only when it was recorded (CAI-7083)
   Split from 9.30, which accepts the field before anything sends it. Tests: a round with a start; an older round without one; a start after the end.
+- [ ] 9.38 The host loads a tracked project's stored facts again only when they changed (CAI-7064)
+  Today one click reads the facts of every project, about 1.3 seconds on the real host, and the board's pass reads them all again for each listed project. Tests: two reads without a change; a change of a ticket, a merge and a project; a removed project; a restored store; a pass over several projects.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -496,7 +498,8 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.34", "ticket": "CAI-7060", "noPr": null, "dependsOn": ["9.8"], "complexity": "judgment", "gate": "none" },
     { "task": "9.35", "ticket": "CAI-7088", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "9.36", "ticket": "CAI-7089", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.37", "ticket": "CAI-7083", "noPr": null, "dependsOn": ["9.30"], "complexity": "standard", "gate": "none" }
+    { "task": "9.37", "ticket": "CAI-7083", "noPr": null, "dependsOn": ["9.30"], "complexity": "standard", "gate": "none" },
+    { "task": "9.38", "ticket": "CAI-7064", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

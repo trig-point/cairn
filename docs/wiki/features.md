@@ -16,6 +16,10 @@ Related pages: [Agent states](agent-states.md) for the rail's words,
 The agent page has a **Terminal** and **Chat** switch. Chat shows the agent's conversation as
 messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
+If the machine reconnects and the original launch is missing, the page follows the only agent
+with that conversation on the machine and keeps the selected view. A recorded departure still
+shows the departure page.
+
 - Each prompt names its sender. Yours read `You`, or `You · ask answer` when it is your reply to an
   ask, on the right. Prompts from other agents sit on the left and read `Your director`,
   `Your orchestrator`, `Director`, `Orchestrator` or `Lane`, followed by the sender's name and,
@@ -292,6 +296,11 @@ including `--template` for saved spawn templates.
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
 
+- **browse** opens the folder picker. Type in its box to keep only the folders in the current one
+  whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
+  open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
+  folder left. Text with a slash or backslash, or starting with a drive such as `C:`, is a path:
+  press Enter to go there.
 - **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
   **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
   and `cairn lane start --template <id>` uses one.

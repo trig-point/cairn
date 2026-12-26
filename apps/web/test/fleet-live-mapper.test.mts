@@ -135,8 +135,8 @@ void test("keeps an unfinished agent list on the machine's feed until a status s
     firstObservedAt,
   );
   assert.equal(unfinished.feeds[0]?.rosterComplete, false);
-  const finished = reduceFleetMessage(unfinished, feedStatus("machine-a", "feed-available"), secondObservedAt);
-  assert.equal(finished.feeds[0]?.rosterComplete, undefined);
+  const finished = reduceFleetMessage(unfinished, { ...feedStatus("machine-a", "feed-available"), rosterComplete: true }, secondObservedAt);
+  assert.equal(finished.feeds[0]?.rosterComplete, true);
 });
 
 void test("maps a qualified parent reference into a synthetic orchestrator group", () => {
