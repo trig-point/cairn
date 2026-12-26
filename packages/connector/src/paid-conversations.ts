@@ -2,11 +2,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
 import { paidConversationCause, type StartRefusalCause } from "@cairn/contract/fleet";
-import type { CodexSessionRoute } from "./codex-paid-session.ts";
 import { writeFileDurably } from "./durable-write.ts";
 import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 
 export type LaunchAccount = string | null;
+
+/** "paid" is a file that names only one of the paid provider and a key's model; with both, it names the key. */
+export type CodexSessionRoute = "paid" | "ordinary" | "unreadable" | Readonly<{ paidKey: string }>;
 
 /** How long a paid port waits for its hook, and the hook for itself. */
 export const PAID_HOOK_WAIT_MILLISECONDS = 10_000;

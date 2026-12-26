@@ -1,6 +1,7 @@
 import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { PAID_MODEL_PREFIX, paidKeyName } from "@cairn/contract";
+import type { CodexSessionRoute } from "./paid-conversations.ts";
 import { PAID_CODEX_PROVIDER } from "./model-gateway/codex-default.ts";
 import { codexRolloutSettings } from "./session-settings.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
@@ -9,8 +10,7 @@ import { codexSessionFile } from "./sessions/tokens.ts";
 const FIRST_LINE_LIMIT_BYTES = 1024 * 1024;
 
 /** Whether a session with no paid record ran on a paid key; "unreadable" when its file can't say. */
-/** "paid" is a file that names only one of the paid provider and a key's model; with both, it names the key. */
-export type CodexSessionRoute = "paid" | "ordinary" | "unreadable" | Readonly<{ paidKey: string }>;
+export type { CodexSessionRoute };
 
 async function archivedSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
   const folder = join(codexHome, "archived_sessions");
