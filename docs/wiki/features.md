@@ -49,8 +49,8 @@ the images.
   Enter to pick one, or Esc to close it.
 - **Attach image** adds PNG or JPEG images to the prompt, up to 4 per prompt, 16 MB each and
   32 MB in all. Each thumbnail has a **Remove** button. A machine that can't take images yet says
-  `This machine can't take images yet.` On a touch screen, **Take photo** beside it opens the
-  camera and attaches the photo the same way.
+  `This machine can't take images yet.` On a touch screen the button asks first:
+  **Take photo** opens the camera and **Choose photo** opens your existing photos.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`

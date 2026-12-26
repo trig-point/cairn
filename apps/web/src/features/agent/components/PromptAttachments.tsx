@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
-import { Button } from "../../../shared/ui/index.ts";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldImageSendOutcome, type RecentSend } from "../surfaceState.ts";
 import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
 import {
@@ -203,6 +203,7 @@ export function AttachImageButton({
   const inputRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const touch = useCoarsePointer();
+  const [choosing, setChoosing] = useState(false);
   if (!visible) {
     return null;
   }
@@ -210,6 +211,11 @@ export function AttachImageButton({
     const files = Array.from(changeEvent.currentTarget.files ?? []);
     changeEvent.currentTarget.value = "";
     onFiles(files);
+  };
+  // Clicked inside the tap itself: a phone's browser refuses to open a file input later.
+  const open = (input: RefObject<HTMLInputElement | null>): void => {
+    setChoosing(false);
+    input.current?.click();
   };
   const buttonProps = {
     className: `${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`,
@@ -232,9 +238,6 @@ export function AttachImageButton({
         tabIndex={-1}
         type="file"
       />
-      <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach" onClick={() => inputRef.current?.click()}>
-        <ImageIcon aria-hidden className="size-5!" />
-      </Button>
       {touch ? (
         <>
           <input
@@ -248,11 +251,29 @@ export function AttachImageButton({
             tabIndex={-1}
             type="file"
           />
-          <Button {...buttonProps} aria-label="Take photo" onClick={() => cameraRef.current?.click()}>
-            <Camera aria-hidden className="size-5!" />
-          </Button>
+          <Popover open={choosing} onOpenChange={setChoosing}>
+            <PopoverTrigger asChild>
+              <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach">
+                <ImageIcon aria-hidden className="size-5!" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" aria-label="Attach image" className="flex w-auto min-w-44 flex-col p-1" side="top">
+              <Button className="min-h-11 justify-start" onClick={() => open(cameraRef)} type="button" variant="ghost">
+                <Camera aria-hidden />
+                Take photo
+              </Button>
+              <Button className="min-h-11 justify-start" onClick={() => open(inputRef)} type="button" variant="ghost">
+                <ImageIcon aria-hidden />
+                Choose photo
+              </Button>
+            </PopoverContent>
+          </Popover>
         </>
-      ) : null}
+      ) : (
+        <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach" onClick={() => open(inputRef)}>
+          <ImageIcon aria-hidden className="size-5!" />
+        </Button>
+      )}
     </>
   );
 }

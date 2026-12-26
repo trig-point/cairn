@@ -214,20 +214,33 @@ async function openComposer(browser: Browser, width: number, touch: boolean): Pr
   return page;
 }
 
-void test("Take photo shows beside Attach image on a touch screen only, in one row with no sideways scroll", ceiling, async () => {
+void test("on a touch screen the image button offers Take photo and Choose photo, and with a mouse it opens the picker", ceiling, async () => {
   await withBrowser(async (browser) => {
     for (const [width, touch] of [[390, true], [360, true], [1280, false]] as const) {
       const page = await openComposer(browser, width, touch);
-      assert.equal(await page.getByRole("button", { name: "Take photo" }).count(), touch ? 1 : 0, `${String(width)} px`);
-      assert.equal(await page.locator("input[type=file][capture]").count(), touch ? 1 : 0);
-      assert.equal(await page.locator("[data-prompt-attachment-input]").getAttribute("capture"), null);
-      if (touch) {
-        const tops = await Promise.all(["Attach image", "Take photo"].map(async (name) => (await page.getByRole("button", { name }).boundingBox())!.y));
-        const text = (await page.locator("textarea").boundingBox())!;
-        assert.equal(tops[0], tops[1]);
-        assert.ok(tops[0]! < text.y + text.height, "the buttons share the text box's row");
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      const attach = page.getByRole("button", { name: "Attach image" });
+      const take = page.getByRole("button", { name: "Take photo" });
+      assert.equal(await page.locator("input[type=file][capture]").count(), touch ? 1 : 0, `${String(width)} px`);
+      assert.equal(await take.count(), 0);
+      if (!touch) {
+        const chooser = page.waitForEvent("filechooser");
+        await attach.click();
+        assert.equal(await (await chooser).element().getAttribute("capture"), null);
+        assert.equal(await take.count(), 0);
+        await page.close();
+        continue;
       }
+      await attach.tap();
+      const lines = await Promise.all([take, page.getByRole("button", { name: "Choose photo" })].map(async (line) => (await line.boundingBox())!.height));
+      assert.ok(lines.every((height) => height >= TOUCH_TARGET_MINIMUM_PX), JSON.stringify(lines));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.keyboard.press("Escape");
+      await take.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Attach image");
+      await attach.tap();
+      await take.waitFor();
+      await page.touchscreen.tap(width / 2, 100);
+      await take.waitFor({ state: "detached" });
       await page.close();
     }
   });
@@ -238,21 +251,27 @@ void test("a photo is attached like a picked image, and a camera closed without 
     const page = await openComposer(browser, 390, true);
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64");
     const previews = page.getByRole("list", { name: "Attached images" }).getByRole("img");
+    /** Taps the line and returns what the input it opened asks the phone for. */
+    const openFrom = async (line: "Take photo" | "Choose photo"): Promise<(string | null)[]> => {
+      await page.getByRole("button", { name: "Attach image" }).tap();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: line }).tap();
+      const input = (await chooser).element();
+      await page.getByRole("button", { name: line }).waitFor({ state: "detached" });
+      return Promise.all(["accept", "capture"].map(async (name) => (await input).getAttribute(name)));
+    };
     await page.locator("textarea").fill("Look.");
+    assert.deepEqual(await openFrom("Choose photo"), ["image/png,image/jpeg", null]);
     await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "picked.png", mimeType: "image/png", buffer: png });
     await previews.first().waitFor();
+    assert.deepEqual(await openFrom("Take photo"), ["image/png,image/jpeg", "environment"]);
     const camera = page.locator("[data-prompt-camera-input]");
-    assert.equal(await camera.getAttribute("accept"), "image/png,image/jpeg");
-    assert.equal(await camera.getAttribute("capture"), "environment");
-    const chooser = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "Take photo" }).click();
-    assert.equal(await (await chooser).element().getAttribute("capture"), "environment");
     await camera.setInputFiles([]);
     await camera.setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
     await previews.nth(1).waitFor();
     assert.deepEqual(await previews.evaluateAll((images) => images.map((image) => image.getAttribute("alt"))), ["picked.png", "photo.png"]);
     assert.equal(await page.locator("textarea").inputValue(), "Look.");
-    await page.getByRole("button", { name: "Remove photo.png" }).click();
+    await page.getByRole("button", { name: "Remove photo.png" }).tap();
     await previews.nth(1).waitFor({ state: "detached" });
   });
 });
