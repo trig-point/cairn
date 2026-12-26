@@ -2,8 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../../src/tracked-work-store.ts";
 
 /**
- * A real store file whose writes do not wait for the disk. The product's setting makes every small write wait, and files
- * running side by side on one Windows disk then pass the test file limit. Not for a test of what survives a power loss.
+ * A real store file whose writes do not wait for the disk. The product's setting makes every small write wait, and on a
+ * slow Windows disk test files then run out of time. Not for a test of what survives a power loss.
  */
 export function openFastStore(path: string, options: Omit<TrackedWorkStoreOptions, "databaseFactory"> = {}): ReturnType<typeof TrackedWorkStore.open> {
   let database: DatabaseSync | undefined;
