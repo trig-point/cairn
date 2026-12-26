@@ -71,7 +71,11 @@ export const useUpdatePanel = create<Readonly<{
   open: (openRunId) => set({ openRunId }),
   mark(nodeId, runId, dismissed) {
     // Another tab may have dismissed a row since this one read them.
-    const marks = { ...get().marks, ...savedMarks(), [nodeId]: { runId, dismissed } };
+    const saved = savedMarks();
+    const earlier = saved[nodeId];
+    // Seeing a run never takes back its dismissal in another tab.
+    const kept = dismissed === false && earlier?.runId === runId ? earlier : { runId, dismissed };
+    const marks = { ...get().marks, ...saved, [nodeId]: kept };
     set({ marks });
     try {
       localStorage.setItem(MARKS_KEY, JSON.stringify(marks));

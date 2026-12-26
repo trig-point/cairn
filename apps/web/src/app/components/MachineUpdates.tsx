@@ -69,9 +69,11 @@ function UpdateList(): React.JSX.Element | null {
   const view = useMachineUpdateView();
   const marks = useUpdatePanel((state) => state.marks);
   const feeds = useFleetSnapshot().data?.feeds;
+  // On a phone, an open output scrolls in here, so the page below keeps its room.
+  const height = useLayoutRange() === "phone" ? "max-h-[25dvh]" : "max-h-[60dvh]";
   const shown = view?.runs.filter((run) => isUpdateShown(run, marks[run.nodeId])) ?? [];
   if (shown.length === 0) return null;
-  return <section aria-label="Machine updates" className="max-h-[60dvh] overflow-y-auto border-b border-border bg-surface px-4 py-2 text-step--1">
+  return <section aria-label="Machine updates" className={`${height} overflow-y-auto border-b border-border bg-surface px-4 py-2 text-step--1`}>
     {view?.problem !== undefined && <p className="m-0 text-caution" role="alert">{view.problem}</p>}
     <ul className="m-0 grid list-none gap-2 p-0">
       {shown.map((run) => <UpdateRow key={`${run.nodeId} ${run.id}`} run={run} feed={feeds?.find(({ machine }) => machine === run.nodeId)} />)}

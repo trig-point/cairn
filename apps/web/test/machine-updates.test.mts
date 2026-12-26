@@ -9,12 +9,12 @@ import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fle
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames } from "./support/ask-page.mts";
 import type { HarnessReport } from "@cairn/contract/fleet";
-import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
+import type { AgentRow, FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 
 launchBrowser();
 
 const NODE = "mac";
-const [FIRST, SECOND, TERMINAL] = ["1", "2", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`) as [string, string, string];
+const [FIRST, SECOND, THIRD, TERMINAL] = ["1", "2", "4", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`) as [string, string, string, string];
 const [WANTED, OLD] = ["a".repeat(40), "b".repeat(40)] as [string, string];
 const ran = (state: MachineUpdateRun["state"], rest: Partial<MachineUpdateRun> = {}): MachineUpdateRun =>
   ({ id: FIRST, nodeId: NODE, state, terminalId: TERMINAL, wantedBuild: WANTED, ...rest });
@@ -158,8 +158,8 @@ function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
     harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, claudeConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
 }
 
-async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: string }>): Promise<void> {
-  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/settings", asks: 0, snapshot: fleet(),
+async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: string }>, size = { width: 1280, height: 800 }): Promise<void> {
+  const page = await openDashboardPage(browser, size, { route: "/settings", asks: 0, snapshot: fleet(),
     ...(marks === undefined ? {} : { prepare: async (context) => { await context.addInitScript((saved) => { localStorage.setItem("cairn.machine-updates", saved); }, JSON.stringify(marks)); } }) });
   try {
     await body(page);
@@ -217,6 +217,10 @@ void test("a click opens the terminal in the panel, which stays while the machin
     await row(page).getByRole("button", { name: "Copy update command" }).click();
     await row(page).getByRole("button", { name: "Copied" }).waitFor();
     assert.equal(await page.title(), COMMAND);
+    await push(page, { updateCommand: `${COMMAND} again` });
+    await row(page).getByRole("button", { name: "Copy update command" }).click();
+    await row(page).getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await page.title(), `${COMMAND} again`);
     await row(page).getByRole("button", { name: "Update", exact: true }).click();
     await nextFrame(page, "machine.update.subscribe", 3);
     await listed(page, ran("exited", { exitCode: 7 }));
@@ -247,6 +251,39 @@ void test("Dismiss is remembered after a reload, and hides only the run it was c
     await row(page).getByText("Ended with no exit code").waitFor();
   }, { [NODE]: { runId: FIRST, dismissed: "ended" } });
 });
+
+void test("an update seen going shows that it is done, and seeing one never takes back its dismissal in another tab", () =>
+  withFleet(async (page) => {
+    await listed(page, ran("running", { id: SECOND }));
+    await row(page).getByText("Answer any question in the terminal").waitFor();
+    await listed(page, ran("exited", { id: SECOND, exitCode: 0, reportedBuild: WANTED }));
+    await row(page).getByText("Updated").waitFor();
+    // Another tab dismissed the next update while it waited, before this page heard of it.
+    const saved = { [NODE]: { runId: FIRST, dismissed: "waiting" } };
+    await page.evaluate((marks) => { localStorage.setItem("cairn.machine-updates", JSON.stringify(marks)); }, saved);
+    await listed(page, ran("exited", { exitCode: 0 }), ran("running", { id: THIRD, nodeId: OTHER }));
+    // The other machine's mark is written after this one's, so its presence shows that both were written.
+    await page.waitForFunction((id) => localStorage.getItem("cairn.machine-updates")?.includes(id), THIRD);
+    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("cairn.machine-updates")) ?? ""),
+      { ...saved, [OTHER]: { runId: THIRD, dismissed: false } });
+    assert.equal(await row(page).count(), 1);
+    await listed(page, ran("ended"));
+    await row(page).getByText("Ended with no exit code").waitFor();
+  }));
+
+void test("on a phone with agents waiting, an open installer output leaves the page below in reach", () =>
+  withFleet(async (page) => {
+    const waiting = fleet();
+    await page.evaluate((next) => window.storyFleet!.push(next), { ...waiting,
+      agents: waiting.agents.map((agent): AgentRow => ({ ...agent, liveness: "unknown", assignment: "question", questionId: `question-${agent.name}` })) });
+    await listed(page, ran("exited", { exitCode: 7 }));
+    const { requestId } = await nextFrame(page, "machine.update.output");
+    await receive(page, { type: "machine.update.result", requestId, result: { kind: "output", nodeId: NODE, runId: FIRST, output: "installer line\n".repeat(80) } });
+    await row(page).getByText("Output (code 7)").click();
+    await row(page).locator("pre").waitFor();
+    const main = (await page.locator("main").boundingBox())!;
+    assert.ok(main.height >= 120, `the page keeps ${String(main.height)} px`);
+  }, undefined, { width: 360, height: 640 }));
 
 void test("a refused click stays with its machine in the settings, and the row shows in the corpus pages too", () =>
   withFleet(async (page) => {
