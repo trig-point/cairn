@@ -258,7 +258,7 @@ void test("a photo is attached like a picked image, and a camera closed without 
       await page.getByRole("button", { name: line }).tap();
       const input = (await chooser).element();
       await page.getByRole("button", { name: line }).waitFor({ state: "detached" });
-      return Promise.all(["accept", "capture"].map(async (name) => (await input).getAttribute(name)));
+      return Promise.all(["accept", "capture"].map((name) => input.getAttribute(name)));
     };
     await page.locator("textarea").fill("Look.");
     assert.deepEqual(await openFrom("Choose photo"), ["image/png,image/jpeg", null]);
