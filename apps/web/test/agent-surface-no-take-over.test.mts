@@ -99,7 +99,7 @@ void test("Compact stands in the header for Claude and is on only while the agen
   } as AgentSurfaceProps)).match(/<button[^>]*>Compact<\/button>/u)?.[0];
   assert.doesNotMatch(button({}) ?? "disabled", /disabled=""/u);
   assert.match(button({ agent: { ...idle, assignment: "working", liveness: "live" } }) ?? "", /disabled=""/u);
-  assert.match(button({ question: surfaceStories.QuestionAnswerChanged.args.question }) ?? "", /disabled=""/u);
+  assert.match(button({ question: surfaceStories.QuestionAnswerChanged.args.question ?? null }) ?? "", /disabled=""/u);
   assert.match(button({ leaseState: surfaceStories.LeaseUnclaimed.args.leaseState }) ?? "", /disabled=""/u);
   assert.equal(button({ agent: { ...idle, agentKind: "codex" } }), undefined);
   assert.equal(button({ onCompact: undefined }), undefined);
