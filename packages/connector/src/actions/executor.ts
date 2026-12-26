@@ -1759,7 +1759,6 @@ export class ActionExecutor {
         signal: entry.abort.signal,
         remainingMs: () => entry.deadline.remainingMs(),
       });
-      if (kind !== "claude") return result;
       const listed = result.entries.map((session) => {
         try {
           const paidKey = recordedPaidKey(this.paidConversationsPath, session.sessionId);
@@ -1769,7 +1768,8 @@ export class ActionExecutor {
           return { ...session, paidRecord: "unreadable" as const };
         }
       });
-      if (this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
+      // Profiles are Claude's alone.
+      if (kind !== "claude" || this.agentProfileStateRoot === undefined) return { ...result, entries: listed };
       const entries = [];
       const verified = new Set<string>();
       const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.floor(entry.deadline.remainingMs() / 2))]);
