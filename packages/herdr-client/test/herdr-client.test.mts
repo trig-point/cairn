@@ -469,6 +469,17 @@ void test("a pane list gives every pane's IDs, or nothing when one is missing", 
   assert.equal(parseHerdrListedPanes(captured), undefined);
 });
 
+void test("a restored dead pane keeps its terminal, workspace and restore error in the whole list", async () => {
+  for (const platform of ["mac", "windows"]) {
+    const dead = JSON.parse(await readFile(new URL(`./fixtures/restored-dead-pane-${platform}.json`, import.meta.url), "utf8")) as Record<string, unknown>;
+    const other = { pane_id: "w2:p1", terminal_id: "another-terminal", workspace_id: "w2" };
+    assert.deepEqual(parseHerdrListedPanes({ result: { panes: [dead, other] } }), [
+      { paneId: dead.pane_id, terminalId: dead.terminal_id, workspaceId: dead.workspace_id, cwd: dead.cwd, restoreError: dead.restore_error },
+      { paneId: other.pane_id, terminalId: other.terminal_id, workspaceId: other.workspace_id },
+    ]);
+  }
+});
+
 void test("an agent list keeps the folder of the agent's own process", () => {
   const listed = { terminal_id: "term_1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
   const [agent] = parseHerdrAgentListResponse({ result: { type: "agent_list", agents: [listed] } });

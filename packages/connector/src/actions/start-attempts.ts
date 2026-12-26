@@ -472,6 +472,12 @@ export class StartAttempts {
     if (result.changes !== 1) throw new Error("Managed start create binding was lost");
   }
 
+  public hasAvailablePane(paneId: string, generation: number): boolean {
+    return this.existingDatabase()?.prepare(
+      "SELECT 1 FROM start_attempts WHERE pane = ? AND generation = ? AND started = 0 AND revoked = 0 LIMIT 1",
+    ).get(paneId, this.generation(generation)) !== undefined;
+  }
+
   public canStart(id: string, daemonGeneration: number, paneId: string, terminalId: string): boolean {
     const row = this.get(id);
     return row?.generation === this.generation(daemonGeneration) && row.pane === paneId
