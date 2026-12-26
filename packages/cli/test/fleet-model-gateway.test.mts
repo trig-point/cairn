@@ -21,12 +21,13 @@ import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } f
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest } from "../src/setup-host.ts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
-import type { HostInstallContext } from "../src/install-types.ts";
+import type { HostInstallContext, HostInstallRequest } from "../src/install-types.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
+import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { checkAddedGatewayResources } from "../src/host-gateway-add-check.ts";
 import { TEAMCLAUDE_IMAGE, teamClaudeCaPath } from "../src/model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
-import { runInstall, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
+import { runInstall, runInstallCommand, runMemberInstall, type InstallContext, type InstallRequest } from "./support/isolated-install-commands.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
 import { memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 
@@ -489,6 +490,28 @@ void test(`adding a kind to a running gateway refuses on ${fault} before any wri
   const clean = await runInstall(add, context(absentResources, false));
   assert.doesNotMatch(clean.status === "refused" ? clean.reason : "", /Nothing was written/u);
   assert.deepEqual((await json<CairnConfigInput>(host.configPath)).modelRelay?.balancers, ["claude", "codex"]);
+}));
+
+void test("a preview names the Codex usage settings and writes no config; the install has them in the config its services start with", async () => withHost(async (host) => {
+  const printed: string[] = [];
+  const context = { ...host.context, print: (line: string) => { printed.push(line); }, docker: dockerSpy(absentResources).adapter,
+    modelGatewayRuntime: { portProblem: () => Promise.resolve(undefined) } };
+  const request = hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME, modelGatewayKinds: ["codex"] }) as HostInstallRequest;
+  const line = "Would add connector.providerUsage.codex and sidecar.providerUsage.codex";
+  assert.deepEqual(await runInstallCommand({ ...request, check: true }, context), { status: "checked" });
+  assert.deepEqual(printed.filter((entry) => entry === line), [line]);
+  assert.equal(existsSync(host.configPath), false);
+
+  // The fake Docker has no images, so the gateway install fails after the services have started once.
+  assert.equal((await runInstall(request, context)).status, "refused");
+  const config = await json<CairnConfigInput>(host.configPath);
+  const files = codexLoginPaths(host.cairnState);
+  assert.deepEqual(config.connector?.providerUsage, { codex: { port: 2455, guestPasswordPath: files.guest, adminLoginPath: files.operator } });
+  assert.deepEqual(config.sidecar.providerUsage, { codex: { mode: "managed" } });
+
+  printed.length = 0;
+  assert.deepEqual(await runInstallCommand({ ...request, check: true }, context), { status: "checked" });
+  assert.equal(printed.includes(line), false);
 }));
 
 void test("a gateway rerun that adds no kind is not refused by the check", async () => withHost(async (host) => {
