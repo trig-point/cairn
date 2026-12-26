@@ -194,6 +194,11 @@ void test("an id parent reference resolves to the live unnamed parent without a 
   assert.equal(groups.some((group) => group.id === "unparented"), false);
 });
 
+void test("carries the feed's saved permission switch to the agent row", () => {
+  const agentSwitch = { id: "switch-1", permissionMode: "bypass", state: "waiting" } as const;
+  assert.deepEqual(mapAgentStateMessage({ ...agentState("machine-a", "lane"), agentSwitch }, "live").agentSwitch, agentSwitch);
+});
+
 void test("keeps native pane dimensions on the selected agent row", () => {
   const mappedAgent = mapAgentStateMessage({
     ...agentState("machine-a", "native-pane"),

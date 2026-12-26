@@ -1361,6 +1361,8 @@ export type AgentRestartsRequestMessage = {
   requestId: string;
   nodeId?: string | undefined;
   dismiss?: string | undefined;
+  switchId?: string | undefined;
+  switchStep?: "start" | "cancel" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -2433,6 +2435,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2445,6 +2448,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2543,6 +2547,7 @@ export type AgentRestartsResultMessage = {
     since?: string | undefined;
     reason?: string | undefined;
     refused?: string | undefined;
+    unconfirmed?: boolean | undefined;
     entries?: Array<{
       cairnAgentId: string;
       name?: string | undefined;

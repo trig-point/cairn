@@ -2154,10 +2154,10 @@ export class SessionInputHandler {
 
   /** Saves the images of the operator's own prompt from the page; images from asks, lanes and automations are never kept. */
   async #saveSentImages(
-    { nodeId, attachments }: SessionPromptMessage, origin: InputOrigin | undefined, { deliveryId, sender }: ClaimedDelivery,
+    { attachments }: SessionPromptMessage, origin: InputOrigin | undefined, { deliveryId, sender }: ClaimedDelivery,
   ): Promise<boolean> {
     if (attachments === undefined || !isWebOperator(origin, sender) || this.#sentImages === undefined) return false;
-    const images = await this.#sentImages.save(deliveryId, nodeId, attachments);
+    const images = await this.#sentImages.save(deliveryId, attachments);
     if (this.#promptSender?.recordImages(deliveryId, images) === true) return true;
     this.#sentImages.discard(deliveryId);
     return false;
