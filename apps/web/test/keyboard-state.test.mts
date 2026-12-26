@@ -77,3 +77,35 @@ void test("keyboard outcomes expose pending, accepted, and refused states by ses
   assert.equal(store.pendingCount(keyboardKey), 0);
   assert.equal(store.lastOutcome(keyboardKey), null);
 });
+
+void test("a Stop sent to an earlier occurrence stops counting and reports nothing on the new one", () => {
+  const deadlines: (() => void)[] = [];
+  const store = new KeyboardStateStore({
+    scheduleDeadline: (_delayMs, callback) => {
+      deadlines.push(callback);
+      return () => undefined;
+    },
+  });
+  const sentTo = { ...keyboardKey, targetOccurrenceId: "occurrence-first" };
+
+  store.begin("stop", sentTo, undefined, true);
+  store.forgetEarlierStops(keyboardKey, "occurrence-first");
+  assert.equal(store.pendingCount(keyboardKey), 1);
+
+  store.forgetEarlierStops(keyboardKey, "occurrence-returned");
+  assert.equal(store.pendingCount(keyboardKey), 0);
+  deadlines[0]?.();
+  assert.equal(store.markRequestRefused("stop", "late refusal"), false);
+  assert.equal(store.lastOutcome(keyboardKey), null);
+  assert.equal(store.get(keyboardKey), null);
+
+  store.begin("expired-before-return", sentTo, undefined, true);
+  deadlines[1]?.();
+  assert.equal(store.get(keyboardKey), "Stop unconfirmed");
+  store.forgetEarlierStops(keyboardKey, "occurrence-returned");
+  assert.equal(store.get(keyboardKey), null);
+
+  store.markInputDropped(keyboardKey, "Not sent");
+  store.forgetEarlierStops(keyboardKey, "occurrence-returned");
+  assert.equal(store.get(keyboardKey), "Not sent");
+});
