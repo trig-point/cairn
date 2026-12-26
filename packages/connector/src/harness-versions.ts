@@ -1,24 +1,27 @@
-import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, parse, resolve } from "node:path";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import {
+  AGENT_CONFIG_REASON_MAX,
   RELEASE_BUILD_UNKNOWN,
   RELEASE_BUILD_UNREADABLE,
   harnessRouteReading,
   isHarnessVersion,
+  parseHarnessAgentConfig,
+  type HarnessAgentConfig,
   type HarnessCli,
   type HarnessCliReading,
   type HarnessReading,
   type HarnessRelease,
   type HarnessReport,
-  type HarnessRevision,
   type HarnessRoute,
   type HarnessVersion,
 } from "@cairn/contract/fleet";
 import type { SupportedAgentKind } from "@cairn/contract";
 import { BUILD_CAPABILITIES_FILE } from "@cairn/contract/config";
+import { redactSecrets } from "@cairn/corpus-core";
 
-import { generationOf, readCheckout, systemRunGit, type RunGit } from "./harness-git.ts";
+import { generationOf, systemRunGit, type RunGit } from "./harness-git.ts";
 import { parseClaudeRoute, parseCodexRoute } from "./harness-routing.ts";
 import { mergeCliReading, readCopyVersion, readServiceCopies, type CopyVersionReader, type PaneHarness } from "./pane-harness.ts";
 import type { ConfiguredRoute } from "./launch-routes.ts";
@@ -26,7 +29,7 @@ import { resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { resolveCodexHome } from "./transcript/codex/app-server.ts";
 import { readWindowsCopy, type WindowsHarnessPort, type WindowsHarnessReading } from "./windows-pane-harness.ts";
 
-/** Git-backed and file-backed fields: cheap, so a restored checkout clears its badge within a minute. */
+/** File-backed fields: cheap, so a new sync run shows within a minute. */
 export const HARNESS_FILE_REFRESH_MS = 60_000;
 /** The two `--version` runs each start a Node process, and CLI upgrades are rare. */
 export const HARNESS_VERSION_REFRESH_MS = 10 * 60_000;
@@ -54,6 +57,8 @@ export type HarnessProbeOptions = Readonly<{
   releaseBuild: string;
   claudeHome: string;
   codexHome: string;
+  /** Where agent-config's sync records each run. */
+  agentConfigOutcomeFile: string;
   routeSources: () => Readonly<Record<SupportedAgentKind, RouteSource>>;
   /** The service-PATH reading, used until a pane reading exists and after it expires. */
   readVersion: (kind: SupportedAgentKind, signal: AbortSignal) => Promise<HarnessReading<HarnessVersion>>;
@@ -66,7 +71,6 @@ export type HarnessProbeOptions = Readonly<{
   now?: () => number;
   runGit?: RunGit;
   readText?: (path: string, byteLimit: number) => string;
-  platform?: NodeJS.Platform;
   timer?: IntervalTimer;
   onDiagnostic: (message: string) => void;
 }>;
@@ -113,8 +117,9 @@ export function harnessHomes(
   transcript: Readonly<{ claudeHome?: string | undefined; codexHome?: string | undefined }>,
   environment: NodeJS.ProcessEnv,
   homeDirectory: string,
-): Readonly<{ claudeHome: string; codexHome: string }> {
+): Readonly<{ claudeHome: string; codexHome: string; agentConfigOutcomeFile: string }> {
   return {
+    agentConfigOutcomeFile: join(homeDirectory, ".local", "state", "agent-config-sync", "outcome.json"),
     claudeHome: resolveClaudeHome(transcript.claudeHome, environment, homeDirectory).path,
     codexHome: resolveCodexHome(transcript.codexHome, environment, homeDirectory).path,
   };
@@ -146,10 +151,9 @@ export class HarnessProbe {
   private readonly options: HarnessProbeOptions;
   private readonly runGit: RunGit;
   private readonly readText: (path: string, byteLimit: number) => string;
-  private readonly platform: NodeJS.Platform;
   private cairn: HarnessReading<HarnessRelease> | undefined;
   private versions: Pick<HarnessReport, "claudeCode" | "codex" | "muse" | "agy"> | undefined;
-  private files: Pick<HarnessReport, "claudeConfig" | "codexConfig" | "routing"> | undefined;
+  private files: Pick<HarnessReport, "agentConfig" | "routing"> | undefined;
   private filesInFlight: Promise<void> | undefined;
   private versionsInFlight: Promise<void> | undefined;
   private versionsFollowUp = false;
@@ -162,7 +166,6 @@ export class HarnessProbe {
     const runGit = options.runGit ?? systemRunGit;
     this.runGit = (directory, command) => runGit(directory, command, this.stopping.signal);
     this.readText = options.readText ?? readTextAtMost;
-    this.platform = options.platform ?? process.platform;
   }
 
   /** Undefined until the first full read lands. */
@@ -264,12 +267,8 @@ export class HarnessProbe {
 
   private async readFiles(): Promise<void> {
     this.cairn ??= await this.readCairn();
-    const [claudeConfig, codexConfig] = await Promise.all([
-      this.readConfigCheckout(this.options.claudeHome, true),
-      this.readCodexConfig(),
-    ]);
     const sources = this.options.routeSources();
-    this.files = { claudeConfig, codexConfig, routing: { claude: this.claudeRoute(sources.claude), codex: this.codexRoute(sources.codex) } };
+    this.files = { agentConfig: this.readAgentConfig(), routing: { claude: this.claudeRoute(sources.claude), codex: this.codexRoute(sources.codex) } };
   }
 
   /** The running release does not change under a process, so this is read once. */
@@ -304,32 +303,24 @@ export class HarnessProbe {
     }
   }
 
-  private async readConfigCheckout(directory: string, ownRoot: boolean): Promise<HarnessReading<HarnessRevision>> {
-    const reading = await readCheckout(directory, this.runGit, { ownRoot, platform: this.platform });
-    // Config directories do not need version control to be usable.
-    return reading.status === "unknown" && (reading.reason === "not-a-checkout" || reading.reason === "not-installed")
-      ? { status: "unknown", reason: "not-tracked" }
-      : reading;
-  }
-
-  /** Reads the config checkout, or the repository containing a linked instructions file. */
-  private async readCodexConfig(): Promise<HarnessReading<HarnessRevision>> {
-    const direct = await this.readConfigCheckout(this.options.codexHome, true);
-    if (direct.status === "read" || direct.reason !== "not-tracked") return direct;
-    const agentsFile = join(this.options.codexHome, "AGENTS.md");
-    let target: string;
+  private readAgentConfig(): HarnessReading<HarnessAgentConfig> {
+    const text = this.readOptional(this.options.agentConfigOutcomeFile);
+    if (text === undefined) return { status: "unknown", reason: "not-installed" };
+    if (text === null) return { status: "unknown", reason: "command-failed" };
+    let run: unknown;
     try {
-      target = realpathSync.native(agentsFile);
-      // Trailing separators dereference links; filesystem roots must retain their separator.
-      const { root, base } = parse(this.options.codexHome);
-      const inspectionPath = base === "" ? root : resolve(this.options.codexHome);
-      const directoryLinked = lstatSync(inspectionPath).isSymbolicLink();
-      if (!directoryLinked && dirname(target) === realpathSync.native(this.options.codexHome)) return direct;
+      run = JSON.parse(text);
     } catch (error: unknown) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return { status: "unknown", reason: code === "ENOENT" || code === "ENOTDIR" ? "not-tracked" : "command-failed" };
+      this.options.onDiagnostic(`agent-config sync outcome is not JSON: ${error instanceof Error ? error.name : String(error)}`);
+      return { status: "unknown", reason: "unparsed" };
     }
-    return await this.readConfigCheckout(dirname(target), false);
+    if (typeof run !== "object" || run === null) return { status: "unknown", reason: "unparsed" };
+    const raw = run as Record<string, unknown>;
+    // Keys come out before the cut, so no part of one survives it.
+    const reason = typeof raw.reason === "string"
+      ? redactSecrets(raw.reason).text.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, AGENT_CONFIG_REASON_MAX) : raw.reason;
+    const value = parseHarnessAgentConfig({ ...raw, reason });
+    return value === undefined ? { status: "unknown", reason: "unparsed" } : { status: "read", value };
   }
 
   /** Undefined when the file is absent, null when it is present but cannot be read. */

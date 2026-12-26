@@ -2340,8 +2340,8 @@ void test("profile replace refuses expired operator approval and a changed head 
 /** What a connector of that release reports; the higher generation is the newer one. */
 const harness = (release: string, generation: number): HarnessReport => ({
   cairn: { status: "read", value: { version: "0.1.0", build: release, generation } },
-  claudeConfig: { status: "unknown", reason: "not-tracked" }, claudeCode: { status: "unknown", reason: "not-installed" },
-  codex: { status: "unknown", reason: "not-installed" }, codexConfig: { status: "unknown", reason: "not-tracked" },
+  agentConfig: { status: "unknown", reason: "not-installed" }, claudeCode: { status: "unknown", reason: "not-installed" },
+  codex: { status: "unknown", reason: "not-installed" },
   routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
 });
 

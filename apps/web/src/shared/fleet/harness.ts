@@ -4,6 +4,7 @@
  * carry no badge. Unknown readings remain visible in Settings without implying outdated software.
  */
 
+import { formatEastern } from "../easternTime.ts";
 import type { MachineFeed } from "./model.ts";
 
 type HarnessStatus = NonNullable<MachineFeed["harness"]>;
@@ -14,7 +15,7 @@ type DriftField = keyof HarnessStatus["drift"];
 
 export const HARNESS_FIELD_LABELS = {
   cairn: "Cairn",
-  claudeConfig: "Claude config",
+  agentConfig: "Agent config",
   claudeCode: "Claude Code",
   codex: "Codex",
 } as const satisfies Record<DriftField, string>;
@@ -25,26 +26,27 @@ export const HARNESS_STATE_LABELS = {
   ahead: "Ahead",
   differs: "Differs",
   unknown: "Unknown",
+  failed: "Failed",
 } as const satisfies Record<DriftState, string>;
 
 /** Reason codes stay strings on the wire; one this build does not know shows as Unknown. */
 export const HARNESS_REASON_LABELS: ReadonlyMap<string, string> = new Map([
   ["not-installed", "Not installed"],
-  ["not-a-checkout", "Not a checkout"],
-  ["not-tracked", "Not tracked"],
   ["not-a-release", "Not a release"],
-  ["git-missing", "Git missing"],
   ["command-failed", "Could not read"],
   ["timed-out", "Timed out"],
   ["unparsed", "Unreadable"],
   ["not-reported", "Not reported"],
   ["reference-unknown", "Host not reported"],
   ["local-changes", "Local changes"],
+  ["report-stale", "Report is stale"],
+  ["head-unknown", "Master not read"],
+  ["head-older", "Synced after master was read"],
+  ["sync-old", "Last sync is old"],
 ]);
 
-const DRIFT_FIELDS = ["cairn", "claudeConfig", "claudeCode", "codex"] as const satisfies readonly DriftField[];
+const DRIFT_FIELDS = ["cairn", "agentConfig", "claudeCode", "codex"] as const satisfies readonly DriftField[];
 const ROUTING_LABEL = "Routing";
-const CODEX_CONFIG_NOTE = "Revision of the config repository or linked instructions";
 const NOT_REPORTED: DriftEntry = { state: "unknown", reason: "not-reported" };
 const VERSIONS_NOT_REPORTED = "Versions not reported";
 
@@ -67,11 +69,18 @@ interface CliDetails {
   readonly alternates: readonly { path: string; origin: string; version: string }[];
 }
 
+export interface DriftBadge {
+  readonly headline: string;
+  readonly summary: string;
+}
+
 export interface HarnessView {
   readonly rows: readonly HarnessRow[];
   readonly drifted: boolean;
   /** One phrase per outdated field, for the badge's tooltip. */
   readonly summary: string;
+  /** The badge's own words. */
+  readonly headline: string;
   readonly stale: boolean;
 }
 
@@ -106,8 +115,13 @@ function cliDetails(reading: CliReading): CliDetails {
   };
 }
 
-function revisionText(value: Readonly<{ commit: string; dirty: boolean }>): string {
-  return value.dirty ? `${value.commit.slice(0, 7)}, local changes` : value.commit.slice(0, 7);
+type AgentConfigRun = Extract<HarnessReport["agentConfig"], { status: "read" }>["value"];
+
+/** A failed run's commit may not be installed, so it is only ever named as the sync that failed. */
+function agentConfigText({ result, commit, time, reason }: AgentConfigRun): string {
+  if (result === "success") return `${commit?.slice(0, 7) ?? ""}, synced ${formatEastern(time)}`;
+  const what = commit === null ? "Sync" : `Sync of ${commit.slice(0, 7)}`;
+  return `${what} failed ${formatEastern(time)}: ${reason}`;
 }
 
 type RouteReading = HarnessReport["routing"]["claude"];
@@ -121,32 +135,19 @@ function fieldValue(field: DriftField, report: HarnessReport | null): string {
   switch (field) {
     case "cairn":
       return readingText(report.cairn, (value) => `${value.version} (${value.build.slice(0, 7)})`);
-    case "claudeConfig":
-      return readingText(report.claudeConfig, revisionText);
+    case "agentConfig":
+      return readingText(report.agentConfig, agentConfigText);
     case "claudeCode":
       return readingText(report.claudeCode, (value) => value.version);
     case "codex":
-      return `${readingText(report.codex, (value) => value.version)}; config ${readingText(report.codexConfig, revisionText)}`;
-  }
-}
-
-/** The member's own value for the tooltip; the host's value is on the host's own row. */
-function tooltipValue(field: DriftField, report: HarnessReport): string {
-  switch (field) {
-    case "claudeConfig":
-      return readingText(report.claudeConfig, (value) => value.commit.slice(0, 7));
-    case "codex": {
-      // The verdict is the worse of version and config, so an unread version can sit beside a config that is behind.
-      const config = report.codexConfig.status === "read" ? `config ${report.codexConfig.value.commit.slice(0, 7)}` : undefined;
-      if (report.codex.status !== "read") return config ?? fieldValue(field, report);
-      return config === undefined ? report.codex.value.version : `${report.codex.value.version} (${config})`;
-    }
-    default:
-      return fieldValue(field, report);
+      return readingText(report.codex, (value) => value.version);
   }
 }
 
 const RELATION_TO_HOST: Partial<Record<DriftState, string>> = { behind: "behind the host", differs: "differs from the host" };
+const AGENT_CONFIG_FAILED = "agent config sync failed";
+const BEHIND_MASTER = "behind master";
+const OUT_OF_DATE = "software out of date";
 
 /** The source appears separately so the version comparison stays visible. */
 function shownReason(entry: DriftEntry): string | undefined {
@@ -154,9 +155,14 @@ function shownReason(entry: DriftEntry): string | undefined {
 }
 
 function driftPhrase(field: DriftField, entry: DriftEntry, report: HarnessReport): string {
+  if (field === "agentConfig") {
+    if (entry.state === "failed") return AGENT_CONFIG_FAILED;
+    const commit = report.agentConfig.status === "read" ? report.agentConfig.value.commit?.slice(0, 7) : undefined;
+    return `${HARNESS_FIELD_LABELS.agentConfig} ${commit ?? ""}, ${BEHIND_MASTER}`;
+  }
   const reason = shownReason(entry);
   const relation = reason === undefined ? RELATION_TO_HOST[entry.state] ?? HARNESS_STATE_LABELS[entry.state].toLowerCase() : reasonLabel(reason).toLowerCase();
-  return `${HARNESS_FIELD_LABELS[field]} ${tooltipValue(field, report)}, ${relation}`;
+  return `${HARNESS_FIELD_LABELS[field]} ${fieldValue(field, report)}, ${relation}`;
 }
 
 /** A CLI whose version is shown but not compared with the host's. */
@@ -182,7 +188,6 @@ export function harnessView(feed: Readonly<{ harness?: MachineFeed["harness"] | 
       value: fieldValue(field, report),
       state: entry.state,
       stateLabel: shownReason(entry) === undefined ? HARNESS_STATE_LABELS[entry.state] : reasonLabel(entry.reason),
-      ...(field === "codex" ? { note: CODEX_CONFIG_NOTE } : {}),
       ...(cli === undefined ? {} : { cli: cliDetails(cli) }),
     };
   });
@@ -198,9 +203,16 @@ export function harnessView(feed: Readonly<{ harness?: MachineFeed["harness"] | 
   });
   const outdated = DRIFT_FIELDS.filter((field) => {
     const entry = driftOf(field);
-    return entry.state === "behind" || (entry.state === "differs" && entry.reason !== "local-changes");
+    return entry.state === "behind" || entry.state === "failed" || (entry.state === "differs" && entry.reason !== "local-changes");
   });
+  const agentConfig = driftOf("agentConfig").state;
+  // Agent config names what is wrong with it; every other field shares one phrase.
+  const headline = [
+    ...(outdated.includes("agentConfig") ? [agentConfig === "failed" ? AGENT_CONFIG_FAILED : BEHIND_MASTER] : []),
+    ...(outdated.some((field) => field !== "agentConfig") ? [OUT_OF_DATE] : []),
+  ].join(", ");
   return {
+    headline,
     rows,
     drifted: status !== undefined && outdated.length > 0,
     summary: report === null ? VERSIONS_NOT_REPORTED : outdated.map((field) => driftPhrase(field, driftOf(field), report)).join("; "),
@@ -208,12 +220,12 @@ export function harnessView(feed: Readonly<{ harness?: MachineFeed["harness"] | 
   };
 }
 
-/** Each drifted machine with its tooltip, for every place the fleet names a machine. */
-export function driftedMachines(feeds: readonly Readonly<{ machine: string; harness?: MachineFeed["harness"] | undefined }>[]): ReadonlyMap<string, string> {
-  const drifted = new Map<string, string>();
+/** Each drifted machine with its badge words and tooltip, for every place the fleet names a machine. */
+export function driftedMachines(feeds: readonly Readonly<{ machine: string; harness?: MachineFeed["harness"] | undefined }>[]): ReadonlyMap<string, DriftBadge> {
+  const drifted = new Map<string, DriftBadge>();
   for (const feed of feeds) {
     const view = harnessView(feed);
-    if (view.drifted) drifted.set(feed.machine, view.summary);
+    if (view.drifted) drifted.set(feed.machine, { headline: view.headline, summary: view.summary });
   }
   return drifted;
 }

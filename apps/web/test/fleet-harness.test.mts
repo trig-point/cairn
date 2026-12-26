@@ -28,40 +28,40 @@ before(async function setupHarnessModules() {
 
 const report: HarnessReport = {
   cairn: { status: "read", value: { version: "0.1.0", build: "f00fbd88d4a1c3c7b5d2d6c0e0f1a2b3c4d5e6f7", generation: 1290 } },
-  claudeConfig: { status: "read", value: { commit: "d7e4deab0e9f1c50d19ded295d2795861ca51fd1", generation: 711, dirty: false } },
+  agentConfig: { status: "read", value: { result: "success", commit: "d7e4deab0e9f1c50d19ded295d2795861ca51fd1", time: "2026-12-26T21:27:00.000Z", reason: "Installation current." } },
   claudeCode: { status: "read", value: { version: "2.1.296" } },
   codex: { status: "read", value: { version: "0.161.0" } },
-  codexConfig: { status: "read", value: { commit: "f76bfda1fe9fa8327042c405cad1eada39a319b3", generation: 40, dirty: true } },
   routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "endpoint", host: "127.0.0.1", port: 2455 } } },
 };
 
 const current = { state: "current" } as const;
-const allCurrent: HarnessStatus = { report, freshness: "current", drift: { cairn: current, claudeConfig: current, claudeCode: current, codex: current } };
+const allCurrent: HarnessStatus = { report, freshness: "current", drift: { cairn: current, agentConfig: current, claudeCode: current, codex: current } };
 
 void test("the field and copy origin label tables hold exactly the expected entries", () => {
-  const expected = { cairn: "Cairn", claudeConfig: "Claude config", claudeCode: "Claude Code", codex: "Codex" };
+  const expected = { cairn: "Cairn", agentConfig: "Agent config", claudeCode: "Claude Code", codex: "Codex" };
   assert.deepEqual({ ...HARNESS_FIELD_LABELS }, expected);
   assert.deepEqual({ ...COPY_ORIGIN }, { pane: "Pane", service: "Service", both: "Pane and service" });
 });
 
-void test("the state label table holds exactly the five states", () => {
-  const expected = { current: "Current", behind: "Behind", ahead: "Ahead", differs: "Differs", unknown: "Unknown" };
+void test("the state label table holds exactly the six states", () => {
+  const expected = { current: "Current", behind: "Behind", ahead: "Ahead", differs: "Differs", unknown: "Unknown", failed: "Failed" };
   assert.deepEqual({ ...HARNESS_STATE_LABELS }, expected);
 });
 
-void test("the reason label table holds exactly the eleven reason codes", () => {
+void test("the reason label table holds exactly the twelve reason codes", () => {
   const expected = {
     "not-installed": "Not installed",
-    "not-a-checkout": "Not a checkout",
-    "not-tracked": "Not tracked",
     "not-a-release": "Not a release",
-    "git-missing": "Git missing",
     "command-failed": "Could not read",
     "timed-out": "Timed out",
     unparsed: "Unreadable",
     "not-reported": "Not reported",
     "reference-unknown": "Host not reported",
     "local-changes": "Local changes",
+    "report-stale": "Report is stale",
+    "head-unknown": "Master not read",
+    "head-older": "Synced after master was read",
+    "sync-old": "Last sync is old",
   };
   assert.deepEqual(Object.fromEntries(HARNESS_REASON_LABELS), expected);
 });
@@ -130,6 +130,24 @@ void test("Fleet shows the service reason beside the compared state", () => {
     drift: { ...allCurrent.drift, claudeCode: { state: "behind", reason: "service-sourced" } },
   });
   assert.match(harnessRow(markup, "Claude Code"), />Behind<.*2\.1\.296.*>Service reading</u);
+});
+
+void test("the Agent config row shows a failed sync as failed, never as installed", () => {
+  const failed: HarnessReport = { ...report, agentConfig: { status: "read", value: { result: "failed", commit: "d7e4deab0e9f1c50d19ded295d2795861ca51fd1", time: "2026-12-26T21:27:00.000Z", reason: "install refused" } } };
+  const row = harnessRow(renderHarness({ ...allCurrent, report: failed, drift: { ...allCurrent.drift, agentConfig: { state: "failed" } } }), "Agent config");
+  assert.match(row, />Failed<.*Sync of d7e4dea failed Dec 26, 4:27 PM ET: install refused/u);
+  assert.match(harnessRow(renderHarness(allCurrent), "Agent config"), />Current<.*d7e4dea, synced Dec 26, 4:27 PM ET/u);
+});
+
+void test("the badge says behind master or agent config sync failed, not software out of date", () => {
+  const badge = (drift: Partial<HarnessStatus["drift"]>) => renderToStaticMarkup(createElement(railModule.FleetRail, { rows: [],
+    machineFeeds: [{ machine: "member", feed: "live", since: null, harness: { ...allCurrent, drift: { ...allCurrent.drift, ...drift } } }] }));
+  const behind = badge({ agentConfig: { state: "behind" } });
+  assert.match(behind, /title="Agent config d7e4dea, behind master"[^>]*>member: behind master/u);
+  assert.doesNotMatch(behind, /software out of date/u);
+  assert.match(badge({ agentConfig: { state: "failed" } }), />member: agent config sync failed/u);
+  assert.match(badge({ cairn: { state: "behind" } }), />member: software out of date/u);
+  assert.doesNotMatch(badge({ agentConfig: { state: "unknown", reason: "head-unknown" } }), /member:/u);
 });
 
 void test("the machine's line and its settings offer the host's command, and nothing without one", () => {

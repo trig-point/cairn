@@ -328,7 +328,12 @@ export {
   type HarnessReading,
   type HarnessRelease,
   type HarnessReport,
-  type HarnessRevision,
+  type HarnessAgentConfig,
+  type AgentConfigHead,
+  AGENT_CONFIG_REASON_MAX,
+  AGENT_CONFIG_RUN_MAX_AGE_MS,
+  classifyAgentConfig,
+  parseHarnessAgentConfig,
   type HarnessRoute,
   type HarnessVersion,
 } from "./fleet/harness.ts";

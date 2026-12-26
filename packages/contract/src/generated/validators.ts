@@ -2070,12 +2070,14 @@ export const agentFeedStatusSchema = zod.object({
         "status": zod.literal("unknown"),
         "reason": zod.string().min(1),
       }).strict()]),
-      "claudeConfig": zod.discriminatedUnion("status", [zod.object({
+      "agentConfig": zod.discriminatedUnion("status", [zod.object({
         "status": zod.literal("read"),
         "value": zod.object({
-          "commit": zod.string().regex(new RegExp("^[0-9a-f]{40}$", "u")),
-          "generation": zod.number().int().min(0).nullable(),
-          "dirty": zod.boolean(),
+          "result": zod.enum(["success", "failed"]),
+          "commit": zod.string().regex(new RegExp("^[0-9a-f]{40}$", "u")).nullable(),
+          "time": zod.string().min(1),
+          "reason": zod.string(),
+          "skipped": zod.array(zod.string().min(1)).optional(),
         }).strip(),
       }).strict(), zod.object({
         "status": zod.literal("unknown"),
@@ -2261,17 +2263,6 @@ export const agentFeedStatusSchema = zod.object({
           "total": zod.number().int().min(0),
         }).strip().optional(),
       }).strict()]).optional(),
-      "codexConfig": zod.discriminatedUnion("status", [zod.object({
-        "status": zod.literal("read"),
-        "value": zod.object({
-          "commit": zod.string().regex(new RegExp("^[0-9a-f]{40}$", "u")),
-          "generation": zod.number().int().min(0).nullable(),
-          "dirty": zod.boolean(),
-        }).strip(),
-      }).strict(), zod.object({
-        "status": zod.literal("unknown"),
-        "reason": zod.string().min(1),
-      }).strict()]),
       "routing": zod.object({
         "claude": zod.discriminatedUnion("status", [zod.object({
           "status": zod.literal("read"),
@@ -2304,19 +2295,19 @@ export const agentFeedStatusSchema = zod.object({
     "freshness": zod.enum(["current", "stale"]),
     "drift": zod.object({
       "cairn": zod.object({
-        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown"]),
+        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown", "failed"]),
         "reason": zod.string().min(1).optional(),
       }).strip(),
-      "claudeConfig": zod.object({
-        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown"]),
+      "agentConfig": zod.object({
+        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown", "failed"]),
         "reason": zod.string().min(1).optional(),
       }).strip(),
       "claudeCode": zod.object({
-        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown"]),
+        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown", "failed"]),
         "reason": zod.string().min(1).optional(),
       }).strip(),
       "codex": zod.object({
-        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown"]),
+        "state": zod.enum(["current", "behind", "ahead", "differs", "unknown", "failed"]),
         "reason": zod.string().min(1).optional(),
       }).strip(),
     }).strip(),
