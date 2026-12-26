@@ -6104,7 +6104,6 @@ export class ActionExecutor {
           await this.readBoundLaunchPane(entry, paneId, terminal);
           if (local !== undefined) await this.checkLocalResumePane(entry, local);
           await this.verifyPaneCliShell(entry, paneId, shell, deadline);
-          if (local !== undefined) await this.readyPaneLine(entry, local);
         },
       });
       while (!deadline.expired()) {
