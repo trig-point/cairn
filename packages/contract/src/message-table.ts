@@ -407,6 +407,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
+  numberTakenName: { kind: "boolean", optional: true },
 } as const;
 const launchRouteField = {
   kind: "union",
@@ -2137,6 +2139,7 @@ export const wireMessageTable = {
       epoch: epochField,
       // Empty only beside attachments: the sidecar refuses a prompt with neither text nor images.
       prompt: { kind: "string" },
+      sessionCommand: { kind: "literal", value: true, optional: true },
       // Images the operator attached, as canonical base64; PNG or JPEG, limits in prompt-attachments.
       attachments: {
         kind: "array",
@@ -2519,6 +2522,7 @@ export const wireMessageTable = {
           "kill-not-sent",
           "resync-required",
           "delivery-unconfirmed",
+          "session-command-menu-open",
           "version-mismatch",
           "unknown-message-type",
           "access-assertion-invalid",
@@ -2730,6 +2734,7 @@ export const wireMessageTable = {
       corpusApprovalEpoch: { ...nonEmptyStringField, optional: true },
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
+      sessionCommands: { kind: "boolean", optional: true },
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,

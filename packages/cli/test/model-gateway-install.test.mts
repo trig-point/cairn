@@ -10,6 +10,7 @@ import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
 import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
@@ -983,6 +984,44 @@ void test(`CAI-4034 the TeamClaude code goes from ${editorOpens ? "the opened fi
   assert.deepEqual(output.slice(signIn, signIn + expected.length), expected);
   assert.ok(adapter.calls.some(call => call.argumentsList.includes("-i") && call.argumentsList.includes("login")));
   await assert.rejects(readdir(folder), { code: "ENOENT" });
+}));
+
+for (const [cleanup, refused, line] of [
+  ["works", undefined, undefined],
+  ["cannot remove the login container", "rm", "Docker could not remove container teamclaude-login. The volume with the accounts stays. Remove the container, then try again: docker container rm --force teamclaude-login"],
+  ["cannot start the server", "start", "Docker could not start container teamclaude."],
+] as const) void test(`TeamClaude window cancellation stops login without a retry prompt when cleanup ${cleanup}`, async () => withTemporaryDirectory(async directory => {
+  const setup = new AbortController();
+  const lines: string[] = [], stoppedLogin: boolean[] = [], exitCodes: number[] = [];
+  const adapter = Object.assign(new FakeDockerAdapter(), {
+    accountFileExists: false,
+    runWithInput: async (_args: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal = setup.signal) => {
+      await input(signal).then(() => assert.fail("unexpected code"), error => assert.ok(error instanceof WindowsPasteCancelled));
+      stoppedLogin.push(signal.aborted);
+      return { exitCode: 1, stdout: "" };
+    },
+  });
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
+  // An earlier run leaves the server up without an account, so this one has a server to stop.
+  assert.equal(await unaskedInstall({ adapter, record, directory }, { balancers: ["claude"] }).run(), undefined);
+  assert.equal(adapter.containers.get("teamclaude")?.running, true);
+  adapter.calls.length = 0;
+  const run = adapter.run.bind(adapter);
+  adapter.run = (argumentsList, mode) => {
+    const target = adapter.containers.get(refused === "rm" ? "teamclaude-login" : "teamclaude")?.containerId;
+    return argumentsList[1] === refused && argumentsList.at(-1) === target ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, mode);
+  };
+  await assert.rejects(installModelGateway({ adapter,
+    record, stateDirectory: directory,
+    platform: "darwin", rerunCommand: "unused", persist: () => Promise.resolve(), print: printed => lines.push(printed),
+    confirmTeamClaudeLogin: () => Promise.resolve(true), loginPrompt: () => assert.fail("unexpected retry"),
+    pasteFiles: { folder: directory, platform: "win32", readWindow: () => Promise.reject(new WindowsPasteCancelled()) },
+    telemetry: (_started, exitCode) => { exitCodes.push(exitCode); return Promise.resolve(); },
+  }), WindowsPasteCancelled);
+  assert.deepEqual([stoppedLogin, exitCodes], [[true], [130]]);
+  assert.deepEqual(lines.filter(printed => /could not|sign-in did not finish|^Retry:/u.test(printed)), line === undefined ? [] : [line]);
+  assert.ok(adapter.calls.some(call => call.argumentsList[1] === "stop" && call.argumentsList.includes(adapter.containers.get("teamclaude")!.containerId)), "the run stopped the server");
+  assert.deepEqual([adapter.containers.get("teamclaude")?.running, adapter.containers.has("teamclaude-login")], [refused !== "start", refused === "rm"]);
 }));
 
 function setupDockerAdapter(adapter: ModelGatewayDockerAdapter, directory: string, setup: AbortController): ModelGatewayDockerAdapter {

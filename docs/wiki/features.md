@@ -52,7 +52,12 @@ the images.
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
 - **Attach image** adds PNG or JPEG images to the prompt, up to 4 per prompt, 16 MB each and
-  32 MB in all. Each thumbnail has a **Remove** button. A machine that can't take images yet says
+  32 MB in all. You can also drop an image onto an agent's Terminal or Chat view, or paste it
+  there from a clipboard containing only an image. In Terminal view, pasted text goes to the
+  terminal even if the clipboard also contains an image. On Windows and Linux, use the browser's
+  Paste command or press Ctrl+V in the message box for images. The terminal's Ctrl+Shift+V
+  shortcut reads text. The images wait beside the message box until you send. Each thumbnail
+  has a **Remove** button. A machine that can't take images yet says
   `This machine can't take images yet.`
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
@@ -64,7 +69,8 @@ the images.
 ## Operator asks and answers
 
 An agent that needs a decision from you posts an **ask**. You answer it in the browser, and the
-reply goes back to the agent's pane.
+reply goes back to the agent's pane. If the agent has closed, the ask keeps your reply
+and reports **Not delivered**.
 
 - The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
@@ -122,6 +128,9 @@ Before you select **Run**:
 - A file that the command runs can change after the ask is posted.
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
+
+When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
+you omit `--pane`.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -307,9 +316,12 @@ including `--template` for saved spawn templates.
   open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
   folder left. Text with a slash or backslash, or starting with a drive such as `C:`, is a path:
   press Enter to go there.
-- **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
-  **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
-  and `cairn lane start --template <id>` uses one.
+- **Templates** lists saved forms. Select one, then **Confirm and start**, to start a lane from it (a
+  Gemini template that names a machine starts on the click),
+  or fill the form and use **Save this form as** with **Save template**. When the template name is
+  in use, the lane gets the next free one, such as `misc-2`. **Rename** and
+  **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
+  templates, and `cairn lane start --template <id>` uses one.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of
