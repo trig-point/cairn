@@ -1112,7 +1112,7 @@ void test("a sidecar replace that fails, or a sidecar that was not answering, re
   const base = answering(fixture, recorded);
   assert.equal((await runInstall(accessRerun(), watching({ ...base, host: { ...base.host, manager: failing } }, sidecar.health))).status, "refused");
   assert.deepEqual(recorded, []);
-  fixture.launchctl.control.afterBootstrap = undefined;
+  delete fixture.launchctl.control.afterBootstrap;
   let looks = 0;
   const silentAtFirst = () => Promise.resolve(looks++ > 0);
   assert.equal((await runInstall(accessRerun(), watching(answering(fixture, recorded), silentAtFirst))).status, "written");
