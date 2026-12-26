@@ -44,6 +44,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       createPageStory: typeof import("../../src/app/pages/storySupport.tsx").createPageStory;
     }>;
     const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../../src/app/pages/storySupport.tsx");
+    const { KillStateStore } = await load("/src/features/kill/state.ts") as typeof import("../../src/features/kill/state.ts");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../../src/shared/fleet/terminals.ts");
@@ -93,7 +94,14 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const key = { nodeId: "orbit", sessionId: "session-invoice-retry" };
     leases.beginClaim(key, "claim-1");
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
+    const kills = new KillStateStore();
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
+      killTransport: { store: kills, sendKill: (target, epoch, request) => {
+        const requestId = "kill";
+        if (!kills.beginKill({ ...target, ...request, requestId })) return false;
+        sent.push({ type: "agent.kill", requestId, ...target, epoch, ...request });
+        return true;
+      } },
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
       paneRecentTransport: answeringRecentTransport(() => {
         sent.push({ type: "agent.recent", requestId: "" });

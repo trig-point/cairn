@@ -953,3 +953,51 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
     await page.close();
   }
 });
+
+void test("Kill confines input until it is dismissed or confirmed", async () => {
+  const page = await wheeledAgentTerminal(0);
+  try {
+    const kill = page.locator('[data-walk="agent-kill"]');
+    const dialog = page.getByLabel("Kill confirmation");
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    const confirm = dialog.getByRole("button", { name: "Confirm" });
+    const focused = (button: typeof kill) => button.evaluate((element) => element === document.activeElement);
+    const composer = page.locator('[data-walk="agent-composer"]');
+    const box = await composer.boundingBox();
+    assert.ok(box);
+
+    await kill.click();
+    assert.equal(await focused(cancel), true);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(confirm), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await focused(cancel), true);
+
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await focused(composer), false);
+    const terminal = page.locator(".xterm-helper-textarea");
+    await terminal.focus();
+    assert.equal(await focused(terminal), false);
+    await page.keyboard.type("blocked");
+    await page.keyboard.press("Enter");
+    assert.equal(await composer.inputValue(), "");
+    assert.deepEqual(await sentOf(page, "agent.keys"), []);
+    assert.deepEqual(await sentOf(page, "agent.paste"), []);
+
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await focused(kill), true);
+    await kill.click();
+    await cancel.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await focused(kill), true);
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+
+    await kill.click();
+    await confirm.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal((await sentOf(page, "agent.kill")).length, 1);
+  } finally {
+    await page.close();
+  }
+});
