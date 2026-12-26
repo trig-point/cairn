@@ -344,7 +344,7 @@ type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
   knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
   checkFolder?: CheckFolder,
-  imageOptions: { limit?: number; ready?: () => Promise<void> } = {}): AskDisposition {
+  imageOptions: { limit?: number } = {}): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -527,9 +527,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       const problem = checkEncodedPromptAttachments(incoming);
       if (problem !== undefined) return fail("validation-failed", promptAttachmentProblemText(problem));
       if (!imagesWritable) return fail("internal", "Answer images unavailable");
-      try { await (imagePreparation ??= images.prepare(imageOptions.ready?.())); }
+      try { await (imagePreparation ??= images.prepare().finally(() => { imagePreparation = undefined; })); }
       catch (error) {
-        imagesWritable = false;
         delivery?.onError(new Error(`Answer image folder unavailable (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
         return fail("internal", "Answer images unavailable");
       }
@@ -542,9 +541,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     try {
       outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine }, sending, images);
     } catch (error) {
-      if (incoming === undefined && operation.action !== "retry") throw error;
-      if (incoming !== undefined) imagesWritable = false;
-      delivery?.onError(new Error(`Answer image store unavailable (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
+      if (!(error instanceof AskImageStorageError)) throw error;
+      delivery?.onError(error);
       return fail("internal", "Answer images unavailable");
     }
     if ("code" in outcome) return fail(outcome.code, outcome.message);
@@ -736,6 +734,12 @@ function checkPostFolder(operation: AskOperation, { store, knowsMachine, checkFo
   });
 }
 
+class AskImageStorageError extends Error {
+  constructor(error: unknown) {
+    super(`Answer image store unavailable (${(error as NodeJS.ErrnoException | null)?.code ?? "unreadable"})`);
+  }
+}
+
 function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>, images?: ReturnType<typeof askImageStore>): AskOutcome {
   const answering = operation.action === "answer";
   return askTransaction(db, () => {
@@ -748,11 +752,15 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
       rebindAskOwner(db, outcome.ask, access.owner);
     }
     if (!outcome.changed) return outcome;
-    const attachments = operation.action === "answer" ? operation.attachments : operation.action === "retry" ? images?.load(db, operation.id) : undefined;
-    if (attachments === null) return { code: "validation-failed", message: "Answer images are missing" };
-    if (attachments?.length) {
-      if (answering && images?.save(db, operation.id, attachments) !== true) return { code: "validation-failed", message: "Answer image store is full" };
-      outcome.attachments = attachments;
+    try {
+      const attachments = operation.action === "answer" ? operation.attachments : operation.action === "retry" ? images?.load(db, operation.id) : undefined;
+      if (attachments === null) return { code: "validation-failed", message: "Answer images are missing" };
+      if (attachments?.length) {
+        if (answering && images?.save(db, operation.id, attachments) !== true) return { code: "validation-failed", message: "Answer image store is full" };
+        outcome.attachments = attachments;
+      }
+    } catch (error: unknown) {
+      throw new AskImageStorageError(error);
     }
     if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask);
     saveAsk(db, outcome.ask, row?.position, existing?.status);

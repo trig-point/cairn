@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -96,10 +96,15 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const createAnswerDelivery = () =>
     askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), () => asks.readDirectedCrews());
   let configuredCrews = listedCrews;
+  const imageErrors: string[] = [];
   const answerDelivery = createAnswerDelivery();
   let beforeSend = () => {};
   // The test awaits the promise the disposition awaits, so its settle has run by then.
   const delivery: AskDelivery = { ...answerDelivery, plan: (...args) => answerDelivery.plan(...args),
+    onError: error => {
+      if (error.message.startsWith("Answer image ")) imageErrors.push(error.message);
+      else answerDelivery.onError(error);
+    },
     copiesCrew: crew => answerDelivery.copiesCrew(crew), send: (...args) => {
     beforeSend();
     const sent = answerDelivery.send(...args);
@@ -679,6 +684,50 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     submitPrompt = (...args) => remote.submitPrompt(...args);
     return calls;
   }
+
+  await context.test("an answer can save images after the folder becomes available", async () => {
+    const folder = join(`${file}.sent-images`, "ask-answers");
+    await mkdir(join(folder, ".."), { recursive: true });
+    await writeFile(folder, "");
+    const operation = await imageAnswer();
+    try {
+      assert.deepEqual(await refusal(operator, operation), ["internal", "Answer images unavailable"]);
+    } finally { await rm(folder); }
+    assert.match(imageErrors.at(-1) ?? "", /^Answer image folder unavailable/u);
+    const calls = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
+    try {
+      await detail(operator, operation);
+      await sends.at(-1);
+      assert.equal(calls.length, 1);
+    } finally { submitPrompt = recordWrite; }
+  });
+
+  await context.test("an answer can save images after a failed save", async () => {
+    const operation = await imageAnswer();
+    const database = asks.openDatabase()!;
+    database.exec("CREATE TEMP TRIGGER refuse_image BEFORE INSERT ON ask_images BEGIN SELECT RAISE(ABORT, 'fixture save failure'); END");
+    try {
+      assert.deepEqual(await refusal(operator, operation), ["internal", "Answer images unavailable"]);
+    } finally { database.exec("DROP TRIGGER refuse_image"); }
+    assert.match(imageErrors.at(-1) ?? "", /^Answer image store unavailable/u);
+    const calls = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
+    try {
+      await detail(operator, operation);
+      await sends.at(-1);
+      assert.equal(calls.length, 1);
+    } finally { submitPrompt = recordWrite; }
+  });
+
+  await context.test("a failed text answer retry keeps the usual error", async () => {
+    imageConnector({ outcome: "refused", reason: { code: "prompt-pane-unread" } });
+    const { id } = await answerAsk("pane-poster");
+    await sends.at(-1);
+    const database = asks.openDatabase()!;
+    database.exec("CREATE TEMP TRIGGER refuse_retry BEFORE UPDATE ON asks BEGIN SELECT RAISE(ABORT, 'fixture retry failure'); END");
+    try {
+      assert.deepEqual(await refusal(operator, { action: "retry", id }), ["internal", "The sidecar could not process the message."]);
+    } finally { database.exec("DROP TRIGGER refuse_retry"); submitPrompt = recordWrite; }
+  });
 
   await context.test("both answer images reach the posting machine in order", async () => {
     const calls = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -63,10 +63,7 @@ export function askImageStore(path: string, limit = ASK_IMAGE_LIMIT_BYTES) {
     }
   }
   return {
-    async prepare(privateParent?: Promise<void>) {
-      await privateParent;
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-    },
+    prepare: () => securePrivateDirectory(directory),
     save(db: DatabaseSync, askId: string, attachments: readonly EncodedPromptAttachment[]): boolean {
       const images = attachments.map(({ data }) => Buffer.from(data, "base64"));
       const stored = Number(db.prepare("SELECT coalesce(sum(size_bytes), 0) AS total FROM ask_images").get()?.total);
@@ -136,7 +133,6 @@ export class SentImageStore {
   readonly #sending = new Map<string, number>();
   /** File work nobody waits for until the store closes. */
   readonly #background = new Set<Promise<void>>();
-  readonly #opened = Promise.withResolvers<void>();
   #ready = false;
 
   public constructor(options: SentImageStoreOptions) {
@@ -147,12 +143,7 @@ export class SentImageStore {
 
   /** Makes the folder private and clears cut-off saves. No image is kept before this ends; it reports its own failure. */
   public open(): Promise<void> {
-    return this.#runInBackground(this.#openFolder().finally(this.#opened.resolve));
-  }
-
-  public async waitUntilReady(): Promise<void> {
-    await this.#opened.promise;
-    if (!this.#ready) throw new Error("The private image folder is unavailable");
+    return this.#runInBackground(this.#openFolder());
   }
 
   async #openFolder(): Promise<void> {
