@@ -250,7 +250,8 @@ void test("the form resumes on the listed row's key, on the chosen one with no r
 void test("the account field shows what the next press sends while a start is held", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
-    const buttons = { reusable: "Retry start", confirm: "Confirm and start", bypass: "Start in bypass", "edited after a reopen": "spawn agent" } as const;
+    const buttons = { reusable: "Retry start", confirm: "Confirm and start", bypass: "Start in bypass", "edited after a reopen": "spawn agent",
+      "a started favorite": "Start in bypass" } as const;
     for (const state of Object.keys(buttons) as (keyof typeof buttons)[]) {
       const page = await browser.newPage();
       page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -266,6 +267,8 @@ void test("the account field shows what the next press sends while a start is he
         list("sessions-1");
         store.receive({ ...listing, nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory,
           entries: [{ ...listing.entries[0]!, paidKey: "work" }] });
+        const favorite = { id: "favorite", kind: "claude", machine: initialDraft.machine, folder: initialDraft.workingDirectory, bypass: true };
+        const templates = { templates: [favorite], isLoading: false, isError: false };
         const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) =>
           ({ ...feed, bypass: "allowed", actionCapabilities: [...feed.actionCapabilities ?? [], capability] })) };
         const startId = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
@@ -277,7 +280,7 @@ void test("the account field shows what the next press sends while a start is he
         const root = harness.createRoot(container);
         const show = (pendingRecord: unknown) => harness.act(() => root.render(harness.createElement(harness.DirectoryProvider,
           { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store },
-            children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"], pendingRecord,
+            children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"], pendingRecord, templates,
               onSubmit: (draft: { paidKey?: string }) => { document.title = `sent on ${draft.paidKey ?? "subscriptions"}`; } }) })));
         show(undefined);
         (window as unknown as { change: () => void }).change = () => {
@@ -291,12 +294,14 @@ void test("the account field shows what the next press sends while a start is he
             return;
           }
           harness.act(() => { list("sessions-2"); });
-          if (state !== "bypass") show(record);
+          if (state !== "bypass" && state !== "a started favorite") show(record);
         };
       }, { origin: sharedWebTestServerUrl(), state, capability: "agent.sessions.list", listing: listed() });
       if (state === "bypass") await page.getByRole("button", { name: "spawn agent" }).click();
-      await page.evaluate(() => (window as unknown as { change: () => void }).change());
-      const sent = state === "edited after a reopen" ? "subscriptions" : "work";
+      if (state === "a started favorite") await page.locator('[data-walk="spawn-templates"]').getByRole("button", { name: /favorite/u }).first().click();
+      else await page.evaluate(() => (window as unknown as { change: () => void }).change());
+      // A favorite never names a paid key, whatever the form behind it holds.
+      const sent = state === "edited after a reopen" || state === "a started favorite" ? "subscriptions" : "work";
       const shown = await page.locator("#spawn-paid-key option:checked").textContent();
       assert.equal(shown, sent === "work" ? "Paid key: work" : "Subscriptions", state);
       const press = page.getByRole("button", { name: buttons[state] });
