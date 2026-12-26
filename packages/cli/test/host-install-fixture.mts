@@ -234,6 +234,8 @@ export async function prepareHostFixture(context: InstallContext) {
       USERPROFILE: context.environment.HOME,
       TEMP: context.environment.HOME, TMP: context.environment.HOME },
     ...(scheduler === undefined ? {} : { writeOperations: context.writeOperations ?? nodeConfigWriteOperations }),
+    // The fixtures' Herdr program is not on disk.
+    herdrVersion: () => Promise.resolve("herdr 0.9.5"),
     host: { manager: launchctl.manager, resolveCli, nodeProgram: process.execPath,
       herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }),
       ...(scheduler === undefined ? {} : { windowsTokenRunner: () => Promise.resolve({ exitCode: 0, stdout: "False\r\n", stderr: "" }) }),
