@@ -59,3 +59,48 @@ void test("a starting agent past 120 seconds keeps its terminal and draft, with 
   assert.equal(await page.getByText("No terminal for this agent").count(), 0);
   await page.close();
 });
+
+void test("the agent page names the machine before and after its pane closes", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const page = await browser.newPage();
+  context.after(() => page.close());
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(sharedWebTestServerUrl());
+  await page.evaluate(async (origin) => {
+    const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
+    const { createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as {
+      createRoot: typeof import("react-dom/client").createRoot;
+      createPageStory: typeof import("../src/app/pages/storySupport.tsx").createPageStory;
+      LeaseStateStore: typeof import("../src/features/lease/index.ts").LeaseStateStore;
+    };
+    const { createFixtureSnapshot, FixtureFleetSource } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../src/shared/fleet/fixtureSource.ts");
+    const snapshot = createFixtureSnapshot("allLive");
+    const nodeId = "orbit";
+    const sessionId = "session-invoice-retry";
+    const feeds = snapshot.feeds.map((feed) => feed.machine === nodeId ? { ...feed, machineName: "Office host" } : feed);
+    const source = new FixtureFleetSource("allLive", { ...snapshot, feeds });
+    const leases = new LeaseStateStore();
+    leases.setConnectionIdentity("operator");
+    const key = { nodeId, sessionId };
+    leases.beginClaim(key, "claim-1");
+    leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
+    window.addEventListener("fixture-pane-closed", () => {
+      source.push({
+        ...snapshot, feeds,
+        agents: snapshot.agents.filter((agent) => agent.sessionId !== sessionId),
+        departures: [{ machine: nodeId, sessionId, agentId: "invoice-retry", occurrenceId: "invoice-launch", name: "invoice-retry", reason: "pane-closed" }],
+      });
+    }, { once: true });
+    const host = document.createElement("div");
+    document.body.append(host);
+    createRoot(host).render(createPageStory(`/agents/${sessionId}`, "allLive", {
+      fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+    }));
+  }, sharedWebTestServerUrl());
+  const launch = page.locator("[data-agent-launch]:visible").first();
+  await launch.waitFor();
+  assert.match(await launch.innerText(), /^Office host ·/u);
+  await page.evaluate(() => window.dispatchEvent(new Event("fixture-pane-closed")));
+  const departed = page.getByRole("region", { name: "Agent departed" });
+  await departed.waitFor();
+  assert.equal(await departed.getByText("on Office host", { exact: true }).count(), 1);
+});
