@@ -5,6 +5,7 @@ import type {
   TranscriptItem,
   UplinkRefusalCode,
 } from "@cairn/contract/fleet";
+import type { MaskedBytes, MaskedItem } from "./mask.ts";
 
 type TranscriptReadPayload = Extract<ConnectorActionRequestFrame, { action: "transcript.read" }>["payload"];
 
@@ -49,7 +50,7 @@ export type TranscriptReadRequest = Readonly<{
  * page short and still hand back a cursor that resumes at the first item it left out.
  */
 type TranscriptReaderEntry = Readonly<{
-  item: TranscriptItem;
+  item: MaskedItem;
   resumeCursor: string;
 }>;
 
@@ -80,7 +81,7 @@ export type TranscriptItemReadRequest = Readonly<{
  * Up to maxBytes of a tool call's full output from the request's offset, and the output's whole size.
  * If a tool is still running, or its output is missing or refused, the reader returns a refusal, never empty output.
  */
-export type TranscriptItemOutput = Readonly<{ bytes: Buffer; totalBytes: number }>;
+export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: number }>;
 
 export interface TranscriptReader {
   read(request: TranscriptReadRequest): Promise<TranscriptReaderPage>;

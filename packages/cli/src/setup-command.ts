@@ -257,7 +257,8 @@ function hostPart(step: SetupStep<SetupAnswers>): PartStep<SetupAnswers> {
 }
 /** The plain list is every step in today's order; the install part runs the host install without Cloudflare values. */
 function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, flow: ReturnType<typeof cloudflareSetupFlow>, printJoin: (answers: SetupAnswers) => void, legacySetup: LegacySetup): PartStep<SetupAnswers>[] {
-  const tools = createSetupToolSteps<SetupAnswers>(selected => selected).map(tag("install"));
+  const tools = createSetupToolSteps<SetupAnswers>(selected => selected, undefined, undefined,
+    { restartHerdr: options.restartHerdr === true, print: options.print }).map(tag("install"));
   const host = { print: options.print, printJoin, legacySetup, docker: options.docker, hostInstallArguments: options.hostInstallArguments ?? flow.hostInstallArguments, ...(flow.repair === undefined ? {} : { repairCloudflare: flow.repair }),
     deferLauncher: options.bootstrap === true, ...(invocation === "install" ? { withoutCloudflare: true as const } : {}), ...(setupTiming === undefined ? {} : { timing: setupTiming }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}) };

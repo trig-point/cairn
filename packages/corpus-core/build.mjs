@@ -25,6 +25,7 @@ const ENTRIES = [
 	{source: "corpus-write-guard.ts", output: "corpus-write-guard"},
 	{source: "publication.ts", output: "publication"},
 	{source: "write-forwarding.ts", output: "write-forwarding"},
+	{source: "secret-shapes.ts", output: "secret-shapes"},
 	{source: "backup-inputs.ts", output: "backup-inputs"},
 	{source: "inbox/corpus-replace.testing.ts", output: "inbox/corpus-replace.testing"},
 	{source: "snapshot/current-pointer.mts", output: "snapshot/current-pointer"},

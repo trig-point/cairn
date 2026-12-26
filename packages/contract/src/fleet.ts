@@ -77,6 +77,7 @@ export {
   type EarlierGatewayPin,
   gatewayKeyName,
   isAcceptedGatewayImage,
+  isGatewayKey,
   isGatewayKeyFingerprint,
   isGatewayKeyNodeId,
   managedGatewayKeyOwner,

@@ -7,10 +7,10 @@ import { AskRefusal } from "../../features/transport/index.ts";
 import { TerminalPanel, type TerminalFrameProps } from "../../features/terminal/index.ts";
 import { useTerminalClient } from "../../shared/fleet/terminals.ts";
 import { Button } from "../../shared/ui/button.tsx";
+import { CloseTerminal, OutputText, SIGN_IN_AGAIN, TerminalBody, TerminalBox } from "../components/RunTerminal.tsx";
 import { askQueryKey, useAskSession } from "../operator-asks.tsx";
 import { endedRunId, markedParts, runEnded, runLine, type AskRunReading } from "./askCommandModel.ts";
 
-const SIGN_IN_AGAIN = "Sign in again";
 type Detail = Extract<AskResult, { kind: "detail" }>;
 
 /** Drawn left to right whatever it holds, because a right-to-left letter would reorder what the operator reads. */
@@ -41,24 +41,7 @@ function RunOutput({ askId, runId }: { askId: string; runId: string }): React.JS
   if (output.data === undefined) return output.error === null ? null : <p className="m-0" role="status">{output.error.message}</p>;
   // Another run's output can arrive after a click in another tab.
   if (output.data.runId !== runId) return null;
-  return <details>
-    <summary className="cursor-pointer">Output</summary>
-    <pre className="m-0 mt-2 whitespace-pre-wrap font-mono text-step--1 wrap-anywhere">{output.data.output}</pre>
-  </details>;
-}
-
-function CloseRun({ askId, terminalId }: { askId: string; terminalId: string }): React.JSX.Element | null {
-  const terminals = useTerminalClient();
-  const { connection } = useAskSession();
-  const queryClient = useQueryClient();
-  // "always": a click held for the network would act later, with no click at that moment.
-  const close = useMutation({ networkMode: "always", mutationFn: async () => await terminals?.close(terminalId) ?? null,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: [...askQueryKey(connection), "detail", askId] }) });
-  if (terminals === undefined) return null;
-  return <>
-    <Button variant="outline" disabled={close.isPending} onClick={() => close.mutate()}>{close.isPending ? "Closing" : "Close"}</Button>
-    {close.data != null && <p className="m-0" role="alert">{close.data === "Operator sign-in required" ? SIGN_IN_AGAIN : close.data}</p>}
-  </>;
+  return <OutputText summary="Output" text={output.data.output} />;
 }
 
 /** Holds a stopped or gone terminal's notice until the ask was read again, so the end reads as the run ending rather than a fault. */
@@ -82,48 +65,11 @@ function useNoticeAfterRead(askId: string, stopped: boolean, gone: boolean): boo
 
 const CardTerminal = createContext<Readonly<{ askId: string; onGone: () => void }>>({ askId: "", onGone: () => undefined });
 
-const SHELL_FIELD = ".xterm-helper-textarea";
-
-/** A tap on the key bar leaves the focus in a reply, where a password typed next would land. */
-function takeFocus(event: React.MouseEvent<HTMLElement>): void {
-  const box = event.currentTarget.closest("[data-ask-terminal]");
-  const focused = document.activeElement;
-  if (focused?.matches("input, textarea, [contenteditable]") === true && box?.contains(focused) === false) {
-    const shell = box.querySelector<HTMLElement>(SHELL_FIELD);
-    // A terminal still loading has no field to take the focus, and the reply must not keep it.
-    if (shell === null) (focused as HTMLElement).blur();
-    else shell.focus({ preventScroll: true });
-  }
-}
-
-const showBox = (box: Element): void => box.scrollIntoView({ block: "nearest" });
-
-/** A keyboard that opens over the focused terminal would cover it. A reply's keyboard moves nothing. */
-function keepInSight(box: HTMLDivElement | null): (() => void) | undefined {
-  if (box === null) return undefined;
-  const resized = (): void => {
-    const focused = document.activeElement;
-    if (box.contains(focused) && focused?.matches(SHELL_FIELD) === true) showBox(box);
-  };
-  window.addEventListener("resize", resized);
-  window.visualViewport?.addEventListener("resize", resized);
-  return () => {
-    window.removeEventListener("resize", resized);
-    window.visualViewport?.removeEventListener("resize", resized);
-  };
-}
-
 function CardTerminalFrame({ pane, notice, keyRow, stopped, gone }: TerminalFrameProps): React.JSX.Element {
   const { askId, onGone } = useContext(CardTerminal);
   const noticeShown = useNoticeAfterRead(askId, stopped, gone);
   useEffect(() => { if (gone) onGone(); }, [gone, onGone]);
-  return <>
-    <div className="relative min-h-0 flex-1">
-      <div className="absolute inset-0 overflow-hidden">{pane}</div>
-      {noticeShown && notice}
-    </div>
-    {keyRow !== null && <div onClickCapture={takeFocus}>{keyRow}</div>}
-  </>;
+  return <TerminalBody pane={pane} notice={noticeShown && notice} keyRow={keyRow} />;
 }
 
 /** The one command an ask offers: what runs, the Run button, and how the latest run stands. */
@@ -189,7 +135,7 @@ export function AskCommand({ ask, changed = false, panel = false }: {
         onClick={() => click.mutate()}>{click.isPending ? "Starting" : "Run"}</Button>}
       {(run?.state === "sending" || run?.state === "running") && run.terminalId !== undefined && goneRun !== run.id && <>
         <Link className="underline" to="/terminals/$terminalId" params={{ terminalId: run.terminalId }}>Open terminal</Link>
-        <CloseRun key={run.id} askId={ask.id} terminalId={run.terminalId} />
+        <CloseTerminal key={run.id} terminalId={run.terminalId} onSettled={() => queryClient.invalidateQueries({ queryKey: detailKey })} />
       </>}
     </div>
     {!boxed && result}
@@ -198,14 +144,13 @@ export function AskCommand({ ask, changed = false, panel = false }: {
     {click.error !== null && <p className="m-0" role="alert">
       {click.error instanceof AskRefusal && click.error.code === "unauthorized" ? SIGN_IN_AGAIN : click.error.message}
     </p>}
-    {boxed && <div ref={keepInSight} data-ask-terminal className="flex h-[360px] min-w-0 flex-col gap-1"
-      onFocus={event => { if (event.target.matches(SHELL_FIELD)) showBox(event.currentTarget); }}>
+    {boxed && <TerminalBox>
       {terminalId === undefined ? <div className="min-h-0 overflow-y-auto">{result}</div> : <>
         {result}
         <CardTerminal.Provider value={{ askId: ask.id, onGone }}>
           <TerminalPanel key={run.id} id={terminalId} frame={CardTerminalFrame} waiting={null} />
         </CardTerminal.Provider>
       </>}
-    </div>}
+    </TerminalBox>}
   </section>;
 }

@@ -4,7 +4,7 @@ import test from "node:test";
 import { createAgentSocketController } from "../src/features/transport/hooks/useAgentSocket.ts";
 import { createFleetHealthReader } from "../src/features/transport/fleet-health.ts";
 import { registerText } from "../src/features/tracked-work/railText.ts";
-import { createTrackedWorkReader, trackedWorkAccess } from "../src/features/transport/tracked-work.ts";
+import { createTrackedWorkReader, trackedWorkAccess, type TrackedWorkReading } from "../src/features/transport/tracked-work.ts";
 import type { TrackedWorkPage, TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 import { COMPLETED_REVISION, summaryPage } from "./support/tracked-work-summary.mts";
@@ -2002,6 +2002,29 @@ void test("CAI-5530: a slice read is refused while another selection is pending,
   assert.equal(tracked.sent.length, sent, "the page still showing the old project asks for nothing more");
 });
 
+void test("CAI-7088: a slice read is refused from a failed read or a disconnect until the project's read answers", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork(() => 0, true);
+  const summaryId = () => lastSent(tracked.sent, "tracked-work.summary.get").requestId;
+  const answer = () => tracked.deliver(JSON.stringify({ type: "tracked-work.summary.snapshot", requestId: summaryId(), summary: JSON.stringify({ ...summaryPage("tracker"), request: select(null) }) }));
+  const request = { directors: { scope: "all" }, project: "tracker", list: "completed", revision: COMPLETED_REVISION } as const;
+  const slicesSent = () => tracked.sent.filter((payload) => payload.includes('"tracked-work.slice.get"')).length;
+  const ask = () => { const before = slicesSent(); void tracked.reader.readSlice(request); return slicesSent() - before; };
+  answer();
+  assert.equal(ask(), 1, "the summary is current");
+  tracked.reader.refresh();
+  tracked.deliver(trackedError(summaryId(), "internal"));
+  tracked.reader.refresh();
+  assert.equal(ask(), 0, "read again after a failure");
+  answer();
+  assert.equal(ask(), 1);
+  tracked.disconnect();
+  tracked.connect(undefined, true);
+  assert.equal(ask(), 0, "read again after a reconnect");
+  answer();
+  assert.equal(ask(), 1);
+});
+
 void test("a changed selection keeps the shown page, drops the earlier reply and shows only the newer one", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();
@@ -2020,6 +2043,122 @@ void test("a changed selection keeps the shown page, drops the earlier reply and
   assert.equal(shown.kind === "ready" && !shown.selecting && shown.page.request.project, "installer");
   tracked.reader.select({ directors: { scope: "unassigned" }, project: "installer" });
   assert.deepEqual(tracked.reader.read(), { kind: "loading" }, "another director scope never shows the last scope's page");
+});
+
+/** The project a reading shows, with its read time and the rail's length. */
+function shownOf(reading: TrackedWorkReading) {
+  const page = reading.kind === "ready" ? reading.page : reading.kind === "loading" ? null : reading.last;
+  return page === null ? null : { project: page.selection.kind === "project" ? page.selection.detail.itemId : null, asked: page.request.project, readAt: page.readAt, rail: page.rail.length };
+}
+const readAt = (project: string | null, hour: number) => ({ ...trackedWorkSamplePage(project), readAt: `2026-12-06T${hour}:00:00.000Z` });
+
+void test("CAI-7088: a project read before shows its last content with its own read time under the newest rail, online and offline", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const answer = (page: TrackedWorkPage) => tracked.deliver(trackedReply(tracked.requestId(), page));
+  const first = readAt(null, 10);
+  assert.ok(first.selection.kind === "project");
+  const { itemId } = first.selection.detail;
+  answer(first);
+  tracked.reader.select(select("muse"));
+  const newest = readAt("muse", 11);
+  answer({ ...newest, rail: newest.rail.filter((entry) => entry.itemId !== "installer") });
+  const again = { project: itemId, asked: itemId, readAt: first.readAt, rail: newest.rail.length - 1 };
+  tracked.reader.select(select(itemId));
+  assert.deepEqual([tracked.reader.read().kind, shownOf(tracked.reader.read())], ["ready", again], "the default project is found by its own ID");
+  assert.equal(tracked.sent.length, 3, "and it is read again");
+  tracked.reader.select(select("antigravity"));
+  assert.equal(shownOf(tracked.reader.read())?.readAt, newest.readAt, "a project not read yet has the newest page behind it");
+  tracked.disconnect();
+  tracked.reader.select(select(itemId));
+  assert.deepEqual([tracked.reader.read().kind, shownOf(tracked.reader.read())], ["disconnected", again]);
+});
+
+void test("CAI-7088: a request without a project shows what is kept of the rail's first row, read by its own ID before, and of the next row once that one is removed", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const [first, second] = trackedWorkSamplePage().rail.map((entry) => entry.itemId);
+  assert.ok(first && second);
+  for (const project of [first, second]) {
+    tracked.reader.select(select(project));
+    tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage(project)));
+  }
+  tracked.reader.select(select(null));
+  assert.equal(shownOf(tracked.reader.read())?.project, first);
+  tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
+  const removal = tracked.reader.remove(first);
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true }));
+  await removal;
+  assert.equal(shownOf(tracked.reader.read())?.project, second);
+});
+
+void test("CAI-7088: a failed read of a new selection never passes the old project off as it, and selecting it again reads", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const first = { ...trackedWorkSamplePage("tracker"), freeLanes: { kind: "known" as const, count: 3 } };
+  tracked.reader.select(select("tracker"));
+  tracked.deliver(trackedReply(tracked.requestId(), first));
+  tracked.reader.select(select("muse"));
+  tracked.deliver(trackedError(tracked.requestId(), "internal"));
+  const failed = tracked.reader.read();
+  assert.deepEqual([failed.kind, shownOf(failed)?.asked], ["failed", "tracker"], "the kept page names its own selection");
+  const sent = tracked.sent.length;
+  tracked.reader.select(select("muse"));
+  assert.equal(tracked.sent.length, sent + 1);
+  tracked.reader.select(select("muse"));
+  assert.equal(tracked.sent.length, sent + 1, "one click, one read");
+  const retried = tracked.reader.read();
+  assert.ok(retried.kind === "ready" && retried.selecting, "the failure leaves the screen");
+  assert.deepEqual(retried.page.freeLanes, { kind: "unknown" }, "free lanes from before the failure are not current");
+  tracked.deliver(trackedError(tracked.requestId(), "validation-failed"));
+  tracked.reader.select(select("tracker"));
+  assert.deepEqual(tracked.reader.read(), { kind: "loading" }, "a refused reply drops every kept project, and its failure stays with its selection");
+});
+
+void test("CAI-7088: a kept project is forgotten once it leaves the rail or is removed, and all are with another host, another scope or a closed page", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const visit = () => {
+    const tracked = connectedTrackedWork();
+    for (const project of ["tracker", "muse"]) {
+      tracked.reader.select(select(project));
+      tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage(project)));
+    }
+    return tracked;
+  };
+  const keeps = (tracked: ReturnType<typeof visit>) => {
+    tracked.reader.select(select("tracker"));
+    return shownOf(tracked.reader.read())?.project === "tracker";
+  };
+  /** Another page read under the rail as it is now, so only a kept project can bring "tracker" back. */
+  const readMuse = (tracked: ReturnType<typeof visit>) => {
+    tracked.reader.select(select("muse"));
+    tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage("muse")));
+  };
+  assert.equal(keeps(visit()), true);
+  const unlisted = visit();
+  const muse = trackedWorkSamplePage("muse");
+  unlisted.reader.refresh();
+  unlisted.deliver(trackedReply(unlisted.requestId(), { ...muse, rail: muse.rail.filter((entry) => entry.itemId !== "tracker") }));
+  assert.equal(keeps(unlisted), false, "it left the rail");
+  const removed = visit();
+  const removal = removed.reader.remove("tracker");
+  removed.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(removed.sent, "tracked-work.remove").requestId, removed: true }));
+  await removal;
+  assert.equal(keeps(removed), false, "it was removed");
+  const otherHost = visit();
+  otherHost.disconnect();
+  otherHost.connect("node-b");
+  readMuse(otherHost);
+  assert.equal(keeps(otherHost), false, "another host");
+  const otherScope = visit();
+  otherScope.reader.select({ directors: { scope: "unassigned" }, project: "muse" });
+  readMuse(otherScope);
+  assert.equal(keeps(otherScope), false, "another scope");
+  const closed = visit();
+  closed.leave();
+  closed.reader.activate();
+  readMuse(closed);
+  assert.equal(keeps(closed), false, "a closed page");
 });
 
 void test("a transient failure keeps the last page and its read time, and access denial clears it", (context) => {

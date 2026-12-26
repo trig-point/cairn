@@ -53,7 +53,6 @@ import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } f
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
-import { CODEX_USAGE_PATHS } from "./codex-usage-settings.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
@@ -68,6 +67,7 @@ import { connectorWatch, putRestartPairBack, setRestartResume, settleRestartPair
 
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { installStep, installWait, timeInstallOperation, type ProgressContext } from "./install-progress.ts";
+import { keptHerdrLine, recordedHerdr, savedHerdrProgram } from "./recorded-herdr.ts";
 import { refreshWindowsHostLauncher, windowsHostLauncherCurrent } from "./windows-host-launcher.ts";
 import { launcherKey, withLauncherLock } from "./launcher-source.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -150,7 +150,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
       .catch((error: unknown) => ({ refusal: catchHostConfigFailure(error) }));
     if (planned.refusal !== undefined) return planned.refusal;
     if (planned.notificationPlanningFailed) return { status: "refused", reason: "Notification service planning failed" };
-    if (planned.configPlan.codexUsageAdded) context.print?.(`Would add ${CODEX_USAGE_PATHS}`);
+    if (planned.configPlan.codexUsageAdded !== undefined) context.print?.(`Would add ${planned.configPlan.codexUsageAdded}`);
     return { status: "checked" };
   }
   // On Windows the lock check below creates the state folder, and the lock file does elsewhere, so both folders are looked at
@@ -158,6 +158,24 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   const folders = await Promise.all([dirname(paths.configPath), paths.cairnState].map(async (folder) => [folder, await ownershipBefore(folder)] as const));
   const refusal = await windowsBeforeLock(request, context, paths, pureProblems, manager);
   return refusal ?? installWithLock(request, context, paths, pureProblems, manager, folders, stage, finish);
+}
+
+type HostPrograms = Readonly<{ herdr: string; cloudflared: string; herdrFromRecord?: true }>;
+
+async function keptHostPrograms(request: HostInstallRequest, context: HostInstallContext, programs: HostPrograms, tell: boolean): Promise<HostPrograms | Readonly<{ reason: string }>> {
+  const recorded = request.herdr === undefined && request.restartHerdr !== true && context.manager !== undefined
+    ? await recordedHerdr(context, () => context.manager!) : undefined;
+  if (recorded === undefined) return programs.herdrFromRecord === true ? pathHerdr(request, context, programs) : programs;
+  if (recorded.state === "broken") return { reason: `${recorded.reason}; nothing was written` };
+  const line = keptHerdrLine(recorded.version);
+  if (line !== undefined && tell && context.guidedSetup !== true) context.print?.(line);
+  return { ...programs, herdr: recorded.program };
+}
+
+async function pathHerdr(request: HostInstallRequest, context: HostInstallContext, programs: HostPrograms): Promise<HostPrograms | Readonly<{ reason: string }>> {
+  const problems: string[] = [];
+  const herdr = await resolveHostProgram("herdr", request, context, problems);
+  return herdr === undefined ? { reason: `${problems.join("; ")}; nothing was written` } : { ...programs, herdr };
 }
 
 async function savedHostValuesRefusal(request: HostInstallRequest, paths: HostPaths, operations: HostInstallContext["writeOperations"]): Promise<InstallOutcome | undefined> {
@@ -312,8 +330,10 @@ async function legacyHostInstallRefusal(context: HostInstallContext): Promise<Ex
   return undefined;
 }
 
-async function windowsBeforeLock(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>, manager: ServiceManager): Promise<InstallOutcome | undefined> {
+async function windowsBeforeLock(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, found: HostPrograms, manager: ServiceManager): Promise<InstallOutcome | undefined> {
   if (context.platform !== "win32") return undefined;
+  const programs = await keptHostPrograms(request, context, found, false);
+  if ("reason" in programs) return { status: "refused", reason: programs.reason };
   return installWait({ progress: context.progress, phases: context.phases }, "checking windows services", context.clock ?? admissionClock, async () => {
     const problems: string[] = [];
     const configPlan = await planHostConfig(request, context, paths, problems);
@@ -382,7 +402,7 @@ async function completeHostAdmission(front: Extract<AdmissionFrontDoor, { kind: 
   return { status: "refused", reason: `host install unfinished: repair completed while unloaded; launchctl bootstrap gui/${process.getuid?.()} '${definition.path.replace(/'/gu, "'\\''")}'; then rerun the same host install command` };
 }
 
-async function preflightHost(request: HostInstallRequest, context: HostInstallContext): Promise<Readonly<{ herdr: string; cloudflared: string }> | Readonly<{ reason: string }>> {
+async function preflightHost(request: HostInstallRequest, context: HostInstallContext): Promise<HostPrograms | Readonly<{ reason: string }>> {
   if (context.platform === "win32") {
     const pathProblems = [
       windowsHostPathProblem(context.environment.HOME, "HOME"),
@@ -404,16 +424,24 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   const nodeProgram = context.nodeProgram ?? process.execPath;
   if (!(await regularFile(nodeProgram))) problems.push(`invalid pinned node executable at ${nodeProgram}`);
   const programs = new Map<string, string>();
-  const commands = ["herdr", "cloudflared", "codex", "claude"];
-  for (const command of commands) {
-    const path = await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
-    if (path !== undefined) programs.set(command, path);
-  }
+  const saved = await lookUpHostPrograms(request, context, programs, problems);
   const herdr = programs.get("herdr");
   const cloudflared = programs.get("cloudflared");
   if (!programs.has("codex") && !programs.has("claude")) problems.push(NO_AGENT_CLI);
   if (problems.length > 0 || herdr === undefined || cloudflared === undefined) return { reason: `${problems.join("; ")}; nothing was written` };
-  return { herdr, cloudflared };
+  return { herdr, cloudflared, ...(saved === undefined ? {} : { herdrFromRecord: true as const }) };
+}
+
+// A recorded job is asked before PATH; keptHostPrograms checks it against the live service.
+async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, programs: Map<string, string>, problems: string[]): Promise<string | undefined> {
+  const saved = request.herdr === undefined && request.restartHerdr !== true ? await savedHerdrProgram(context) : undefined;
+  if (saved !== undefined) programs.set("herdr", saved);
+  for (const command of ["herdr", "cloudflared", "codex", "claude"]) {
+    if (command === "herdr" && saved !== undefined) continue;
+    const path = await resolveHostProgram(command, request, context, command === "codex" || command === "claude" ? [] : problems);
+    if (path !== undefined) programs.set(command, path);
+  }
+  return saved;
 }
 
 async function resolveHostProgram(command: string, request: HostInstallRequest, context: HostInstallContext, problems: string[]): Promise<string | undefined> {
@@ -504,8 +532,10 @@ async function repairPlannedHostLink(linked: LinkedInstall, stage: PlanStage, he
   return reason === undefined ? undefined : { status: "refused", reason };
 }
 
-async function planHostApplication(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>,
+async function planHostApplication(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, found: HostPrograms,
   manager: ServiceManager, stage: PlanStage) {
+  const programs = await keptHostPrograms(request, supplied, found, true);
+  if ("reason" in programs) return { refusal: { status: "refused" as const, reason: programs.reason } };
   const problems: string[] = [];
   const recordSnapshot = await savedInstallSnapshot(paths.recordPath, supplied);
   const context = recordSnapshot === undefined ? supplied : { ...supplied, writeOperations: pinInstallRecordWrites(paths.recordPath, recordSnapshot.baseline, supplied.writeOperations!) };

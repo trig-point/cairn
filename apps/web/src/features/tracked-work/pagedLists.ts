@@ -23,7 +23,7 @@ interface ListInput {
   readonly refresh: () => void;
   /** The reader opened the list. */
   readonly open: boolean;
-  /** The page on screen is the selected project. */
+  /** The summary answers the selection, so its revisions are current; false while a kept page waits for the selection's read. */
   readonly selected: boolean;
 }
 
@@ -57,7 +57,7 @@ type Loadable = { readonly isError: boolean; readonly isFetchNextPageError: bool
 /** More reads the next slice; Retry repeats what failed: the failed cursor, or the whole list after a failed first read or refetch. */
 export const loadList = (result: Loadable): Promise<unknown> => (result.isError && !result.isFetchNextPageError ? result.refetch() : result.fetchNextPage());
 
-/** Whether the page on screen answers the selection; after a failed switch it still shows the old project. */
+/** Whether a page answers the selection; until a new selection's first read answers, the last page still names the old one. */
 export function answersSelection(shown: TrackedWorkPageRequest, selection: TrackedWorkPageRequest): boolean {
   const left = encodeTrackedWorkPageRequest(shown);
   const right = encodeTrackedWorkPageRequest(selection);
@@ -68,7 +68,7 @@ export interface ListControl<Row> {
   readonly rows: readonly Row[];
   /** The reader opened the list; only an open list reads. */
   readonly open: boolean;
-  /** The summary names a revision and the page on screen is the selected project; without both the list shows nothing to press. */
+  /** The summary names a revision and answers the selection; without both the list shows nothing to press. */
   readonly ready: boolean;
   /** The first slice arrived, so zero rows means confirmed empty, not unread. */
   readonly loaded: boolean;
@@ -105,7 +105,7 @@ function useList<Row>(kind: ListKind, pick: (reply: SliceReply) => Page<Row> | n
   };
 }
 
-/** The two lists of one selected project; mount it keyed by project. `selected` is false while a failed switch keeps the old project on screen. */
+/** The two lists of one selected project; mount it keyed by project. `selected` is false while a kept page waits for the project's read. */
 export function useProjectLists(summary: SummaryDetail, directors: TrackedWorkPageRequest["directors"], readSlice: SliceReader, refresh: () => void, selected: boolean): Paging {
   const input = { summary, directors, readSlice, refresh };
   return { summary, completed: useList("completed", completedPage, input, selected), pullRequests: useList("pull-requests", pullRequestPage, input, selected) };

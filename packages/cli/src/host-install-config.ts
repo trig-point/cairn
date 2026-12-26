@@ -33,7 +33,8 @@ export type ConfigPlan = Readonly<{
   /** The webhook route decision over this config's final listeners; the tunnel routes the hostname only when accepted. */
   webhookRoute: WebhookRouteDecision;
   fleetModelGateway: FleetModelGatewayMode | undefined;
-  codexUsageAdded: boolean;
+  /** The Codex usage settings this plan adds. */
+  codexUsageAdded: string | undefined;
   /** The release folder this run installs from, saved on the record once the config is confirmed. */
   releaseRoot: string;
   /** Printed only after the committed config reads back as planned. */

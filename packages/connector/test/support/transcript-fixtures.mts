@@ -1,17 +1,18 @@
 import type { TranscriptItem } from "@cairn/contract/fleet";
+import type { MaskedItem, MaskedText } from "../../src/transcript/mask.ts";
 import type {
   TranscriptReader,
   TranscriptReaderPage,
   TranscriptReadRequest,
 } from "../../src/transcript/registry.ts";
 
-export function agentItem(itemId: string, text: string): TranscriptItem {
+export function agentItem(itemId: string, text: string): MaskedItem {
   return {
     itemId,
     revision: 0,
     recordedAt: "2026-09-29T12:00:00.000Z",
     kind: "agent",
-    text,
+    text: text as MaskedText,
     clip: { clipped: false },
     abandoned: false,
   };
@@ -23,10 +24,10 @@ export function agentItem(itemId: string, text: string): TranscriptItem {
  */
 export class ListReader implements TranscriptReader {
   public readonly requests: TranscriptReadRequest[] = [];
-  private readonly source: readonly TranscriptItem[];
+  private readonly source: readonly MaskedItem[];
 
   public constructor(source: readonly TranscriptItem[]) {
-    this.source = source;
+    this.source = source as readonly MaskedItem[];
   }
 
   public read(request: TranscriptReadRequest): Promise<TranscriptReaderPage> {

@@ -2205,19 +2205,19 @@ void test("CAI-6951: a really different, missing or unknown program in front sti
   for (const [label, front, real, expected] of [
     ["the same program behind the script", installedShim("claude"), ".local/bin/claude", true],
     ["another program behind the script", installedShim("claude"), "other/bin/claude", false],
-    ["nothing behind the script", installedShim("claude"), "removed/claude", false],
     ["a script that is not agent-config's", `#!/bin/sh\nexec /opt/wrapper "$@"\n`, ".local/bin/claude", false],
     ["the script for the other CLI", installedShim("codex"), ".local/bin/claude", false],
   ] as const) {
     // Herdr's recorded PATH finds .local/bin first; today's PATH finds the front script, then the folder holding `real`.
     const path = await shimFolders(context, { ".claude-shim/bin/claude": front, ".local/bin/claude": PROGRAM, "other/bin/claude": PROGRAM });
     const behind = real.slice(0, real.lastIndexOf("/"));
-    const recorded = path(".local/bin", "other/bin", "removed");
-    const today = path(".claude-shim/bin", behind, ...[".local/bin", "other/bin", "removed"].filter(folder => folder !== behind));
-    if (real === "removed/claude") await rm(path(".local/bin/claude"));
-    if (real === "removed/claude") await rm(path("other/bin/claude"));
+    const recorded = path(".local/bin", "other/bin");
+    const today = path(".claude-shim/bin", behind, ...[".local/bin", "other/bin"].filter(folder => folder !== behind));
     assert.equal(launchdPathStillServes(recorded, today, [], undefined), expected, label);
   }
+  // The recorded PATH finds the program; today's has the script and nothing behind it.
+  const path = await shimFolders(context, { ".claude-shim/bin/claude": installedShim("claude"), ".local/bin/claude": PROGRAM });
+  assert.equal(launchdPathStillServes(path(".local/bin"), path(".claude-shim/bin"), [path(".local/bin")], undefined), false, "nothing behind the script");
 });
 
 void test("CAI-6951: the last connector's claude behind a start script is not an addition", MACOS_ONLY, async (context) => {

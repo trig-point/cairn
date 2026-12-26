@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { access, chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { ownershipBefore } from "@cairn/contract/install-receipt";
 import { recordInstallWrite } from "./install-receipt-writes.ts";
-import { CLOUDFLARED_RELEASE, cloudflaredAsset, HERDR_DIRECTORY, HERDR_RELEASE, HERDR_VERSION, herdrAsset, SetupToolConflict, type SetupTool, type SetupToolContext } from "./setup-tool-spec.ts";
+import { CLOUDFLARED_RELEASE, cloudflaredAsset, HERDR_DIRECTORY, HERDR_RELEASE, HERDR_VERSION, herdrAsset, SetupToolConflict, type SetupTool, type SetupToolContext, type TakeBack } from "./setup-tool-spec.ts";
 import { exposeToolDirectory, hasCode, quotePowerShell, runToolPowerShell, runToolProgram, setupSite, toolPaths, toolShellProfile } from "./setup-tool-platform.ts";
 import { OutsideCommandFailure, runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
@@ -164,11 +164,11 @@ export async function preflightToolInstall(context: SetupToolContext, tool: Setu
   if ((tool === "herdr" || tool === "cloudflared") && await existingToolDirectory(context, tool) !== undefined) return;
 }
 
-export async function installToolFiles(context: SetupToolContext, tool: SetupTool): Promise<void> {
+export async function installToolFiles(context: SetupToolContext, tool: SetupTool): Promise<TakeBack | undefined> {
   return withOutsideCommands(context, () => installFiles(context, tool));
 }
 
-async function installFiles(context: SetupToolContext, tool: SetupTool): Promise<void> {
+async function installFiles(context: SetupToolContext, tool: SetupTool): Promise<TakeBack | undefined> {
   if (tool === "claude" || tool === "codex") throw new Error(`Install ${tool} before running setup.`);
   herdrAsset(context);
   if (context.platform !== "win32") await toolShellProfile(context);
@@ -176,10 +176,10 @@ async function installFiles(context: SetupToolContext, tool: SetupTool): Promise
   const { tools, join } = toolPaths(context);
   if (tool === "herdr" || tool === "cloudflared") {
     const existing = await existingToolDirectory(context, tool);
-    if (existing !== undefined) { await exposeToolDirectory(context, existing); return; }
+    if (existing !== undefined) return exposeToolDirectory(context, existing);
   }
   const staging = await mkdtemp(join(tools, ".setup-"));
   try {
-    await exposeToolDirectory(context, tool === "herdr" ? await installHerdr(context, staging) : await installCloudflared(context, staging));
+    return await exposeToolDirectory(context, tool === "herdr" ? await installHerdr(context, staging) : await installCloudflared(context, staging));
   } finally { await rm(staging, { recursive: true, force: true }); }
 }

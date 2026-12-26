@@ -61,7 +61,7 @@ export function hasPinnedSecret(text: string): boolean {
 	return false;
 }
 
-function hasJwt(text: string): boolean {
+export function hasJwt(text: string): boolean {
 	if (!text.includes("eyJ")) return false;
 	// A long hyphenated word can contain thousands of JWT starts. Check each dot-separated segment once.
 	for (const token of text.split(/[^A-Za-z0-9_.-]+/u)) {

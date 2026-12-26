@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { readReleaseBuild, releaseReadsRegistryV2 } from "../src/config.ts";
+import { readBootstrapUrl, readReleaseBuild, releaseReadsRegistryV2 } from "../src/config.ts";
 import { RELEASE_BUILD_UNKNOWN } from "../src/fleet.ts";
 
 const IDENTITY = { GIT_AUTHOR_NAME: "Cairn Test", GIT_AUTHOR_EMAIL: "cairn-test", GIT_COMMITTER_NAME: "Cairn Test", GIT_COMMITTER_EMAIL: "cairn-test" };
@@ -95,4 +95,27 @@ void test("a release reads the v2 fleet store as a host only when its sidecar st
     assert.equal(releaseReadsRegistryV2(release.root, "relay"), true);
     assert.equal(releaseReadsRegistryV2(release.root, "host"), reads);
   }
+});
+
+void test("a release names its installer's address only for its own exact build and only as a plain https address", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-release-address-"));
+  context.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const build = "a".repeat(40);
+  const extension = [".tar", "gz"].join(".");
+  const address = `https://downloads/builds/cairn-bootstrap-${build}${extension}`;
+  const warnings: string[] = [];
+  const read = (asked = build) => readBootstrapUrl(root, asked, (message) => warnings.push(message));
+  const stamp = (text: string) => writeFileSync(join(root, "BOOTSTRAP_URL.txt"), text);
+  assert.equal(read(), undefined, "no stamp");
+  stamp(`${address}\n`);
+  assert.equal(read(), address);
+  assert.equal(read("unknown"), undefined, "a checkout's build is unknown");
+  assert.deepEqual(warnings, []);
+  const refused = ["\n", address.replaceAll("a".repeat(40), "b".repeat(40)), address.replace("https:", "http:"),
+    `https://downloads/x-${build}./cairn-bootstrap-${"b".repeat(40)}${extension}`, `https://x/'; calc; '-${build}${extension}`];
+  for (const text of refused) {
+    stamp(text);
+    assert.equal(read(), undefined, text);
+  }
+  assert.equal(warnings.length, refused.length);
 });
