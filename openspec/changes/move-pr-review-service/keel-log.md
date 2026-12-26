@@ -57,3 +57,5 @@
 - 2026-12-25 | 10.116 | added | bug | Two full reviews on two machines send ten requests at once; Cairn's adapter takes eight and refuses the rest, which cost both proof runs on the M5 a reviewer.
 - 2026-12-25 | 3.2 | dependency | bug | The proof run waits for 10.116.
 - 2026-12-25 | 10.117 | added | bug | main went red once because this test waited for a request that never came; it changes the test file only and does not hold V1.
+- 2026-12-25 | 10.118 | added | bug | On member-b, which has no Claude sign-in of its own, Claude cannot answer in an approach round, although the machine's setting is on and pull request reviews there use the shared accounts.
+- 2026-12-25 | 10.64 | removed | operator | Reviews move from that machine to the shared service, so it needs no judge of its own.
