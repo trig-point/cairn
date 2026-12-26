@@ -442,9 +442,9 @@ void test("focus stays on a row moved from its menu, so the next move needs no t
 
 const destination = { id: "destination", name: "Destination", memberIds: [], expanded: false };
 
-async function holdOverGroup(page: Page, name: string): Promise<void> {
+async function holdOverGroup(page: Page, name: string, target = '[data-rail-group-header="destination"]'): Promise<void> {
   const row = page.locator(`[data-agent-name="${name}"]`);
-  const header = page.locator('[data-rail-group-header="destination"]');
+  const header = page.locator(target);
   const from = (await row.boundingBox())!;
   const to = (await header.boundingBox())!;
   await page.mouse.move(from.x + 20, from.y + from.height / 2);
@@ -455,11 +455,11 @@ async function holdOverGroup(page: Page, name: string): Promise<void> {
 }
 
 async function checkGroupMove(testContext: TestContext, name: string, memberId: string, ungrouped: boolean): Promise<void> {
-  const source = { ...storedGroup, memberIds: ungrouped ? [first, away, last] : storedGroup.memberIds };
-  const target = { ...destination, expanded: !ungrouped };
+  const source = { ...storedGroup, memberIds: ungrouped ? [first, away, last] : [first, away, second] };
+  const target = { ...destination, expanded: !ungrouped, memberIds: ungrouped ? [] : [last] };
   const page = await openRail({}, [source, target]);
   testContext.after(() => page.context().close());
-  await holdOverGroup(page, name);
+  await holdOverGroup(page, name, ungrouped ? undefined : `[data-rail-unit="${last}"]`);
   assert.equal(await page.locator('[data-rail-drop="group"]:has([data-rail-group-header="destination"])').count(), 1);
   await page.mouse.up();
   const saved = await page.evaluate(() => {
@@ -467,7 +467,7 @@ async function checkGroupMove(testContext: TestContext, name: string, memberId: 
     return operation.action === "replace" ? operation.groups : null;
   });
   assert.deepEqual(saved?.map((group) => group.memberIds), [
-    source.memberIds.filter((id) => id !== memberId), [memberId],
+    source.memberIds.filter((id) => id !== memberId), [...target.memberIds, memberId],
   ]);
 }
 
@@ -561,4 +561,23 @@ void test("an ungrouped row loses its drag handle when its ID becomes ambiguous"
   ]);
   await page.locator('[data-agent-name="other-scratch"]').waitFor();
   assert.equal(await row.evaluate((element: HTMLElement) => element.draggable), false);
+});
+
+void test("a cross-group drag cancels when the orchestrator becomes a stand-in", ceiling, async (testContext) => {
+  const parentRef = { kind: "id", node: "mac", id: second } as const;
+  const rows = orderedRows.map((row) => row.parentRef === undefined ? row : { ...row, parentRef, parentLabel: "web-orch" });
+  const page = await openRail({}, [storedGroup, destination], rows);
+  testContext.after(() => page.context().close());
+  await holdOverGroup(page, "web-orch");
+  const marker = page.locator('[data-rail-drop="group"]');
+  assert.equal(await marker.count(), 1);
+  await page.evaluate((next) => window.railWire.show(next), rows.filter((row) => row.name !== "web-orch"));
+  await page.locator(`[data-rail-unit="${second}"] [data-agent-name="web-orch (mac)"]`).first().waitFor();
+  await page.locator('[data-rail-group-header="destination"]').evaluate((header, memberId) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("application/x-cairn-rail-member", memberId);
+    header.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+  }, second);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
 });

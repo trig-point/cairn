@@ -615,7 +615,7 @@ function renderRailGroupsStatus(railGroups: RailGroupsControls): React.JSX.Eleme
 
 interface NamedGroupsState {
   readonly placedHeads: ReadonlyMap<AgentRow, PlacedRailGroup>;
-  readonly movable: (row: AgentRow) => boolean;
+  readonly movable: (memberId: string) => boolean;
   readonly placement: ReturnType<typeof placeRailGroups>;
   readonly writable: boolean;
   readonly apply: (action: RailGroupsAction) => void;
@@ -656,7 +656,10 @@ function useNamedGroups(
     placement,
     placedHeads,
     writable,
-    movable: (row) => railGroupMoveReason(row, answers, writable) === null,
+    movable: (memberId) => {
+      const row = answers.get(memberId)?.[0];
+      return row !== undefined && railGroupMoveReason(row, answers, writable) === null;
+    },
     apply,
     isExpanded: (groupId, stored) => localExpansion?.get(groupId) ?? stored,
     setExpanded: (groupId, expanded) => {
@@ -757,7 +760,7 @@ export function FleetRail({
 }: FleetRailProps): React.JSX.Element {
   const groups = useMemo(() => groupAgents([...rows], true), [rows]);
   const named = useNamedGroups(groups, railGroups);
-  const drag = useRailDrag(named.placement.named, named.writable, named.apply);
+  const drag = useRailDrag(named.placement.named, named.writable, named.apply, named.movable);
   const sharedConversations = useMemo(() => sharedConversationLabels(rows), [rows]);
   const drifted = useMemo(() => driftedMachines(machineFeeds), [machineFeeds]);
   const initialExpandedGroupIds = defaultExpandedGroupIds ?? groups.flatMap((group) => [group, ...(group.childGroups ?? [])]).map(fleetGroupExpansionId);
@@ -800,7 +803,7 @@ export function FleetRail({
     wrapUngroupedDrag: (row, child) => {
       const memberId = rowMemberId(row);
       return named.placedHeads.has(row) ? child : cloneElement(child, railDragSourceProps(
-        memberId, null, named.placement.named.length > 0 && named.movable(row), drag.start,
+        memberId, null, memberId !== undefined && named.placement.named.length > 0 && named.movable(memberId), drag.start,
       ));
     },
   };
@@ -878,10 +881,6 @@ export function FleetRail({
               <RailUnitList
                 memberIds={shownMemberIds(placed)}
                 enabled={named.writable}
-                canMove={(index) => {
-                  const row = unitHead(placed.units[index]!);
-                  return row !== null && named.movable(row);
-                }}
                 groupId={placed.group.id}
                 destination={drag.landing}
                 start={drag.start}
