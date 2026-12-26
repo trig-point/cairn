@@ -40,7 +40,7 @@ const UNRENEWED_AFTER_MS = 1_000;
 /**
  * Reads what a pane runs on from the arguments of the process in it now, never from its pane, terminal or
  * conversation. Only panes with a recorded paid conversation are read, on every list, so a reading is at
- * most one list behind a change of process.
+ * most one list behind a change of process; while a read is still on its way, two lists or up to a second.
  */
 export class PaidPaneReader {
   readonly #options: PaidPaneReaderOptions;

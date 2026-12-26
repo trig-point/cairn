@@ -2851,16 +2851,17 @@ void test("every path that launches a paid conversation bills its key, and a sub
 
 void test("a request to resume a recorded paid conversation bills the key it names, and is refused with none", async (context) => {
   // A request has to name the key itself; one relayed from a lane is refused even then.
-  const requests = [["page resume, managed start, setup check or reopen", {}], ["permission switch", { settingsFinal: true, permissionMode: "default" }],
-    ["relayed resume", { relayed: true }]] as const;
-  for (const [way, extra] of requests) {
+  const requests = [["page resume, managed start, setup check or reopen", {}, /runs on paid key work\./u],
+    ["permission switch", { settingsFinal: true, permissionMode: "default" }, /runs on paid key work\./u],
+    ["relayed resume", { relayed: true }, /Resume it in Cairn Web/u]] as const;
+  for (const [way, extra, cause] of requests) {
     for (const paidKey of [undefined, "work"]) {
       const harness = await paidWorld(context);
       harness.receive(resumePayload("claude", { ...extra, ...(paidKey === undefined ? {} : { paidKey }) }));
       await harness.replied();
       const billed = paidKey !== undefined && way !== "relayed resume";
       assert.equal(harness.reply().outcome, billed ? "ok" : "refused", `${way} ${paidKey ?? "unnamed"}`);
-      if (!billed) assert.match(JSON.stringify(harness.reply().reason), way === "relayed resume" ? /Resume it in Cairn Web/u : /runs on paid key work\./u, way);
+      if (!billed) assert.match(JSON.stringify(harness.reply().reason), cause, way);
       assert.deepEqual(await harness.launchedKeys(), billed ? ["work"] : [], way);
       assert.equal((await readdir(`${harness.directory}.ran`).catch(() => [])).length, billed ? 1 : 0, way);
     }
