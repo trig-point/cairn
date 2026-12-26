@@ -39,7 +39,8 @@ export function parseHerdrAgentAndPaneListResponses(
   });
 }
 
-export type ListedPane = Readonly<{ paneId: string; terminalId: string; cwd?: string; agent?: string; session?: DaemonAgentSession }>;
+export type ListedPane = Readonly<{ paneId: string; terminalId: string; workspaceId?: string; restoreError?: string;
+  cwd?: string; agent?: string; session?: DaemonAgentSession }>;
 
 /** Every pane of a pane.list response, or undefined if one lacks an ID: a partial list closes nothing. */
 export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | undefined {
@@ -50,10 +51,13 @@ export function parseHerdrListedPanes(input: unknown): readonly ListedPane[] | u
     const paneId = pane?.pane_id;
     const terminalId = pane?.terminal_id;
     if (typeof paneId !== "string" || typeof terminalId !== "string") return [];
+    const workspaceId = readableText(pane?.workspace_id);
+    const restoreError = readableText(pane?.restore_error);
     const cwd = readableText(pane?.cwd);
     const agent = readableText(pane?.agent);
     const session = readableSession(pane?.agent_session);
-    return [{ paneId, terminalId, ...(cwd === undefined ? {} : { cwd }), ...(agent === undefined ? {} : { agent }),
+    return [{ paneId, terminalId, ...(workspaceId === undefined ? {} : { workspaceId }),
+      ...(restoreError === undefined ? {} : { restoreError }), ...(cwd === undefined ? {} : { cwd }), ...(agent === undefined ? {} : { agent }),
       ...(session === undefined ? {} : { session }) }];
   });
   return listed.length === panes.length ? listed : undefined;
