@@ -215,13 +215,8 @@ export class UnroutedGemini {
     const proof = this.proofKey(target, lane, pid, info, expectedGeneration);
     // Windows proves through PowerShell, too slow to repeat on every agent list; writes and the stop never reuse.
     const seen = conversation ?? reported;
-    const kept = this.proven(target.paneId, proof);
-    // A new agy has no conversation until its first prompt. Its first one is no change; another one is a new proof.
-    if (reuse && kept !== undefined && (kept.conversation === undefined || kept.conversation === seen)) {
-      const verdict = verifiedConversation(attempts, lane, terminalId, seen);
-      return verdict.status !== "verified" ? verdict
-        : { ...verdict, proof: kept.proof!, starter: kept.starter!, ...(seen !== undefined && { conversation: seen }) };
-    }
+    const kept = reuse ? this.rested(lane, terminalId, this.proven(target.paneId, proof), seen) : undefined;
+    if (kept !== undefined) return kept;
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
     if (this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
     if (birth === undefined || deadline.expired()) return this.slow(target, proof, deadline);
@@ -240,6 +235,17 @@ export class UnroutedGemini {
     }
     return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
       ? { status: UNROUTED, process: birth, laneId: lane.id, terminalId } : { status: UNROUTED, terminalId };
+  }
+
+  /**
+   * The kept verdict for this conversation. A new agy has none until its first prompt: its first one is no change,
+   * and another one needs a new proof.
+   */
+  private rested(lane: GeminiGatewayLane, terminalId: string, kept: Verdict | undefined, seen: string | undefined): Verdict | undefined {
+    if (kept === undefined || kept.conversation !== undefined && kept.conversation !== seen) return undefined;
+    const verdict = verifiedConversation(this.options.attempts, lane, terminalId, seen);
+    return verdict.status !== "verified" ? verdict
+      : { ...verdict, proof: kept.proof!, starter: kept.starter!, ...(seen !== undefined && { conversation: seen }) };
   }
 
   private async starterOf(lane: GeminiGatewayLane): Promise<number | undefined> {

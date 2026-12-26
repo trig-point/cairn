@@ -5773,7 +5773,7 @@ export class ActionExecutor {
       foreground = this.markedLaunchForeground(entry, paneId, terminalId, launcher.marker, process);
       const { matches } = foreground;
       launch.stillForeground = matches;
-      if (this.windowsGemini(launcher)) await this.proveForTheList(entry, paneId, terminalId);
+      await this.proveForTheList(entry, launcher, paneId, terminalId);
       let renamed = false;
       const attemptId = request.payload.attempt?.id;
       const readySample = attemptId === undefined ? undefined
@@ -5909,7 +5909,8 @@ export class ActionExecutor {
    * Leaves the unrouted check's proof made before a Windows start answers or reports ready: its brief follows at once, and a
    * write has no time for a full proof. The start itself does not depend on the answer.
    */
-  private async proveForTheList(entry: PendingAction, paneId: string, terminalId: string): Promise<void> {
+  private async proveForTheList(entry: PendingAction, launcher: PreparedManagedLauncher, paneId: string, terminalId: string): Promise<void> {
+    if (!this.windowsGemini(launcher)) return;
     const limit = Math.min(WINDOWS_GEMINI_LIST_PROOF_MS, Math.max(0, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS));
     await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, Deadline.after(limit, this.clock), entry.abort.signal,
       undefined, terminalId, true);
