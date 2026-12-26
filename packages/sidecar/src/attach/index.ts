@@ -1339,7 +1339,11 @@ export async function attachPane(
     && sameGeometry(renews.geometry, frame.geometry)
     && queue.waitingCount === 0;
 
-  const emitFrame = (event: PaneFeedFrameEvent, acceptance: "baseline" | "continuation"): void => {
+  const emitFrame = (
+    event: PaneFeedFrameEvent,
+    acceptance: "baseline" | "continuation",
+    redraw = false,
+  ): void => {
     if (detached) {
       return;
     }
@@ -1356,8 +1360,8 @@ export async function attachPane(
           paneId: options.paneId,
           epoch,
           sequence: outputSequence,
-          // False for a full redraw an in-step page draws over its screen: true would reset its terminal.
-          full: acceptance === "baseline",
+          // A filled history's redraw is drawn over an in-step page's screen: full would reset its terminal.
+          full: redraw ? false : event.frame.full,
           geometry: {
             width: event.frame.geometry.width,
             height: event.frame.geometry.height,
@@ -1397,7 +1401,7 @@ export async function attachPane(
       if (acceptance === "skip") {
         return;
       }
-      emitFrame(event, inStep ? "continuation" : acceptance);
+      emitFrame(event, inStep ? "continuation" : acceptance, inStep);
     } catch (error: unknown) {
       reportFailure(error);
     }

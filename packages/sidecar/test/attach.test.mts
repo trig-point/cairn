@@ -417,6 +417,28 @@ void test("a history overflow that comes back at another size starts a new epoch
   handle.detach();
 });
 
+void test("a full frame of another size inside one observation still reaches the page as full", async () => {
+  const source = new ScriptedFrameSource();
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, new PaneFrameRing(1_024), client, attachOptions());
+  source.emitDiff("aaaaaaaa");
+  source.emit({
+    observationEpoch: 1,
+    sequence: 2,
+    full: true,
+    geometry: { width: 100, height: 30 },
+    bytes: bytesFromText("resized screen"),
+  });
+  await flushMicrotasks();
+
+  const resized = client.outputs.at(-1)!;
+  assert.equal(resized.type === "pane.output" && resized.full, true);
+  assert.deepEqual(resized.type === "pane.output" && resized.geometry, { width: 100, height: 30 });
+  assert.equal(resized.epoch, client.messages[0]!.epoch);
+  handle.detach();
+});
+
 void test("a late frame from the abandoned observation is never delivered", async () => {
   const source = new ScriptedFrameSource();
   const ring = new PaneFrameRing(24);
