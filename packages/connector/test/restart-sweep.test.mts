@@ -1877,7 +1877,7 @@ void test("a starting switch whose reading throws still ends after its budget", 
 });
 
 void test("a shell is at its prompt only in front of its terminal with canonical input and echo off", async () => {
-  const front = { shell_pid: 10, foreground_process_group_id: 10 };
+  const front = { shell_pid: 10, foreground_process_group_id: 10, foreground_processes: [{ pid: 10, name: "-zsh" }] };
   const tty = (flags: string) => (file: string) => Promise.resolve(file === "/bin/ps" ? "pts/3\n" : flags);
   for (const [info, platform, ask, expected] of [
     [front, "linux", tty("speed 38400 baud; -icanon isig -echo echoe"), "prompt"],
@@ -1888,5 +1888,7 @@ void test("a shell is at its prompt only in front of its terminal with canonical
     [front, "linux", () => Promise.reject(new Error("no such process")), "unknown"],
     [{}, "linux", tty("-icanon -echo"), "unknown"],
     [front, "win32", tty("-icanon -echo"), "unknown"],
+    [{ ...front, foreground_processes: [{ pid: 10, name: "/bin/bash" }] }, "linux", tty("-icanon -echo"), "prompt"],
+    [{ ...front, foreground_processes: [{ pid: 10, name: "fish" }] }, "linux", tty("-icanon -echo"), "unknown"],
   ] as const) assert.equal(await shellPrompt(info, platform, ask), expected, `${platform} ${expected}`);
 });
