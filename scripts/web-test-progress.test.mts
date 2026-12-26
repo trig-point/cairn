@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { endWebTestRunner, type RunnerHost } from "../apps/web/test/support/web-test-exit.mts";
+import { endWebTestRunner, tolerateLostReader, type RunnerHost } from "../apps/web/test/support/web-test-exit.mts";
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
 
 const reporter = pathToFileURL(process.env.WEB_TEST_PROGRESS_REPORTER ?? resolve("apps/web/test/support/web-test-progress.mts")).href;
@@ -109,11 +110,12 @@ void test("a runner held open is ended with its result only after both outputs a
   let graceOver: (() => void) | undefined;
   const pipe = new (class Pipe {})();
   let resources = ["PipeWrap", "PipeWrap", "PipeWrap", "TCPServerWrap", "ProcessWrap", "ProcessWrap"];
-  const output = { _handle: pipe, write: (text: string, done: () => void) => { printed.push(text); written.push(done); } };
+  const output = () => Object.assign(new EventEmitter(), { _handle: pipe, write: (text: string, done: () => void) => { printed.push(text); written.push(done); } });
+  const [stdout, stderr] = [output(), output()];
   const host: RunnerHost = {
     stdin: { _handle: pipe },
-    stdout: output,
-    stderr: output,
+    stdout,
+    stderr,
     activeResources: () => resources,
     afterGrace: (run) => { graceOver = run; },
     exit: (code) => { exits.push(code); },
@@ -131,4 +133,18 @@ void test("a runner held open is ended with its result only after both outputs a
   endWebTestRunner(0, host);
   graceOver();
   assert.equal(printed.at(-2), "WEB_TEST_RUNNER_STILL_OPEN nothing listed, yet the runner had not ended\n", "its own streams are not named");
+  const [cleanupOut, cleanupErr] = [output(), output()];
+  tolerateLostReader({ ...host, stdout: cleanupOut, stderr: cleanupErr });
+  assert.doesNotThrow(() => [cleanupOut, cleanupErr].forEach((lost) => lost.emit("error", new Error("EPIPE"))), "a line lost during cleanup");
+  // A reader that is gone raises an error, and may call the write back as well.
+  exits.length = 0;
+  written.length = 0;
+  const [goneOut, goneErr] = [output(), output()];
+  endWebTestRunner(0, { ...host, stdout: goneOut, stderr: goneErr });
+  graceOver();
+  goneOut.emit("error", new Error("EPIPE"));
+  written[1]!();
+  assert.deepEqual(exits, [], "one output counts once");
+  goneErr.emit("error", new Error("EPIPE"));
+  assert.deepEqual(exits, [0]);
 });
