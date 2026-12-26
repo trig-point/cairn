@@ -3,11 +3,18 @@ import { createElement, type ComponentType } from "react";
 import test, { before } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { AgentSessionsListedMessage } from "@cairn/contract";
-import { pastConversationsView, type PastConversationsState } from "../src/features/spawn/pastConversations.ts";
+import type { AgentSessionsListedMessage, AgentSpawnManagedMessage } from "@cairn/contract";
+import { chromium } from "playwright";
+import { offeredLaunchRoute } from "../src/features/spawn/launchRoute.ts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
+import { pastConversationsView, savedChoiceReading, SESSION_LIST_ACTION_CAPABILITY, type PastConversationsState, type PastConversationsStore } from "../src/features/spawn/pastConversations.ts";
 import {
   agentSpawnMessage,
   emptySpawnDraft,
+  SpawnStateStore,
+  templateFromDraft,
+  withSavedPaidKey,
   updateSpawnDraft,
   writeSpawnDraft,
   type SpawnDraft,
@@ -28,10 +35,38 @@ type ListProps = Readonly<{
 }>;
 let selectModule!: { PastConversationsList: ComponentType<ListProps> };
 
+/** What the browser harness exports to the form's page. */
+type FormHarness = Readonly<{
+  act: (callback: () => void) => void;
+  createElement: (component: unknown, props: unknown) => unknown;
+  createRoot: (container: Element) => { render(element: unknown): void };
+  SpawnForm: unknown;
+  DirectoryProvider: unknown;
+  DirectoryListingStore: new () => unknown;
+  PastConversationsStore: new () => PastConversationsStore;
+  Filled: { args: Omit<SpawnFormProps, "initialDraft"> & { initialDraft: SpawnDraft } };
+}>;
+
+type FieldProps = Readonly<{
+  paidKeys: readonly string[];
+  switchedOn?: readonly string[];
+  unread: string | null;
+  value: string | undefined;
+  locked: boolean;
+  recordUnreadable: boolean;
+  disabled: boolean;
+  onChange: (name: string | null) => void;
+}>;
+let fieldModule!: { PaidKeyField: ComponentType<FieldProps> };
+type KeyChoices = (read: unknown, failed: boolean) => Readonly<{ paidKeys: readonly string[] | undefined; switchedOn: readonly string[] | undefined; paidKeysUnread: string | null }>;
+let pageModule!: { paidKeyChoices: KeyChoices };
+
 before(async function loadSelect() {
-  [selectModule] = await loadWebSsrModules([
+  [selectModule, fieldModule, pageModule] = await loadWebSsrModules([
     "/src/features/spawn/components/PastConversationsSelect.tsx",
-  ]) as [{ PastConversationsList: ComponentType<ListProps> }];
+    "/src/features/spawn/components/PaidKeyField.tsx",
+    "/src/app/pages/SpawnPage.tsx",
+  ]) as [{ PastConversationsList: ComponentType<ListProps> }, { PaidKeyField: ComponentType<FieldProps> }, { paidKeyChoices: KeyChoices }];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 function listed(): AgentSessionsListedMessage {
@@ -117,4 +152,206 @@ void test("past conversations can be chosen, except one already open, which name
   assert.match(markup, new RegExp(`<option value="${SESSION_A}" selected="">Fix the gate · 5 min ago</option>`, "u"));
   assert.match(markup, new RegExp(`<option value="${SESSION_B}" disabled="">Earlier work · Open in orch-b</option>`, "u"));
   assert.doesNotMatch(markup, /not available yet/u);
+});
+
+void test("a new start names the chosen paid key, keeps it through edits and never stores it", () => {
+  const paid = updateSpawnDraft(draft, "paidKey", "work");
+  const edited = updateSpawnDraft(updateSpawnDraft(updateSpawnDraft(paid, "name", "lane-b"), "machine", "pc"), "workingDirectory", "/srv/other");
+  const sent = (value: SpawnDraft) => (agentSpawnMessage(value, "request-1") as { paidKey?: string }).paidKey;
+  assert.deepEqual([sent(paid), sent(edited), sent(draft), sent(updateSpawnDraft(paid, "kind", "codex")), sent(updateSpawnDraft(paid, "paidKey", null))],
+    ["work", "work", undefined, undefined, undefined]);
+  const stored: string[] = [];
+  writeSpawnDraft(paid, { getItem: () => null, setItem: (_key, value) => stored.push(value), removeItem: () => undefined });
+  assert.equal("paidKey" in (JSON.parse(stored[0]!) as object), false);
+  assert.equal(templateFromDraft("kept", paid) !== undefined && "paidKey" in templateFromDraft("kept", paid)!, false);
+});
+
+void test("a resume drops the chosen key and sends the conversation's saved one", () => {
+  const resumed = updateSpawnDraft(updateSpawnDraft(draft, "paidKey", "work"), "resume", SESSION_A);
+  assert.equal(resumed.paidKey, undefined, "a choice made for a new conversation");
+  const [first] = listed().entries;
+  const sent = (saved: typeof first) => withSavedPaidKey(resumed, saved).paidKey;
+  assert.deepEqual([sent({ ...first!, paidKey: "other" }), sent(first), sent(undefined)], ["other", undefined, undefined]);
+  assert.equal(withSavedPaidKey(updateSpawnDraft(draft, "paidKey", "work"), undefined).paidKey, "work", "a new start keeps its choice");
+});
+
+void test("a paid choice survives the route confirmation, and an offer without it is refused", () => {
+  const errors: Error[] = [];
+  const answer = (paidKey: string | undefined) => {
+    const store = new SpawnStateStore({ onProtocolError: (error) => errors.push(error) });
+    const message = store.prepareRequest(updateSpawnDraft(draft, "paidKey", "work"), "request-1") as AgentSpawnManagedMessage;
+    store.receive({ type: "agent.spawn.placement", requestId: "request-1", status: "confirm", offer: {
+      nodeId: "mac", startId: message.placement.startId, kind: "claude", route: { label: "Cairn gateway", revision: "a".repeat(64) },
+      ...(paidKey === undefined ? {} : { paidKey }) } });
+    return { store, status: store.get("request-1")?.status };
+  };
+  const offered = answer("work");
+  const confirmed = offered.store.prepareRequest(draft, "request-2", "request-1") as AgentSpawnManagedMessage;
+  assert.deepEqual([offered.status, confirmed.paidKey, confirmed.placement.confirmation?.paidKey], ["confirm", "work", "work"]);
+  assert.equal(answer(undefined).status, "unknown");
+  assert.equal(errors.length, 1);
+});
+
+void test("the account field offers the subscriptions and each paid key, and locks a listed resume on its saved choice", () => {
+  const field = (props: Partial<FieldProps>) => renderToStaticMarkup(createElement(fieldModule.PaidKeyField,
+    { paidKeys: ["work"], unread: null, value: undefined, locked: false, recordUnreadable: false, disabled: false, onChange: () => undefined, ...props }));
+  assert.match(field({}), /<option value="" selected="">Subscriptions<\/option><option value="work">Paid key: work<\/option>/u);
+  const locked = field({ value: "gone", locked: true });
+  assert.match(locked, /<select[^>]* disabled=""/u);
+  assert.match(locked, /<option value="gone" selected="">Paid key: gone<\/option>/u);
+  assert.doesNotMatch(field({}), /<select[^>]* disabled=""/u);
+  assert.match(field({ switchedOn: ["work", "spare"] }), /<option value="" selected="">Subscriptions or work, spare<\/option>/u);
+  assert.match(field({ unread: "read failed" }), />Paid keys unavailable: read failed<\/span>/u);
+  assert.match(field({ locked: true, recordUnreadable: true }), />Paid record unreadable<\/option>/u);
+});
+
+void test("the form resumes on the listed row's key, on the chosen one with no row, and waits while the list is read", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const row of ["listed on a key", "not listed", "being read"] as const) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+      await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+      await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+      await page.evaluate(async ({ origin, row, capability, listing }) => {
+        const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
+        const { args } = harness.Filled;
+        const resumeSessionId = listing.entries[0]!.sessionId;
+        const initialDraft = { ...args.initialDraft, kind: "claude", model: "", effort: "", resumeSessionId };
+        const store = new harness.PastConversationsStore();
+        store.begin("sessions-1", initialDraft.machine, "claude", initialDraft.workingDirectory);
+        if (row !== "being read") store.receive({ ...listing, nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory,
+          entries: row === "listed on a key" ? [{ ...listing.entries[0]!, paidKey: "work" }] : [] });
+        const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) =>
+          ({ ...feed, actionCapabilities: [...feed.actionCapabilities ?? [], capability] })) };
+        const container = document.createElement("div");
+        document.body.append(container);
+        const form = harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"],
+          onSubmit: (draft: { paidKey?: string }) => { document.title = `sent on ${draft.paidKey ?? "subscriptions"}`; } });
+        harness.act(() => harness.createRoot(container).render(harness.createElement(harness.DirectoryProvider,
+          { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store }, children: form })));
+      }, { origin: sharedWebTestServerUrl(), row, capability: SESSION_LIST_ACTION_CAPABILITY, listing: listed() });
+      const submit = page.getByRole("button", { name: "spawn agent" });
+      if (row === "being read") {
+        assert.equal(await submit.isDisabled(), true, row);
+        assert.equal(await page.locator("#spawn-paid-key").isDisabled(), true, row);
+      } else {
+        const account = page.locator("#spawn-paid-key");
+        assert.equal(await account.isDisabled(), row === "listed on a key", row);
+        if (row === "not listed") await account.selectOption("work");
+        await submit.click();
+        await page.waitForFunction(() => document.title.startsWith("sent on"));
+        assert.equal(await page.title(), "sent on work", row);
+      }
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("the account field shows what the next press sends while a start is held", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const buttons = { reusable: "Retry start", confirm: "Confirm and start", bypass: "Start in bypass", "edited after a reopen": "spawn agent",
+      "a started favorite": "Start in bypass" } as const;
+    for (const state of Object.keys(buttons) as (keyof typeof buttons)[]) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+      await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+      await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+      await page.evaluate(async ({ origin, state, capability, listing }) => {
+        const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
+        const { args } = harness.Filled;
+        const resumeSessionId = listing.entries[0]!.sessionId;
+        const initialDraft = { ...args.initialDraft, kind: "claude", model: "", effort: "", resumeSessionId, bypass: state === "bypass" };
+        const store = new harness.PastConversationsStore();
+        const list = (requestId: string) => store.begin(requestId, initialDraft.machine, "claude", initialDraft.workingDirectory);
+        list("sessions-1");
+        store.receive({ ...listing, nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory,
+          entries: state === "a started favorite" ? [] : [{ ...listing.entries[0]!, paidKey: "work" }] });
+        const favorite = { id: "favorite", kind: "claude", machine: initialDraft.machine, folder: initialDraft.workingDirectory, bypass: true };
+        const templates = { templates: [favorite], isLoading: false, isError: false };
+        const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) =>
+          ({ ...feed, bypass: "allowed", actionCapabilities: [...feed.actionCapabilities ?? [], capability] })) };
+        const startId = "0d64dda8-17ab-4b62-85d7-726fb7ad7261";
+        const record = { ...initialDraft, bypass: false, paidKey: "work", requestId: "request-1", startId, sentAt: "2026-10-07T12:00:00.000Z", stage: "sent",
+          ...(state === "confirm" ? { status: "confirm", offer: { nodeId: initialDraft.machine, startId, kind: "claude", paidKey: "work",
+            route: { label: "Cairn gateway", revision: "a".repeat(64) } } } : { status: "reusable", errorMessage: "Lane capacity unavailable" }) };
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = harness.createRoot(container);
+        const show = (pendingRecord: unknown) => harness.act(() => root.render(harness.createElement(harness.DirectoryProvider,
+          { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store },
+            children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"], pendingRecord, templates,
+              onSubmit: (draft: { paidKey?: string }) => { document.title = `sent on ${draft.paidKey ?? "subscriptions"}`; } }) })));
+        show(undefined);
+        (window as unknown as { change: () => void }).change = () => {
+          if (state === "edited after a reopen") {
+            // A reload: the form opens from the record, then the person drops the preview.
+            root.render(null);
+            harness.act(() => { list("sessions-2"); });
+            store.receive({ ...listing, requestId: "sessions-2", nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory, entries: [] });
+            show(record);
+            show(undefined);
+            return;
+          }
+          harness.act(() => { list("sessions-2"); });
+          if (state !== "bypass" && state !== "a started favorite") show(record);
+        };
+      }, { origin: sharedWebTestServerUrl(), state, capability: SESSION_LIST_ACTION_CAPABILITY, listing: listed() });
+      if (state === "bypass") await page.getByRole("button", { name: "spawn agent" }).click();
+      // The form behind the favorite holds a paid choice at the click.
+      if (state === "a started favorite") await page.locator("#spawn-paid-key").selectOption("work");
+      if (state === "a started favorite") await page.locator('[data-walk="spawn-templates"]').getByRole("button", { name: /favorite/u }).first().click();
+      else await page.evaluate(() => (window as unknown as { change: () => void }).change());
+      // A favorite never names a paid key, whatever the form behind it holds.
+      const sent = state === "edited after a reopen" || state === "a started favorite" ? "subscriptions" : "work";
+      const shown = await page.locator("#spawn-paid-key option:checked").textContent();
+      assert.equal(shown, sent === "work" ? "Paid key: work" : "Subscriptions", state);
+      const press = page.getByRole("button", { name: buttons[state] });
+      // The bypass question ignores a press that comes too soon after it opens, so press until it is heard.
+      const giveUp = AbortSignal.timeout(WEB_TEST_HANG_CEILING_MS);
+      while (!giveUp.aborted && !(await page.title()).startsWith("sent on")) await press.click();
+      assert.equal(await page.title(), `sent on ${sent}`, state);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("the start page offers only the paid keys of the list, and says why a read failed", () => {
+  const row = { id: "row", state: "ok" };
+  const listedRows = { status: "available", accounts: [{ ...row, displayLabel: "key: work", paidKey: { switchedOn: false } }, { ...row, displayLabel: "key: spare", paidKey: { switchedOn: true } },
+    { ...row, displayLabel: "personal" }, { ...row, displayLabel: null, paidKey: { switchedOn: true } }] };
+  assert.deepEqual(pageModule.paidKeyChoices(listedRows, false), { paidKeys: ["work", "spare"], switchedOn: ["spare"], paidKeysUnread: null });
+  assert.deepEqual(pageModule.paidKeyChoices(undefined, true), { paidKeys: undefined, switchedOn: undefined, paidKeysUnread: "request refused" });
+  assert.match(pageModule.paidKeyChoices({ status: "unavailable", reason: "unreachable" }, false).paidKeysUnread ?? "", /\S/u);
+});
+
+void test("a refusal is not carried into the next start", () => {
+  const store = new SpawnStateStore();
+  const message = store.prepareRequest(updateSpawnDraft(draft, "paidKey", "work"), "request-1") as AgentSpawnManagedMessage;
+  store.receive({ type: "agent.spawn.placement", requestId: "request-1", status: "reusable", message: "Paid key work is not in Settings." });
+  const again = store.prepareRequest(draft, "request-2", "request-1") as AgentSpawnManagedMessage;
+  const next = store.get("request-2");
+  assert.deepEqual([again.paidKey, again.placement.startId, next?.status, next?.errorMessage], ["work", message.placement.startId, "pending", undefined]);
+});
+
+void test("a route offer on a paid key bills that key by name", () => {
+  const offer = { nodeId: "mac", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", kind: "claude",
+    route: { label: "Cairn gateway", revision: "a".repeat(64) } } as const;
+  assert.equal(offeredLaunchRoute({ ...offer, paidKey: "work" }, undefined).billing.value, "Paid key: work");
+  assert.equal(offeredLaunchRoute(offer, undefined).billing.value, "Unknown");
+});
+
+void test("a resume waits for the list that holds its saved key", () => {
+  const resume = { kind: "claude", resumeSessionId: SESSION_A, workingDirectory: "/srv/work/project" };
+  const read: PastConversationsState = { kind: "listed", listing: listed() };
+  assert.deepEqual([savedChoiceReading(undefined, true, resume), savedChoiceReading({ kind: "pending" }, true, resume),
+    savedChoiceReading(read, true, resume), savedChoiceReading({ kind: "error", message: "gone" }, true, resume),
+    savedChoiceReading(undefined, false, resume), savedChoiceReading(undefined, true, { kind: "claude", workingDirectory: "/srv/work/project" }),
+    savedChoiceReading(undefined, true, { ...resume, workingDirectory: "" }),
+    savedChoiceReading(undefined, true, { ...resume, kind: "codex" })], [true, true, false, false, false, false, false, false]);
 });

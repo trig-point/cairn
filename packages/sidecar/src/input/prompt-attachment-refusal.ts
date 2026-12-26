@@ -16,10 +16,11 @@ export class PromptAttachmentRefusal extends Error {
 
 export const NO_ATTACHMENT_SUPPORT_TEXT = "This machine can't take images yet.";
 export const ATTACHMENT_WRITE_FAILED_TEXT = "Images could not be saved on the machine.";
+export const ATTACHMENT_PASTE_FAILED_TEXT = "Image message was not sent.";
 export const ATTACHMENT_REFUSED_TEXT = "The machine refused the images.";
-export const ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT = "Images sent; delivery unconfirmed.";
+export const ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT = "Image delivery unconfirmed.";
 export const SLASH_ATTACHMENT_TEXT = "Slash commands can't carry images.";
-export const PROMPT_HELD_TEXT = "Still in the agent's input box";
+export const PROMPT_HELD_TEXT = "Images are still in the input line.";
 export const MENU_OPEN_TEXT = "a menu or question is open";
 /** cairn-report matches this sentence to tell a busy target from a failed send. */
 export const NO_CLAUDE_COMPOSER_TEXT = "no ready Claude composer was recognised";
