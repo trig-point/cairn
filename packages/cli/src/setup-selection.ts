@@ -24,15 +24,18 @@ export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
   return join(root, "cairn", "setup-selection.json");
 }
 
-type InstalledConfig = { modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string }; fleet?: { reviewResearchHostNodeId?: unknown } };
+type InstalledConfig = { modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string }; fleet?: { reviewResearchHostNodeId?: unknown } } & { tunnel?: { webhookHostname?: unknown } };
 async function readInstalledConfig(environment: NodeJS.ProcessEnv): Promise<InstalledConfig | undefined> {
   const config = await readFile(join(dirname(setupSelectionPath(environment)), "config.json"), "utf8")
     .then((content) => JSON.parse(content) as InstalledConfig | null).catch((error: unknown) => ({ unreadable: error }));
   return config === null || "unreadable" in config ? undefined : config;
 }
-export async function readInstalledReviewHost(environment: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const host = (await readInstalledConfig(environment))?.fleet?.reviewResearchHostNodeId;
-  return typeof host === "string" ? host : undefined;
+/** What an install fixes that setup never asks: with no usable saved answers, new ones take it from here. */
+export type InstalledValues = Readonly<{ reviewResearchHost?: string; webhookHostname?: string }>;
+export async function readInstalledValues(environment: NodeJS.ProcessEnv): Promise<InstalledValues> {
+  const config = await readInstalledConfig(environment);
+  const review = config?.fleet?.reviewResearchHostNodeId, webhook = config?.tunnel?.webhookHostname;
+  return { ...(typeof review === "string" ? { reviewResearchHost: review } : {}), ...(typeof webhook === "string" ? { webhookHostname: webhook } : {}) };
 }
 /** A missing or unreadable config reads as none; setup's answers step reports an unreadable one. */
 export async function readInstalledGateways(environment: NodeJS.ProcessEnv): Promise<InstalledGateways | undefined> {
@@ -100,6 +103,7 @@ export async function readConfirmedSelection(environment: NodeJS.ProcessEnv, pla
   if (found === undefined) return undefined;
   if (!replaceableAnswers(found)) throw new Error(refused);
   // Windows cannot replace a file it may not read.
+  if (platform === "win32" && found.size === 0) throw new Error(refused);
   if (platform === "win32") await readFile(path).catch((error: unknown) => { throw new Error(refused, { cause: error }); });
   if (!await hasUnfinishedSelection(environment)) return readSavedSetupSelection(environment, print);
   print(NEWER_SELECTION);

@@ -554,6 +554,11 @@ await test("an update reuses the host and member answers and keeps the terminal 
     assert.equal(selected?.scheduledReviewRepository, answers.scheduledReviewRepository);
     assert.equal(observedBrowser, browser);
   }
+  const handed = adoptPrompt({ "Continue with host": "y" });
+  const choice = { role: "member", nodeId: updateMember.nodeId, agents: updateMember.agents, modelGatewayMachine: updateMember.destination.modelGatewayMachine,
+    join: encodeSetupJoin(updateMember.destination) };
+  assert.equal(await runSetupCommand([CONFIRM_UPDATE], { ...updateSetupOptions(root, { ...environment, CAIRN_SETUP_SELECTION: JSON.stringify(choice) }, lines), prompt: handed.prompt }), 0, lines.join("\n"));
+  assert.ok(handed.questions.some(question => question.startsWith(SCHEDULED_QUESTION)), "a choice the bootstrap asked for is not passed over");
   const plain = adoptPrompt({ [SCHEDULED_QUESTION]: "tester/review-runtime", "Continue with host": "y" });
   const member = { role: "member", nodeId: updateMember.nodeId, agents: updateMember.agents, modelGatewayMachine: updateMember.destination.modelGatewayMachine,
     join: encodeSetupJoin(updateMember.destination) };
@@ -659,13 +664,13 @@ await test("an update asks to continue when the installed gateways differ from t
   assert.deepEqual(asked.questions.map(question => question.split(" [")[0]), ["Continue with host host?"]);
 });
 
-await test("an update after damaged answers keeps the installed review host", { skip: process.platform === "win32" }, async context => {
+await test("an update after damaged answers keeps the installed review host and webhook hostname", { skip: process.platform === "win32" }, async context => {
   const root = await adoptRoot(context, "setup-update-review-host-");
   const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
   const path = resolveSetupAnswersPath(environment);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, "{", { mode: 0o600 });
-  await writeFile(join(dirname(path), "config.json"), JSON.stringify({ fleet: { reviewResearchHostNodeId: "reviewer" } }));
+  await writeFile(join(dirname(path), "config.json"), JSON.stringify({ fleet: { reviewResearchHostNodeId: "reviewer" }, tunnel: { webhookHostname: `hooks.${recorded.zone.name}` } }));
   const host = hostAnswers();
   const asked = adoptPrompt({ "Node ID": "host", "Gateway machine": "none", "Which model gateways": "none", "Your domain": host.cloudflare!.domain,
     "Browser hostname": host.cloudflare!.browserHostname, "Uplink hostname": host.cloudflare!.uplinkHostname,
@@ -675,6 +680,7 @@ await test("an update after damaged answers keeps the installed review host", { 
   const lines: string[] = [];
   assert.equal(await runSetupCommand(["install", CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), prompt: asked.prompt }), 0, lines.join("\n"));
   assert.equal(selected?.destination.reviewResearchHost, "reviewer");
+  assert.equal(selected?.cloudflare?.webhookHostname, `hooks.${recorded.zone.name}`);
 });
 
 await test("an update takes --print-admit-line and asks again after damaged answers", { skip: process.platform === "win32" }, async context => {
