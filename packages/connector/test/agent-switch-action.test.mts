@@ -30,10 +30,10 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
       cancelSwitch: async (switchId) => await cancelAgentSwitch(path, switchId),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
     } as AgentIdentityPort,
-    listAgents: async () => agents,
-    processInfo: async () => ({ shell_pid: 10, foreground_process_group_id: 11,
+    listAgents: () => Promise.resolve(agents),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
       foreground_processes: [{ pid: 11, argv: ["claude"] }] }),
-    readBirth: async (pid) => ({ pid, startedAtMs: 100 }),
+    readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 100 }),
     nowMs: () => 1_000,
     newAgentId: () => "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d",
     allowBypass: true,
@@ -62,8 +62,8 @@ void test("the same switch ID is answered from the record after its agent is gon
 
 void test("save is refused, and nothing is written, for an agent that is gone, unread or not allowed the mode", async (t) => {
   for (const [over, words] of [
-    [{ listAgents: async () => [] }, /not-found: Agent gone/u],
-    [{ readBirth: async () => undefined }, /Process unread/u],
+    [{ listAgents: () => Promise.resolve([]) }, /not-found: Agent gone/u],
+    [{ readBirth: () => Promise.resolve(undefined) }, /Process unread/u],
     [{ allowBypass: false }, /Bypass not allowed here/u],
   ] as const) {
     const { path, deps } = await scratch(t, over);
@@ -90,14 +90,14 @@ void test("only a process proved alive past the deadline ends the switch, and on
     const { path, deps } = await scratch(t);
     await runAgentSwitch(save, deps);
     const settle = { identities: deps.identities, lastReads: new Map<string, number>(), processExists: () => exists, nowMs: () => nowMs,
-      readBirth: async (pid: number) => startedAtMs === undefined ? undefined : { pid, startedAtMs } };
+      readBirth: (pid: number) => Promise.resolve(startedAtMs === undefined ? undefined : { pid, startedAtMs }) };
     await settleAgentSwitches(settle);
     const read = await readAgentIdentities(path);
     assert.ok(read.kind === "ok");
     const saved = read.records[0]?.switch;
     assert.deepEqual([saved?.state, saved?.reason, saved?.goneAtMs], expected);
     if (saved?.goneAtMs === undefined) continue;
-    await settleAgentSwitches({ ...settle, processExists: () => true, nowMs: () => late * 2, readBirth: async (pid) => ({ pid, startedAtMs: 100 }) });
+    await settleAgentSwitches({ ...settle, processExists: () => true, nowMs: () => late * 2, readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 100 }) });
     const again = await readAgentIdentities(path);
     assert.ok(again.kind === "ok");
     assert.equal(again.records[0]?.switch?.state, "waiting");
@@ -106,7 +106,7 @@ void test("only a process proved alive past the deadline ends the switch, and on
 
 void test("a hand-started agent in bypass is saved as bypass under either spelling", async (t) => {
   for (const argv of [["claude", "--dangerously-skip-permissions"], ["claude", "--permission-mode", "bypassPermissions"], ["claude", "--permission-mode=bypassPermissions"]]) {
-    const { path, deps } = await scratch(t, { processInfo: async () => ({ shell_pid: 10, foreground_process_group_id: 11,
+    const { path, deps } = await scratch(t, { processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
       foreground_processes: [{ pid: 11, argv }] }) });
     await runAgentSwitch({ ...save, permissionMode: "default" }, deps);
     const read = await readAgentIdentities(path);
@@ -132,7 +132,7 @@ void test("lists within a minute read the checked process's start time once, and
   let nowMs = 2_000;
   let reads = 0;
   const settle = { identities: deps.identities, lastReads: new Map<string, number>(), processExists: () => true, nowMs: () => nowMs,
-    readBirth: async (pid: number) => { reads += 1; return { pid, startedAtMs: 100 }; } };
+    readBirth: (pid: number) => { reads += 1; return Promise.resolve({ pid, startedAtMs: 100 }); } };
   for (let list = 0; list < 20; list += 1, nowMs += 2_000) await settleAgentSwitches(settle);
   assert.equal(reads, 1);
   nowMs = 1_000 + SWITCH_STOP_DEADLINE_MS - 1;

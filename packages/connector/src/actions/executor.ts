@@ -3727,7 +3727,10 @@ export class ActionExecutor {
           try { return process.kill(pid, 0); }
           catch (error: unknown) {
             // Only "no such process" proves it gone; a refusal to signal still names a live one.
-            return (error as NodeJS.ErrnoException).code !== "ESRCH";
+            const { code } = error as NodeJS.ErrnoException;
+            if (code === "ESRCH") return false;
+            if (code === "EPERM") return true;
+            throw error;
           }
         },
         nowMs: () => this.wallClock().getTime(),
