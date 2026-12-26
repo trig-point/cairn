@@ -22,6 +22,8 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "agy-task-strip-queued-turn-plain.txt", agentKind: "gemini", emptyPrompt: false, turnInProgress: true },
   { fileName: "muse-1.4.25-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.4.28-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-windows-empty-ansi.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-windows-draft-ansi.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-typed-plain.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-working-plain.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-done-plain.txt", agentKind: "muse", emptyPrompt: true },
