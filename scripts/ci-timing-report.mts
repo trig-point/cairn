@@ -182,7 +182,7 @@ export function isCiTestJob(name: string): boolean {
   const width = leg === undefined || !isCiRunnerJob(leg.job!) ? undefined : MATRIX_SHARDS[leg.job];
   const job = width !== undefined && Number(leg!.shard) <= width ? leg!.job! : name;
   // A sharded test leg adds its shard number after the part.
-  if (REST_PARTS.some((part) => name === `build-test-rest (${part})`) || /^build-test-rest \(test, [1-9]\d*\)$/u.test(name)) return true;
+  if (REST_PARTS.some((part) => name === `build-test-rest (${part})`) || name === `build-test-cli (${REST_PARTS[1]})` || /^build-test-(?:cli|rest) \(test, [1-9]\d*\)$/u.test(name)) return true;
   return ["build-test", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].includes(job);
 }
 function selectionMode(job: WorkflowJob): "affected" | "full" | null {

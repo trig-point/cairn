@@ -73,6 +73,7 @@ export {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
   MODEL_GATEWAY_IMAGES,
+  MODEL_GATEWAY_STOP_SECONDS,
   findGatewayPin,
   type EarlierGatewayPin,
   gatewayKeyName,
