@@ -30,28 +30,43 @@ async function exporterSettings(environment: Readonly<NodeJS.ProcessEnv>): Promi
   }
 }
 
-/** A planned restart is an outage only when the service was seen running; callers report only after a stop that worked. */
+const FIRST_LOOK_MILLISECONDS = 1_000;
+const LOOK_EVERY_MILLISECONDS = 100;
+
+/** A planned restart is an outage only when the sidecar was seen to answer, then not, then answer again. */
 export function hostOutage(environment: Readonly<NodeJS.ProcessEnv>, emit: typeof emitHostOutage = emitHostOutage) {
   let startedAtMs: number | undefined;
   let endedAtMs: number | undefined;
+  let confirmed = false;
   const ended = new AbortController();
-  const answered = (): void => { endedAtMs ??= Date.now(); };
+  const answered = (): void => { if (startedAtMs !== undefined) endedAtMs ??= Date.now(); };
+  const unobserved = (error: unknown): void => { process.emitWarning(new Error("Host outage not observed", { cause: error })); };
   return {
-    stopping(running: boolean): void { startedAtMs = running ? Date.now() : undefined; },
     answered,
-    /** Looks for the sidecar's return without holding up the caller; report() ends the look. */
-    watch(healthy: (signal: AbortSignal) => Promise<boolean>, wait: (milliseconds: number, signal: AbortSignal) => Promise<void>): void {
-      if (startedAtMs === undefined) return;
+    /** The restart went through, so an outage seen around it is the planned one. */
+    confirm(): void { confirmed = true; },
+    /** Settles once the sidecar has had one chance to answer; the looks after that hold nobody up. */
+    async watch(healthy: (signal: AbortSignal) => Promise<boolean>, wait: (milliseconds: number, signal: AbortSignal) => Promise<void>): Promise<void> {
+      const first = new AbortController();
+      try {
+        const signal = AbortSignal.any([ended.signal, first.signal]);
+        if (!await Promise.race([healthy(signal), wait(FIRST_LOOK_MILLISECONDS, first.signal).then(() => false)])) return;
+      } catch (error) { return process.emitWarning(new Error("Host outage not observed", { cause: error })); }
+      finally { first.abort(); }
       void (async () => {
         while (!ended.signal.aborted) {
-          if (await healthy(ended.signal)) { if (!ended.signal.aborted) answered(); return; }
-          await wait(100, ended.signal);
+          await wait(LOOK_EVERY_MILLISECONDS, ended.signal);
+          if (ended.signal.aborted) return;
+          const up = await healthy(ended.signal);
+          if (ended.signal.aborted) return;
+          if (!up) startedAtMs ??= Date.now();
+          else if (startedAtMs !== undefined) return answered();
         }
-      })().catch((error: unknown) => { process.emitWarning(new Error("Host outage end not observed", { cause: error })); });
+      })().catch(unobserved);
     },
     async report(): Promise<void> {
       ended.abort();
-      if (startedAtMs === undefined || endedAtMs === undefined) return;
+      if (!confirmed || startedAtMs === undefined || endedAtMs === undefined) return;
       await emit(startedAtMs, endedAtMs - startedAtMs, environment);
     },
   };

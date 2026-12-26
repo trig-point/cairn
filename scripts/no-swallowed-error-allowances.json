@@ -560,8 +560,8 @@
     "reason": "revokeRecord: caught error not rethrown, returned or recorded."
   },
   "packages/cli/src/revoke.ts": {
-    "count": 6,
-    "reason": "readConfig: catch without a binding; readHost: catch without a binding; sidecarRelease: catch without a binding; retainedHash: catch without a binding; sidecarReachable: catch without a binding; readCredential: catch without a binding."
+    "count": 5,
+    "reason": "readConfig: catch without a binding; readHost: catch without a binding; sidecarRelease: catch without a binding; retainedHash: catch without a binding; readCredential: catch without a binding."
   },
   "packages/cli/src/ruling-command.ts": {
     "count": 3,
@@ -654,6 +654,10 @@
   "packages/cli/src/setup/cloudflare-resources.ts": {
     "count": 4,
     "reason": "leftoverTarget: caught error not rethrown, returned or recorded; observeDns: catch without a binding; checkWebhookAccess: catch without a binding; checkCloudflareAccess: catch without a binding."
+  },
+  "packages/cli/src/sidecar-reachable.ts": {
+    "count": 1,
+    "reason": "sidecarReachable: catch without a binding."
   },
   "packages/cli/src/snapshot-key-marker.ts": {
     "count": 1,

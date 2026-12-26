@@ -90,9 +90,11 @@ void test("host readiness announces the sidecar answering over HTTP before its l
     const clock = { now: () => 0, schedule: (callback: () => void) => { stop = callback; return () => {}; },
       wait: (_milliseconds: number, signal: AbortSignal) => signal.aborted ? Promise.resolve()
         : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
-    let announced = 0;
-    const result = await checkHostReadiness({ ...inputs, config, clock, onHttpReady: () => { announced++; stop(); } });
-    assert.equal(announced, 1);
+    let upgraded = false;
+    server.on("upgrade", (_request, socket) => { upgraded = true; socket.destroy(); stop(); });
+    const upgradedAtAnnouncement: boolean[] = [];
+    const result = await checkHostReadiness({ ...inputs, config, clock, onHttpReady: () => { upgradedAtAnnouncement.push(upgraded); stop(); } });
+    assert.deepEqual(upgradedAtAnnouncement, [false]);
     assert.equal(result.ready, false);
   });
 });

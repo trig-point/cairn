@@ -240,7 +240,7 @@ export async function prepareHostFixture(context: InstallContext) {
       herdrRead: () => Promise.resolve({ type: "agent_list", agents: [] }),
       ...(scheduler === undefined ? {} : { windowsTokenRunner: () => Promise.resolve({ exitCode: 0, stdout: "False\r\n", stderr: "" }) }),
       // Never the real port: a live sidecar may be listening on this machine.
-      sidecarHealth: (_config, signal) => new Promise((resolve) => { if (signal.aborted) resolve(false); else signal.addEventListener("abort", () => resolve(false), { once: true }); }),
+      sidecarHealth: () => Promise.resolve(false),
       readiness: () => Promise.resolve({ ready: true }), releaseDigest: readSidecarRuntimeDigest,
       releaseProcesses: () => Promise.resolve({ failure: { step: "read-job-processes", message: "the fixture reads no real task" } }), ...context.host },
     hostAdmission: { ...context.hostAdmission, command: launchctl.command },

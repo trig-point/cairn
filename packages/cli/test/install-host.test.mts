@@ -1021,16 +1021,37 @@ const answering = (fixture: Fixture, recorded?: number[]): InstallContext => ({ 
 const accessRerun = () => ({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) });
 const outageOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 
+/** A sidecar that answers until its replacement is starting, stops answering there, and answers again after back(). */
+function restartingSidecar(fixture: Fixture, stopping: () => void = () => {}) {
+  let down = false;
+  const seenDown = Promise.withResolvers<void>(), seenBack = Promise.withResolvers<void>();
+  let stopped = false;
+  fixture.launchctl.control.afterBootstrap = async (label) => {
+    if (label !== fixture.service("sidecar")) return;
+    stopping();
+    down = stopped = true;
+    await seenDown.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  return {
+    health: () => { if (down) seenDown.resolve(); else if (stopped) seenBack.resolve(); return Promise.resolve(!down); },
+    async back() { down = false; await seenBack.promise; await new Promise<void>((resolve) => setImmediate(resolve)); },
+  };
+}
+const watching = (context: InstallContext, sidecarHealth: () => Promise<boolean>): InstallContext => ({ ...context, host: { ...context.host, sidecarHealth } });
+
 void test("replacing the running sidecar records one host outage ending at HTTP readiness", { ...outageOptions, ...launchdOnly }, async (context) => sandbox(async (fixture) => {
   await installed(fixture);
   const collector = await outageCollector(context, fixture.paths.configPath);
   let sent = 0;
-  const counted: InstallContext = { ...answering(fixture), host: { ...answering(fixture).host, recordOutage: (...outage) => { sent++; return emitHostOutage(...outage); } } };
+  const base = answering(fixture);
+  // It stays unanswered to the look, so readiness is what sees it back.
+  const counted = watching({ ...base, host: { ...base.host, recordOutage: (...outage) => { sent++; return emitHostOutage(...outage); } } }, restartingSidecar(fixture).health);
   const before = Date.now();
   assert.equal((await runInstall(accessRerun(), counted)).status, "written");
   const after = Date.now();
-  const [outage] = await collector.next();
   assert.equal(sent, 1);
+  const [outage] = await collector.next();
   assert.equal(outage!["event.name"], "cairn.transport_drop");
   assert.deepEqual([outage!.source, outage!.cause, outage!.hop], ["host", "planned-restart", "origin-to-sidecar"]);
   assert.ok(Number(outage!.started_at_ms) >= before);
@@ -1040,49 +1061,62 @@ void test("replacing the running sidecar records one host outage ending at HTTP 
 void test("an install whose host outage cannot be sent still succeeds", { ...outageOptions, ...launchdOnly }, async () => sandbox(async (fixture) => {
   await installed(fixture);
   await mkdir(join(dirname(fixture.paths.configPath), "grafana-cloud.env"));
-  const outcome = await runInstall(accessRerun(), answering(fixture));
+  const outcome = await runInstall(accessRerun(), watching(answering(fixture), restartingSidecar(fixture).health));
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
 }));
 
-/** A release move replaces the sidecar and then the connector; the connector's start is where the test steps in. */
+/** A release move replaces the sidecar and then the connector; the sidecar is back before the connector starts. */
 async function replaceWithLaterConnector(fixture: Fixture, context: test.TestContext, connectorStarts: () => void) {
   await installed(fixture);
   const next = await nextRelease(fixture);
   let now = 1_000;
   context.mock.method(Date, "now", () => now);
-  const health = Promise.withResolvers<void>();
+  // Time passes while the replacement is prepared, before the sidecar goes away.
+  const sidecar = restartingSidecar(fixture, () => { now = 5_000; });
+  const stopSidecar = fixture.launchctl.control.afterBootstrap!;
   fixture.launchctl.control.afterBootstrap = async (label) => {
-    if (label !== fixture.service("connector")) return;
-    await health.promise;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    now = 50_000;
-    connectorStarts();
+    if (label === fixture.service("connector")) { now = 50_000; return connectorStarts(); }
+    await stopSidecar(label);
+    if (label === fixture.service("sidecar")) await sidecar.back();
   };
-  const recorded: number[] = [];
-  const outcome = await runInstall(rerun, { ...next, host: { ...answering(fixture).host,
-    sidecarHealth: () => { health.resolve(); return Promise.resolve(true); },
-    recordOutage: (_startedAtMs: number, durationMs: number) => { recorded.push(durationMs); return Promise.resolve(); } } });
+  const recorded: number[][] = [];
+  const base = answering(fixture);
+  const outcome = await runInstall(rerun, watching({ ...next, host: { ...base.host,
+    recordOutage: (startedAtMs: number, durationMs: number) => { recorded.push([startedAtMs, durationMs]); return Promise.resolve(); } } }, sidecar.health));
   return { outcome, recorded };
 }
 
 void test("the outage ends when the sidecar answers, before a later service has started", { ...outageOptions, ...launchdOnly }, async (context) => sandbox(async (fixture) => {
   const { outcome, recorded } = await replaceWithLaterConnector(fixture, context, () => {});
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
-  assert.deepEqual(recorded, [0]);
+  assert.deepEqual(recorded, [[5_000, 0]]);
 }));
 
 void test("a later service that fails after the sidecar is back still records the outage", { ...outageOptions, ...launchdOnly }, async (context) => sandbox(async (fixture) => {
   const { outcome, recorded } = await replaceWithLaterConnector(fixture, context, () => { throw new Error("connector start failed"); });
   assert.equal(outcome.status, "refused");
-  assert.deepEqual(recorded, [0]);
+  assert.deepEqual(recorded, [[5_000, 0]]);
 }));
 
-void test("a sidecar replace that fails records no host outage", { ...outageOptions, ...launchdOnly }, async () => sandbox(async (fixture) => {
+void test("a sidecar replace that fails, or a sidecar that was not answering, records no host outage", { ...outageOptions, ...launchdOnly }, async () => sandbox(async (fixture) => {
   await installed(fixture);
-  fixture.launchctl.bootstrapFailureLabels.add(fixture.service("sidecar"));
+  const sidecar = restartingSidecar(fixture);
+  const manager = fixture.launchctl.manager;
+  const failing: ServiceManager = { ...manager, replace: async (spec, ...rest) => {
+    const result = await manager.replace(spec, ...rest);
+    if (serviceName(spec.target) !== fixture.service("sidecar")) return result;
+    await sidecar.back();
+    return { outcome: "failed", name: fixture.service("sidecar"), step: "bootstrap", message: "refused" };
+  } };
   const recorded: number[] = [];
-  const context = answering(fixture, recorded);
-  assert.equal((await runInstall(accessRerun(), { ...context, host: { ...context.host, sidecarHealth: () => Promise.resolve(true) } })).status, "refused");
+  const base = answering(fixture, recorded);
+  assert.equal((await runInstall(accessRerun(), watching({ ...base, host: { ...base.host, manager: failing } }, sidecar.health))).status, "refused");
+  assert.deepEqual(recorded, []);
+  fixture.launchctl.control.afterBootstrap = undefined;
+  let looks = 0;
+  const silentAtFirst = () => Promise.resolve(looks++ > 0);
+  assert.equal((await runInstall(accessRerun(), watching(answering(fixture, recorded), silentAtFirst))).status, "written");
+  assert.ok(looks > 0, "the replace looked at the sidecar");
   assert.deepEqual(recorded, []);
 }));
 

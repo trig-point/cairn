@@ -48,7 +48,7 @@ import { checkHostReadiness, observeMemberRoster } from "./host-install-readines
 import { hostServiceTarget, notificationHostService, planeConfigDigest, requiredHostServices } from "./host-install-services.ts";
 import { retireNotificationService } from "./host-install-notifications.ts";
 import { hostOutage, type HostOutage } from "./host-outage.ts";
-import { sidecarReachable } from "./revoke.ts";
+import { sidecarReachable } from "./sidecar-reachable.ts";
 import { retireHostCorpusSync } from "./host-install-corpus-sync.ts";
 import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmissionBudget, type AdmissionFrontDoor } from "./admission-front-door.ts";
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
@@ -825,30 +825,18 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
     const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
     const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
-    const sidecar = await noteSidecarStop(manager, plan, context, config, outage);
+    const restartsSidecar = plan.operation === "replace" && serviceName(plan.spec.target).endsWith(".sidecar");
+    if (restartsSidecar) await outage.watch((signal) => (context.sidecarHealth ?? sidecarReachable)(config, signal), admissionClock.wait);
     try { await installWait(outer, `${serviceOperationLabel(plan.operation)} ${serviceName(plan.spec.target).split(".").at(-1)}`, clock, () => applyServicePlan(manager, linked.planned(plan), record, paths.recordPath, context.writeOperations, confirm, { ...inner, clock, installRole: "host", restartHerdr: consent },
       (applied) => recordServicePlan(receiptSite(context.environment, context.platform, "install-host"), applied), beforeStop, restoreGuard(plan)));
       linked.started(plan);
-      sidecar?.watchReturn(); }
+      if (restartsSidecar) outage.confirm(); }
     catch (error) {
       if (!isNotificationService(plan.spec) || error instanceof ConfigPublicationError) throw error;
       record.notificationRetry = { operation: "application" };
       await writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }
   }
-}
-
-/** For the replace that stops the sidecar: notes whether it was running, and hands back the look for its return. */
-async function noteSidecarStop(manager: ServiceManager, plan: ServicePlan, context: HostInstallContext, config: CairnConfig, outage: HostOutage) {
-  if (plan.operation !== "replace" || !serviceName(plan.spec.target).endsWith(".sidecar")) return undefined;
-  const clock = context.clock ?? admissionClock;
-  await installWait(context, "checking the running sidecar", clock, async () => {
-    try {
-      const current = await manager.inspect(plan.spec.target);
-      outage.stopping(current.status === "present" && current.running);
-    } catch (error) { process.emitWarning(new Error("Host outage not recorded", { cause: error })); }
-  });
-  return { watchReturn: () => outage.watch((signal) => (context.sidecarHealth ?? sidecarReachable)(config, signal), (milliseconds, signal) => clock.wait(milliseconds, signal)) };
 }
 
 async function retainPreUpgradeConfig(path: string, prior: string | undefined, next: string, operations: HostInstallContext["writeOperations"]): Promise<{ text: string | undefined; created: boolean }> {
