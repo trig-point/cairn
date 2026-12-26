@@ -893,8 +893,8 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
 
 function directorWaitText(number: DirectorWait, formatTime: FormatTime): Readonly<{ line: string; detail: string }> {
   const name = "Director waits";
-  if (number.state === "no-director") return { line: `${name}: no director`, detail: "No director is named" };
-  if (number.state === "not-read") return { line: `${name}: not read`, detail: "The stored messages could not be read" };
+  if (number.state !== "read") return number.state === "no-director" ? { line: `${name}: no director`, detail: "No director is named" }
+    : { line: `${name}: not read`, detail: "The stored messages could not be read" };
   const { markedSince, answered, medianMs, longestMs, open, oldestOpenMs, notJudged } = number;
   const parts = [`${answered} answered`,
     ...(medianMs === null ? [] : [`median ${durationText(medianMs)}`]),
