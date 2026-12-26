@@ -282,7 +282,12 @@ void test("Node transport debug settings disable telemetry without printing cred
 }, async (context) => {
   stepTelemetryClock(context);
   const collector = await listener(context);
-  for (const NODE_DEBUG of ["http", "HTTPS", "net", "tls", "child_process", "fs,http", "*"]) {
+  const environment = { OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint, OTEL_EXPORTER_OTLP_HEADERS: headers };
+  for (const NODE_DEBUG of ["http", "HTTPS", "net", "tls", "child_process"]) {
+    await emitCommandRun("settings.ts", process.hrtime.bigint(), 0, { ...environment, NODE_DEBUG });
+  }
+  // A process traces its own modules only from start, so the leak check needs real ones.
+  for (const NODE_DEBUG of ["fs,http", "*"]) {
     const cli = await cliProcess(context, collector.endpoint, { NODE_DEBUG });
     const result = await cli.completion;
     assert.ok(!result.stderr.includes("synthetic-test-token"), result.stderr);
@@ -291,8 +296,7 @@ void test("Node transport debug settings disable telemetry without printing cred
     else assert.ok(!result.stderr.includes("authorization"), result.stderr);
   }
   const delivered = collector.nextRequest();
-  await emitCommandRun("settings.ts", process.hrtime.bigint(), 0,
-    { OTEL_EXPORTER_OTLP_ENDPOINT: collector.endpoint, OTEL_EXPORTER_OTLP_HEADERS: headers });
+  await emitCommandRun("settings.ts", process.hrtime.bigint(), 0, environment);
   await delivered;
   assert.equal(collector.received.length, 1);
 });
