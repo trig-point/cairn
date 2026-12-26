@@ -7531,7 +7531,7 @@ export class ActionExecutor {
     const reason = codeOnlyRefusalReason(code);
     // Every sidecar that knows the action reads its words.
     if (request.action === "agent.switch") {
-      const words = START_REFUSAL_CAUSES.find(candidate => candidate === detail);
+      const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
       return words === undefined ? reason : { ...reason, cause: words };
     }
     if (request.action !== "agent.start") return reason;
