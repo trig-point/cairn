@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as pollAgain } from "node:timers/promises";
@@ -38,7 +38,8 @@ export async function waitForCorpusDaemonExit(pid: number, signal: AbortSignal, 
 async function posixLaunchHome(temporaryRoot: string, homeBytes: number) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const padding = Math.max(0, homeBytes - Buffer.byteLength(join(temporaryRoot, "l-0000")));
-    const home = join(temporaryRoot, `l-${"h".repeat(padding)}${randomBytes(2).toString("hex")}`);
+    // A repeated name inherits this process's open receipt runs for that path, so every character is random.
+    const home = join(temporaryRoot, `l-${Array.from({ length: padding + 4 }, () => randomInt(36).toString(36)).join("")}`);
     try {
       await mkdir(home, { mode: 0o700 });
       return { home, cleanup: () => rm(home, { recursive: true, force: true }) };

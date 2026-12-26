@@ -1,0 +1,81 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useContext, useState } from "react";
+
+import type { SwitchAct } from "../../../shared/fleet/agent-restarts.ts";
+import type { RowSwitch } from "../../../shared/fleet/model.ts";
+import { switchReading, switchTooltip } from "../switchWords.ts";
+import { AgentRestartsContext, notBackKey } from "./agentRestartsContext.ts";
+import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
+
+const stateOf = ({ state, reason, detail }: RowSwitch): string => JSON.stringify([state, reason, detail]);
+
+type Failure = Readonly<{ words: "Not started" | "Not cancelled" | "Not confirmed"; title: string; states: readonly string[] }>;
+
+/** One saved switch: its line, then Start and Cancel. A closed one is dismissed by cancelling it. */
+export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, children }: {
+  nodeId: string;
+  saved: RowSwitch;
+  paneGone?: boolean;
+  /** An agent is on the row. */
+  running?: boolean;
+  /** Stands between the line and the buttons while no switch is under way. */
+  children?: React.ReactNode;
+}): React.JSX.Element | null {
+  const request = useContext(AgentRestartsContext);
+  const queries = useQueryClient();
+  const queryKey = notBackKey(nodeId);
+  const [failure, setFailure] = useState<Failure>();
+  const failed = (switchStep: SwitchAct["switchStep"], refused: boolean, title: string, after: RowSwitch) => setFailure({
+    words: !refused ? "Not confirmed" : switchStep === "start" ? "Not started" : "Not cancelled",
+    title, states: [stateOf(saved), stateOf(after)],
+  });
+  const readAgain = async () => {
+    await queries.cancelQueries({ queryKey, exact: true });
+    await queries.invalidateQueries({ queryKey, exact: true });
+  };
+  const action = useMutation({
+    mutationFn: async (switchStep: SwitchAct["switchStep"]) => {
+      if (request === undefined) throw new Error("Not connected");
+      return await request(nodeId, undefined, { switchId: saved.id, switchStep });
+    },
+    networkMode: "always",
+    onMutate: () => setFailure(undefined),
+    onSuccess: async (reply, switchStep) => {
+      const after = reply.entries?.find((entry) => entry.switch?.id === saved.id)?.switch ?? saved;
+      if (reply.refused !== undefined) failed(switchStep, true, reply.refused, after);
+      else if (reply.unconfirmed === true) failed(switchStep, false, reply.reason ?? "no answer", after);
+      // A machine that sent no list leaves the old one, which is read again.
+      if (reply.state === "no-answer") return await readAgain();
+      // The answer is the machine's list after the step; a read that left before it must not overwrite it.
+      await queries.cancelQueries({ queryKey, exact: true });
+      queries.setQueryData(queryKey, reply);
+    },
+    onError: async (cause, switchStep) => {
+      console.error("Acting on a saved switch failed", cause);
+      failed(switchStep, false, cause.message, saved);
+      await readAgain();
+    },
+  });
+  // From the tap to the answer the row reads as switching, not as still stopped.
+  const shown: RowSwitch = action.isPending && action.variables === "start"
+    ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting" } : saved;
+  const reading = switchReading(shown, { running, paneGone });
+  if (reading === undefined) return null;
+  // A start that has begun cannot be cancelled.
+  const starting = action.isPending && action.variables === "start";
+  const button = (switchStep: SwitchAct["switchStep"], label: string) => (
+    <button className={ROW_BUTTON_CLASS} type="button" disabled={action.isPending || request === undefined}
+      onClick={() => action.mutate(switchStep)}>{label}</button>
+  );
+  return (
+    <>
+      <span role="status" title={switchTooltip(shown)}>{reading.line}</span>
+      {shown.state === "waiting" || shown.state === "starting" ? null : children}
+      {reading.start && button("start", "Start")}
+      {!starting && shown.state !== "starting" && shown.state !== "switched" && button("cancel", shown.state === "closed" ? "Dismiss" : "Cancel")}
+      {failure?.states.includes(stateOf(saved)) === true && (
+        <span role="alert" className="ml-2" title={failure.title}>{failure.words}</span>
+      )}
+    </>
+  );
+}
