@@ -1131,6 +1131,7 @@ export function AgentPage(): React.JSX.Element {
       && paneAgent.feed === "live"
       && transportUnauthenticated !== true,
     machineReady: machineCanStreamPanes(paneMachineFeed),
+    inputPaused: paused?.machineWaiting === true,
     onSendKeys: handleSendKeys,
     onPaste: handlePaste,
     ...(paneLeaseState === undefined ? {} : { leaseState: paneLeaseState }),

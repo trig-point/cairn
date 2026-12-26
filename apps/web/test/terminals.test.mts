@@ -1185,8 +1185,11 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
   }
 });
 
-void test("an open agent keeps its screen and draft while its machine is away", async () => {
-  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry?node=orbit" });
+const qualifiedAgent = "/agents/session-invoice-retry?node=orbit&occurrence=occurrence-invoice-retry";
+
+void test("an open working agent keeps its screen and draft while its machine is away", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, agentKind: "claude" });
+  await page.evaluate(() => window.terminalPage.ask(null));
   await page.getByRole("tab", { name: "Terminal" }).click();
   const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
   await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
@@ -1194,23 +1197,42 @@ void test("an open agent keeps its screen and draft while its machine is away", 
   const screen = page.locator(".xterm-rows").getByText("last screen");
   await screen.waitFor();
   const draft = page.locator("textarea:not(.xterm-helper-textarea)");
-  await draft.fill("saved draft");
+  const stop = page.getByRole("button", { name: "stop agent", exact: true });
+  await stop.click();
+  const keysBefore = await sentOf(page, "agent.keys");
+  assert.equal(keysBefore.length, 1);
+  await draft.fill("/");
+  const picker = page.locator("#agent-slash-picker");
+  await picker.waitFor();
   await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
   const notice = page.getByText("orbit is not connected", { exact: true }).first();
   await notice.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
   assert.equal(await notice.isVisible(), true);
   assert.equal(await screen.isVisible(), true);
-  assert.equal(await draft.inputValue(), "saved draft");
+  assert.equal(await draft.inputValue(), "/");
   assert.equal(await draft.isDisabled(), true);
+  assert.equal(await picker.count(), 0);
   assert.equal(await page.getByRole("button", { name: /^(kill|stop agent)$/iu }).count(), 0);
   await page.locator(".xterm-helper-textarea").press("A");
-  assert.deepEqual(await sentOf(page, "agent.keys"), []);
-  assert.equal(await page.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
-  assert.deepEqual(await sentOf(page, "agent.prompt"), []);
+  assert.deepEqual(await sentOf(page, "agent.keys"), keysBefore);
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  assert.equal(await send.isDisabled(), true);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }));
+  const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
+  await waiting.or(stop).waitFor();
+  assert.equal(await waiting.isVisible(), true);
+  await page.locator(".xterm-helper-textarea").press("B");
+  assert.deepEqual(await sentOf(page, "agent.keys"), keysBefore);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, true, true));
+  await page.waitForFunction(() => window.terminalPage.agentRoute().includes("occurrence=occurrence-returned"));
+  assert.equal(await picker.count(), 0);
+  assert.equal(await draft.inputValue(), "/");
+  await stop.click();
+  await nthSent(page, "agent.keys", 2);
+  await send.click();
+  assert.equal((await nthSent(page, "agent.prompt", 1)).type, "agent.prompt");
   await page.close();
 });
-
-const qualifiedAgent = "/agents/session-invoice-retry?node=orbit&occurrence=occurrence-invoice-retry";
 
 void test("a page opened during a machine outage shows only the connection notice", async () => {
   const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });

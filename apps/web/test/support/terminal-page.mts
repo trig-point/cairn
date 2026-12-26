@@ -77,7 +77,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       // Kill names the launch it ends, so the agent needs one.
       agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }) })),
     });
-    const initialAgents = source.snapshot();
+    let initialAgents = source.snapshot();
     const { createMemoryHistory } = await load("/session-replacement-browser-harness.js") as typeof import("@tanstack/react-router");
     const history = createMemoryHistory({ initialEntries: [path] });
     window.terminalPage = {
@@ -91,6 +91,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         const snapshot = createFixtureSnapshot("allLive");
         source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }),
           ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "working" as const : "question" as const, questionId } : {}) })) });
+        initialAgents = source.snapshot();
       },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
