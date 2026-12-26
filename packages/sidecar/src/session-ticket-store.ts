@@ -128,13 +128,6 @@ export class SessionTicketStore {
     return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0), lastSeenMs: row.lastSeenMs })) };
   }
 
-  /** When each machine last said which ticket a session is on. Later times without any agent are not kept. */
-  public lastStamped(): ReadonlyMap<string, number> {
-    const last = new Map<string, number>();
-    for (const { nodeId, lastSeenMs, reading } of [...this.#bySession.values(), ...this.#byAgent.values()]) if (reading.kind !== "unknown") last.set(nodeId, Math.max(lastSeenMs, last.get(nodeId) ?? 0));
-    return last;
-  }
-
   #wasOpen(row: Row, lastHeardMs: number): boolean {
     const newest = (row.sessionId === null ? this.#byAgent.get(agentKey(row)) : this.#bySession.get(sessionKey(row))) ?? row;
     // A newer reading that is unknown does not prove that the session left the ticket.

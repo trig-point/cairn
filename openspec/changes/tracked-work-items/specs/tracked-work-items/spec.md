@@ -1128,16 +1128,16 @@ The host SHALL answer one read of the next-step record, which `cairn tracked-wor
 
 ### Requirement: The board list shows what happened after each step
 
-For the projects the board setting names, the answer of the board list SHALL give each step first seen in the last seven days with its ticket and time, and beside it what the host saw on that ticket from then until the ticket's next step: lanes first and last seen, review rounds and approach checks with their stored result, commits first seen, and merges with their commit. Each SHALL stand at its own time, in the order of time. One that the host only saw SHALL say so, and no time SHALL be given as a beginning that is not stored as one. The answer SHALL NOT say whether a step and a thing belong together, and SHALL leave nothing out because it stands elsewhere.
+For the projects the board setting names, the answer of the board list SHALL give each step first seen in the last seven days with its ticket and the time it was first seen, and beside it what the host saw on that ticket while the step was in force: lanes first and last seen, review rounds and approach checks with their stored result, commits first seen, and merges. A step SHALL end at the earliest of its stored end, the ticket's next recorded step, damaged ones included, and the time of the answer. Each thing SHALL stand at its own time, in the order of time. One that the host only saw SHALL say so. The answer SHALL NOT say whether a step and a thing belong together, and SHALL leave nothing out because it stands elsewhere.
 
-A source that was not read up to the end of a step's time SHALL be named in that step, with the time of its last good reading when that is known. The time and state of a merge SHALL come from the newest good reading of the pull request. The answer SHALL use what the host already stores, and SHALL ask GitHub and Linear nothing.
+The answer SHALL say in one sentence that it shows what is stored, and that something can be missing. A source that cannot be read now SHALL be named: its reading was never made, a machine does not report, or the review store does not know the repository. State, time and commit of a merge SHALL come from the one newest good reading of the pull request, and its head SHALL never be given as the merge commit. The answer SHALL use what the host already stores, and SHALL ask GitHub and Linear nothing.
 
-When the answer is too large, steps of this part SHALL go before any open step or stop, and their number SHALL be given. When this part cannot be read, the answer SHALL say so and give the rest whole.
+This part SHALL hold at most 50 steps and 32 KiB, with steps still in force before all others, and SHALL say how many it left out. When the whole answer is too large, steps of this part SHALL go before any open step or stop. When this part cannot be read, the answer SHALL say so and give the rest whole.
 
-#### Scenario: A source was not read
+#### Scenario: A ticket is finished
 
-- **WHEN** nothing was seen after a step and the pull requests were last read before the step's time ended
-- **THEN** the step says that nothing was seen and since when the pull requests were not read
+- **WHEN** a step ended and the ticket has no later step
+- **THEN** the step shows what was seen up to its stored end, not up to now
 
 #### Scenario: Two tickets link one pull request
 
@@ -1147,7 +1147,7 @@ When the answer is too large, steps of this part SHALL go before any open step o
 #### Scenario: A pull request was closed, reopened and merged
 
 - **WHEN** its newest good reading says merged
-- **THEN** the merge stands at the time of that reading's merge, and the closing is not shown
+- **THEN** the merge stands at that reading's time of the merge, and the closing is not shown
 
 #### Scenario: The part cannot be read
 

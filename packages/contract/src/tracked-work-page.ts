@@ -551,10 +551,12 @@ export const BOARD_SOURCE_WORDS = {
   "pull-requests": "Pull requests",
   "commits": "Commits",
   "rounds": "Review rounds",
-  "earlier-rounds": "Earlier review rounds",
   "checks": "Approach checks",
-  "earlier-checks": "Earlier approach checks",
 } as const;
+export const BOARD_AFTER_LIMITS_TEXT = "Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing.";
+/** An agent reads this part whole, so it stays small whichever limit comes first. */
+export const BOARD_AFTER_MAX_STEPS = 50;
+export const BOARD_AFTER_MAX_BYTES = 32 * 1024;
 
 /** The host's step, stop and action names, which it checks against these three tables. */
 export const BOARD_STEP_WORDS = {
@@ -665,15 +667,18 @@ const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
-/** Each step beside what the host saw on its ticket until the next step, newest step first. It says nothing about whether the two belong together. */
+/** Each step beside what the host saw on its ticket while the step was in force, open steps first and then the newest. It says nothing about whether the two belong together. */
 export const boardAfterSchema = zod.object({
-  steps: zod.array(zod.object({ ticket: label(200), step: label(200), about: zod.string().max(1000), since: timestamp, until: timestamp.nullable(),
+  /** `until` is null while the step is in force. */
+  steps: zod.array(zod.object({ ticket: label(200), step: label(200), about: zod.string().max(1000), firstSeen: timestamp, until: timestamp.nullable(),
     seen: zod.array(zod.object({ at: timestamp, what: label(200), about: label(1000) }).strict()),
-    /** Sources not read up to the end of this time. `since` is null when nothing says up to when one was read. */
-    notRead: zod.array(zod.object({ source: label(200), on: label(1000).nullable(), since: timestamp.nullable() }).strict()) }).strict()),
+    /** Sources that cannot be read now. */
+    notRead: zod.array(zod.object({ source: label(200), on: label(1000).nullable() }).strict()) }).strict()).max(BOARD_AFTER_MAX_STEPS),
   leftOut: count,
   /** Recorded steps that cannot be read, of any project. */
   damaged: count,
+  /** What the reader must know before an empty list means anything. */
+  note: label(500),
 }).strict();
 export type BoardAfter = zod.output<typeof boardAfterSchema>;
 const boardListSchema = zod.object({
@@ -715,16 +720,17 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: (
   ];
 }
 
-function boardAfterLines({ steps, leftOut, damaged }: BoardAfter, formatTime: (timestamp: string) => string): string[] {
+function boardAfterLines({ steps, leftOut, damaged, note }: BoardAfter, formatTime: (timestamp: string) => string): string[] {
   return [
     `What happened after each step of the last ${BOARD_WINDOW_DAYS} days:`,
+    `  ${note}`,
     ...(steps.length + leftOut + damaged === 0 ? ["  No step recorded"] : []),
-    ...steps.flatMap(({ ticket, step, about, since, until, seen, notRead }) => [
-      `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, from ${formatTime(since)} to ${until === null ? "now" : formatTime(until)}`,
+    ...steps.flatMap(({ ticket, step, about, firstSeen, until, seen, notRead }) => [
+      `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}`,
       ...(seen.length === 0 ? ["    Nothing seen"] : seen.map(({ at, what, about: which }) => `    ${formatTime(at)}  ${wordsFor(BOARD_SEEN_WORDS, what)}: ${which}`)),
-      ...notRead.map(({ source, on, since: readAt }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${readAt === null ? "" : ` since ${formatTime(readAt)}`}`),
+      ...notRead.map(({ source, on }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read`),
     ]),
-    ...(leftOut === 0 ? [] : [`  ${leftOut} earlier steps left out`]),
+    ...(leftOut === 0 ? [] : [`  ${leftOut} more steps left out`]),
     ...(damaged === 0 ? [] : [`  Recorded steps that cannot be read: ${damaged}`]),
   ];
 }

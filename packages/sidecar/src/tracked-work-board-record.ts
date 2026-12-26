@@ -311,10 +311,26 @@ export function readBoardEvidence(database: Database): BoardEvidence {
   };
 }
 
-/** The next steps first seen after `sinceMs`, ended ones too, oldest first, and how many entries could not be read. */
-export function readBoardSteps(database: Database, sinceMs: number): Readonly<{ steps: readonly BoardEntry[]; damaged: number }> {
-  const read = database.prepare("SELECT * FROM board_entries WHERE first_seen_ms > ? AND cause IS NULL ORDER BY first_seen_ms, entry_id").all(sinceMs).map(entryOrDamage);
-  return { steps: read.filter(isRead).filter(({ answer, ticketKey }) => answer.kind === "step" && ticketKey !== null), damaged: read.filter((entry) => !isRead(entry)).length };
+/** Every commit that a pass was shown, and whether a row of them is damaged. */
+export function readBoardCommits(database: Database): Readonly<{ commits: readonly ShownCommit[]; isDamaged: boolean }> {
+  const read = database.prepare("SELECT * FROM board_commits ORDER BY rowid").all().map((row) => {
+    try {
+      return checkedCommit(row.pull_request, row.head, row.read_ms);
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  });
+  return { commits: read.filter((commit) => !(commit instanceof Error)), isDamaged: read.some((commit) => commit instanceof Error) };
+}
+
+/** The next steps first seen after `sinceMs`, ended ones too, oldest first, and when each damaged entry was first seen on which ticket. */
+export function readBoardSteps(database: Database, sinceMs: number): Readonly<{ steps: readonly BoardEntry[]; damaged: readonly Readonly<{ ref: ExternalRef; firstSeenMs: number }>[] }> {
+  const read = database.prepare("SELECT * FROM board_entries WHERE first_seen_ms > ? AND cause IS NULL ORDER BY first_seen_ms, entry_id").all(sinceMs)
+    .map((row) => ({ entry: entryOrDamage(row), firstSeenMs: Number(row.first_seen_ms) }));
+  return {
+    steps: read.map(({ entry }) => entry).filter(isRead).filter(({ answer, ticketKey }) => answer.kind === "step" && ticketKey !== null),
+    damaged: read.flatMap(({ entry, firstSeenMs }) => isRead(entry) ? [] : [{ ref: entry.ref, firstSeenMs }]),
+  };
 }
 
 const BOARD_DAMAGED_MAX = 50;

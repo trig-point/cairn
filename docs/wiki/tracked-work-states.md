@@ -177,13 +177,14 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 
 ## What happened after each recorded step
 
-For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days, newest first. Under each step stands what Cairn saw on that ticket until its next step. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
+For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
 
-- **Times.** Lanes, review rounds, approach checks, commits and merges stand in the order of time. "First seen", "last seen" and "Seen merged" give the time Cairn saw it, not when it began or ended.
+- **What can be missing.** The list shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A very short lane can be missed.
+- **Times.** "First seen", "last seen" and "Seen merged" give the time Cairn saw it, not when it began or ended.
+- **Commits.** "Commit" beside a merge is the merge commit. "Head" is the pull request's own last commit.
 - **Two tickets.** Something that belongs to two tickets stands on both.
-- **"Not read since".** Cairn has not read that source up to the end of the step's time, so something may be missing. Without a time, nothing says when it was last read in full.
-- **Earlier rounds and checks.** Of an open pull request Cairn has only the last review round, and of a ticket only the last approach check.
-- **Not shown.** A review round that names no pull request, and a lane that was there for less than a minute.
+- **"Not read".** Cairn cannot read that source now.
+- **Length.** At most 50 steps are shown, fewer when they are long. The answer says how many were left out.
 - **"Could not read what happened".** The rest of the list is still complete.
 
 ## Blocking links the plan does not have

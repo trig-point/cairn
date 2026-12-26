@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { REVIEW_TOKENS_SUBJECT, REVIEWS_SUBJECT } from "@cairn/contract/tracked-work";
-import { boardListLines, decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
+import { BOARD_AFTER_MAX_BYTES, BOARD_AFTER_MAX_STEPS, boardListLines, decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
 import type { BoardFinding, BoardPass } from "../src/tracked-work-board-record.ts";
 import { createTrackedWorkDispositions, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { at, fleetOf, host, issue, laneOn, MINUTE, PROJECT, pull, START } from "./support/tracked-work-board-host.mts";
@@ -32,7 +32,7 @@ function board(context: TestContext) {
     const read = decodeBoardListTolerant(sent[0]?.slice ?? assert.fail(JSON.stringify(sent)));
     return read.ok ? read.value : assert.fail(read.detail);
   };
-  const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); return lines.slice(lines.findIndex((line) => line.startsWith("What happened")) + 1); };
+  const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); return lines.slice(lines.findIndex((line) => line.startsWith("What happened")) + 2); };
   return { run, on, pass, step, status, reviews, answer, linesAt };
 }
 type Board = ReturnType<typeof board>;
@@ -48,62 +48,54 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     on(31, () => run.see(fleetOf()));
     status(40, 7, "merged", { mergedAt: time(35) });
     on(40, () => run.links("CAI-1", 7));
-    reviews(41, { tickets: [{ ticket: "CAI-1", check: { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } }] });
+    reviews(41, { tickets: [{ ticket: "CAI-1", check: { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } }],
+      pullRequests: [{ repository: "o/r", number: 7, round: { number: 2, result: "SHIP", commit: NEXT, at: time(24), worst: "none", touches: [] } }] });
     on(41, () => run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { snapshot: { unnamedRounds: [], pullRequests: [{ repository: "o/r", number: 7, rounds: 2, counted: 0, uncounted: 2, withoutPool: 0, newInput: null, cachedInput: null, output: null,
       recorded: [{ recordedAt: time(18), startedAt: time(16), commit: HEAD, judged: true }, { recordedAt: time(25), commit: NEXT, judged: true }] }] } }));
   }, [
-    "  CAI-1  Clear to merge (o/r#7, commit aaaaaaaaa), from 12:20 to now",
+    "  CAI-1  Clear to merge (o/r#7, commit aaaaaaaaa), first seen 12:20, until now",
     "    12:20  Commit first seen: o/r#7, commit bbbbbbbbb",
-    "    12:25  Review round recorded: o/r#7, commit bbbbbbbbb",
+    "    12:25  Review round recorded: o/r#7 round 2, SHIP, commit bbbbbbbbb",
     "    12:30  Lane last seen: box/builder",
-    "    12:35  Merged: o/r#7, commit not known",
-    "    Pull requests not read since 12:40",
-    "    Review rounds of o/r#7 not read since 12:41",
-    "    Approach checks not read since 12:41",
-    "  CAI-1  Start the build, from 12:05 to 12:20",
+    "    12:35  Merged: o/r#7, head aaaaaaaaa",
+    "  CAI-1  Start the build, first seen 12:05, until 12:20",
     "    12:08  Approach check ended: run-1, approved, 2 of 2",
     "    12:10  Lane first seen: box/builder",
     "    12:14  Commit first seen: o/r#7, commit aaaaaaaaa",
-    "    12:16  Review round started: o/r#7, commit aaaaaaaaa",
-    "    12:18  Review round recorded: o/r#7, commit aaaaaaaaa",
-    "    Earlier approach checks not read",
+    "    12:16  Review round started: o/r#7 round 1, commit aaaaaaaaa",
   ]],
-  ["an empty time names each source that was not read up to its end", ({ run, on, pass, step, status, reviews }) => {
-    on(1, () => run.see(fleetOf([laneOn("laptop", "CAI-9")], {}, ["laptop"])));
-    on(2, () => run.links("CAI-1", 7));
+  ["a source that cannot be read now is named, and an unknown repository is one", ({ run, on, pass, step, status }) => {
+    on(2, () => run.links("CAI-1", 7, 8));
     status(3, 7, "open");
-    reviews(4, { pullRequests: [{ repository: "o/r", number: 7, round: { number: 3, result: "HOLD", commit: HEAD, at: time(50), worst: "low", touches: [] } }] });
+    on(4, () => run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { snapshot: { unnamedRounds: [], pullRequests: [{ repository: "o/r", number: 7, rounds: null, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, recorded: [] }] } }));
     pass(5, { answers: [step(5, "CAI-1", "start-review-round")] });
-    pass(20, { answers: [step(20, "CAI-1", "nothing-to-do")] });
     run.fleet = fleetOf([], { laptop: "offline" });
   }, [
-    "  CAI-1  Nothing to do, from 12:20 to now",
-    "    12:50  Last review round, started or recorded: o/r#7 round 3, HOLD, commit aaaaaaaaa",
-    "    Lanes of laptop machine not read since 12:01",
-    "    Pull requests not read since 12:02",
-    "    Review rounds of o/r#7 not read since 12:04",
-    "    Earlier review rounds of o/r#7 not read",
-    "    Approach checks not read",
-    "  CAI-1  Start a review round, from 12:05 to 12:20",
+    "  CAI-1  Start a review round, first seen 12:05, until now",
     "    Nothing seen",
-    "    Lanes of laptop machine not read since 12:01",
-    "    Pull requests not read since 12:02",
-    "    Review rounds of o/r#7 not read since 12:04",
-    "    Earlier review rounds of o/r#7 not read",
+    "    Lanes of laptop machine not read",
+    "    Pull requests of o/r#8 not read",
     "    Approach checks not read",
+    "    Review rounds of o/r#7 not read",
+    "    Review rounds of o/r#8 not read",
   ]],
   ["a merge that two tickets link stands on both", ({ run, on, pass, step, status, reviews }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge"), step(5, "CAI-2", "clear-to-merge")] });
     on(10, () => { run.links("CAI-1", 7); run.links("CAI-2", 7); });
     status(10, 7, "merged", { mergedAt: time(9) });
     reviews(10, { tickets: ["CAI-1", "CAI-2"].map((ticket) => ({ ticket, check: null })), pullRequests: [{ repository: "o/r", number: 7, round: null }] });
-  }, ["CAI-1", "CAI-2"].flatMap((key) => [
-    `  ${key}  Clear to merge, from 12:05 to now`,
-    "    12:09  Merged: o/r#7, commit not known",
-    "    Pull requests not read since 12:10",
-    "    Review rounds of o/r#7 not read since 12:10",
-    "    Approach checks not read since 12:10",
-  ])],
+  }, ["CAI-1", "CAI-2"].flatMap((key) => [`  ${key}  Clear to merge, first seen 12:05, until now`, "    12:09  Merged: o/r#7, head aaaaaaaaa"])],
+  ["a step ends with its stored end, not with the ticket's next step, and a damaged one ends the step before it", ({ run, pass, step }) => {
+    pass(5, { answers: [step(5, "CAI-1", "start-build"), step(5, "CAI-2", "start-build")] });
+    pass(20, { ended: [{ subject: { kind: "ticket", ref: issue("CAI-1") }, reason: "no-answer" }] });
+    pass(30, { answers: [step(30, "CAI-1", "clean-up"), step(30, "CAI-2", "clean-up")] });
+    run.openRows().exec(`UPDATE board_entries SET ended_ms = ${atMinute(50)} WHERE ticket_key = 'CAI-2' AND ended_ms IS NOT NULL; UPDATE board_entries SET answer = 'cut' WHERE ticket_key = 'CAI-2' AND first_seen_ms = (SELECT max(first_seen_ms) FROM board_entries)`);
+  }, [
+    ...[["CAI-1", "Clean up after the merge", "12:30, until now"], ["CAI-1", "Start the build", "12:05, until 12:20"], ["CAI-2", "Start the build", "12:05, until 12:30"]].flatMap(([key, name, times]) =>
+      [`  ${key}  ${name}, first seen ${times}`, "    Nothing seen", "    Pull requests not read", "    Approach checks not read"]),
+    "  Recorded steps that cannot be read: 1",
+    "Entries that cannot be read: CAI-2",
+  ]],
   ["a pull request that was closed, reopened and merged has the merge of its last reading, whichever read gave it", ({ run, on, pass, step, status }) => {
     pass(5, { answers: [step(5, "CAI-2", "clear-to-merge")] });
     const repositoryRef = { connectionId: "github", externalId: "o/r" };
@@ -113,35 +105,34 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     };
     merge(20, 9, { state: "closed-unmerged" });
     status(20, 8, "closed");
-    merge(30, 8, { state: "merged", deliveredRevision: HEAD, headOid: NEXT });
+    merge(30, 8, { state: "merged", deliveredRevision: "c".repeat(40), headOid: NEXT });
     status(35, 9, "merged", { mergedAt: time(34) });
     on(36, () => run.links("CAI-2", 8, 9));
   }, [
-    "  CAI-2  Clear to merge, from 12:05 to now",
-    "    12:29  Merged: o/r#8, commit bbbbbbbbb",
-    "    12:34  Merged: o/r#9, commit not known",
-    "    Pull requests not read since 12:36",
+    "  CAI-2  Clear to merge, first seen 12:05, until now",
+    "    12:29  Merged: o/r#8, commit ccccccccc, head bbbbbbbbb",
+    "    12:34  Merged: o/r#9, head aaaaaaaaa",
+    "    Approach checks not read",
     "    Review rounds of o/r#8 not read",
     "    Review rounds of o/r#9 not read",
-    "    Approach checks not read",
   ]],
   ["a merge without its time stands at the reading that saw it", ({ run, on, pass, step, status }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge")] });
     on(10, () => run.links("CAI-1", 7));
     status(30, 7, "merged");
   }, [
-    "  CAI-1  Clear to merge, from 12:05 to now",
-    "    12:30  Seen merged: o/r#7, commit not known",
-    "    Pull requests not read since 12:10",
-    "    Review rounds of o/r#7 not read",
+    "  CAI-1  Clear to merge, first seen 12:05, until now",
+    "    12:30  Seen merged: o/r#7, head aaaaaaaaa",
     "    Approach checks not read",
+    "    Review rounds of o/r#7 not read",
   ]],
   ["a ticket that moved to another team keeps the lanes under the key its plan still names", ({ run, on, pass, step }) => {
     pass(5, { answers: [{ ...step(5, "CAI-1", "start-build"), ticketKey: "NEW-1" }] });
     on(10, () => { run.outside("CAI-1", "started"); run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")])); });
   }, [
-    "  NEW-1  Start the build, from 12:05 to now",
+    "  NEW-1  Start the build, first seen 12:05, until now",
     "    12:10  Lane first seen: box/builder",
+    "    12:10  Lane last seen: box/builder",
     "    Pull requests not read",
     "    Approach checks not read",
   ]],
@@ -154,16 +145,27 @@ for (const [name, act, lines] of CASES) void test(name, (context) => {
   assert.deepEqual(own.linesAt(60), lines);
 });
 
-void test("a reply that gets too large loses rows of this part first, and says how many", (context) => {
-  const { pass, step, answer } = board(context);
-  pass(0);
-  pass(1, { answers: Array.from({ length: 600 }, (_, index) => step(1, `BIG-${index}`, "start-build")) });
-  const { after, projects } = answer(2);
-  assert.ok(after !== undefined && after !== "not-read" && after.steps.length > 0 && after.leftOut > 0);
-  assert.equal(after.steps.length + after.leftOut, 600);
-  const [project] = projects;
-  assert.ok(project?.named);
-  assert.deepEqual([project.entries.length, project.leftOut], [600, 0]);
+void test("this part keeps its own two limits, with the steps in force first, and goes before any open step when the reply is too large", (context) => {
+  const read = (name: string, open: number, ended: number) => {
+    const { pass, step, answer } = board(context);
+    pass(0);
+    const answers = (from: number, count: number, minute: number) => Array.from({ length: count }, (_, index) => step(minute, `BIG-${from + index}`, "start-build", { pullRequest: name }));
+    pass(1, { answers: answers(0, open, 1) });
+    pass(2, { answers: answers(open, ended, 2) });
+    pass(3, { ended: answers(open, ended, 2).map(({ subject }) => ({ subject, reason: "no-answer" as const })) });
+    const { after, projects: [project] } = answer(4);
+    assert.ok(after !== undefined && after !== "not-read" && project?.named);
+    assert.equal(after.steps.length + after.leftOut, open + ended);
+    return { rows: after.steps, entries: [project.entries.length, project.leftOut] };
+  };
+  const { rows } = read("o/r#1", 3, 60);
+  assert.deepEqual([rows.length, rows.slice(0, 4).map(({ until }) => until === null)], [BOARD_AFTER_MAX_STEPS, [true, true, true, false]]);
+  const wide = read(`o/r#${"9".repeat(900)}`, 3, 60).rows;
+  const bytes = wide.reduce((total, row) => total + Buffer.byteLength(JSON.stringify(row)), 0);
+  assert.ok(wide.length < BOARD_AFTER_MAX_STEPS && bytes <= BOARD_AFTER_MAX_BYTES && bytes > BOARD_AFTER_MAX_BYTES - 2_000, `${wide.length} rows, ${bytes} bytes`);
+  const full = read("o/r#1", 1_200, 0);
+  assert.ok(full.rows.length < BOARD_AFTER_MAX_STEPS);
+  assert.deepEqual(full.entries, [1_200, 0]);
 });
 
 void test("a table that cannot be read costs this part only", (context) => {

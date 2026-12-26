@@ -735,7 +735,7 @@ void test("the build tokens read in one line with what is left out and not count
 void test("the board's words for what it saw and for its sources hold exactly these pairs", () => {
   assert.deepEqual([BOARD_SEEN_WORDS, BOARD_SOURCE_WORDS].map((words) => Object.entries(words)), [
     [["lane-first-seen", "Lane first seen"], ["lane-last-seen", "Lane last seen"], ["round-started", "Review round started"], ["round-recorded", "Review round recorded"], ["last-round", "Last review round, started or recorded"], ["check-ended", "Approach check ended"], ["commit-seen", "Commit first seen"], ["merged", "Merged"], ["merge-seen", "Seen merged"]],
-    [["lanes", "Lanes"], ["pull-requests", "Pull requests"], ["commits", "Commits"], ["rounds", "Review rounds"], ["earlier-rounds", "Earlier review rounds"], ["checks", "Approach checks"], ["earlier-checks", "Earlier approach checks"]]]);
+    [["lanes", "Lanes"], ["pull-requests", "Pull requests"], ["commits", "Commits"], ["rounds", "Review rounds"], ["checks", "Approach checks"]]]);
 });
 
 void test("the board's step, stop and action words hold exactly these pairs, each at most 12 words", () => {
