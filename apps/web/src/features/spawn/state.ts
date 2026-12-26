@@ -399,6 +399,13 @@ export type SpawnDraftField =
   | "resume"
   | "paidKey";
 
+/** The kinds that can run on a paid key, each with its own list in Settings. */
+export type PaidKeyKind = "claude" | "codex";
+
+export function isPaidKeyKind(kind: string): kind is PaidKeyKind {
+  return kind === "claude" || kind === "codex";
+}
+
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
   fieldName: SpawnDraftField,
@@ -424,7 +431,7 @@ export function updateSpawnDraft(
       // dropped here rather than left in a picker that no longer offers it.
       const keepsEffort = currentDraft.effort === ""
         || kindAcceptsEffort(nextKind, currentDraft.effort);
-      return { ...draftWithoutResume(currentDraft), kind: nextKind, effort: keepsEffort ? currentDraft.effort : "" };
+      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, effort: keepsEffort ? currentDraft.effort : "" };
     }
     case "model":
       return { ...currentDraft, model: fieldValue ?? "" };
@@ -553,7 +560,7 @@ export function agentSpawnMessage(
     ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
-    ...(draft.kind !== "claude" || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
+    ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
   if (draft.kind === "gemini" && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
@@ -740,7 +747,7 @@ export class SpawnStateStore {
     const expectedNode = record.machine || undefined;
     if (status === "confirm" && result === undefined && nodeId === undefined && message.message === undefined
       && offer !== undefined && offer.startId === record.startId && offer.kind === record.kind
-      && offer.paidKey === (record.kind === "claude" ? record.paidKey : undefined)
+      && offer.paidKey === (isPaidKeyKind(record.kind) ? record.paidKey : undefined)
       && (expectedNode === undefined || offer.nodeId === expectedNode)) return { ...record, status, offer };
     const replayNode = record.confirmation?.nodeId ?? expectedNode ?? record.targetNodeId;
     const automaticReplay = replayNode === undefined && record.startId !== undefined;
