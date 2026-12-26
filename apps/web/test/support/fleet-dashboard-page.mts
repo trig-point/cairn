@@ -109,6 +109,8 @@ export interface StoryAsks {
   readonly set: (feed: StoryAskFeed) => void;
   /** Drops the ask feed's connection, as a lost socket does. */
   readonly disconnect: () => void;
+  /** Drops the updates' connection and makes a new one, which asks for the list again. */
+  readonly reconnectUpdates: () => Promise<void>;
   /** List requests answered so far. */
   readonly answered: () => number;
   /** Replaces the stored ask with the same id, for the next read of it. */
@@ -504,7 +506,8 @@ export async function openDashboardPage(
       });
       const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
-      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, answered: () => answered,
+      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); },
+        reconnectUpdates: () => harness.act(() => { updateBridge?.disconnect(); updateBridge?.connect(); }), answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
         sent, unanswered: () => unanswered,
         reads: (mode) => {

@@ -57,7 +57,7 @@ export function UpdateCairn({ machine, withCommand = false }: Readonly<{ machine
   const canRun = offer === "run" && client !== undefined;
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      {canRun ? <RunUpdate nodeId={machine.machine} /> : null}
+      {canRun ? <RunUpdate key={machine.machine} nodeId={machine.machine} /> : null}
       {canRun && !withCommand ? null : <CopyUpdateCommand command={machine.updateCommand} />}
     </span>
   );

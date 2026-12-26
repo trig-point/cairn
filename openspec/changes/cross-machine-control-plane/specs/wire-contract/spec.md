@@ -261,9 +261,10 @@ automation or setup host may send or receive any of these.
 
 The page offers an update only for a machine whose status has `updateCommand`, and none while that
 machine's run is going or waits for a report, unless the machine is refused. A connected machine that
-can run a command in a terminal gets the click, and any other the same command to copy. Every page
-shows each going or failed run, whatever the machine now reports. A page hides an ended run for good
-once the operator dismissed it in that browser, and never hides a going one.
+can run a command in a terminal gets the click, and any other the same command to copy. Every page,
+except a phone's full-screen ones, shows each going or failed run, whatever the machine now reports.
+A page hides a finished or failed run for good once the operator dismissed it in that browser, and
+never hides one that is going or waits for a report.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and

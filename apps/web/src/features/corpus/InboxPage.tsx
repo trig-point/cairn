@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 
+import { MachineUpdates } from "../../app/components/MachineUpdates.tsx";
 import { useCanonicalInbox, type CanonicalInbox } from "./canonical-inbox.ts";
 import { InboxView } from "./inbox-view.tsx";
 import { useRememberedCorpusSearch } from "./adapters/corpus-session.tsx";
@@ -57,6 +58,7 @@ export function InboxPage(): React.JSX.Element {
   const hostCorpus = useHostCorpusConfiguration(nodeId);
   return (
     <CorpusDesktop className="flex h-screen flex-col">
+      <MachineUpdates />
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
         <Link data-walk="inbox-fleet-nav" className={stripLinkClassName} to="/">
           fleet

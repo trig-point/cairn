@@ -13,12 +13,14 @@ import { CloseTerminal, OutputText, QUIET_BUTTON, TerminalBody, TerminalBox } fr
 
 function UpdateOutput({ run }: { run: MachineUpdateRun }): React.JSX.Element | null {
   const client = useMachineUpdateClient();
-  const output = useQuery({ queryKey: ["machine-update-output", run.id], retry: false, queryFn: async () => {
+  const connected = useMachineUpdateView()?.connected === true;
+  // Off while there is no connection, so a read that the connection ended is made again after it is back.
+  const output = useQuery({ queryKey: ["machine-update-output", run.id], retry: false, enabled: connected, queryFn: async () => {
     const read = await client?.output(run.nodeId) ?? "Output not read";
     if (typeof read === "string") throw new Error(read);
     return read;
   } });
-  if (output.data === undefined) return output.error === null ? null : <p className="m-0">{output.error.message}</p>;
+  if (output.data === undefined) return output.error === null || !connected ? null : <p className="m-0">{output.error.message}</p>;
   if (output.data.runId !== run.id) return null;
   return <OutputText summary={`Output (code ${String(run.exitCode)})`} text={output.data.output} />;
 }
@@ -33,7 +35,7 @@ function UpdateTerminal({ run, terminalId }: { run: MachineUpdateRun; terminalId
   const opened = inPlace && openRunId === run.id;
   return <>
     {inPlace ? <button type="button" className={QUIET_BUTTON} onClick={() => open(opened ? undefined : run.id)}>{opened ? "Hide terminal" : "Open terminal"}</button>
-      : <Link className="underline" to="/terminals/$terminalId" params={{ terminalId }}>Open terminal</Link>}
+      : <Link className="inline-flex items-center underline pointer-coarse:min-h-[44px]" to="/terminals/$terminalId" params={{ terminalId }}>Open terminal</Link>}
     <CloseTerminal terminalId={terminalId} quiet />
     {opened && <div className="w-full"><TerminalBox>
       <TerminalPanel id={terminalId} frame={UpdateTerminalFrame} waiting={null} />
@@ -58,7 +60,7 @@ function UpdateRow({ run, feed }: { run: MachineUpdateRun; feed: MachineFeed | u
     {reason !== undefined && <span className="wrap-anywhere">{reason}</span>}
     {going && run.terminalId !== undefined && run.state !== "opening" && <UpdateTerminal key={run.id} run={run} terminalId={run.terminalId} />}
     {outcome === "failed" && feed !== undefined && <UpdateCairn machine={feed} withCommand />}
-    {!going && <button type="button" className={QUIET_BUTTON} onClick={() => mark(run.nodeId, run.id, true)}>Dismiss</button>}
+    {(outcome === "updated" || outcome === "failed") && <button type="button" className={QUIET_BUTTON} onClick={() => mark(run.nodeId, run.id, true)}>Dismiss</button>}
     {outcome === "failed" && run.state === "exited" && <div className="w-full"><UpdateOutput run={run} /></div>}
   </li>;
 }
@@ -77,7 +79,7 @@ function UpdateList(): React.JSX.Element | null {
   </section>;
 }
 
-/** Every machine's going or failed update, on every page and whatever the machine now reports. */
+/** Every machine's going or failed update, whatever the machine now reports. Every page has it, except a phone's full-screen ones. */
 export function MachineUpdates(): React.JSX.Element | null {
   return useMachineUpdateClient() === undefined ? null : <UpdateList />;
 }

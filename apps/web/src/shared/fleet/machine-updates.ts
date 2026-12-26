@@ -68,7 +68,8 @@ export const useUpdatePanel = create<Readonly<{
   openRunId: undefined,
   open: (openRunId) => set({ openRunId }),
   mark(nodeId, runId, dismissed) {
-    const marks = { ...get().marks, [nodeId]: { runId, dismissed } };
+    // Another tab may have dismissed a row since this one read them.
+    const marks = { ...get().marks, ...savedMarks(), [nodeId]: { runId, dismissed } };
     set({ marks });
     try {
       localStorage.setItem(MARKS_KEY, JSON.stringify(marks));
@@ -81,7 +82,7 @@ export const useUpdatePanel = create<Readonly<{
 /** A finished update shows only where it was seen going, so a new browser does not list every old one. */
 export function isUpdateShown(run: MachineUpdateRun, mark: Mark | undefined): boolean {
   const outcome = machineUpdateOutcome(run);
-  if (outcome === "unfinished") return true;
+  if (outcome === "unfinished" || outcome === "waiting") return true;
   const own = mark?.runId === run.id ? mark : undefined;
   return own?.dismissed !== true && (outcome !== "updated" || own !== undefined);
 }

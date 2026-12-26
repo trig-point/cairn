@@ -129,9 +129,11 @@ void test("the host's command alone decides an offer, and a going update takes i
 
 void test("a dismissed row stays away, a going one always shows, and an old finished one never appears", () => {
   const [failed, updated] = [ran("ended"), ran("exited", { exitCode: 0, reportedBuild: WANTED })];
+  const waiting = ran("exited", { exitCode: 0 });
   const [seen, dismissed, earlier] = [{ runId: FIRST, dismissed: false }, { runId: FIRST, dismissed: true }, { runId: SECOND, dismissed: true }];
   const rows: [string, MachineUpdateRun, typeof seen | undefined, boolean][] = [
     ["going", ran("running"), undefined, true], ["going, even if dismissed", ran("running"), dismissed, true],
+    ["waiting for the report, even if dismissed", waiting, dismissed, true],
     ["failed", failed, undefined, true], ["failed after an earlier dismissed one", failed, earlier, true], ["failed and dismissed", failed, dismissed, false],
     ["updated and seen going", updated, seen, true], ["updated and dismissed", updated, dismissed, false], ["updated before this browser", updated, undefined, false],
   ];
@@ -143,13 +145,14 @@ const report: HarnessReport = {
   claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } }, codexConfig: { status: "read", value: { commit: OLD, generation: 1, dirty: false } },
   routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
 };
-/** The story fleet with one machine behind the host, connected or away. */
+const OTHER = "jetliner";
+/** The story fleet with two machines behind the host, the first of them connected or away. */
 function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
   const current = { state: "current" } as const;
   const snapshot = storyFleet((rows) => rows);
-  return { ...snapshot, feeds: snapshot.feeds.map((feed) => feed.machine !== NODE ? feed : { ...feed, feed: "live", since: null,
+  return { ...snapshot, feeds: snapshot.feeds.map((feed) => feed.machine !== NODE && feed.machine !== OTHER ? feed : { ...feed, feed: "live", since: null,
     actionCapabilities: ["terminal.run"], terminals: true, updateCommand: COMMAND,
-    harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, claudeConfig: current, claudeCode: current, codex: current } }, ...change }) };
+    harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, claudeConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
 }
 
 async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: boolean }>): Promise<void> {
@@ -166,7 +169,7 @@ const listed = async (page: Page, ...runs: MachineUpdateRun[]) => {
   const { requestId } = (await sentFrames(page, "machine.update.subscribe")).at(-1)!;
   await receive(page, { type: "machine.update.list", requestId, runs });
 };
-const line = (page: Page) => page.locator('footer[aria-label="Machine feeds"]');
+const line = (page: Page) => page.locator('footer[aria-label="Machine feeds"] p').filter({ hasText: NODE });
 const row = (page: Page) => page.getByRole("region", { name: "Machine updates" }).getByRole("listitem");
 const push = (page: Page, change: Partial<MachineFeed>) => page.evaluate((next) => window.storyFleet!.push(next), fleet(change));
 
@@ -197,23 +200,38 @@ void test("a click opens the terminal in the panel, which stays while the machin
     assert.equal((await nextFrame(page, "terminal.close")).id, TERMINAL);
     await listed(page, ran("exited", { exitCode: 7 }));
     await row(page).getByText("Update failed (code 7)").waitFor();
-    const output = await nextFrame(page, "machine.update.output");
+    await nextFrame(page, "machine.update.output");
+    // The connection drops before the reply, so the page reads the output again after it is back.
+    await page.evaluate(() => window.storyAsks!.reconnectUpdates());
+    await listed(page, ran("exited", { exitCode: 7 }));
+    const output = await nextFrame(page, "machine.update.output", 1);
     await receive(page, { type: "machine.update.result", requestId: output.requestId, result: { kind: "output", nodeId: NODE, runId: FIRST, output: "no space left" } });
     await row(page).getByText("Output (code 7)").click();
     assert.equal(await row(page).locator("pre").innerText(), "no space left");
-    await row(page).getByRole("button", { name: "Copy update command" }).waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: (text: string) => { document.title = text; return Promise.resolve(); } } });
+    });
+    await row(page).getByRole("button", { name: "Copy update command" }).click();
+    await row(page).getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await page.title(), COMMAND);
     await row(page).getByRole("button", { name: "Update", exact: true }).click();
-    await nextFrame(page, "machine.update.subscribe", 2);
+    await nextFrame(page, "machine.update.subscribe", 3);
     await listed(page, ran("exited", { exitCode: 7 }));
     assert.equal((await nextFrame(page, "machine.update.run", 1)).endedRunId, FIRST);
   }));
 
 void test("Dismiss is remembered after a reload, and hides only the run it was clicked on", async () => {
   await withFleet(async (page) => {
+    await listed(page, ran("exited", { exitCode: 0 }));
+    await row(page).getByText("Waiting for the machine's report").waitFor();
+    assert.equal(await row(page).getByRole("button", { name: "Dismiss" }).count(), 0);
     await listed(page, ran("ended"));
+    // Another tab dismissed another machine's row after this page read the saved ones.
+    await page.evaluate((mark) => { localStorage.setItem("cairn.machine-updates", JSON.stringify(mark)); }, { [OTHER]: { runId: SECOND, dismissed: true } });
     await row(page).getByRole("button", { name: "Dismiss" }).click();
     await row(page).waitFor({ state: "detached" });
-    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("cairn.machine-updates")) ?? ""), { [NODE]: { runId: FIRST, dismissed: true } });
+    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("cairn.machine-updates")) ?? ""), 
+      { [NODE]: { runId: FIRST, dismissed: true }, [OTHER]: { runId: SECOND, dismissed: true } });
   });
   await withFleet(async (page) => {
     await listed(page, ran("ended"));
@@ -224,3 +242,26 @@ void test("Dismiss is remembered after a reload, and hides only the run it was c
     await row(page).getByText("Ended with no exit code").waitFor();
   }, { [NODE]: { runId: FIRST, dismissed: true } });
 });
+
+void test("a refused click stays with its machine in the settings, and the row shows in the corpus pages too", () =>
+  withFleet(async (page) => {
+    await listed(page);
+    const settings = page.getByRole("tabpanel");
+    await page.getByRole("tab", { name: NODE }).click();
+    await settings.getByRole("button", { name: "Update", exact: true }).click();
+    await nextFrame(page, "machine.update.subscribe", 1);
+    await listed(page);
+    const run = await nextFrame(page, "machine.update.run");
+    await receive(page, { type: "error", requestId: run.requestId, code: "machine-not-connected", message: "Machine cannot open a terminal" });
+    await settings.getByText("Machine cannot open a terminal").waitFor();
+    await page.getByRole("tab", { name: OTHER }).click();
+    await settings.getByText(OTHER).first().waitFor();
+    assert.equal(await settings.getByRole("button", { name: "Update", exact: true }).count(), 1);
+    assert.equal(await settings.getByText("Machine cannot open a terminal").count(), 0);
+    await listed(page, ran("running"));
+    for (const path of ["/corpus", "/corpus/inbox"]) {
+      await page.evaluate((next) => { window.dashboardHistory!.push(next); }, path);
+      await page.locator(`[data-walk="${path === "/corpus" ? "corpus" : "inbox"}-machine-badge"]`).waitFor();
+      await row(page).getByText("Answer any question in the terminal").waitFor();
+    }
+  }));
