@@ -58,8 +58,9 @@ async function mountBlock(page: Page, replies: Record<string, Reply[]>, machines
   await page.evaluate(async ({ origin, replies, machines }) => {
     const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as Harness;
     const fleet = await import(`${origin}/src/features/fleet/index.ts`) as unknown as { AgentsNotBack: unknown; AgentRestartsProvider: unknown };
-    const client: AgentRestartsClient = (nodeId, dismiss) => {
-      document.body.dataset.asked = `${document.body.dataset.asked ?? ""}${nodeId}:${dismiss ?? "read"};`;
+    const client: AgentRestartsClient = (nodeId, dismiss, act) => {
+      const what = act === undefined ? dismiss ?? "read" : `${act.switchStep}=${act.switchId}`;
+      document.body.dataset.asked = `${document.body.dataset.asked ?? ""}${nodeId}:${what};`;
       const queue = replies[nodeId] as Reply[];
       const next = (queue.length > 1 ? queue.shift() : queue[0]) as Reply;
       if (next === "fail") return Promise.reject(new Error("socket detail"));
@@ -75,8 +76,11 @@ async function mountBlock(page: Page, replies: Record<string, Reply[]>, machines
     const queries = new harness.QueryClient();
     const render = (feeds: unknown) => harness.act(() => root.render(harness.createElement(harness.QueryClientProvider, { client: queries },
       harness.createElement(fleet.AgentRestartsProvider, { value: client },
-        harness.createElement(fleet.AgentsNotBack, { machines: feeds, agents: [] })))));
-    document.addEventListener("feeds", (event) => render((event as CustomEvent).detail));
+        harness.createElement(fleet.AgentsNotBack, { machines: feeds, agents })))));
+    let agents: unknown[] = [];
+    let held: unknown = machines;
+    document.addEventListener("feeds", (event) => { held = (event as CustomEvent).detail; render(held); });
+    document.addEventListener("agents", (event) => { agents = (event as CustomEvent).detail as unknown[]; render(held); });
     render(machines);
   }, { origin: sharedWebTestServerUrl(), replies, machines });
 }
@@ -227,5 +231,121 @@ void test("a change during a read reads again, and the older answer is dropped",
   await feeds(page, [live("member")]);
   await page.waitForFunction(() => document.body.dataset.asked === "member:read;".repeat(3));
   assert.equal(await page.getByRole("listitem").count(), 1);
+  await page.close();
+});
+
+const switched = (cairnAgentId: string, state: "waiting" | "stopped" | "closed", paneId?: string) => ({ ...entry(cairnAgentId),
+  ...(paneId === undefined ? {} : { paneId }),
+  switch: { id: `id-${cairnAgentId}`, permissionMode: "bypass" as const, state,
+    ...(state === "stopped" ? { reason: "start-unconfirmed" as const } : {}),
+    ...(state === "closed" ? { reason: "not-stopped" as const } : {}) } });
+
+void test("an open switch is shown with Start and Cancel by its ID, and no command to copy", async () => {
+  const page = await blankPage();
+  await mountBlock(page, { member: [listed(switched("here", "stopped", "w1:p1"), switched("gone", "stopped"))] });
+  const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
+  await row("here").getByText("Did not come back: start not confirmed").waitFor();
+  await row("gone").getByText("Did not come back: pane gone").waitFor();
+  assert.equal(await row("gone").getByRole("button", { name: "Start" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: /^(Copy|Dismiss)$/u }).count(), 0);
+  await row("here").getByRole("button", { name: "Start" }).click();
+  await page.waitForFunction(() => document.body.dataset.asked?.includes("member:start=id-here;"));
+  await row("gone").getByRole("button", { name: "Cancel" }).click();
+  await page.waitForFunction(() => document.body.dataset.asked?.includes("member:cancel=id-gone;member:read;"));
+  await page.close();
+});
+
+void test("after Start the row reads as switching until the list says otherwise", async () => {
+  const page = await blankPage();
+  const stopped = listed(switched("here", "stopped", "w1:p1"));
+  await mountBlock(page, { member: [stopped, "hold"] });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByText("Switching to bypass").waitFor();
+  assert.doesNotMatch(await page.getByRole("listitem").textContent() ?? "", /since/u);
+  assert.equal(await page.getByRole("button", { name: "Cancel" }).count(), 0);
+  await page.evaluate(() => { document.dispatchEvent(new Event("release")); });
+  // The held answer is an "off" machine with nothing listed, so the block goes away.
+  await page.getByRole("region").waitFor({ state: "detached" });
+  assert.equal(await asked(page), "member:read;member:start=id-here;");
+  await page.close();
+});
+
+void test("a machine with restarts off still lists its open switches", async () => {
+  const page = await blankPage();
+  await mountBlock(page, { member: [{ ...listed(switched("here", "stopped", "w1:p1")), state: "off" }] });
+  await page.getByRole("button", { name: "Start" }).waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 1);
+  await page.close();
+});
+
+void test("a refused Cancel says so, and a closed switch leaves the entry dismissable", async () => {
+  const page = await blankPage();
+  const both = listed(switched("open", "waiting", "w1:p1"), switched("over", "closed", "w1:p2"));
+  await mountBlock(page, { member: [both, { ...both, refused: "busy" }, both] });
+  const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
+  await row("over").getByText("Not switched: the agent did not stop").waitFor();
+  await row("over").getByRole("button", { name: "Dismiss" }).waitFor();
+  await row("open").getByRole("button", { name: "Cancel" }).click();
+  await row("open").getByRole("alert").getByText("Not cancelled").waitFor();
+  assert.equal(await row("open").getByRole("button", { name: "Cancel" }).count(), 1);
+  await page.close();
+});
+
+void test("the list is read again when an agent's saved switch changes", async () => {
+  const page = await blankPage();
+  await mountBlock(page, { member: [listed(entry("first"))] });
+  await page.getByRole("listitem").waitFor();
+  const change = (state: string) => page.evaluate((value) => {
+    document.dispatchEvent(new CustomEvent("agents", { detail: [{ id: "t1", machine: "member", agentSwitch: { id: "s1", state: value } }] }));
+  }, state);
+  await change("waiting");
+  await page.waitForFunction(() => document.body.dataset.asked === "member:read;".repeat(2));
+  await change("closed");
+  await page.waitForFunction(() => document.body.dataset.asked === "member:read;".repeat(3));
+  assert.equal(await asked(page), "member:read;".repeat(3));
+  await page.close();
+});
+
+void test("a phone's agent list shows a running agent's open switch and cancels it by its ID", async () => {
+  const page = await blankPage();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(async (origin) => {
+    const harness = await import(`${origin}/session-replacement-browser-harness.js`) as unknown as Harness;
+    const fixtures = await import(`${origin}/src/shared/fleet/fixtureSource.ts`) as unknown as {
+      createFixtureSnapshot: (scenario: string) => { agents: Record<string, unknown>[] } };
+    const snapshot = fixtures.createFixtureSnapshot("allLive");
+    const agents = snapshot.agents.map((agent, index) => index === 0
+      ? { ...agent, agentSwitch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } }
+      // A finished switch has no line, so its row gets no frame.
+      : index === 1 ? { ...agent, agentSwitch: { id: "switch-2", permissionMode: "bypass", state: "switched" } } : agent);
+    const container = document.createElement("div");
+    document.body.append(container);
+    harness.act(() => harness.createRoot(container).render(harness.createPageStory("/", "allLive", {
+      snapshot: { ...snapshot, agents },
+      agentRestarts: (nodeId: string, _dismiss?: string, act?: { switchId: string; switchStep: string }) => {
+        if (act !== undefined) document.body.dataset.acted = `${act.switchStep}=${act.switchId}`;
+        return Promise.resolve({ nodeId, state: "listed", since: "2026-01-02T03:04:00.000Z", entries: [] });
+      },
+    } as never)));
+  }, sharedWebTestServerUrl());
+  const note = page.getByRole("group", { name: /^Permission switch of / });
+  await note.getByText("Switching to bypass").waitFor();
+  assert.equal(await page.locator(".fleet-dashboard__switched").count(), 1);
+  await note.getByRole("button", { name: "Cancel" }).click();
+  await page.waitForFunction(() => document.body.dataset.acted !== undefined);
+  assert.equal(await page.locator("body").getAttribute("data-acted"), "cancel=switch-1");
+  await page.close();
+});
+
+void test("a switch that a running agent's row shows is not listed as not back", async () => {
+  const page = await blankPage();
+  await mountBlock(page, { member: [listed(switched("running", "waiting", "w1:p1"), switched("away", "stopped", "w1:p2"))] });
+  const rows = page.getByRole("listitem");
+  await rows.nth(1).waitFor();
+  await page.evaluate(() => {
+    document.dispatchEvent(new CustomEvent("agents", { detail: [{ id: "t1", machine: "member", agentSwitch: { id: "id-running", state: "waiting" } }] }));
+  });
+  await rows.nth(1).waitFor({ state: "detached" });
+  assert.match(await rows.first().textContent() ?? "", /^away/u);
   await page.close();
 });

@@ -2016,6 +2016,9 @@ export const wireMessageTable = {
       nodeId: { ...nodeIdField, optional: true },
       // Needs nodeId; the host refuses one without it.
       dismiss: { ...nonEmptyStringField, optional: true },
+      // Both, with nodeId: act on that saved switch, then answer with the machine's list.
+      switchId: { ...nonEmptyStringField, optional: true },
+      switchStep: { kind: "enum", values: ["start", "cancel"], optional: true },
     },
   },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the

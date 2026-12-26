@@ -1294,6 +1294,8 @@ export const agentRestartsRequestSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1).optional(),
   "dismiss": zod.string().min(1).optional(),
+  "switchId": zod.string().min(1).optional(),
+  "switchStep": zod.enum(["start", "cancel"]).optional(),
 }).strict();
 export const agentSessionsListSchema = zod.object({
   "type": zod.literal("agent.sessions.list"),

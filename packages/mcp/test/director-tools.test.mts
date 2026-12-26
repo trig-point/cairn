@@ -464,6 +464,15 @@ void test("a not-back dismissal sends the machine and the agent ID and answers t
 	assert.deepEqual(request, {type: "agent.restarts.request", nodeId: "alpha", dismiss: "agent-1"});
 });
 
+void test("the dismiss tool cancels a named switch and dismisses no entry", async context => {
+	const sidecar = await host(context, () => restarts(LISTED));
+	const {call} = await machine(context, sidecar.port, {});
+	await call({...DISMISS, arguments: {...DISMISS.arguments, switchId: "switch-1"}});
+	const {requestId, ...request} = sidecar.connections[0]?.frames.at(-1) ?? {};
+	assert.equal(typeof requestId, "string");
+	assert.deepEqual(request, {type: "agent.restarts.request", nodeId: "alpha", switchId: "switch-1", switchStep: "cancel"});
+});
+
 void test("a refused not-back dismissal is an error that says why", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const refused = {...LISTED, refused: "that agent is not listed"};

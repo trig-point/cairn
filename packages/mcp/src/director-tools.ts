@@ -395,11 +395,13 @@ function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolea
 	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
 }
 
-function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string) {
-	const lost = dismiss === undefined ? "no-answer" : "dismissal-unconfirmed";
+function askNotBack(options: DirectorToolOptions, nodeId: string | undefined, dismiss?: string, switchId?: string) {
+	const changes = dismiss !== undefined || switchId !== undefined;
+	const lost = changes ? "dismissal-unconfirmed" : "no-answer";
+	const act = switchId !== undefined ? {switchId, switchStep: "cancel" as const} : dismiss === undefined ? {} : {dismiss};
 	return readHost(options, MAX_RESTARTS_REPLY_BYTES, AGENT_RESTARTS_REQUEST_MILLISECONDS,
-		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...(dismiss === undefined ? {} : {dismiss})},
-		reply => notBackAnswer(reply, lost, dismiss !== undefined), lost);
+		{type: "agent.restarts.request", requestId: randomUUID(), ...(nodeId === undefined ? {} : {nodeId}), ...act},
+		reply => notBackAnswer(reply, lost, changes), lost);
 }
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
@@ -585,7 +587,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Read the agents that did not come back",
 		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
-			"machine is a machine ID; leave it out to ask every machine.",
+			"An entry's switch is its saved permission switch. machine is a machine ID; leave it out to ask every machine.",
 		inputSchema: noArguments.extend({machine: nodeId}),
 		annotations: {readOnlyHint: true},
 	}, ({machine}) => askNotBack(options, machine));
@@ -593,10 +595,11 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Dismiss an agent that did not come back",
 		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
-			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId.",
-		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap()}),
+			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId. " +
+			"switchId cancels that saved permission switch instead and keeps the entry; a closed switch is removed.",
+		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
-	}, ({machine, agentId}) => askNotBack(options, machine, agentId));
+	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
 	registrar.registerTool("review_report_read", {
 		roles: ROLES,
 		title: "Read the daily review report",

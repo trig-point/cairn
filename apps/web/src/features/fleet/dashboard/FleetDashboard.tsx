@@ -7,6 +7,8 @@ import { selectionForRow, type AgentSelection } from "../../../shared/fleet/sele
 import { GroupBox, GroupLanes } from "../components/GroupBox.tsx";
 import { LastOutputLine } from "../components/LastOutputLine.tsx";
 import { RailGroupNameField } from "../components/RailGroupNameField.tsx";
+import { SwitchNote } from "../components/SwitchNote.tsx";
+import { showsSwitch } from "../switchWords.ts";
 import { preSessionTarget } from "../preSessionTarget.ts";
 import { groupHeaderName, stuckStartingText } from "../rowReadings.ts";
 import { RAIL_GROUPS_STATUS_TEXT, railGroupsDocument, railGroupsStatus } from "../state/railGroupsStore.ts";
@@ -177,6 +179,11 @@ function StuckLine({ card }: { readonly card: DashboardCard }): React.JSX.Elemen
     : null;
 }
 
+/** A card with a switch is framed with it on its own line, so the line cannot read as the next agent's. */
+function framed(row: AgentRow, card: React.JSX.Element): React.JSX.Element {
+  return !showsSwitch(row) ? card : <div className="fleet-dashboard__switched">{card}<SwitchNote row={row} /></div>;
+}
+
 function AgentCard({
   card,
   context,
@@ -188,7 +195,7 @@ function AgentCard({
 }): React.JSX.Element {
   const { row } = card;
   const needs = card.needsYou !== null;
-  return (
+  const button = (
     <button
       className={needsClass("fleet-dashboard__card", card)}
       data-dashboard-card=""
@@ -206,6 +213,7 @@ function AgentCard({
       <LaunchLine card={card} context={context} />
     </button>
   );
+  return framed(row, button);
 }
 
 function HeadRow({
@@ -230,9 +238,9 @@ function HeadRow({
   const needs = head.needsYou !== null;
   const className = needsClass("fleet-dashboard__head", head);
   if (!opensAgent(row)) {
-    return <div className={className} data-agent-name={row.name}>{content}</div>;
+    return framed(row, <div className={className} data-agent-name={row.name}>{content}</div>);
   }
-  return (
+  return framed(row,
     <button
       className={className}
       data-dashboard-head=""
@@ -243,7 +251,7 @@ function HeadRow({
       onClick={() => context.open(row)}
     >
       {content}
-    </button>
+    </button>,
   );
 }
 
