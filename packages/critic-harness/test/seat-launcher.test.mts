@@ -519,13 +519,19 @@ void test("a Codex seat may use Codex's resource tools on committed_view alone",
     arguments: { server: "committed_view", uri: "note.txt" }, result: null,
     error: { message: "resources/read failed" }, status: "failed" };
   const undispatched = { id: "item_4", type: "tool_call", tool: "read_mcp_resource" };
-  for (const item of [read, undispatched, { ...read, tool: "list_mcp_resources" }, { ...read, tool: "list_mcp_resource_templates" }]) {
+  // Captured from codex-cli 0.179.0: a list call with no arguments.
+  const listAll = { id: "item_1", type: "mcp_tool_call", server: "codex", tool: "list_mcp_resources", arguments: {},
+    result: { content: [{ type: "text", text: "{\"resources\":[]}" }], structured_content: null }, error: null, status: "completed" };
+  for (const item of [read, undispatched, { ...read, tool: "list_mcp_resources" }, { ...read, tool: "list_mcp_resource_templates" },
+    listAll, { ...listAll, tool: "list_mcp_resource_templates" }]) {
     const passed = outcome(item);
     assert.equal(passed.status, "reviewed", item.tool);
     assert.deepEqual("toolCalls" in passed && passed.toolCalls, {}, item.tool);
   }
   for (const [item, tools, found] of [
     [{ ...read, server: "other_view" }, viewToolNames, "tool mcp__other_view__read_mcp_resource"],
+    [{ ...read, server: "codex" }, viewToolNames, "tool mcp__codex__read_mcp_resource"],
+    [listAll, [], "tool mcp__codex__list_mcp_resources"],
     [{ ...undispatched, tool: "write_mcp_resource" }, viewToolNames, "item tool_call write_mcp_resource"],
     [undispatched, [], "item tool_call read_mcp_resource"],
     [read, [], "tool mcp__committed_view__read_mcp_resource"],

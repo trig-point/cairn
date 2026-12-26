@@ -188,7 +188,9 @@ function codexToolUse(event: Json, tools: readonly string[]): string | undefined
   // tools is non-empty only when committed_view is the seat's one server.
   const resourceTool = tools.length > 0 && codexResourceTools.includes(String(item?.tool));
   if (item?.type === "mcp_tool_call") {
-    if (resourceTool && item.server === committedServerName) return undefined;
+    // A list call that names no server is reported under "codex"; a read always names its server.
+    const listsAll = item.server === "codex" && item.tool !== "read_mcp_resource";
+    if (resourceTool && (item.server === committedServerName || listsAll)) return undefined;
     const name = `mcp__${String(item.server)}__${String(item.tool)}`;
     return tools.includes(name) ? undefined : surprise("tool", name);
   }
