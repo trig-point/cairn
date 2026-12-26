@@ -53,7 +53,6 @@ import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } f
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
 import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
-import { CODEX_USAGE_PATHS } from "./codex-usage-settings.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { recordAntigravityRegistration } from "./install-antigravity.ts";
@@ -150,7 +149,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
       .catch((error: unknown) => ({ refusal: catchHostConfigFailure(error) }));
     if (planned.refusal !== undefined) return planned.refusal;
     if (planned.notificationPlanningFailed) return { status: "refused", reason: "Notification service planning failed" };
-    if (planned.configPlan.codexUsageAdded) context.print?.(`Would add ${CODEX_USAGE_PATHS}`);
+    if (planned.configPlan.codexUsageAdded !== undefined) context.print?.(`Would add ${planned.configPlan.codexUsageAdded}`);
     return { status: "checked" };
   }
   // On Windows the lock check below creates the state folder, and the lock file does elsewhere, so both folders are looked at
@@ -737,6 +736,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
   const gatewayProblem = await installModelGateway({
     adapter: context.docker,
     codexGatewayImage: config.connector?.codexGatewayImage,
+    askForSignIn: false,
     sidecarPort: config.sidecar.port,
     ...(context.modelGatewayRuntime?.signal === undefined ? {} : { signal: context.modelGatewayRuntime.signal }),
     stateDirectory: paths.cairnState,
@@ -754,9 +754,6 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     }),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
-    ...(context.modelGatewayRuntime?.loginPrompt === undefined ? {} : { loginPrompt: context.modelGatewayRuntime.loginPrompt }),
-    ...(context.modelGatewayRuntime?.acceptLiveCodexSignIn === undefined ? {} : { acceptLiveCodexSignIn: true as const }),
-    ...(context.modelGatewayRuntime?.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.modelGatewayRuntime.dashboardBrowser }),
     ...(context.progress === undefined ? {} : { progress: context.progress }),
     ...(context.modelGatewayRuntime?.telemetry === undefined ? {} : { telemetry: context.modelGatewayRuntime.telemetry }),
     ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }),
