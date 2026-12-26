@@ -110,6 +110,7 @@ export interface StoryAsks {
   /** Drops the ask feed's connection, as a lost socket does. */
   readonly disconnect: () => void;
   readonly connect: () => void;
+  readonly refuseAnswers: (message: string) => void;
   /** List requests answered so far. */
   readonly answered: () => number;
   /** Replaces the stored ask with the same id, for the next read of it. */
@@ -458,6 +459,7 @@ export async function openDashboardPage(
       let stored = answers ?? [];
       let details = askDetails;
       let answered = 0;
+      let answerRefusal: string | undefined;
       let reads: "answer" | "hold" | "fail" = "answer";
       let unanswered = 0;
       const held: { requestId: string; operation: AskOperation }[] = [];
@@ -492,7 +494,9 @@ export async function openDashboardPage(
         queueMicrotask(() => {
           answered += 1;
           void harness.act(() => {
-            bridge.receive(answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
+            bridge.receive(operation.action === "answer" && answerRefusal !== undefined
+              ? { type: "error", requestId, code: "validation-failed", message: answerRefusal }
+              : answerReply !== undefined ? { type: "operator.ask.result", requestId, result: answerReply }
               : served === "unreadable" ? { type: "error", requestId, code: "internal", message: "Ask store unreadable" }
                 : { type: "operator.ask.result", requestId, result: { kind: "list", asks: [...listedAsks], openCount: served, nextOffset: null, unreadAnswers: unreadAnswers() } });
           });
@@ -503,7 +507,7 @@ export async function openDashboardPage(
       bridge.connect();
       window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); }, answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
-        sent, unanswered: () => unanswered,
+        sent, refuseAnswers: message => { answerRefusal = message; }, unanswered: () => unanswered,
         reads: (mode) => {
           reads = mode;
           if (mode === "hold") return;

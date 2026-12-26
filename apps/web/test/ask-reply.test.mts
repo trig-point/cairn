@@ -303,6 +303,24 @@ void test("an ask reply keeps its images through reconnect and sends them with t
       updatedAt: storedAsk.updatedAt, attachments: [png, jpeg].map(bytes => ({ data: bytes.toString("base64") })) });
   }));
 
+void test("a full image store leaves the reply and image in the box", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [storedAsk] }, async page => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("See screenshot");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({
+      name: "screen.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64"),
+    });
+    const remove = page.getByRole("button", { name: "Remove screen.png" });
+    await remove.waitFor();
+    await page.evaluate(() => window.storyAsks!.refuseAnswers("Answer image store is full"));
+    const send = page.getByRole("button", { name: "Send reply" });
+    await send.click();
+    await page.getByRole("alert").filter({ hasText: "Answer image store is full" }).waitFor();
+    assert.equal(await reply.inputValue(), "See screenshot");
+    assert.equal(await remove.count(), 1);
+    assert.equal(await send.isEnabled(), true);
+  }));
+
 const DEFINITION = "The file is still open.";
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
 const storedAnswer: OperatorAnswer = {
