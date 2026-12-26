@@ -19,11 +19,12 @@ decodeSocketText,
 machineSubprotocols
 } from "@cairn/contract/fleet";
 import WebSocket,{ type RawData } from "ws";
-import { REPOSITORY_LIST_PATH, repositoryListResponseSchema } from "@cairn/contract";
+import { decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
+import { REPOSITORY_LIST_PATH, repositoryListResponseSchema, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX } from "@cairn/contract";
 import { SecretValue } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
-import { VALID_TOKEN } from "./helpers.mts";
+import { openWebSocket, VALID_TOKEN } from "./helpers.mts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { ConfigResolutionError,configSchema,type CairnConfig } from "@cairn/contract/config";
 import { composeSidecar as startSidecar,type ComposedSidecar } from "../src/compose.ts";
@@ -746,6 +747,44 @@ void test("a commit that cannot confirm itself stops admission rather than servi
       assert.ok(reported.includes("admits no further connector"));
       assert.ok(reported.includes("Recovery:"));
     } finally {
+      await composed.close();
+    }
+  });
+});
+
+void test("a composed host compares the board's recorded steps with its own sessions and deliveries", async (context) => {
+  await withFleetWorld(async (world) => {
+    context.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: join(world.statePath, "..", "..", "state-home") });
+    await mkdir(join(world.statePath, ".."), { recursive: true });
+    const opened = TrackedWorkStore.open(trackedWorkStorePath(world.statePath));
+    assert.equal(opened.kind, "opened");
+    const project = { connectionId: "linear", externalId: "project" };
+    assert.equal(opened.store.register({ projectRef: project, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+    assert.equal(opened.store.changeBoardSetting({ projects: [opened.store.listItems()[0]!.itemId] }, { kind: "host-command" }).kind, "saved");
+    const atMs = Date.now() - 60_000;
+    assert.equal(opened.store.saveBoardPass({ atMs, rulesVersion: 1, setting: 1, ended: [], cleared: [], recorded: { project, continues: false, order: "not-judged", commits: [] },
+      answers: [{ subject: { kind: "ticket", ref: { connectionId: "linear", externalId: "issue" } }, ticketKey: "CAI-1", projects: [project], firstSeenMs: atMs,
+        answer: { kind: "step", step: "clean-up", target: { ticket: "CAI-1" }, notJudged: [], oldestReadMs: null } }] }).kind, "saved");
+    opened.store.close();
+    const base = world.configWith([world.rowA]);
+    const config = { ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN), linear: { connections: {
+      linear: { tokenPath: join(world.statePath, "..", "linear.key"), reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 } } } } };
+    const composed = await composeSidecar(world, config, { onDiagnostic: (message) => world.diagnostics.push(message) });
+    const socket = await openWebSocket(composed, [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${Buffer.from(VALID_TOKEN, "utf8").toString("base64url")}`]);
+    try {
+      await runClientHello(socket, { requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [], timeoutMilliseconds: 5_000 });
+      const answered = new Promise<{ slice?: string }>((resolve) => socket.on("message", (data: RawData) => {
+        const message = JSON.parse(decodeSocketText(data)) as { requestId?: string; slice?: string };
+        if (message.requestId === "board") resolve(message);
+      }));
+      socket.send(JSON.stringify({ type: "tracked-work.slice.get", requestId: "board", version: "1", request: JSON.stringify({ list: "board" }) }));
+      const answer = await answered;
+      const list = decodeBoardListTolerant(answer.slice ?? assert.fail(JSON.stringify(answer)));
+      const comparison = list.ok ? list.value.comparison : assert.fail(list.detail);
+      assert.ok(comparison !== undefined && comparison !== "not-read", JSON.stringify(comparison));
+      assert.equal(comparison.kinds.find(({ step }) => step === "clean-up")?.nothingYet, 1);
+    } finally {
+      socket.terminate();
       await composed.close();
     }
   });

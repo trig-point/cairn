@@ -21,6 +21,8 @@ export type SessionTicketRow = Readonly<{
 export type SessionTicketRows = Readonly<{ kind: "read"; rows: readonly SessionTicketRow[] }> | Readonly<{ kind: "unavailable" }>;
 /** `open` says that the session was still on the ticket when its machine was last heard. `lastSeenMs` may lag by `lastSeenLagMs`. */
 export type TicketSessions = Readonly<{ kind: "read"; sessions: readonly Readonly<{ key: string; nodeId: string; open: boolean; lastSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }>;
+/** `open` as in `TicketSessions`. */
+export type LaneRow = SessionTicketRow & Readonly<{ open: boolean }>;
 type SessionTicketStoreOptions = Readonly<{ path: string; onDiagnostic?: ((message: string, error: unknown) => void) | undefined }>;
 
 type Sighting = Readonly<{ nodeId: string; agentId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading }>;
@@ -122,10 +124,21 @@ export class SessionTicketStore {
   /** Where these tickets had sessions. */
   public sessionsOf(keys: readonly string[]): TicketSessions {
     const rows = this.#rows(OF_TICKETS, ticketList(keys));
-    if (rows === undefined) return { kind: "unavailable" };
+    return rows === undefined ? { kind: "unavailable" } : { kind: "read", sessions: this.#withOpen(rows).map(([row, open]) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open, lastSeenMs: row.lastSeenMs })) };
+  }
+
+  /** Every row of these sessions, and of any session under one of their names, on whatever ticket, oldest first. */
+  public forLanes(lanes: readonly Pick<SessionTicketRow, "sessionId" | "name">[]): Readonly<{ kind: "read"; rows: readonly LaneRow[] }> | Readonly<{ kind: "unavailable" }> {
+    const rows = this.#rows("session_id IN (SELECT value FROM json_each(?1, '$.ids')) OR name IN (SELECT value FROM json_each(?1, '$.names'))",
+      JSON.stringify({ ids: lanes.flatMap(({ sessionId }) => sessionId ?? []), names: lanes.flatMap(({ name }) => name ?? []) }));
+    return rows === undefined ? { kind: "unavailable" } : { kind: "read", rows: this.#withOpen(rows).map(([{ nodeId, agentKind, sessionId, name, reading, firstSeenMs, lastSeenMs }, open]) =>
+      ({ nodeId, agentKind, sessionId, name, reading, firstSeenMs, lastSeenMs, open })) };
+  }
+
+  #withOpen(rows: readonly Row[]): (readonly [row: Row, open: boolean])[] {
     const lastHeard = new Map<string, number>();
     for (const { nodeId, lastSeenMs } of [...this.#bySession.values(), ...this.#byAgent.values()]) lastHeard.set(nodeId, Math.max(lastSeenMs, lastHeard.get(nodeId) ?? 0));
-    return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0), lastSeenMs: row.lastSeenMs })) };
+    return rows.map((row) => [row, this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0)] as const);
   }
 
   #wasOpen(row: Row, lastHeardMs: number): boolean {

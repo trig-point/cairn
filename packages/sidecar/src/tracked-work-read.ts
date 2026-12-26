@@ -529,8 +529,14 @@ export function createTrackedWorkDispositions(
   function withComparison(store: TrackedWorkStore, draft: BoardListDraft): BoardListDraft {
     const named = draft.slice(0).projects.flatMap((project) => project.named ? store.item(project.itemId)?.projectRef ?? [] : []);
     if (options.board === undefined || named.length === 0) return draft;
-    const compared = readBoardComparison(store, options.board, named, now());
-    return { available: Math.max(draft.available, compared.available), slice: (take) => ({ ...draft.slice(take), comparison: compared.slice(take) }) };
+    const report = (error: unknown) => diagnostics(`Board steps could not be compared with what happened: ${error instanceof Error ? error.message : String(error)}`);
+    try {
+      const compared = readBoardComparison(store, options.board, named, now(), report);
+      return { available: Math.max(draft.available, compared.available), slice: (take) => ({ ...draft.slice(take), comparison: compared.slice(take) }) };
+    } catch (error) {
+      report(error);
+      return { available: draft.available, slice: (take) => ({ ...draft.slice(take), comparison: "not-read" }) };
+    }
   }
 
   function readReviewTokensList(requestId: string, input: PageInput): Reply {

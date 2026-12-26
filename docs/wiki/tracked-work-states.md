@@ -183,11 +183,14 @@ For each project the board setting names, `cairn tracked-work show <item id>` co
 | --- | --- |
 | the same | The first act that followed is the step. |
 | another | Something else came first, or the act was already under way when the step was first seen. A build out of the board's order counts here too. |
-| can't tell | The stored times or reads do not settle it. The reason stands with the step and is counted. |
+| can't tell | The stored times or reads do not settle it. The reason is recorded with the step and counted. |
 | nothing yet | No act has followed, or a read after it is still missing. |
 
-- **The share.** From 10 cases on, each kind of step shows how many were the same. A case nobody can tell counts against it.
+- **The share.** At 10 or more cases, each kind of step shows how many were the same. A case nobody can tell counts against it.
 - **Findings sent back.** Cairn cannot prove this step, because it does not keep what a message said or whether a commit only merges main.
+- **Acts with no known time.** A step is the same only when no other act that could decide it may have come first. A review round without a stored start, a closed pull request, or a pull request that two tickets link leaves the step at "can't tell".
+- **Review rounds without a pull request.** They count for no step. The answer says how many there are, because one of them could belong to a step shown as the same.
+- **"Could not compare with what happened".** The comparison failed. The rest of the list is still right.
 - **Harm.** Whether a wrong step would have done harm is not judged. Read the list of steps that did not match and decide.
 
 ## Blocking links the plan does not have

@@ -338,8 +338,15 @@ export function readBoardSteps(database: Database, sinceMs: number): BoardSteps 
       damaged.push(damagedStep(row, error));
     }
   }
-  return { steps, damaged, recorded: database.prepare("SELECT * FROM board_recorded WHERE until_ms > ? ORDER BY from_ms").all(sinceMs).map((row) => ({
-    project: checkedRef({ connectionId: row.connection_id, externalId: row.external_id }, "project"), fromMs: whole(row.from_ms, "time"), untilMs: whole(row.until_ms, "time") })) };
+  const recorded: BoardSteps["recorded"][number][] = [];
+  for (const row of database.prepare("SELECT rowid AS entry_id, * FROM board_recorded WHERE until_ms > ? ORDER BY from_ms").all(sinceMs)) {
+    try {
+      recorded.push({ project: checkedRef({ connectionId: row.connection_id, externalId: row.external_id }, "project"), fromMs: whole(row.from_ms, "time"), untilMs: whole(row.until_ms, "time") });
+    } catch (error) {
+      damaged.push({ ...damagedStep(row, error), key: "Recorded time" });
+    }
+  }
+  return { steps, damaged, recorded };
 }
 
 const BOARD_DAMAGED_MAX = 50;
