@@ -652,6 +652,7 @@ export class FleetConnector {
   private readonly herdrRun = new HerdrRun();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
+  private freshLists = 0;
   private readonly unroutedGemini: UnroutedGemini | undefined;
   private readonly geminiSessions: GeminiSessionSync | undefined;
   private slashCommandsUnsubscribe: FeedUnsubscribe | undefined;
@@ -847,6 +848,7 @@ export class FleetConnector {
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
+          cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
@@ -1107,6 +1109,7 @@ export class FleetConnector {
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
       idle: async () => await identities.hintWriter.idle(),
+      closeSwitch: async (switchId, assertWanted) => await identities.port.cancelSwitch?.(switchId, assertWanted, true) ?? { kind: "not-found" },
       ready: () => this.resumeReady(),
       resume: async (target) => await this.resumeInPane(target),
       processInfo: async (paneId) =>
@@ -2355,7 +2358,10 @@ export class FleetConnector {
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
     const early = this.restartSweep !== undefined && generation !== undefined && !this.herdrRun.decided(generation);
-    const queue = !early && (identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0);
+    const queue = !early && (identities.hintWriter.busy || stamped.changes.length > 0);
+    const writers = [identities.hintWriter, ...(processes === undefined ? [] : [processes.rotations])];
+    const failed = () => writers.reduce((sum, writer) => sum + writer.failures, 0);
+    const failedBefore = failed();
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.
@@ -2366,6 +2372,12 @@ export class FleetConnector {
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
         heldNow: () => this.geminiSessions?.lastHeld(rotation.launchTerminalId) })));
+    }
+    // A process is called gone only on a fresh list whose own changes are in the store.
+    if (event.event === "agent.list" && panes !== undefined && !early && store.kind === "ok") {
+      const list = ++this.freshLists;
+      void Promise.all(writers.map(async (writer) => await writer.idle()))
+        .then(async () => { if (failed() === failedBefore) await this.actionExecutor?.settleSwitches(list, () => this.freshLists); });
     }
     return stamped.event;
   }

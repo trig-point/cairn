@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   AgentIdentityCache,
-  deleteAgentIdentity,
+  cancelAgentSwitch, deleteAgentIdentity, saveAgentSwitch, updateAgentSwitch,
   readAgentIdentities,
   recordAgentIdentity,
   recordSessionRotations,
@@ -28,6 +28,7 @@ export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
   readonly #onDiagnostic: (message: string, error?: unknown) => void;
   #writing: Promise<void> | undefined;
   #next: readonly Update[] | undefined;
+  #failures = 0;
 
   public constructor(
     rewrite: (updates: readonly Update[]) => Promise<void>,
@@ -48,6 +49,11 @@ export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
     });
   }
 
+  /** How many writes failed, so a caller can tell that what it queued is not in the store. */
+  public get failures(): number {
+    return this.#failures;
+  }
+
   /** Settles once no write is in flight or queued. */
   public async idle(): Promise<void> {
     while (this.#writing !== undefined) {
@@ -62,6 +68,7 @@ export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
       try {
         await this.#rewrite(updates);
       } catch (error: unknown) {
+        this.#failures += 1;
         this.#onDiagnostic("could not write agent identity updates", error);
       }
     }
@@ -114,6 +121,7 @@ export function createAgentIdentities(options: Readonly<{
   sessionSettings?: SessionSettingsReader;
   onDiagnostic: (message: string, error?: unknown) => void;
 }>): ConnectorAgentIdentities {
+  const switches = new AgentIdentityCache(options.path, (message) => options.onDiagnostic(message));
   return {
     ...(options.processReader === undefined ? {} : {
       processes: {
@@ -131,6 +139,10 @@ export function createAgentIdentities(options: Readonly<{
       record: async (record, listedTuples) => await recordAgentIdentity(options.path, record, listedTuples),
       relaunch: async (request) => await relaunchAgentIdentity(options.path, request),
       forget: async (cairnAgentId, launchId) => await deleteAgentIdentity(options.path, cairnAgentId, launchId),
+      saveSwitch: async (candidate, checks) => await saveAgentSwitch(options.path, candidate, checks),
+      cancelSwitch: async (switchId, assertWanted, unmark) => await cancelAgentSwitch(options.path, switchId, assertWanted, unmark),
+      peek: () => switches.current(),
+      updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
       newClaudeSessionId: () => randomUUID(),
       openCodexThread: async ({ configArgs, invocation, ...request }) => await openCodexThread({
         ...request,
