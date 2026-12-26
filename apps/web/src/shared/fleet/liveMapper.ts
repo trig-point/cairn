@@ -575,7 +575,7 @@ function corpusHostField(message: AgentFeedStatusMessage, feed: MachineFeed["fee
 }
 
 function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed, "rosterComplete"> {
-  return message.rosterComplete === false ? { rosterComplete: false } : {};
+  return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
 function reduceFeedStatus(

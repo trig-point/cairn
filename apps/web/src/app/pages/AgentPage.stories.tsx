@@ -535,3 +535,28 @@ export const DepartedForgetEarlierLaunch: Story = {
     },
   ),
 };
+
+function MachineNamingFixturePage(): React.JSX.Element {
+  const source = useMemo(() => {
+    const snapshot = createFixtureSnapshot("allLive");
+    const feeds = snapshot.feeds.map((feed) => ({
+      ...feed,
+      machineName: feed.machine === "foundry" ? "Workshop" : "Office host",
+    }));
+    return new FixtureFleetSource("allLive", { ...snapshot, feeds });
+  }, []);
+  useEffect(() => {
+    const rename = (): void => {
+      const snapshot = source.snapshot();
+      const feeds = snapshot.feeds.map((feed) => feed.machine === "foundry" ? { ...feed, machineName: "New workshop" } : feed);
+      source.push({ ...snapshot, feeds });
+    };
+    window.addEventListener("fixture-rename-machine", rename);
+    return () => window.removeEventListener("fixture-rename-machine", rename);
+  }, [source]);
+  return createPageStory("/agents/session-sanity-mailer", "allLive", { fleetSource: source });
+}
+
+export const MachineNamingFixture: Story = {
+  render: () => <MachineNamingFixturePage />,
+};

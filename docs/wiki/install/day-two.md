@@ -89,15 +89,15 @@ To skip the question, run this as the user who installed Cairn:
 cairn uninstall --yes
 ```
 
-A clean run ends with `Cairn uninstall completed.` It removes Cairn's config, state and
+A clean run prints `Cairn uninstall completed.` It removes Cairn's config, state and
 saved rollback copies, so [back up](backup.md) what you want to keep first.
 It leaves your corpus folder, Git checkouts, worktrees and agent logins.
 
-Read the output for things to delete yourself. Lines such as `Cloudflare tunnel to delete:`, near
-the top, name what uninstall leaves in your Cloudflare account. The output also names supplied credentials
-files, shared folders and OS permissions. On Windows, it also names the
-agent MCP registrations to remove. [Uninstall details](reference.md#uninstall-details)
-covers shared tools, optional CLI removal and incomplete cleanup.
+Look for `Delete this yourself:` in the preview and after completion. These lines name what to
+delete in Cloudflare. The output also names supplied credentials files, shared folders and OS
+permissions. On Windows, it names the agent MCP registrations to remove.
+[Uninstall details](reference.md#uninstall-details) covers shared tools, optional CLI removal and
+incomplete cleanup.
 
 On a member, uninstall asks the host to revoke it. Run the host command it prints to
 check cleanup. If the host refuses or doesn't answer, uninstall still cleans up this machine
