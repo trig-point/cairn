@@ -140,6 +140,12 @@ await test("CAI-3134 the opener scan flags each opener shape it covers and leave
     ['spawn("open", [...base, url]);', "open"],
     ['const program = "open"; spawn(program, [url]);', "open"],
     ['const program = ("open" as const); spawn(program, [url]);', "open"],
+    ['spawn("rundll32.exe", [url]);', "rundll32.exe"],
+    ['spawn("wslview", [url]);', "wslview"],
+    ['spawn("sensible-browser", [url]);', "sensible-browser"],
+    ['spawn(program, ["url.dll,FileProtocolHandler", url]);', "url.dll,FileProtocolHandler"],
+    ['spawn(`/usr/bin/open${suffix}`, [url]);', "/usr/bin/open"],
+    ['spawn("\\x6fpen", [url]);', "open"],
   ];
   const missed = cases.filter(([text, name]) => !openerUses("case.ts", text).some((use) => use.name === name)).map(([text]) => text);
   assert.deepEqual(missed, []);
