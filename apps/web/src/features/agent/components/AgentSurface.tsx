@@ -701,7 +701,10 @@ function OwnershipControls({
 
 function KillButton({ disabled, onClick, visible }: { disabled: boolean; onClick?: (() => void) | undefined; visible: boolean }): React.JSX.Element {
   return (
-    <Button className={`min-h-11 min-w-11 border-border-strong bg-bg capitalize text-ink disabled:pointer-events-auto disabled:cursor-not-allowed ${visible ? "" : "invisible transition-none"}`} data-walk="agent-kill" data-touch-exempt="agent-header" disabled={disabled} onClick={onClick} type="button" variant="outline">
+    <Button className={`min-h-11 min-w-11 border-border-strong bg-bg capitalize text-ink disabled:pointer-events-auto disabled:cursor-not-allowed ${visible ? "" : "invisible transition-none"}`} data-walk="agent-kill" data-touch-exempt="agent-header" disabled={disabled} onClick={onClick === undefined ? undefined : (event) => {
+      event.currentTarget.focus();
+      onClick();
+    }} type="button" variant="outline">
       kill
     </Button>
   );
@@ -1171,6 +1174,7 @@ function KillConfirm({
     <AgentActionConfirmation
       title={`Kill ${agent.name}?`}
       label="Kill confirmation"
+      modal
       confirmText="Confirm"
       onCancel={onCancel}
       onConfirm={onConfirm}
@@ -1498,12 +1502,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             phone={phone}
             viewState={viewState}
           />
-          {props.killState === "confirming" ? (
-            <div className={classes.killConfirm}>
-              <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
-                onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
-            </div>
-          ) : null}
           {answer === null ? null : (
             <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget} />
           )}
@@ -1516,6 +1514,10 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         </div>
         <KeyBarSlot keyRow={viewState.view === "terminal" ? terminal.keyRow : null} phone={phone} />
       </div>
+      {props.killState === "confirming" ? (
+        <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
+          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
+      ) : null}
     </div>
   );
 }
@@ -1533,7 +1535,6 @@ interface SurfaceClasses {
   readonly grid: string;
   readonly head: string;
   readonly topBar: string;
-  readonly killConfirm: string;
   readonly question: string;
   readonly columns: string;
   readonly mainColumn: string;
@@ -1559,7 +1560,6 @@ const WIDE_SURFACE_CLASSES: SurfaceClasses = {
   topBar: "",
   // Placed by order, not row, so an absent question box leaves no empty row and no extra gap.
   question: "order-1",
-  killConfirm: "order-2 empty:hidden",
   columns: "relative grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)]",
   mainColumn: "grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] gap-2",
   frameSlot: "contents",
@@ -1571,7 +1571,6 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   grid: "grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_minmax(6rem,1fr)_auto_auto_auto]",
   head: "contents",
   topBar: "row-start-1",
-  killConfirm: "row-start-3 px-3",
   question: "row-start-5 pt-3 pb-2",
   columns: "contents",
   mainColumn: "contents",

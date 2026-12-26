@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
 import { createAgentSocketController } from "../src/features/transport/hooks/useAgentSocket.ts";
 import { createFleetHealthReader } from "../src/features/transport/fleet-health.ts";
 import { registerText } from "../src/features/tracked-work/railText.ts";
@@ -25,6 +26,7 @@ import {
 } from "../src/features/transport/hello.ts";
 import {
   AGENT_REPORT_BROWSER_VERSION_MIN,
+  parseClientMessage,
   LEASE_RENEW_CAPABILITY,
   MAX_TRACKED_WORK_REPLY_BYTES,
   MAX_USAGE_REPLY_BYTES,
@@ -290,6 +292,32 @@ function acknowledgeFleetHello(harness: FleetHelloHarness, nodeId = "node-a", ve
     }),
   } as MessageEvent);
 }
+
+void test("fleet offers connection reporting and hands off delivery after subscription", () => {
+  const harness = createFleetHelloHarness();
+  const subscriptions: Array<[boolean, string | undefined]> = [];
+  harness.bridge.callbacks.onOpen(new Event("open"), () => true, harness.closeForReconnect, (capable) => {
+    subscriptions.push([capable, parseClientMessage(JSON.parse(harness.sentPayloads.at(-1) ?? "null")).type]);
+  });
+  const hello = parseClientMessage(JSON.parse(harness.sentPayloads[0] ?? "null"));
+  assert.equal(hello.type, "hello");
+  assert.ok(hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY));
+  acknowledgeFleetHello(harness, "node-a", PROTOCOL_VERSION_MAX, [TRANSPORT_DROP_CAPABILITY]);
+  assert.deepEqual(subscriptions, [[true, "agent.feed.subscribe"]]);
+});
+
+void test("the fleet consumes a late connection report refusal before publishing to the board", () => {
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  const lateRefusal = new MessageEvent("message", { data: JSON.stringify({
+    type: "error", requestId: "transport-drop-released", code: "unauthorized", message: "late refusal",
+  }) });
+  harness.bridge.callbacks.onMessage(lateRefusal);
+  acknowledgeFleetHello(harness);
+  assert.equal(harness.source.snapshot().transport.state, "live");
+  harness.bridge.callbacks.onMessage(lateRefusal);
+  assert.equal(harness.source.snapshot().transport.state, "live");
+});
 
 void test("the fleet handshake rearms the wake probe and resubscribes after a dead socket", (context) => {
   const harness = createFleetHelloHarness();

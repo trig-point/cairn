@@ -1,6 +1,7 @@
 import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";
 import { toast } from "sonner";
+import { TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type {
@@ -61,6 +62,8 @@ import {
   type SidecarReachability,
 } from "./hello.ts";
 import { createFleetWakeProbe, listenForPageWake } from "./page-wake.ts";
+import { transportReporter } from "./transport-outages.ts";
+import { isTransportReportReply, protectReporting } from "./transport-report-queue.ts";
 import { createFleetHealthReader, type FleetHealthReader } from "./fleet-health.ts";
 import { createPublishApproval, type PublishApprovalControl } from "./publish-approval.ts";
 import { createTrackedWorkReader, type TrackedWorkReader } from "./tracked-work.ts";
@@ -539,6 +542,7 @@ export function createLiveFleetSocketBridge(
     _event,
     markAuthenticated,
     closeForReconnect,
+    fleetSubscribed,
   ): void => {
     wakeProbe.reset();
     wakeCheck = undefined;
@@ -577,6 +581,7 @@ export function createLiveFleetSocketBridge(
       ...(presentedResumeToken === undefined ? {} : { resumeToken: presentedResumeToken }),
       send: (payload: string) => refs.sendRef.current(payload),
       markAuthenticated,
+      reportTransportDrops: true,
       onAuthenticated: (send, acknowledgement) => {
         const subscribe: AgentFeedSubscribeMessage = {
           type: "agent.feed.subscribe",
@@ -604,6 +609,7 @@ export function createLiveFleetSocketBridge(
         source.setNegotiatedVersion(negotiatedProtocolVersion, acknowledgement.capabilities);
         const subscribed = send(JSON.stringify(subscribe));
         if (subscribed) {
+          fleetSubscribed?.(acknowledgement.capabilities.includes(TRANSPORT_DROP_CAPABILITY));
           // A new connection may reach a sidecar restarted with another config, so every corpus answer
           // is asked again: the same host keeps its rows meanwhile, any other clears them (CAI-2060).
           corpusStore.acknowledgeHost(acknowledgement.nodeId);
@@ -765,13 +771,32 @@ export function createLiveFleetSocketBridge(
     wakeProbe.receive(frame)
     || (typeof text === "string" && (usage.receive(frame, text) || trackedWork.receive(frame, text) || glossary.receive(frame, text)));
 
-  const handleSocketMessage: NonNullable<AgentSocketCallbacks["onMessage"]> = (event): void => {
+  const receiveTransportReportReply = (frame: unknown, hostAnswered?: () => void): boolean => {
+    if (!isTransportReportReply(frame)) return false;
+    protectReporting(() => {
+      const reply = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
+      hostAnswered?.();
+      transportReporter.receive(reply);
+    });
+    return true;
+  };
+
+  const readUnconsumedMessage = (text: unknown, hostAnswered?: () => void): ServerMessage | undefined => {
+    const frame = decodeServerMessageFrame(text);
+    if (receiveTransportReportReply(frame, hostAnswered)) return undefined;
+    if (authenticatedSocket && (receiveCappedReply(frame, text) || fleetHealth.receive(frame, negotiatedProtocolVersion))) {
+      hostAnswered?.();
+      return undefined;
+    }
+    const message = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
+    if ("requestId" in message && message.requestId !== undefined) hostAnswered?.();
+    return message;
+  };
+
+  const handleSocketMessage: NonNullable<AgentSocketCallbacks["onMessage"]> = (event, hostAnswered): void => {
     try {
-      const text: unknown = event.data;
-      const frame = decodeServerMessageFrame(text);
-      if (authenticatedSocket && receiveCappedReply(frame, text)) return;
-      if (authenticatedSocket && fleetHealth.receive(frame, negotiatedProtocolVersion)) return;
-      const message = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
+      const message = readUnconsumedMessage(event.data, hostAnswered);
+      if (message === undefined) return;
       if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveSessionCommand(message)) return;
       const listingTransportSettled = listingTransport.receive(message, true);
       let corpusMessageReceived = false;
@@ -1915,8 +1940,8 @@ export function useLiveFleetSource(
   const closeRef = useRef<() => void>(() => undefined);
   const socketUrl = resolveSidecarWebSocketUrl();
   const { signInExpiry } = auth;
-  const probeReachabilityRef = useRef(() => probeSidecarReachability(socketUrl));
-  probeReachabilityRef.current = () => probeSidecarReachability(socketUrl, undefined, undefined, signInExpiry !== undefined);
+  const probeReachabilityRef = useRef<() => Promise<SidecarReachability>>(async () => (await probeSidecarReachability(socketUrl)).reading);
+  probeReachabilityRef.current = async () => (await probeSidecarReachability(socketUrl, undefined, undefined, signInExpiry !== undefined)).reading;
   const bridge = useMemo(() => createLiveFleetSocketBridge(source, {
     ...(railGroups === undefined ? {} : { railGroups }),
     sendRef,
@@ -1945,6 +1970,7 @@ export function useLiveFleetSource(
     credentialless: auth.accessSession === true,
     protocols: socketProtocols,
     callbacks: bridge.callbacks,
+    reportTransport: "fleet",
   });
   closeRef.current = socketClose;
 
