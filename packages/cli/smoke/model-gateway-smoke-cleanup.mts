@@ -27,6 +27,8 @@ export function createSmokeTrackingAdapter(base: ModelGatewayDockerAdapter, cont
       }
       return result;
     },
+    ...(base.runWithInput === undefined ? {} : { runWithInput: base.runWithInput }),
+    ...(base.runCleanup === undefined ? {} : { runCleanup: base.runCleanup }),
     hostPath: (path) => base.hostPath(path),
   };
 }

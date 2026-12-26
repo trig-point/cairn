@@ -16,14 +16,21 @@ accepts, and what it prints. The install pages link here for details.
 
 ## Gateway sign-in
 
-Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
+On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address.
 
-On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
+If setup stops with `The gateways have no key yet.`, the host's service hasn't made the key. What is installed stays. Rerun setup in a few minutes.
 
+A member that runs the gateway asks for no account either. Its setup starts the gateways, waits for the key the same way, and ends with the address of Settings on the host. The host's setup waits for it at `Finish setup on <member>.` and goes on once every gateway accepts the member's key.
+
+Without a browser for Settings, run `cairn model-gateway login` in a terminal on the gateway machine, host or member. It asks as described below. Docker must be running on the gateway machine, and the machine must stay awake.
+
+`cairn install` asks for no sign-in, on a host or a gateway member. It ends with `Gateways running. Add accounts with: cairn model-gateway login`, or `Gateways installed.` and the same command when it leaves a gateway alone. A stopped gateway is named with the command to start it. For Gemini alone, the command is `cairn model-gateway login gemini`. Run that command in a terminal on the gateway machine. A gateway that already has accounts keeps them.
+
+- For Claude, TeamClaude starts first and runs without an account. If you decline its sign-in, the command still goes on to Codex. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
-- For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
-- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
+- For personal Claude sign-in, press Enter at `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. The terminal shows `Sign in:` followed by the address. Open it, sign in, and copy the code. A file opens in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, paste it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
+- For Codex, the codex-lb dashboard opens in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
   1. Sign in with the user name and password in the file it names. Setup made this login.
   2. Open Accounts at the top.
   3. Click Add account and sign in with your ChatGPT account.
@@ -31,11 +38,11 @@ On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign
 
   For a codex-lb that has a password of yours, step 1 asks for that password. For one that Cairn did not create and that has no password yet, the terminal prints a `Bootstrap token:` line, and step 1 asks you to set a password with it. See [Codex accounts in Settings](../../codex-accounts-in-settings.md#what-the-installer-makes) for the files setup makes.
 
-  If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
+  If codex-lb has no ChatGPT account, the terminal says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
 
-You'll see `Gateway sign-in complete.` when it's done. If setup added a kind and left the others running, the last line names what it did not check instead.
+You'll see `Gateway sign-in complete.` when it's done.
 
-If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
+If sign-in does not finish, you see `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
 
 ## Bootstrap downloads
 
@@ -260,8 +267,7 @@ own login on each machine. No default includes it, and setup does not ask about 
 
 To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
 have, as described above. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are, and the install
-does not ask for their sign-ins again. Upgrades keep it.
+`cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
 without `gemini`. A gateway member then runs its own install again, after the host install.
@@ -425,7 +431,7 @@ adds the gateway; moving it to another machine or relay hostname needs `--overwr
 gateway through setup, see [Add a model gateway](day-two.md#add-a-model-gateway). If you installed
 with `cairn setup`, add it that way rather than with these flags: the flags leave setup's saved
 answers without a relay hostname, and the next upgrade stops. On a member, rerun `cairn setup`
-rather than `cairn install` after the gateway sign-in finishes. With a Claude gateway, a member run
+rather than `cairn install` once the gateway has its accounts. With a Claude gateway, a member run
 earlier refuses and stops that member's new agents until a later rerun; with a Codex-only gateway,
 it switches to a gateway that isn't ready yet.
 

@@ -9,7 +9,7 @@ import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatew
 import { windowsTaskAssetHealthy } from "@cairn/host-service";
 import { takeSetupAdmissionWait, waitForAdmissionLock } from "./member-handoff-guard.ts";
 import { readProtectedText } from "./admission-files.ts";
-import { admissionClock, probeAdmission, checkAdmission, type AdmissionResult, type AdmissionProbeInputs } from "./admission-probe.ts";
+import { admissionClock, probeAdmission, checkAdmission, type AdmissionClock, type AdmissionResult, type AdmissionProbeInputs } from "./admission-probe.ts";
 import { canonicalMemberUplink, planMemberConfig, preflightMemberPrograms, type MemberConfigPlan } from "./member-install-config.ts";
 import { antigravityRecordMatches } from "./install-antigravity.ts";
 import { INTERRUPTED_TAKE_OVER, memberServiceTarget, planMemberServices } from "./member-install-services.ts";
@@ -23,16 +23,17 @@ import type { SetupCheck, SetupContext } from "./setup-runner.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { CorpusInvocation } from "./corpus-launch.ts";
 import { MuxSession, systemRestartClock } from "./corpus-restart-control.ts";
-import { checkSetupGateway, type SetupDockerContext } from "./setup-gateway-runtime.ts";
+import { checkLocalGatewayKey, checkSetupGateway, localSetupGateway, type LocalSetupGateway, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
-import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
+import { publicSetupFailureReason, setupCommandName, SetupStepFailed } from "./setup-types.ts";
 import { checkLegacySnapshots, removeLegacySnapshots } from "./member-legacy-snapshots.ts";
-import { createSetupCommandRunner, uncancelledRunner, createSetupCliResolver, createLoggedSetupBrowser } from "./setup-command-runner.ts";
+import { createSetupCommandRunner, uncancelledRunner, createSetupCliResolver } from "./setup-command-runner.ts";
 import { runOutsideCommand, withOutsideCommands } from "./outside-command.ts";
 
 export interface SetupMemberRuntime {
   readCorpus(signal: AbortSignal): Promise<SetupCheck>;
-  readGatewayAccounts?(signal: AbortSignal): Promise<SetupCheck>;
+  /** Used only on the gateway machine. */
+  gateway?: LocalSetupGateway;
   check(request: MemberInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
   withAdmissionWait?<Value>(this: void, request: MemberInstallRequest, signal: AbortSignal, wait: () => Promise<Value>): Promise<Value>;
   admission(request: MemberInstallRequest, signal: AbortSignal): Promise<SetupCheck>;
@@ -246,12 +247,11 @@ export function probeSetupMemberAdmission(inputs: AdmissionProbeInputs, signal: 
   });
 }
 
-export function createSetupMemberRuntime(context: SetupDockerContext, interactive: boolean): SetupMemberRuntime {
+export function createSetupMemberRuntime(context: SetupDockerContext, bootstrap = false, operations: Readonly<{
+  gatewayCheck?: typeof checkSetupGateway; keyCheck?: typeof checkLocalGatewayKey; clock?: AdmissionClock;
+}> = {}): SetupMemberRuntime {
   const supplied: MemberInstallContext = { ...context, runningNodeVersion: process.versions.node, progress: bindInstallProgress(), userEnvironment: windowsUserEnvironment,
-    member: { guidedSetup: true,
-      ...(interactive ? {} : { loginPrompt: () => Promise.resolve("no") }),
-    }, stdoutIsTerminal: process.stdout.isTTY === true,
-    ...(interactive ? { modelGatewayRuntime: { dashboardBrowser: createLoggedSetupBrowser({ platform: context.platform, environment: context.environment }, process.stdout.isTTY === true) } } : {}),
+    member: { guidedSetup: true }, stdoutIsTerminal: process.stdout.isTTY === true,
   };
   const suppliedFor = (signal: AbortSignal): MemberInstallContext => {
     const tool = { ...context, signal, architecture: process.arch };
@@ -261,7 +261,9 @@ export function createSetupMemberRuntime(context: SetupDockerContext, interactiv
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };
   return {
-    readGatewayAccounts: signal => installWait({ ...supplied, signal }, "checking gateway accounts", admissionClock, () => checkSetupGateway(context, { role: "host", nodeId: context.answers.nodeId, overwrite: false }, signal)),
+    gateway: localSetupGateway({ command: setupCommandName(context.platform, bootstrap), wait: supplied, clock: operations.clock ?? admissionClock,
+      read: signal => installWait({ ...supplied, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, { role: "host", nodeId: context.answers.nodeId, overwrite: false }, signal)),
+      readKey: signal => (operations.keyCheck ?? checkLocalGatewayKey)(context, signal) }),
     readCorpus: signal => installWait({ ...supplied, signal }, "checking member corpus connection", admissionClock, () => checkSetupMemberCorpus(context, signal)),
     check: (request, signal) => installWait({ ...supplied, signal }, "checking member installation", admissionClock, () => checkSetupMember(request, suppliedFor(signal), signal)),
     async withAdmissionWait(request, signal, wait) {
