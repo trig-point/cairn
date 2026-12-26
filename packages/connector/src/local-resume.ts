@@ -42,6 +42,9 @@ export type LocalResumeNotice = "launch-settings-unavailable" | "permission-defa
 
 export const LOCAL_RESUME_BUDGET_MS = 60_000;
 
+/** A restored Windows PowerShell names its folder with a closing separator until the shell reports it. */
+export const withoutClosingSeparator = (path: string): string => path.replace(/(?<![:\\/])[\\/]+$/u, "");
+
 /** A resume the executor answered with a refusal, told apart by its fields, never by its words. */
 export class LocalResumeRefusal extends Error {
   public readonly code: UplinkRefusalCode;

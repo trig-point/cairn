@@ -44,8 +44,7 @@ export type SwitchSweep = Readonly<{
   refusal(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane, lists: RestartLists, saved: SavedSwitch):
     Promise<Readonly<{ reason: string }> | Readonly<{ folder: string }>>;
   shellState(paneId: string): Promise<"empty" | "not empty" | "not proved empty">;
-  /** Whether the pane holds a Git Bash with nothing running under it. */
-  gitBashAtRest(paneId: string): Promise<boolean>;
+  platform: NodeJS.Platform;
   /** False where no start may begin now. */
   launch(cairnAgentId: string, work: () => Promise<void>): Promise<boolean>;
   resume(target: LocalResume): Promise<unknown>;
@@ -59,6 +58,8 @@ const REFUSALS_BEFORE_STOPPING = 5;
 const FIRST_PAUSE_MS = 2_000;
 const BUSY = "Pane busy";
 const UNPROVED = "Prompt not proved";
+/** A reading that failed: asked again like busy, and shown as unproved once the time is out. */
+const UNREAD = "Prompt not read";
 
 type Progress = { busy?: true; until?: number; busySince?: number; failures?: number; lookingSince?: number };
 
@@ -132,16 +133,17 @@ export class SwitchStarts {
   private async atPrompt(saved: SavedSwitch, paneId: string, progress: Progress, epoch: number): Promise<boolean> {
     const shell = await this.sweep.shellState(paneId);
     if (shell === "not proved empty") this.pause(progress);
-    const prompt = await this.prompt(saved, paneId, shell);
+    const prompt = await this.prompt(paneId, shell);
     if (!this.sweep.current(epoch)) return false;
     // A person's Start types once where nothing can tell.
-    if (prompt === "unknown" && saved.byPerson !== true) {
+    const tapped = this.tapped(saved);
+    if (prompt === "unknown" && !tapped) {
       await this.stop(saved, "start-refused", UNPROVED);
       return false;
     }
-    if (prompt === "busy") {
+    if (prompt === "busy" || (prompt === "unread" && !tapped)) {
       // A startup file may still run.
-      await this.outlast(saved, progress, "start-refused", BUSY);
+      await this.outlast(saved, progress, "start-refused", prompt === "busy" ? BUSY : UNPROVED);
       return false;
     }
     delete progress.busySince;
@@ -222,13 +224,19 @@ export class SwitchStarts {
         readyLine: async () => {
           held = await this.notFree(record, saved, pane);
           if (held === undefined) return "ready";
-          if (held === UNPROVED && saved.byPerson === true) return "unproved";
-          return held === BUSY ? "busy" : "refused";
+          if ((held === UNPROVED || held === UNREAD) && this.tapped(saved)) {
+            // The line goes out now, so a lost reply is looked for and never typed again.
+            held = undefined;
+            return "unproved";
+          }
+          return held === BUSY || held === UNREAD ? "busy" : "refused";
         } });
     } catch (error: unknown) {
       this.sweep.log("restart sweep: switch start not confirmed", error);
       // A line refused for its shell ends the start here: no agent start was sent.
-      if (held === UNPROVED || held === BUSY) return await this.stop({ ...saved, state: "starting" }, "start-refused", held);
+      if (held === UNPROVED || held === BUSY || held === UNREAD) {
+        return await this.stop({ ...saved, state: "starting" }, "start-refused", held === BUSY ? BUSY : UNPROVED);
+      }
       // Anything that may have reached the pane is looked for, never typed again.
       if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
       progress.failures = (progress.failures ?? 0) + 1;
@@ -249,17 +257,22 @@ export class SwitchStarts {
       if (now.agent !== undefined) return now.session === undefined ? BUSY : "Pane taken";
       if (await this.sweep.runningElsewhere(record) !== false) return "Conversation open elsewhere";
       // Last, because the question before it is slow and Ctrl+C would reach a program begun meanwhile.
-      const prompt = await this.prompt(saved, paneId, await this.sweep.shellState(paneId));
+      const prompt = await this.prompt(paneId, await this.sweep.shellState(paneId));
       if (prompt === "prompt") return undefined;
-      return prompt === "busy" ? BUSY : UNPROVED;
+      return prompt === "busy" ? BUSY : prompt === "unread" ? UNREAD : UNPROVED;
     } catch (error: unknown) {
       this.sweep.log(`restart sweep: pane ${paneId}: unread before the start`, error);
       return "Pane unread";
     }
   }
 
-  private async prompt(saved: SavedSwitch, paneId: string, shell: "empty" | "not empty" | "not proved empty"): Promise<PromptState> {
-    if (shell !== "empty") return saved.byPerson === true && await this.sweep.gitBashAtRest(paneId) ? "unknown" : "busy";
+  /** Windows alone lets a person's Start type where nothing can tell. */
+  private tapped(saved: SavedSwitch): boolean {
+    return saved.byPerson === true && this.sweep.platform === "win32";
+  }
+
+  private async prompt(paneId: string, shell: "empty" | "not empty" | "not proved empty"): Promise<PromptState> {
+    if (shell !== "empty") return "busy";
     return await this.sweep.switches.shellPrompt(await this.sweep.processInfo(paneId));
   }
 

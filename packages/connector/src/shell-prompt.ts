@@ -5,7 +5,7 @@ import { readConsoleMode } from "@cairn/host-service";
 
 import { foregroundShellName } from "./environment-probe.ts";
 
-export type PromptState = "prompt" | "busy" | "unknown";
+export type PromptState = "prompt" | "busy" | "unknown" | "unread";
 type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const execute = promisify(execFile);
@@ -15,7 +15,7 @@ const POWERSHELL_PROMPT_MODE = 0x1e4;
 const POWERSHELL_BUSY_MODES: readonly number[] = [0x1f7, 0x1e7, 0x208];
 const run: Run = async (file, args) => (await execute(file, [...args], { timeout: 2_000, windowsHide: true })).stdout;
 
-/** Another shell, a number nobody measured or a failure says nothing about the prompt. */
+/** Another shell or a number nobody measured says nothing about the prompt; "unread" is a reading that failed. */
 async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleMode | undefined,
   onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
   const shell = foregroundShellName(processInfo)?.toLowerCase().replace(/\.exe$/u, "");
@@ -25,11 +25,12 @@ async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleM
     // Called by name, so that the PowerShell choke point sees one use and no value handed on.
     const mode = readMode === undefined ? await readConsoleMode(pid) : await readMode(pid);
     if (mode === POWERSHELL_PROMPT_MODE) return "prompt";
-    return mode !== undefined && POWERSHELL_BUSY_MODES.includes(mode) ? "busy" : "unknown";
+    if (mode !== undefined) return POWERSHELL_BUSY_MODES.includes(mode) ? "busy" : "unknown";
+    onDiagnostic?.("a pane shell's console mode could not be read");
   } catch (error) {
     onDiagnostic?.("a pane shell's console mode could not be read", error);
-    return "unknown";
   }
+  return "unread";
 }
 
 /**

@@ -32,7 +32,6 @@ import { fakeSource } from "./fake-claude-session-source.mts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
-import { gitBashAtRest } from "../src/process-capture.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
@@ -1945,11 +1944,12 @@ void test("an agent named without a session right before a line counts as a busy
 
 void test("a person's Start types once where the prompt can't be told, without clearing, and Cairn's own start types nothing", async (context) => {
   // The first reading decides whether a start is tried, the later ones whether the line is typed.
-  for (const [byPerson, prompt, asked, later = prompt] of [[true, "unknown", "unproved"], [true, "busy", undefined],
-    [true, "prompt", "busy", "busy"], [undefined, "unknown", undefined]] as const) {
+  for (const [byPerson, prompt, asked, later = prompt, platform = "win32"] of [[true, "unknown", "unproved"], [true, "busy", undefined],
+    [true, "prompt", "busy", "busy"], [undefined, "unknown", undefined], [true, "unread", "unproved"], [undefined, "prompt", "busy", "unread"],
+    [true, "unknown", undefined, "unknown", "linux"]] as const) {
     let answer: string | undefined;
     const made = await switchRig(context, goneSwitch(byPerson === undefined ? {} : { byPerson }),
-      { resume: async (target) => { answer = await target.readyLine!(); } });
+      { platform, resume: async (target) => { answer = await target.readyLine!(); } });
     let readings = 0;
     made.state.prompt = () => Promise.resolve(readings++ === 0 ? prompt : later);
     await made.list([shellPane()]);
@@ -1957,16 +1957,6 @@ void test("a person's Start types once where the prompt can't be told, without c
     // The tap is spent with the start it allowed.
     if (answer !== undefined) assert.equal((await made.stored()).switch?.byPerson, undefined);
   }
-});
-
-void test("a Git Bash at rest counts as can't tell for a person's Start, and as busy with a command under it", () => {
-  const row = (pid: number, parentPid: number, basename = "bash.exe") => ({ kind: "valid" as const, pid, parentPid, basename, startedAtMs: 1 });
-  for (const [rows, expected] of [
-    [[row(10, 1), row(11, 10)], true],
-    [[row(10, 1), row(11, 10), row(12, 11, "sleep.exe")], false],
-    [[row(10, 1), row(11, 10, "node.exe")], false],
-    [[row(10, 1)], false],
-  ] as const) assert.equal(gitBashAtRest({ kind: "ok", rows } as unknown as ProcessTableRead, 10), expected);
 });
 
 void test("a Windows PowerShell's measured console modes say prompt or busy, and anything else can't tell", async () => {
@@ -1977,8 +1967,8 @@ void test("a Windows PowerShell's measured console modes say prompt or busy, and
     ["powershell.exe", () => Promise.resolve(0x1e7), "busy"],
     ["powershell.exe", () => Promise.resolve(0x208), "busy"],
     ["powershell.exe", () => Promise.resolve(0x999), "unknown"],
-    ["powershell.exe", () => Promise.resolve(undefined), "unknown"],
-    ["powershell.exe", () => Promise.reject(new Error("no helper")), "unknown"],
+    ["powershell.exe", () => Promise.resolve(undefined), "unread"],
+    ["powershell.exe", () => Promise.reject(new Error("no helper")), "unread"],
     ["pwsh.exe", () => Promise.resolve(0x1e4), "prompt"],
     ["pwsh.exe", () => Promise.resolve(0x1f7), "busy"],
     ["cmd.exe", () => Promise.resolve(0x1e7), "unknown"],
@@ -1994,4 +1984,21 @@ void test("a saved switch knows its folder in a restored Windows pane that names
     const saved = (await made.stored()).switch;
     assert.equal(saved?.detail === "another folder" ? saved.detail : undefined, stopped, platform);
   }
+});
+
+void test("Cairn's own start asks again after a reading that failed, where a number nobody measured ends it", async (context) => {
+  for (const [prompt, state] of [["unread", "waiting"], ["unknown", "stopped"]] as const) {
+    const made = await switchRig(context, goneSwitch(), { platform: "win32" });
+    made.state.prompt = () => Promise.resolve(prompt);
+    await made.list([shellPane()]);
+    assert.equal((await made.stored()).switch?.state, state, prompt);
+  }
+});
+
+void test("a line a person's Start typed is looked for and never typed again when its reply is lost", async (context) => {
+  const made = await switchRig(context, goneSwitch({ byPerson: true }), { platform: "win32",
+    resume: async (target) => { await target.readyLine!(); throw new Error("reply lost"); } });
+  made.state.prompt = () => Promise.resolve("unknown");
+  await made.list([shellPane()]);
+  assert.equal((await made.stored()).switch?.state, "starting");
 });

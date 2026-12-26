@@ -205,7 +205,9 @@ async function turns(count = 5): Promise<void> {
 
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
-  extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean; alive?: () => boolean;
+  extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
+  /** What the look after the keys meets, and a Claude that dies of the first key. */
+  after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; alive?: () => boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
@@ -231,20 +233,25 @@ async function switchEndFixture(context: test.TestContext, options: {
     platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
     processAlive: () => {
-      if (options.leaves === true) return false;
+      if (options.leaves === true) return keys.length < 2;
       if (options.alive !== undefined) return options.alive();
-      clock.advance(10_000);
-      return true;
+      return !(options.diesAtFirstKey === true && keys.length > 0);
     },
     client: { request: (_node, method) => {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
-      if (method === "agent.get") return Promise.resolve({ agent: listed });
+      if (method === "agent.get") {
+        const other = keys.length > 0 && options.after === "other conversation";
+        return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
+      }
       if (method === "pane.get") return Promise.resolve({ pane: listed });
       if (method === "pane.read") {
         clock.advance(2_000);
         const typed = keys.length > 0 ? options.typed ?? "" : "";
-        return Promise.resolve({ read: { text: `──────────────\n❯${typed}\n──────────────` } });
+        const hint = keys.length === 1 && options.lostKeys !== true ? "\n  ctrl+c again to exit" : "";
+        if (keys.length >= 2 && options.after === "read fails") return Promise.reject(new Error("no reply"));
+        if (keys.length >= 2 && options.after === "menu open") return Promise.resolve({ read: { text: "Select model\n❯ 1. Opus\n  2. Sonnet\nEsc to cancel" } });
+        return Promise.resolve({ read: { text: `──────────────\n❯${typed}\n──────────────${hint}` } });
       }
       if (method === "pane.send_keys") {
         keys.push("key");
@@ -272,6 +279,14 @@ async function switchEndFixture(context: test.TestContext, options: {
     onDiagnostic: (message) => diagnostics.push(message),
   });
   context.after(() => executor.stop());
+  // Each wait is stepped, so the exit's time runs out without a clock.
+  if (options.alive === undefined) context.mock.method(executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
+    clock.advance(1_000);
+    return Promise.resolve();
+  });
+  if (options.after === "fence up") {
+    executor.setFence({ admit: () => ({ kind: keys.length >= 2 ? "fenced" : "ok" }), outstandingChanged: () => undefined } as unknown as Parameters<typeof executor.setFence>[0]);
+  }
   const ask = (payload: unknown) => {
     reply = Promise.withResolvers();
     executor.receive(request("agent.switch", payload, 60_000), link);
@@ -308,6 +323,21 @@ void test("a Windows end does not kill a Claude that stayed and holds typed text
   const refused = await end();
   assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "Could not end Claude" });
   assert.deepEqual([keys.length, calls], [2, []]);
+});
+
+void test("a Windows end kills nothing when its look after the keys fails or shows anything but this idle Claude", async (context) => {
+  for (const after of ["read fails", "fence up", "menu open", "other conversation"] as const) {
+    const { end, calls, keys } = await switchEndFixture(context, { after });
+    const refused = await end();
+    assert.equal(refused.outcome, "refused", after);
+    assert.deepEqual([keys.length, calls], [2, []], after);
+  }
+});
+
+void test("a Windows end presses no second key once Claude died of the first", async (context) => {
+  const { end, calls, keys } = await switchEndFixture(context, { diesAtFirstKey: true });
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual([keys.length, calls], [1, [[12]]]);
 });
 
 void test("a Windows end still ends Claude hard when its keys do not arrive", async (context) => {
@@ -379,7 +409,7 @@ void test("a Windows end that starts after the screen deadline releases Cancel",
     return Promise.resolve({ ended: [], failures: [], late: true as const });
   } });
   const refused = await end();
-  assert.deepEqual([deadline, reads.slice(-2)], [51_000, ["agent.get", "pane.read"]]);
+  assert.deepEqual([deadline, reads.slice(-2)], [41_000, ["agent.get", "pane.read"]]);
   assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
   assert.equal((await cancel()).outcome, "ok");
 });

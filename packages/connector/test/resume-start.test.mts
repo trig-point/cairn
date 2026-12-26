@@ -3583,3 +3583,16 @@ void test("a busy shell before a switch's line is waited for as long as the star
     if (starts === 0) assert.ok(over === "refused" ? waitedMs === 0 : waitedMs > 12_000 && waitedMs <= 40_000, String(waitedMs));
   }
 });
+
+void test("a switch's resume knows its folder in a Windows pane that names it with a closing backslash", { skip: process.platform !== "win32" }, async (context) => {
+  for (const [readyLine, starts] of [[() => Promise.resolve("ready" as const), 1], [undefined, 0]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = `${harness.directory}\\`;
+    await recordLaunch(harness.path, "claude", undefined);
+    const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+      ...(readyLine === undefined ? {} : { readyLine }) }, 0);
+    if (starts === 1) await resumed;
+    else await assert.rejects(resumed, LocalResumeRefusal);
+    assert.equal(harness.daemon.starts.length, starts, String(starts));
+  }
+});

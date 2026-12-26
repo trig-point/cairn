@@ -37,7 +37,7 @@ import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession,
 import type { CodexSessionRoute } from "../codex-paid-session.ts";
 import { claudePaidKey } from "../model-gateway/paid-panes.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
-import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
+import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice, withoutClosingSeparator } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
@@ -4271,12 +4271,15 @@ export class ActionExecutor {
       return "endLate";
     }
     await this.askSwitchClaudeToLeave(entry, saved);
+    const idle = this.processAlive(target.pid) && await this.switchClaudeStillIdle(entry, saved);
     if (!this.processAlive(target.pid)) {
       const left = targets.filter(({ pid }) => pid !== target.pid);
-      if (left.length > 0) await this.endCapturedProcesses(left);
+      if (left.length > 0 && await this.withinCloseReserve(entry, () => this.endCapturedProcesses(left)) === undefined) {
+        this.onDiagnostic("What Claude left running was not ended in time");
+      }
       return true;
     }
-    if (await this.switchClaudeTaken(entry, saved)) {
+    if (!idle) {
       entry.sent = false;
       return false;
     }
@@ -4294,26 +4297,31 @@ export class ActionExecutor {
 
   /** Ctrl+C twice, as a person leaves an idle Claude; only the process being gone says that it worked. */
   private async askSwitchClaudeToLeave(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
-    const press = async () => {
+    const pressCtrlCForExit = async () => {
       try {
         await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
       } catch (error: unknown) {
         this.onDiagnostic("Could not ask Claude to leave", safeErrorName(error));
       }
     };
-    await press();
-    const hint = Deadline.after(Math.min(SWITCH_EXIT_HINT_MS, entry.deadline.remainingMs()), this.clock);
-    while (!await this.showsExitHint(entry, home.paneId) && !hint.expired()) await this.waitForLaunchPoll(hint);
-    await press();
-    // What is left of the action keeps a hard end possible.
+    await pressCtrlCForExit();
+    // Both waits leave the action what a hard end needs.
+    const hint = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_HINT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    let hinted = false;
+    while (this.processAlive(target.pid) && !(hinted = await this.showsExitHint(entry, home.paneId, hint)) && !hint.expired()) {
+      await this.waitForLaunchPoll(hint);
+    }
+    // Without the hint a second key could reach whatever holds the pane by now.
+    if (!hinted || !this.processAlive(target.pid)) return;
+    await pressCtrlCForExit();
     const gone = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
     while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
   }
 
-  private async showsExitHint(entry: PendingAction, paneId: string): Promise<boolean> {
+  private async showsExitHint(entry: PendingAction, paneId: string, deadline: Deadline): Promise<boolean> {
     try {
       const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
-        "pane_read", undefined, { readOnly: true });
+        "pane_read", deadline, { readOnly: true });
       return /again to exit/iu.test(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
     } catch (error: unknown) {
       this.onDiagnostic("Could not read Claude's exit hint", safeErrorName(error));
@@ -4321,15 +4329,14 @@ export class ActionExecutor {
     }
   }
 
-  /** True where somebody uses the Claude that did not leave: a turn runs or text stands in it. Still leaving is not use. */
-  private async switchClaudeTaken(entry: PendingAction, saved: SavedSwitch): Promise<boolean> {
+  /** True only where a look worked and showed this Claude idle and empty, as a leaving one also reads. */
+  private async switchClaudeStillIdle(entry: PendingAction, saved: SavedSwitch): Promise<boolean> {
     try {
       await this.requireSwitchIdleAndEmpty(entry, saved);
-      return false;
+      return this.admit(entry).kind === "ok";
     } catch (error: unknown) {
-      const cause = error instanceof ActionRefusalError ? error.message : undefined;
-      this.onDiagnostic("Claude did not leave", cause ?? safeErrorName(error));
-      return cause === SWITCH_WORDS.busy || cause === SWITCH_WORDS.draft;
+      this.onDiagnostic("Claude did not leave", error instanceof ActionRefusalError ? error.message : safeErrorName(error));
+      return false;
     }
   }
 
@@ -5347,8 +5354,9 @@ export class ActionExecutor {
   private async checkLocalResumePane(entry: PendingAction, local: PlacedResume): Promise<void> {
     let cwd: unknown;
     const terminal = await this.readPaneTerminalId(entry, local.paneId, pane => { cwd = pane.cwd; });
+    const named = local.readyLine === undefined ? (path: string) => path : withoutClosingSeparator;
     const directory = (path: string) => this.platform === "win32" && local.duringUpgrade === true
-      ? win32.resolve(path).toLowerCase() : this.platform === "win32" ? win32.normalize(path).toLowerCase() : normalize(path);
+      ? win32.resolve(path).toLowerCase() : this.platform === "win32" ? win32.normalize(named(path)).toLowerCase() : normalize(path);
     const absolute = this.platform !== "win32" || local.duringUpgrade !== true || typeof cwd === "string" && win32.isAbsolute(cwd);
     if (terminal !== local.terminalId || typeof cwd !== "string" || !absolute || directory(cwd) !== directory(local.cwd)) {
       throw new ActionRefusalError("not-authorized", "Resume pane changed.");

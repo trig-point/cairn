@@ -3,15 +3,15 @@ import { openScriptSession, type ScriptSession } from "./windows-powershell.ts";
 /** The first reading also starts the helper and compiles its type; a later one takes under 2 ms. */
 export const CONSOLE_MODE_LIMIT_MS = 5_000;
 
-// Attached only for the reading and never calls SetConsoleMode, so the pane stays as it was. Ctrl+C is ignored,
-// so one typed in the pane while attached does not end the helper.
+// Attached only for the reading and never calls SetConsoleMode, so the pane stays as it was. Attaching resets the
+// control handlers, so Ctrl+C is ignored again after each attach: one typed meanwhile must not end the helper.
 const BODY = `Add-CairnType -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class CairnConsoleMode {
   [DllImport("kernel32.dll")] static extern bool FreeConsole();
   [DllImport("kernel32.dll")] static extern bool AttachConsole(uint processId);
-  [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+  [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
   [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr handle, out uint mode);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
@@ -19,6 +19,7 @@ public static class CairnConsoleMode {
     FreeConsole();
     if (!AttachConsole(processId)) return -1;
     try {
+      SetConsoleCtrlHandler(IntPtr.Zero, true);
       IntPtr input = CreateFileW("CONIN$", 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
       if (input == new IntPtr(-1)) return -1;
       try { uint mode; return GetConsoleMode(input, out mode) ? (long)mode : -1; }
@@ -27,7 +28,6 @@ public static class CairnConsoleMode {
   }
 }
 '@
-[void][CairnConsoleMode]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $request = ConvertFrom-Json -InputObject $line
   $requestId = [int]$request.id
