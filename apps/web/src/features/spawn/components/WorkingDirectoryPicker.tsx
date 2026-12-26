@@ -24,6 +24,7 @@ import {
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
   chooseRecentFolder,
+  folderNotFoundMessage,
   visibleRecentFolders,
   type DirectoryPickerAction,
   type DirectoryPickerState,
@@ -64,7 +65,8 @@ export function WorkingDirectoryPicker({
 }): React.JSX.Element {
   const directoryTransport = useDirectoryTransport();
   const [pickerState, dispatchPicker] = useReducer(directoryPickerReducer, initialDirectoryPickerState);
-  const [resolveRequestId, setResolveRequestId] = useState<string | null>(null);
+  const [resolveRequest, setResolveRequest] = useState<{ id: string; path: string } | null>(null);
+  const resolveRequestId = resolveRequest?.id ?? null;
   const [resolveIntent, setResolveIntent] = useState<ResolveIntent>("validate");
   const resolveState = useDirectoryResolution(resolveRequestId);
   const directoryState = useDirectoryState(machine, pickerState.currentPath);
@@ -73,7 +75,7 @@ export function WorkingDirectoryPicker({
     const response = resolveState.response;
     const resolvedPath = "relativePath" in response ? response.relativePath : null;
     if (response.nodeId !== machine || (resolveIntent !== "validate" && pickerState.awaitedRequestId !== resolveRequestId)) {
-      setResolveRequestId(null);
+      setResolveRequest(null);
       return;
     }
     if (resolveIntent === "open" && shouldOpenDirectoryPicker(resolveRequestId, pickerState.awaitedRequestId, response)) {
@@ -82,7 +84,7 @@ export function WorkingDirectoryPicker({
       dispatchPicker({ type: "navigate", path: resolvedPath });
     }
     // A miss keeps its request because dropping it would unmount the message it just produced.
-    if (resolvedPath !== null) setResolveRequestId(null);
+    if (resolvedPath !== null) setResolveRequest(null);
   }, [machine, pickerState.awaitedRequestId, resolveIntent, resolveRequestId, resolveState]);
 
   useEffect(() => {
@@ -106,7 +108,7 @@ export function WorkingDirectoryPicker({
     const requestId = directoryTransport.resolveDirectory?.(machine, path) ?? null;
     setResolveIntent(intent);
     dispatchPicker({ type: "await", requestId: intent === "validate" ? null : requestId });
-    setResolveRequestId(requestId);
+    setResolveRequest(requestId === null ? null : { id: requestId, path });
     return requestId;
   };
 
@@ -141,7 +143,7 @@ export function WorkingDirectoryPicker({
   const currentListing = directoryState?.kind === "listing" ? directoryState.listing : undefined;
   const resolutionError = resolveState?.kind === "resolved" && "reason" in resolveState.response
     ? resolveIntent === "validate" && resolveState.response.reason === "not_found"
-      ? `Folder not found: ${value.trim()}`
+      ? folderNotFoundMessage(resolveRequest?.path, value)
       : reasonText(resolveState.response.reason)
     : resolveState?.kind === "error" || resolveState?.kind === "unknown" ? resolveState.message : null;
   const listingError = directoryState?.kind === "error" || directoryState?.kind === "unknown" ? directoryState.message : null;
@@ -150,7 +152,7 @@ export function WorkingDirectoryPicker({
     <div className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2">
       <label htmlFor={fieldId}>working directory</label>
       <div className="flex gap-2">
-        <input data-walk={fieldId} id={fieldId} className="min-w-0 pointer-coarse:min-w-[44px] flex-1 border border-border-strong bg-bg px-3 py-2 text-ink outline-accent" value={value} onChange={(changeEvent) => { setResolveRequestId(null); onChange(changeEvent.currentTarget.value); }} disabled={disabled} placeholder={machine === "" ? "relative to the spawn root" : "/workspace/project"} onBlur={() => validatePath(value)} />
+        <input data-walk={fieldId} id={fieldId} className="min-w-0 pointer-coarse:min-w-[44px] flex-1 border border-border-strong bg-bg px-3 py-2 text-ink outline-accent" value={value} onChange={(changeEvent) => { setResolveRequest(null); onChange(changeEvent.currentTarget.value); }} disabled={disabled} placeholder={machine === "" ? "relative to the spawn root" : "/workspace/project"} onBlur={() => validatePath(value)} />
         <button className="border border-border-strong px-3 py-2 text-ink" type="button" onClick={openPicker} disabled={disabled || machine.length === 0 || !canBrowse}>browse</button>
       </div>
       {unavailableReason === null ? null : <span className="text-step--1 text-caution" role="alert">{unavailableReason}</span>}

@@ -301,6 +301,17 @@ export function spawnDraftFromDeepLink(
   };
 }
 
+export function recentLanesView(query: Readonly<{
+  data: RecentLaneHistory | undefined; isError: boolean; isFetching: boolean; isPending: boolean;
+}>) {
+  return {
+    lanes: query.data?.lanes,
+    folders: query.isError ? undefined : query.data?.folders,
+    isLoading: query.isPending || query.isFetching,
+    isError: query.isError,
+  };
+}
+
 export function recentFolderChoices(
   machine: string,
   folders: RecentLaneHistory["folders"],

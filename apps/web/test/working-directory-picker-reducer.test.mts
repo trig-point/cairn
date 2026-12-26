@@ -13,7 +13,7 @@ import {
   folderFilterView,
   initialDirectoryPickerState,
   chooseRecentFolder,
-  recentLanesLoading,
+  folderNotFoundMessage,
   visibleRecentFolders,
 } from "../src/features/spawn/picker-state.ts";
 
@@ -147,16 +147,19 @@ void test("recent folders show only with an empty picker input", () => {
   assert.deepEqual(visibleRecentFolders("", []), []);
 });
 
-void test("Recently closed locks the old rows during a refresh", () => {
-  assert.equal(recentLanesLoading(false, true), true);
-  assert.equal(recentLanesLoading(true, false), true);
-  assert.equal(recentLanesLoading(false, false), false);
-});
-
 void test("a recent folder fills the field before validation answers", () => {
+  const checkedPaths: string[] = [];
   let field = "";
   chooseRecentFolder(" /work/project ", path => { field = path; }, path => {
     assert.equal(field, path);
+    checkedPaths.push(path);
   });
   assert.equal(field, "/work/project");
+  assert.deepEqual(checkedPaths, ["/work/project"]);
+});
+
+void test("a missing folder refusal names only the path that was checked", () => {
+  assert.equal(folderNotFoundMessage("/work/bad", " /work/bad "), "Folder not found: /work/bad");
+  assert.equal(folderNotFoundMessage("/work/bad", "/work/good"), null);
+  assert.equal(folderNotFoundMessage(undefined, "/work/good"), null);
 });

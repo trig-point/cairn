@@ -103,8 +103,8 @@ export function chooseRecentFolder(path: string, setFolder: (path: string) => vo
   validate(folder);
 }
 
-export function recentLanesLoading(pending: boolean, fetching: boolean): boolean {
-  return pending || fetching;
+export function folderNotFoundMessage(askedPath: string | undefined, value: string): string | null {
+  return askedPath !== undefined && askedPath === value.trim() ? `Folder not found: ${askedPath}` : null;
 }
 
 export function shouldOpenDirectoryPicker(

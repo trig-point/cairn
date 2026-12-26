@@ -4,7 +4,7 @@ import test, { before } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RecentClosedLane } from "@cairn/contract";
 import type { RecentlyClosedLanesProps } from "../src/features/spawn/components/RecentlyClosedLanes.tsx";
-import { draftFromRecentLane, emptySpawnDraft, recentFolderChoices, recentLanesRefreshKey, updateSpawnDraft } from "../src/features/spawn/state.ts";
+import { draftFromRecentLane, emptySpawnDraft, recentFolderChoices, recentLanesView, recentLanesRefreshKey, updateSpawnDraft } from "../src/features/spawn/state.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
@@ -104,4 +104,14 @@ void test("recent folder choices use only the selected machine and fill remainin
   assert.deepEqual(recentFolderChoices("box-a", { "box-a": ["C:/Work/Folder/", "/work/Name"] }, [
     { machine: "box-a", cwd: "c:\\work\\folder" }, { machine: "box-a", cwd: "/work/name" },
   ]), ["C:/Work/Folder/", "/work/Name", "/work/name"]);
+});
+
+void test("Recently closed locks the old rows during a refresh", () => {
+  const data = { lanes: [], folders: { workstation: ["/work/project"] } };
+  const pending = { data, isError: false, isFetching: true, isPending: false };
+  assert.deepEqual(recentLanesView(pending), {
+    lanes: data.lanes, folders: data.folders, isLoading: true, isError: false,
+  });
+  assert.equal(recentLanesView({ ...pending, isFetching: false }).isLoading, false);
+  assert.equal(recentLanesView({ ...pending, isError: true }).folders, undefined);
 });
