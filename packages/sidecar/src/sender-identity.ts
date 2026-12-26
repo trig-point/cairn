@@ -381,6 +381,17 @@ export class SenderIdentityStore {
     }
   }
 
+  /** When these sessions were sent anything since `sinceMs`, oldest first; undefined when that cannot be read. */
+  public deliveriesTo(sessionIds: readonly string[], sinceMs: number): Readonly<{ sessionId: string; atMs: number }>[] | undefined {
+    try {
+      return this.#store().prepare("SELECT session_id, recorded_at FROM prompt_deliveries WHERE recorded_at >= ? AND session_id IN (SELECT value FROM json_each(?)) ORDER BY recorded_at")
+        .all(sinceMs, JSON.stringify(sessionIds)).map(row => ({ sessionId: String(row.session_id), atMs: Number(row.recorded_at) }));
+    } catch (error: unknown) {
+      this.#logStoreFailure("read the deliveries to sessions", error);
+      return undefined;
+    }
+  }
+
   /** Names the single agent now in a pane, for the brief of a lane it starts, or says why it cannot. */
   public agentInPane(nodeId: string, paneId: string, roster: readonly AttributedAgentStateMessage[]): ((spawned: AgentSpawnedMessage) => PromptSender) | string {
     const found = resolveSenderOnNode(roster, nodeId, { kind: "pane", value: paneId });

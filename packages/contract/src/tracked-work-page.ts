@@ -534,6 +534,43 @@ export const BOARD_WINDOW_DAYS = 7;
 export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
 export const BOARD_RECORD_LIMITS_TEXT = "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.";
 
+/** A step's share of matches is given only from this many cases on. */
+export const BOARD_SHARE_MIN_CASES = 10;
+/** The host does not keep whether a commit only merges main, so no push proves that findings were sent back. */
+export const BOARD_UNPROVABLE_STEPS = ["send-findings-back"] as const;
+export const BOARD_HARM_TEXT = "Would a wrong step have done harm: not judged. A person has to decide that.";
+/** The fixed words beside the board list as JSON. */
+export const BOARD_LIST_NOTE = `${BOARD_RECORD_LIMITS_TEXT} ${BOARD_HARM_TEXT}`;
+/** What a ticket's act was, by the step it would have settled. */
+export const BOARD_ACT_WORDS = {
+  "approach-check": "Approach check",
+  "copy-requirements": "Requirements copied",
+  "start-build": "Build started",
+  "start-review-round": "Review round",
+  "send-findings-back": "Message and new commit",
+  "clear-to-merge": "Merged",
+  "clean-up": "Lane ended",
+} as const;
+/** Why a step did not match, then why nobody can tell. */
+export const BOARD_WHY_WORDS = {
+  "another-act": "Something else came first",
+  "under-way": "Already under way when first seen",
+  "out-of-order": "Started out of the board's order",
+  "ended-after-gap": "Ended in a gap of the record",
+  "end-not-kept": "Its end was not kept",
+  "in-gap": "Happened in a gap of the record",
+  "no-start": "Start time not known",
+  "times-too-close": "Times too close to order",
+  "no-session": "No session seen at the opening",
+  "several-sessions": "Several matching sessions",
+  "merge-of-main-not-known": "Commit may only merge main",
+  "head-not-known": "Merged commit not known",
+  "act-of-another-step": "Belongs to another step",
+  "not-read": "Not read in time",
+  "damaged": "Record is damaged",
+  "unknown-step": "Step not known",
+} as const;
+
 /** The host's step, stop and action names, which it checks against these three tables. */
 export const BOARD_STEP_WORDS = {
   "approach-check": "Run the approach check",
@@ -643,6 +680,20 @@ const boardEntrySchema = zod.object({
   ticket: label(200).nullable(), kind: zod.enum(["step", "stop"]), name: label(200), action: label(200).nullable(), since: timestamp,
 }).strict();
 const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
+/** How the recorded steps of the window compare with what then happened. `harm` has one value, because nothing stores such a judgment. */
+const boardComparisonSchema = zod.object({
+  /** `sharePercent` is null below the least number of cases and for a step that cannot be proven. A case is every step but one with nothing yet. */
+  kinds: zod.array(zod.object({ step: label(200), same: count, another: count, cannotTell: count, nothingYet: count, isProvable: zod.boolean(), sharePercent: count.nullable() }).strict()),
+  /** Steps whose entry cannot be read. Each is also a row that cannot be told. */
+  damaged: count,
+  /** Why nobody can tell, the most frequent first. */
+  reasons: zod.array(zod.object({ why: label(200), count }).strict()),
+  /** The steps that did not match, then those nobody can tell. `notJudged` is what the step never looked at. */
+  rows: zod.array(zod.object({ ticket: label(200), step: label(200), since: timestamp.nullable(), result: zod.enum(["another", "cannot-tell"]), why: label(200), notJudged: zod.array(label(200)),
+    act: zod.object({ step: label(200), what: label(1000), at: timestamp.nullable() }).strict().nullable() }).strict()),
+  rowsLeftOut: count, orderNotCompared: count, openLong: count, gaps: count, harm: zod.literal("not-judged"),
+}).strict();
+export type BoardComparison = zod.output<typeof boardComparisonSchema>;
 const boardListSchema = zod.object({
   readAt: timestamp,
   /** Board setting fields that could not be read and fell back. */
@@ -658,6 +709,8 @@ const boardListSchema = zod.object({
   /** Damaged entries, each by its ticket or entry number. */
   damaged: zod.array(zod.string()),
   damagedLeftOut: count,
+  /** Absent from a host that does not compare, and when the setting names no project of the answer. */
+  comparison: boardComparisonSchema.optional(),
 }).strict();
 export type BoardList = zod.output<typeof boardListSchema>;
 
@@ -680,6 +733,27 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: (
   ];
 }
 
+function boardComparisonLines({ kinds, damaged, reasons, rows, rowsLeftOut, orderNotCompared, openLong, gaps }: BoardComparison, formatTime: (timestamp: string) => string): string[] {
+  const shown = kinds.filter(({ same, another, cannotTell, nothingYet }) => same + another + cannotTell + nothingYet > 0);
+  const notSettled = shown.reduce((total, { nothingYet }) => total + nothingYet, 0);
+  return [
+    `Steps of the last ${BOARD_WINDOW_DAYS} days against what then happened:`,
+    ...shown.length + damaged === 0 ? ["  No step recorded"] : [],
+    ...shown.map(({ step, same, another, cannotTell, nothingYet, isProvable, sharePercent }) => {
+      const cases = same + another + cannotTell;
+      const share = !isProvable ? "cannot be proven with what the host keeps" : sharePercent === null ? `${cases} of ${BOARD_SHARE_MIN_CASES} cases needed for a share` : `${sharePercent}% the same`;
+      return `  ${wordsFor(BOARD_STEP_WORDS, step)}: ${same} the same, ${another} another, ${cannotTell} can't tell, ${nothingYet} nothing yet; ${share}`;
+    }),
+    `  Not settled yet: ${notSettled}. Open for more than 24 hours: ${openLong}. Gaps in the record: ${gaps}. Unreadable steps: ${damaged}`,
+    ...orderNotCompared === 0 ? [] : [`  Order not compared: ${orderNotCompared} of the same builds`],
+    ...reasons.length === 0 ? [] : ["  Can't tell, by reason:", ...reasons.map(({ why, count: times }) => `    ${times}  ${wordsFor(BOARD_WHY_WORDS, why)}`)],
+    ...rows.map(({ ticket, step, since, result, why, act, notJudged }) => `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${since === null ? "" : `, since ${formatTime(since)}`}: ${result === "another" ? "another step" : "can't tell"}. ${wordsFor(BOARD_WHY_WORDS, why)}`
+      + (act === null ? "" : `. ${wordsFor(BOARD_ACT_WORDS, act.step)}: ${act.what}${act.at === null ? "" : `, ${formatTime(act.at)}`}`) + (notJudged.length === 0 ? "" : `. Not looked at: ${notJudged.join(", ")}`)),
+    ...rowsLeftOut === 0 ? [] : [`  ${rowsLeftOut} more left out`],
+    `  ${BOARD_HARM_TEXT}`,
+  ];
+}
+
 /** The answer as text. */
 export function boardListLines(list: BoardList, formatTime: (timestamp: string) => string): string[] {
   const stops = list.stops.flatMap(({ group, types }) => [
@@ -693,6 +767,7 @@ export function boardListLines(list: BoardList, formatTime: (timestamp: string) 
     // With the setting's projects unread, nothing can be said about which it names.
     ...(list.unreadable.includes("projects") ? [] : list.projects.length === 0 ? ["The board setting names no project"] : list.projects.flatMap((project) => boardProjectLines(project, formatTime))),
     ...(list.projects.some(({ named }) => named) ? [`Stops in the last ${BOARD_WINDOW_DAYS} days:`, ...stops, BOARD_RECORD_LIMITS_TEXT] : []),
+    ...(list.comparison === undefined ? [] : boardComparisonLines(list.comparison, formatTime)),
     ...(list.damaged.length === 0 ? [] : [`Entries that cannot be read: ${list.damaged.join(", ")}${more}`]),
   ];
 }

@@ -524,7 +524,7 @@ void test("tracked-work show prints the project's recorded stops, says how many 
   assert.equal(Number(leftOut?.trim().split(" ")[0]), 1500 - rows.length);
   assert.ok(out.includes("    1500  Pull request is a draft"));
   const json = JSON.parse((await cairn("show", itemId, "--json")).out[0]!) as { board: { note: string; projects: { named: boolean }[] } };
-  assert.equal(json.board.note, "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.");
+  assert.equal(json.board.note, "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted. Would a wrong step have done harm: not judged. A person has to decide that.");
   assert.deepEqual(json.board.projects.map(({ named }) => named), [true]);
   assert.equal((await onHost("board-setting", "--projects", "none")).code, 0);
   assert.equal((await cairn("show", itemId)).out.at(-1), "  The board setting does not name this project");

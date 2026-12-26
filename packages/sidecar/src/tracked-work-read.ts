@@ -25,7 +25,9 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
+import { readBoardComparison, type ComparisonSources } from "./tracked-work-board-comparison.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput } from "./tracked-work-page.ts";
+import type { BoardListDraft } from "./tracked-work-board-record.ts";
 import { buildRowReader } from "./tracked-work-build-tokens.ts";
 import { reviewTokensList } from "./tracked-work-review-tokens.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
@@ -298,7 +300,7 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; directorWait?: (() => DirectorWait) | undefined }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; directorWait?: (() => DirectorWait) | undefined; board?: ComparisonSources }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -517,10 +519,18 @@ export function createTrackedWorkDispositions(
   function readBoard(requestId: string, store: TrackedWorkStore, itemId: string | undefined): Reply {
     const listed = store.boardList(itemId, reportUnreadSetting);
     switch (listed.kind) {
-      case "read": return fitSlice(requestId, listed.draft, encodeBoardList);
+      case "read": return fitSlice(requestId, withComparison(store, listed.draft), encodeBoardList);
       case "not-found": return refuse(requestId, "not-found", "No tracked project has that item ID", "request");
       case "setting-not-read": return refuse(requestId, "internal", "Board setting could not be read");
     }
+  }
+
+  /** Added only for projects the setting names. One cut holds for the entries of each project and for the steps that did not match. */
+  function withComparison(store: TrackedWorkStore, draft: BoardListDraft): BoardListDraft {
+    const named = draft.slice(0).projects.flatMap((project) => project.named ? store.item(project.itemId)?.projectRef ?? [] : []);
+    if (options.board === undefined || named.length === 0) return draft;
+    const compared = readBoardComparison(store, options.board, named, now());
+    return { available: Math.max(draft.available, compared.available), slice: (take) => ({ ...draft.slice(take), comparison: compared.slice(take) }) };
   }
 
   function readReviewTokensList(requestId: string, input: PageInput): Reply {

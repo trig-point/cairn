@@ -391,8 +391,8 @@ export const reviewTokenCountsSchema = zod.object({
   output: nonNegative.nullable(),
 }).strict();
 export type ReviewTokenCounts = zod.output<typeof reviewTokenCountsSchema>;
-/** One pull request's rounds that no later record replaced: when each was recorded, the commit it judged, and whether its result was recorded. */
-const recordedRoundsSchema = zod.array(zod.object({ recordedAt: timestamp, commit: zod.string(), judged: zod.boolean() }).strict());
+/** One pull request's rounds that no later record replaced: when each was recorded, the commit it judged, and whether its result was recorded. `startedAt` is absent when no start is known. */
+const recordedRoundsSchema = zod.array(zod.object({ recordedAt: timestamp, startedAt: timestamp.optional(), commit: zod.string(), judged: zod.boolean() }).strict());
 const reviewTokensSnapshotSchema = zod.object({
   /** `recorded` is absent on answers stored before it was read. */
   pullRequests: zod.array(reviewTokenCountsSchema.extend({ recorded: recordedRoundsSchema.optional() })),

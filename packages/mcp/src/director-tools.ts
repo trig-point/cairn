@@ -11,7 +11,7 @@ import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} fr
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
-import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {BOARD_LIST_NOTE, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -331,7 +331,7 @@ function readList(options: DirectorToolOptions, list: "review-tokens" | "board")
 			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
 		}
 		const read = decodeBoardListTolerant(reply.slice);
-		return read.ok ? line(JSON.stringify({...read.value, note: BOARD_RECORD_LIMITS_TEXT})) : failure("invalid-reply");
+		return read.ok ? line(JSON.stringify({...read.value, note: BOARD_LIST_NOTE})) : failure("invalid-reply");
 	});
 }
 
@@ -506,7 +506,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"directorWait how long questions waited for the director (its open questions go back 30 days). " +
 			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read. ` +
 			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
-			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
+			"the share of the last 7 days that was recorded, and the stops of those days counted by type. " +
+			"Under comparison it says how the steps of those days compare with what then happened to their tickets: counts for each kind of step, why nobody can tell, and the steps that did not match.",
 		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name, list}) => list === undefined ? readReady(options, name) : readList(options, list));

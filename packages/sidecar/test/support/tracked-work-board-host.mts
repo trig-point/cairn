@@ -45,7 +45,7 @@ export const unstamped = (lane: AttributedAgentStateMessage) => ({ ...lane, mess
 export function host(context: TestContext, members: Readonly<Record<string, WorkflowCategory>> = { "CAI-1": "unstarted" }, planned: readonly string[] = ["CAI-1"]) {
   const folder = mkdtempSync(join(tmpdir(), "tracked-work-board-facts-"));
   const path = join(folder, "tracked-work.sqlite");
-  const opened = TrackedWorkStore.open(path, { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
+  const opened = TrackedWorkStore.open(path, { now: () => new Date(run.now), busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });

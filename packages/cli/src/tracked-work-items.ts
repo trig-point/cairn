@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
-  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  BOARD_LIST_NOTE, BOARD_OVER_LIMIT_WORDS, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type BoardList, type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -162,7 +162,7 @@ async function showItem(context: ItemsContext, itemId: string, json: boolean): P
   const { detail } = summary.selection;
   if (json) {
     const board = await readBoard(context, itemId);
-    context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, numbers: summary.numbers, detail, ..."board" in board ? { board: { ...board.board, note: BOARD_RECORD_LIMITS_TEXT } } : board })));
+    context.print(escapeUnprintable(JSON.stringify({ item: entry, sources: summary.sources, numbers: summary.numbers, detail, ..."board" in board ? { board: { ...board.board, note: BOARD_LIST_NOTE } } : board })));
     return 0;
   }
   for (const line of showLines(entry, summary, detail)) context.print(line);

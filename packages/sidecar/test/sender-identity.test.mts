@@ -390,6 +390,7 @@ void test("a store of the earlier form keeps its rows, and one that cannot be re
   assert.equal(store.directorWait().state, "read");
   assert.equal(store.recordDelivery({ deliveryId: FIRST_ID, nodeId: "mac", sessionId: "session-a", sender: OPERATOR }), "taken");
   assert.deepEqual(broken.directorWait(), { state: "not-read" });
+  assert.deepEqual([store.deliveriesTo(["session-a"], 0), store.deliveriesTo(["session-a"], 1), store.deliveriesTo(["session-b"], 0), broken.deliveriesTo(["session-a"], 0)], [[{ sessionId: "session-a", atMs: 0 }], [], [], undefined]);
 });
 
 const FIRST_ID = "0123456789abcdef";

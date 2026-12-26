@@ -175,6 +175,21 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 - **Under "Blocked by".** Such a task stays in the waiting list there while a direct prerequisite is not done or an outside event holds it (`BlockedBy`, `IssuesBottom.tsx`).
 - **On the command line.** `cairn tracked-work show` prints one line for each such task and for each task after one. `--json` gives them as `state`, `notRead` and `afterUnread`.
 
+## Recorded next steps against what happened
+
+For each project the board setting names, `cairn tracked-work show <item id>` compares the next steps of the last seven days with what then happened. The director's tool `tracked_work_ready_read` gives the same under `comparison` when `list` is `board`.
+
+| Result | Meaning |
+| --- | --- |
+| the same | The first act that followed is the step. |
+| another | Something else came first, or the act was already under way when the step was first seen. A build out of the board's order counts here too. |
+| can't tell | The stored times or reads do not settle it. The reason stands with the step and is counted. |
+| nothing yet | No act has followed, or a read after it is still missing. |
+
+- **The share.** From 10 cases on, each kind of step shows how many were the same. A case nobody can tell counts against it.
+- **Findings sent back.** Cairn cannot prove this step, because it does not keep what a message said or whether a commit only merges main.
+- **Harm.** Whether a wrong step would have done harm is not judged. Read the list of steps that did not match and decide.
+
 ## Blocking links the plan does not have
 
 The plan owns the order of its tasks, and nobody copies its dependencies into Linear. A project's Notes list a Linear blocking link only when the plan disagrees with it (`compare`, `packages/sidecar/src/tracked-work-keel-notes.ts`).

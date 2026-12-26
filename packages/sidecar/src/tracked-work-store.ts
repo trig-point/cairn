@@ -41,7 +41,7 @@ import {
   type TrackedState,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
-import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardEvidence, readBoardList, readBoardRecord, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
+import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord, type BoardSteps } from "./tracked-work-board-record.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
@@ -558,6 +558,10 @@ export class TrackedWorkStore {
 
   public boardEvidence(): BoardEvidence {
     return readBoardEvidence(this.#database);
+  }
+
+  public boardSteps(sinceMs: number): BoardSteps {
+    return readBoardSteps(this.#database, sinceMs);
   }
 
   /** The next steps and stops of the projects the board setting names, or of one tracked project. Throws when the record cannot be read. */

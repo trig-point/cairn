@@ -411,7 +411,7 @@ void test("the board read with the board list answers each named project's next 
 	const sidecar = await host(context, () => reply);
 	const answer = await (await machine(context, sidecar.port, {})).call(ask);
 	assert.deepEqual([JSON.parse(answer.text), sidecar.connections[0]?.frames.at(-1)?.request],
-		[{...list, note: "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted."}, '{"list":"board"}']);
+		[{...list, note: "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted. Would a wrong step have done harm: not judged. A person has to decide that."}, '{"list":"board"}']);
 	const failed = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
 	const refused = await (await machine(context, failed.port, {})).call(ask);
 	assert.deepEqual([refused.isError, refused.text.startsWith("[unavailable]")], [true, true]);
