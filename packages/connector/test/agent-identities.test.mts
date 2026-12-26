@@ -65,6 +65,19 @@ void test("re-registering in the same terminal keeps the launch process only for
   }
 });
 
+void test("only the same launch of a conversation registered again keeps its paid key", async (context) => {
+  const launchProcess = { pid: 11, startedAtMs: 1_783_000_000_000 };
+  const record: AgentIdentityRecord = { ...claudeRecord(FIRST_ID, "session-1"), launchId: "launch-1", launchTerminalId: "term-1",
+    launchProcess, launchSettings: { permissionMode: "default", paidKey: "work" } };
+  const again = { ...record, cairnAgentId: SECOND_ID, launchSettings: { permissionMode: "default" as const } };
+  for (const [observedPid, expected] of [[11, "work"], [12, undefined]] as const) {
+    const path = await scratchStore(context);
+    assert.deepEqual(await recordAgentIdentity(path, record, []), { kind: "recorded" });
+    const registered = await registerAgentIdentity(path, again, [], record.launchId, observedPid);
+    assert.equal(registered.launchSettings?.paidKey, expected, `foreground PID ${observedPid}`);
+  }
+});
+
 void test("a conversation registered again in another terminal sends no repository until that launch verifies one", async (context) => {
   const path = await scratchStore(context);
   const unchecked: AgentIdentityRecord = {

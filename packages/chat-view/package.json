@@ -17,6 +17,7 @@
     "./textRules": "./src/textRules.ts",
     "./TicketLink": "./src/TicketLink.tsx",
     "./ticketFactsSource": "./src/ticketFactsSource.ts",
+    "./windowsPaths": "./src/windowsPaths.ts",
     "./ChatPanel": "./src/ChatPanel.tsx",
     "./chatTextSize": "./src/chatTextSize.ts",
     "./chatTypes": "./src/chatTypes.ts",
