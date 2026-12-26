@@ -44,8 +44,10 @@ void test("CAI-3160 win32: uninstall takes Cairn's entries out of the user Path,
   assert.ok(fixture.output.includes(`Kept ${agentEntry} in your user Path: your agent CLIs are there.`), fixture.output.join("\n"));
   for (const entry of cairnEntries) assert.ok(fixture.output.includes(`Removed ${entry} from your user Path.`), fixture.output.join("\n"));
   fixture.output.length = 0;
-  assert.equal(await runUninstallCommand(["--yes"], context), 0, fixture.output.join("\n"));
+  assert.equal(await runUninstallCommand(["--yes", "--remove-agent-clis"], context), 0, fixture.output.join("\n"));
   assert.ok(fixture.output.includes("Nothing to remove."), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes(`Kept ${agentEntry} in your user Path. Remove it in Environment Variables if you don't need it.`), fixture.output.join("\n"));
+  assert.deepEqual(path, ["C:\\Other\\bin", agentEntry]);
   fixture.output.length = 0;
   const unreadable: UserPath = { entriesInside: () => Promise.reject(new Error("registry access denied")) };
   assert.equal(await runUninstallCommand(["--yes"], { ...context, userPath: unreadable }), 0, fixture.output.join("\n"));

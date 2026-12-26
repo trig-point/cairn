@@ -1,5 +1,6 @@
 import { planDeletion, type DeletionInputs, keyMaterial } from "./uninstall-legacy-corpus.ts";
 import { join } from "node:path";
+import { MEMBER_TUNNEL_NAME_PLACEHOLDER } from "@cairn/contract/install-config";
 import { BACKUP_GITHUB_SSH_HOST, type CairnConfig } from "@cairn/contract/config";
 import { parseGithubRepository } from "./backup/git.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -76,7 +77,7 @@ export async function offMachineNotices(inputs: OffMachineInputs): Promise<{ lin
   const cloudflare: string[] = [];
   const { tunnels, fromSetup } = await recordedTunnels(inputs.cairnState, cloudflare);
   const tunnel = inputs.config?.tunnel;
-  if (tunnel?.id !== undefined) tunnels.set(tunnel.name, tunnel.id);
+  if (tunnel !== undefined && tunnel.name !== MEMBER_TUNNEL_NAME_PLACEHOLDER && (tunnel.id !== undefined || !tunnels.has(tunnel.name))) tunnels.set(tunnel.name, tunnel.id);
   for (const [name, id] of tunnels) cloudflare.push(`Delete this yourself: Cloudflare tunnel ${name}${id === undefined ? "" : ` (${id})`}, in Zero Trust > Networks > Tunnels.`);
   for (const hostname of [tunnel?.browserHostname, tunnel?.uplinkHostname, tunnel?.relayHostname, tunnel?.webhookHostname]) {
     if (hostname !== undefined) cloudflare.push(`Delete this yourself: Cloudflare DNS record ${hostname}, in the zone's DNS > Records.`);
@@ -88,5 +89,5 @@ export async function offMachineNotices(inputs: OffMachineInputs): Promise<{ lin
   }
   lines.push(...await credentialsLine(inputs));
   if (fromSetup) lines.push("Left the Cloudflare Zero Trust organization and its One-time PIN login: setup adds them only to an account that has none, and uninstall keeps them.");
-  return { lines, cloudflare };
+  return { lines, cloudflare: [...new Set(cloudflare)] };
 }

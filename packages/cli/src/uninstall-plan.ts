@@ -68,6 +68,7 @@ export type UninstallContext = ProgressContext & Readonly<{
   sourceCheckout?: string;
   /** Without `ask`, agent CLIs are kept unless --remove-agent-clis is passed. */
   ask?: (question: string) => Promise<boolean>;
+  removeAgentClis?: boolean;
   /** Windows only: true when another process holds the file open; tests pass a fake (CAI-3724). */
   heldOpen?: (path: string) => Promise<boolean>;
   muxTools?: ToolRunner;
@@ -583,7 +584,7 @@ function planBootstrapChanges(context: UninstallContext, home: string, bootstrap
   const agentFolders = [join(home, ".local", "bin"), ...context.platform === "win32" && localAppData !== undefined ? [join(localAppData, "Programs", "OpenAI", "Codex", "bin")] : []];
   return planBootstrap({ root: bootstrap.root, tools: bootstrap.tools, bin: bootstrap.bin, agentFolders, platform: context.platform,
     profileFolders: [context.environment.ZDOTDIR || home, home], protectedRoots, retained, git: context.git,
-    userPath: context.userPath });
+    userPath: context.userPath, removeAgentClis: context.removeAgentClis === true });
 }
 
 /** Every checkout and agent login uninstall knows of is named as kept; it never removes one anywhere. */

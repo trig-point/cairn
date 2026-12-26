@@ -16,7 +16,7 @@ import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { finishTests, test as sharedTest } from "./support/shared-test-powershell.mts";
-import { request, type Fixture, sandbox, scratchHome, put, windowsServices, plantInventory } from "./support/uninstall-fixture.mts";
+import { domain, request, type Fixture, sandbox, scratchHome, put, windowsServices, plantInventory } from "./support/uninstall-fixture.mts";
 
 const root = "D:\\data 100%\\Cairn";
 const removal = { tools: win32.join(root, "tools"), bin: win32.join(root, "bin"), root, launchers: [win32.join(root, "bin", "cairn.cmd"), win32.join(root, "bin", "cairn.mjs")] };
@@ -220,6 +220,9 @@ void sharedTest("CAI-3187 win32: when the after-exit removal cannot start, both 
   assert.equal(await runUninstallCommand(["--yes"], run.context), 1, fixture.output.join("\n"));
   const output = fixture.output.join("\n");
   for (const path of [run.tools, run.bin]) assert.ok(fixture.output.some((line) => line.startsWith(`Kept ${path}: `) && line.includes("Remove-Item -LiteralPath")), output);
+  await assert.rejects(readFile(fixture.paths.configPath), { code: "ENOENT" });
+  const line = `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`;
+  assert.equal(fixture.output.filter(notice => notice === line).length, 1, output);
   assert.match(output, /cmd\.exe missing/u);
   assert.equal(output.includes("Cairn uninstall completed."), false, output);
 }));

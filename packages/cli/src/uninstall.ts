@@ -452,23 +452,18 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
 function printNothingLeft(plan: UninstallPlan, context: UninstallContext, confirmed: boolean): number {
   if (plan.nothingToRemove) context.print("Nothing to remove.");
   plan.left.forEach(context.print);
-  plan.cloudflare.forEach(context.print);
+  if (!confirmed) plan.cloudflare.forEach(context.print);
   for (const kept of plan.state.kept) if (confirmed || kept.volume === undefined) context.print(keptLine(kept, context.platform));
   if (!confirmed) previewHeld(plan.state, context.print);
   if (plan.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
   return [reportMcp(plan.mcp, context.print), reportHerdrSigning(plan.herdrSigning, context.print)].every(Boolean) ? 0 : 1;
 }
 
-function printCompletion(plan: UninstallPlan, print: (line: string) => void): void {
-  print("Cairn uninstall completed.");
-  plan.cloudflare.forEach(print);
-}
-
 /** After the locked apply: start the after-exit removal, or name the bootstrap folders when the registry or an agent CLI is unconfirmed. */
 async function finishApplied(plan: UninstallPlan, registryConfirmed: boolean, context: UninstallContext): Promise<number> {
   if (!registryConfirmed) { printKept(plan.state, context, true); return 1; }
   await removeAfterExit(plan, context);
-  printCompletion(plan, context.print);
+  context.print("Cairn uninstall completed.");
   return 0;
 }
 
@@ -487,7 +482,7 @@ async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: U
     return 1;
   }
   await removeAfterExit(plan, context);
-  printCompletion(plan, context.print);
+  context.print("Cairn uninstall completed.");
   return 0;
 }
 
@@ -670,11 +665,8 @@ async function idleReplay(initial: UninstallPlan, loaded: LoadedReceipt, context
   // As on the full path, an agent CLI or keychain left unchecked keeps the bootstrap tools for the rerun.
   if (![reportMcp(initial.mcp, context.print), reportHerdrSigning(initial.herdrSigning, context.print)].every(Boolean)) { printKept(initial.state, context, true); return 1; }
   if (initial.state.afterExit !== undefined && !kept) await removeAfterExit(initial, context);
-  if (!initial.namedOnly && code === 0) printCompletion(initial, context.print);
-  else {
-    initial.cloudflare.forEach(context.print);
-    if (initial.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
-  }
+  if (initial.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
+  else if (code === 0) context.print("Cairn uninstall completed.");
   return code;
 }
 
@@ -689,6 +681,7 @@ async function askToUninstall(initial: UninstallPlan, preview: ReplayPlan, loade
 }
 
 export async function runUninstallCommand(argumentsList: readonly string[], context: UninstallContext): Promise<number> {
+  context = { ...context, removeAgentClis: argumentsList.includes("--remove-agent-clis") };
   const path = join(tmpdir(), `cairn-uninstall-${randomUUID()}.jsonl`);
   let attempted = false;
   try {
@@ -750,13 +743,16 @@ async function settled(context: UninstallContext, run: (removal: Removal, locks:
   try {
     const code = await run(removal, locks);
     return await settleCodexLogins(removal, context) ? code : 1;
-  } finally { locks.release?.(); }
+  } finally {
+    try { removal.plan?.cloudflare.forEach(context.print); }
+    finally { locks.release?.(); }
+  }
 }
 
 async function uninstallWithCommands(argumentsList: readonly string[], context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
   if (!usageValid(argumentsList)) { context.print(UNINSTALL_USAGE); return 2; }
   const confirmed = argumentsList.includes("--yes");
-  const removeAgentClis = argumentsList.includes("--remove-agent-clis");
+  const removeAgentClis = context.removeAgentClis === true;
   if (!["darwin", "win32"].includes(context.platform)) {
     context.print("Linux uninstall refuses before changing anything; host installation is unqualified.");
     return 1;

@@ -30,7 +30,7 @@ export type BootstrapPlan = Readonly<{
   helpers: { key: string; values: readonly string[]; after: readonly string[] }[]; unresolvedHelpers: string[]; remaining: string[]; named: string[];
 }>;
 /** `bin` is the launcher folder; `agentFolders` are the folders setup puts on PATH for the agent CLIs. */
-type Inputs = Readonly<{ root: string; tools: string; bin: string; agentFolders: readonly string[]; platform: NodeJS.Platform; profileFolders: readonly string[];
+type Inputs = Readonly<{ root: string; tools: string; bin: string; agentFolders: readonly string[]; removeAgentClis?: boolean; platform: NodeJS.Platform; profileFolders: readonly string[];
   protectedRoots: readonly string[]; retained?: RetainedOwnership | undefined; git: GitGlobalConfig; userPath: UserPath }>;
 
 function gitEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -252,7 +252,9 @@ async function planWindowsPath(inputs: Inputs, plan: BootstrapPlan): Promise<voi
   } catch (error) { plan.remaining.push(`User Path unchecked under ${inputs.root}: ${error instanceof Error ? error.message : String(error)}.`); }
   for (const folder of inputs.agentFolders) try {
     for (const entry of await inputs.userPath.entriesInside(folder, false)) {
-      plan.named.push(`Kept ${entry} in your user Path: your agent CLIs are there.`);
+      plan.named.push(inputs.removeAgentClis
+        ? `Kept ${entry} in your user Path. Remove it in Environment Variables if you don't need it.`
+        : `Kept ${entry} in your user Path: your agent CLIs are there.`);
     }
   } catch (error) { plan.remaining.push(`User Path unchecked under ${folder}: ${error instanceof Error ? error.message : String(error)}.`); }
 }

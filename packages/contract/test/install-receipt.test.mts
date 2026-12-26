@@ -106,6 +106,16 @@ void test("CAI-3269: a complete last line without a newline is read, not torn, a
   assert.deepEqual(receipt?.runs.map(({ writer, ended }) => [writer, ended]), [["install-host", true], ["model-gateway", false]]);
 }));
 
+void test("a legacy tunnel receipt remains readable without the cloudflared path", async () => scratch(async (home) => {
+  const path = receiptPath({ HOME: home }, "darwin")!;
+  const entry = { at: AT.toISOString(), run: "legacy", writer: "setup", kind: "remote", resource: "tunnel",
+    name: "cairn-node", id: "tunnel-id", where: "Zero Trust > Networks > Tunnels", ownership: "created" };
+  await writeFile(path, JSON.stringify({ ...entry, cloudflared: join(home, "tools", "cloudflared") }) + "\n");
+  const receipt = await readReceipt(path);
+  assert.deepEqual(receipt?.unreadable, []);
+  assert.deepEqual(receipt?.entries, [entry]);
+}));
+
 void test("CAI-3269: a run with no end marker shows as unfinished, and a cut-off last line is torn", async () => scratch(async (home) => {
   const environment = { HOME: home };
   await markReceipt(environment, "darwin", "install-host", "begin", AT);
