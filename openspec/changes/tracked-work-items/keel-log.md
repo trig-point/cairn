@@ -60,3 +60,6 @@
 - 2026-12-25 | 9.30 | dependency | split | It reads the evidence of 9.34.
 - 2026-12-25 | 9.9 | dependency | split | It also shows the number of 9.33.
 - 2026-12-25 | 9.31 | dependency | other | The Cairn release it waited for is installed.
+- 2026-12-25 | 9.35 | added | other | The operator reported that a click takes three seconds to select a project.
+- 2026-12-25 | 9.36 | added | other | The operator asked for one label instead of two on a waiting box.
+- 2026-12-25 | 9.37 | added | split | Split from 9.30: the store that records the rounds is changed on its own.
