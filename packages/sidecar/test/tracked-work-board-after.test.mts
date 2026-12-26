@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { REVIEW_TOKENS_SUBJECT, REVIEWS_SUBJECT } from "@cairn/contract/tracked-work";
 import { BOARD_AFTER_MAX_BYTES, BOARD_AFTER_MAX_STEPS, boardListLines, decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
+import { dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, type ReviewToolStore } from "@cairn/review-store";
+import { readReviewTokens } from "../src/host-review-reads.ts";
+import { boardReviewsToRead } from "../src/tracked-work-board-after.ts";
 import type { BoardFinding, BoardPass } from "../src/tracked-work-board-record.ts";
 import { createTrackedWorkDispositions, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { at, fleetOf, host, issue, laneOn, MINUTE, PROJECT, pull, START } from "./support/tracked-work-board-host.mts";
@@ -230,6 +237,19 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     "    12:20  Lane last seen: box/builder",
     "    Pull requests not read",
   ]],
+  ["a step recorded under the key from before a move has the lane and the check of the new key, which the host asks for too", ({ run, on, pass, step, reviews }) => {
+    pass(5, { answers: [{ ...step(5, "CAI-1", "start-build"), ticketKey: "OLD-1" }] });
+    run.store.saveOutsideTickets("linear", new Map([["OLD-1", { failure: null, answer: { readAt: time(6), ticket: { issueId: "id-CAI-1", key: "NEW-1", url: "https://localhost/issue/NEW-1", statusName: "Started", category: "started" } } }]]));
+    on(10, () => { run.links("CAI-1"); run.see(fleetOf([laneOn("box", "NEW-1", "running", "builder")])); });
+    const { tickets } = boardReviewsToRead(run.store, run.now, assert.fail);
+    assert.deepEqual(tickets, ["OLD-1", "NEW-1"]);
+    reviews(20, { tickets: tickets.map((ticket) => ({ ticket, check: ticket === "NEW-1" ? { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } : null })) });
+  }, [
+    "  OLD-1  Start the build, first seen 12:05, until now",
+    "    12:08  Approach check ended: run-1, approved, 2 of 2",
+    "    12:10  Lane first seen: box/builder",
+    "    12:10  Lane last seen: box/builder",
+  ]],
 ];
 for (const [name, act, lines] of CASES) void test(name, (context) => {
   const own = board(context);
@@ -237,6 +257,40 @@ for (const [name, act, lines] of CASES) void test(name, (context) => {
   own.pass(0);
   act(own);
   assert.deepEqual(own.linesAt(60), lines);
+});
+
+void test("a merged pull request's round stands at its start as the review store answers it, and at its record without one", async (context) => {
+  const { run, on, pass, step, status, reviews, linesAt } = board(context);
+  const folder = mkdtempSync(join(tmpdir(), "board-rounds-"));
+  const options = { databasePath: join(folder, "reviews.sqlite"), environment: {} };
+  const database = new DatabaseSync(options.databasePath);
+  database.exec(`BEGIN; ${readFileSync(new URL("../../review-store/test/revision-2.sql", import.meta.url), "utf8")} INSERT INTO store_meta VALUES ('schema_revision', '2'); COMMIT`);
+  database.close();
+  const writer = openReviewRoundWriter(options);
+  for (const [commit, minute, startedAt] of [[HEAD, 22, time(16)], [NEXT, 25, undefined]] as const) {
+    assert.equal(writer.recordRound({ correlationId: `round-${minute}`, repo: "o/r", targetRef: commit, pr: 7, changedFiles: [], findings: [],
+      census: [{ seatId: "codex", inspected: [], outcome: { status: "unavailable", reason: "busy" }, ...startedAt && { startedAt, durationMs: 1, durationSource: "measured", timedOut: false } }] }, time(minute)).ok, true);
+  }
+  writer.close();
+  const history = openReviewHistory(options);
+  context.after(() => { history.close(); rmSync(folder, { recursive: true, force: true }); });
+  const store: ReviewToolStore = { ...history, write: () => assert.fail("a read writes nothing") };
+  pass(0);
+  pass(5, { answers: [step(5, "CAI-1", "start-review-round")] });
+  pass(20, { answers: [step(20, "CAI-1", "clear-to-merge")] });
+  on(30, () => run.links("CAI-1", 7));
+  status(30, 7, "merged", { mergedAt: time(28) });
+  reviews(30, { tickets: [{ ticket: "CAI-1", check: null }] });
+  const answer = await readReviewTokens((operation) => Promise.resolve(dispatchReviewHistoryTool(operation, store)), { pullRequests: [{ repository: "o/r", number: 7 }], since: time(0) }, null, new AbortController().signal, () => new Date(run.now));
+  run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, answer);
+  run.see(fleetOf());
+  assert.deepEqual(linesAt(60), [
+    "  CAI-1  Clear to merge, first seen 12:20, until now",
+    "    12:25  Review round recorded: o/r#7 round 2, commit bbbbbbbbb",
+    "    12:28  Merged: o/r#7, head aaaaaaaaa",
+    "  CAI-1  Start a review round, first seen 12:05, until 12:20",
+    "    12:16  Review round started: o/r#7 round 1, commit aaaaaaaaa",
+  ]);
 });
 
 void test("this part keeps its own two limits, with the steps in force first, and goes before any open step when the reply is too large", (context) => {

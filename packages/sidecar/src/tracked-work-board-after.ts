@@ -143,13 +143,14 @@ const confirmedOf = <Confirmed>(read: Readonly<{ confirmed: Confirmed | null } |
 
 const wholeReadingOf = (row: Row & Readonly<{ confirmed: Read | null }> | { outcome: "unread" }): Reading => "latest" in row ? readingOf(row.confirmed ?? undefined, [row]) : NEVER;
 
-/** Every key a ticket goes by: that of its steps and, after a move to another team, the older one that the plan still names. */
+/** Every key a ticket goes by: that of its steps and, after a move to another team, both the older one that the plan still names and the one it has now. */
 function keysByTicket(store: TrackedWorkStore, steps: readonly BoardEntry[]): ReadonlyMap<string, ReadonlySet<string>> {
   const keys = new Map(steps.map(({ subject }) => [refKey(subject.ref), new Set<string>()]));
   for (const { subject, ticketKey } of steps) keys.get(refKey(subject.ref))!.add(ticketKey!.toUpperCase());
   for (const { itemId } of store.listItems()) for (const { issueRef, planKey } of store.readyWaits(itemId)) keys.get(refKey(issueRef))?.add(planKey.toUpperCase());
   for (const connectionId of new Set(steps.map(({ subject }) => subject.ref.connectionId))) for (const [key, { answer }] of store.outsideTickets(connectionId)) {
-    if (answer?.ticket) keys.get(refKey({ connectionId, externalId: answer.ticket.issueId }))?.add(key.toUpperCase());
+    const own = answer?.ticket ? keys.get(refKey({ connectionId, externalId: answer.ticket.issueId })) : undefined;
+    own?.add(key.toUpperCase()).add(answer!.ticket!.key.toUpperCase());
   }
   return keys;
 }
