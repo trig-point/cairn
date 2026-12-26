@@ -1076,7 +1076,6 @@ export class ActionExecutor {
   private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
-  private readonly clearedLines = new WeakSet<object>();
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -5110,10 +5109,24 @@ export class ActionExecutor {
     if (terminal !== local.terminalId || typeof cwd !== "string" || !absolute || directory(cwd) !== directory(local.cwd)) {
       throw new ActionRefusalError("not-authorized", "Resume pane changed.");
     }
+  }
+
+  /**
+   * Runs right before each line of a resume is typed: our own earlier line settles, the pane is looked at, and
+   * for a start Cairn makes by itself the input line is dropped.
+   */
+  private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
+    if (local.stillFree === undefined && local.unasked !== true) return;
+    // Never a Ctrl+C into a line of ours that still runs.
+    await this.settleTypedShell(entry, local.paneId);
     if (local.stillFree !== undefined && !await local.stillFree()) {
       throw new ActionRefusalError("source-held", "The conversation is open elsewhere.");
     }
-    if (local.unasked === true && !this.clearedLines.has(local)) await this.clearPaneLine(entry, local);
+    if (local.unasked !== true) return;
+    await this.clearPaneLine(entry, local);
+    // A shell draws a new prompt after Ctrl+C, and Herdr starts nothing while a prompt hook is in front.
+    entry.shellTyped = true;
+    await this.settleTypedShell(entry, local.paneId);
   }
 
   /**
@@ -5126,7 +5139,6 @@ export class ActionExecutor {
     for (let press = 0; press < 2; press += 1) {
       await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
     }
-    this.clearedLines.add(local);
   }
 
   private agentPermissionFlags(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): readonly string[] {
@@ -5865,6 +5877,7 @@ export class ActionExecutor {
     const beforeWrite = local === undefined ? verifyWindowsShell : async () => {
       await verifyWindowsShell?.();
       await this.checkLocalResumePane(entry, local);
+      await this.readyPaneLine(entry, local);
     };
     if (local === undefined && shell === undefined && expectedTerminal !== undefined) await this.readBoundLaunchPane(entry, paneId, expectedTerminal);
     await this.requestDaemon(entry, "pane.send_input", { ...params, text, keys: ["Enter"] }, "ok", deadline, {
@@ -6025,7 +6038,10 @@ export class ActionExecutor {
       await this.requestDaemon(entry, "pane.send_input", {
         ...params, text: probe.text, keys: ["Enter"],
       }, "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; },
-        ...(local === undefined ? {} : { beforeWrite: () => this.checkLocalResumePane(entry, local) }) });
+        ...(local === undefined ? {} : { beforeWrite: async () => {
+          await this.checkLocalResumePane(entry, local);
+          await this.readyPaneLine(entry, local);
+        } }) });
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
@@ -6083,6 +6099,7 @@ export class ActionExecutor {
           await this.readBoundLaunchPane(entry, paneId, terminal);
           if (local !== undefined) await this.checkLocalResumePane(entry, local);
           await this.verifyPaneCliShell(entry, paneId, shell, deadline);
+          if (local !== undefined) await this.readyPaneLine(entry, local);
         },
       });
       while (!deadline.expired()) {
@@ -6468,6 +6485,7 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
+      await this.readyPaneLine(entry, local);
     } };
   }
 

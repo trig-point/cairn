@@ -150,7 +150,7 @@ export class RestartSweep {
     const records = await this.records();
     const { lists } = this;
     // The connection can change during the read.
-    if (!this.worked || lists === undefined) return { state: "waiting", ...words };
+    if (!this.worked || lists === undefined) return { state: this.options.gate === undefined ? "off" : "waiting", ...words };
     return { ...this.listOf(records, lists), ...words };
   }
 
@@ -717,9 +717,9 @@ export class RestartSweep {
         }
         await this.options.resume({ type: "session.resume", kind: resumableKind(record.agentKind) ?? "claude", unasked: true, name: record.lastName!, paneId, terminalId,
           cwd: record.attached!.cwd, sessionId: record.tuple.value, ...(startFolder === undefined ? {} : { startFolder }),
-          // Asked before each line is typed: the shell is still empty, and an agy conversation is still unopened.
-          stillFree: async () => await this.shellState(paneId) === "empty"
-            && (record.agentKind !== "gemini" || await this.options.geminiHeld(record.tuple.value) === false) });
+          // Asked before each line is typed: an agy conversation is still unopened, and last, the shell is still empty.
+          stillFree: async () => (record.agentKind !== "gemini" || await this.options.geminiHeld(record.tuple.value) === false)
+            && await this.shellState(paneId) === "empty" });
         next = { terminalId, phase: "started" };
       }
     } catch (error) {

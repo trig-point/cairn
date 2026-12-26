@@ -216,7 +216,10 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const { cwd, agentFolder } = markFolders("claude", agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
   // A hand-started agent has no record, and its arguments only say the mode it began in.
-  const live = known?.launchSettings === undefined ? await deps.readMode(sessionId) : undefined;
+  const live = known?.launchSettings !== undefined ? undefined : await deps.readMode(sessionId).catch((error: unknown) => {
+    deps.onError?.("Could not read the session's mode", error);
+    return undefined;
+  });
   const mode = known?.launchSettings?.permissionMode ?? (live === undefined ? undefined : live === "bypass" ? "bypass" : "default");
   return {
     cairnAgentId: deps.newAgentId(),

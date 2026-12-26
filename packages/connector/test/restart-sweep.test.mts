@@ -1793,3 +1793,28 @@ void test("a switch ended by End is started once and keeps nothing of the end", 
   const now = (await made.stored()).switch;
   assert.deepEqual([made.state.started.length, now?.state, now?.endSentAtMs, now?.endSettled], [1, "starting", undefined, undefined]);
 });
+
+void test("a program that begins while the conversation is looked up gets no Ctrl+C", async (context) => {
+  for (const kind of ["switch", "gemini"] as const) {
+    let typing = false;
+    let free: boolean | undefined;
+    const begins = () => { if (typing) made.state.processes.set("w1:p1", inPane("default", sessionOf(9))); };
+    const changes: Partial<RestartSweepOptions> = {
+      liveClaudeSessions: () => { begins(); return Promise.resolve(new Set()); },
+      geminiHeld: () => { begins(); return Promise.resolve(false); },
+      resume: async (target) => { typing = true; free = await target.stillFree!(); },
+    };
+    const made = kind === "switch" ? await switchRig(context, goneSwitch(), changes) : await rig(context, [gemini()], changes);
+    await made.list([kind === "switch" ? shellPane() : geminiPane()]);
+    assert.equal(free, false, kind);
+  }
+});
+
+void test("a starting switch whose conversations cannot be read still ends after its budget", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }),
+    { liveClaudeSessions: () => Promise.resolve(undefined) });
+  await made.list([shellPane()]);
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["stopped", "start-unconfirmed", undefined]);
+});

@@ -3526,5 +3526,21 @@ void test("a switch's resume drops whatever stood in the input line before its f
   await recordLaunch(harness.path, "claude", undefined);
   await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true }, 0);
   assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["pane.send_keys", ["ctrl+c"]]]);
-  assert.ok(harness.log.indexOf("pane.send_keys") < harness.log.indexOf("agent.start"), harness.log.join());
+  // Cleared as the start is written, not where the pane is first checked, seconds of other work before it.
+  assert.ok(harness.log.indexOf("pane.send_text") > harness.log.indexOf("agent.start"), harness.log.join());
+});
+
+void test("a Codex restore is asked about its pane only as a line is typed, so its hook check refuses nothing", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  // The fake pane runs no probe, so what it would have read is given here.
+  const reads = harness.executor as unknown as Record<"checkCodexVersion" | "resolvePaneExecutable" | "paneReadingTarget", () => Promise<unknown>>;
+  const target = { executable: "codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } };
+  context.mock.method(reads, "checkCodexVersion", () => Promise.resolve(undefined));
+  context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(target));
+  context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(target));
+  let asked = 0;
+  await harness.resume({ ...restoreTarget(harness.directory), unasked: true, stillFree: () => Promise.resolve((asked += 1) > 0) }, 0);
+  assert.equal(asked, harness.log.filter((method) => method === "pane.send_input" || method === "agent.start").length);
 });
