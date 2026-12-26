@@ -1,4 +1,4 @@
-import { openScriptSession, type ScriptSession, type ScriptSessionDependencies } from "./windows-powershell.ts";
+import { openScriptSession, type ScriptSession } from "./windows-powershell.ts";
 
 /** The first reading also starts the helper and compiles its type; a later one takes under 2 ms. */
 export const CONSOLE_MODE_LIMIT_MS = 5_000;
@@ -35,18 +35,17 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 }
 `;
 
+let session: ScriptSession | undefined;
+
 /**
  * Reads the input mode of another process's console through one long-lived helper; undefined where there is no
  * answer in time. A helper that failed or ran late is ended, which detaches it, and the next reading starts one.
  */
-export function consoleModeReader(dependencies: ScriptSessionDependencies = {}) {
-  let session: ScriptSession | undefined;
-  return async (processId: number, signal = AbortSignal.timeout(CONSOLE_MODE_LIMIT_MS)): Promise<number | undefined> => {
-    if (session === undefined || session.fault() !== undefined) {
-      session = openScriptSession("console-mode", BODY, { background: (dispose) => { process.once("exit", dispose); }, ...dependencies });
-    }
-    const outcome = await session.request({ shell: processId }, signal);
-    const mode = "failure" in outcome ? undefined : outcome.answer?.mode;
-    return typeof mode === "number" && mode >= 0 ? mode : undefined;
-  };
+export async function readConsoleMode(processId: number, signal = AbortSignal.timeout(CONSOLE_MODE_LIMIT_MS)): Promise<number | undefined> {
+  if (session === undefined || session.fault() !== undefined) {
+    session = openScriptSession("console-mode", BODY, { background: (dispose) => { process.once("exit", dispose); } });
+  }
+  const outcome = await session.request({ shell: processId }, signal);
+  const mode = "failure" in outcome ? undefined : outcome.answer?.mode;
+  return typeof mode === "number" && mode >= 0 ? mode : undefined;
 }

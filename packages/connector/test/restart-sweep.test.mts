@@ -1944,13 +1944,16 @@ void test("an agent named without a session right before a line counts as a busy
 });
 
 void test("a person's Start types once where the prompt can't be told, without clearing, and Cairn's own start types nothing", async (context) => {
-  for (const [byPerson, prompt, asked] of [[true, "unknown", "unproved"], [true, "busy", undefined], [undefined, "unknown", undefined]] as const) {
+  // The first reading decides whether a start is tried, the later ones whether the line is typed.
+  for (const [byPerson, prompt, asked, later = prompt] of [[true, "unknown", "unproved"], [true, "busy", undefined],
+    [true, "prompt", "busy", "busy"], [undefined, "unknown", undefined]] as const) {
     let answer: string | undefined;
     const made = await switchRig(context, goneSwitch(byPerson === undefined ? {} : { byPerson }),
       { resume: async (target) => { answer = await target.readyLine!(); } });
-    made.state.prompt = () => Promise.resolve(prompt);
+    let readings = 0;
+    made.state.prompt = () => Promise.resolve(readings++ === 0 ? prompt : later);
     await made.list([shellPane()]);
-    assert.equal(answer, asked, `${byPerson} ${prompt}`);
+    assert.equal(answer, asked, `${byPerson} ${prompt} ${later}`);
     // The tap is spent with the start it allowed.
     if (answer !== undefined) assert.equal((await made.stored()).switch?.byPerson, undefined);
   }
@@ -1976,6 +1979,9 @@ void test("a Windows PowerShell's measured console modes say prompt or busy, and
     ["powershell.exe", () => Promise.resolve(0x999), "unknown"],
     ["powershell.exe", () => Promise.resolve(undefined), "unknown"],
     ["powershell.exe", () => Promise.reject(new Error("no helper")), "unknown"],
+    ["pwsh.exe", () => Promise.resolve(0x1e4), "prompt"],
+    ["pwsh.exe", () => Promise.resolve(0x1f7), "busy"],
+    ["cmd.exe", () => Promise.resolve(0x1e7), "unknown"],
     ["cmd.exe", () => Promise.resolve(0x1e4), "unknown"],
     ["bash.exe", () => Promise.resolve(0x1e4), "unknown"],
   ] as const) assert.equal(await shellPrompt(info(shell), "win32", undefined, undefined, read), expected, shell);

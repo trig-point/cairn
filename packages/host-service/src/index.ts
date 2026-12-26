@@ -114,5 +114,5 @@ export { withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity,
 export { ProfileConfirmations } from "./profile-confirmation.ts";
 
 export { windowsUserData } from "./windows-powershell.ts";
-export { consoleModeReader, CONSOLE_MODE_LIMIT_MS } from "./windows-console-mode.ts";
+export { readConsoleMode, CONSOLE_MODE_LIMIT_MS } from "./windows-console-mode.ts";
 export { deliverChildInput } from "./child-input.ts";
