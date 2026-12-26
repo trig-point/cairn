@@ -1698,7 +1698,7 @@ export class FeedLeaseRouterController {
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
       return;
     }
-    void this.restartHandler.handle(message, context.ownerId, context.inputOrigin ?? "automation", current)
+    void this.restartHandler.handle(message, context.ownerId, context.inputOrigin ?? "automation", current, () => isLiveOperator(context))
       .catch((error: unknown): ServerMessage => ({
         type: "error",
         requestId: message.requestId,

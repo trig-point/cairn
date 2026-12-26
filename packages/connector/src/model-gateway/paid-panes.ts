@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
+import { monotonicNowMs } from "@cairn/herdr-client";
 import { errorText } from "../durable-write.ts";
 import { recordedPaidKey, type LaunchAccount } from "../paid-conversations.ts";
 import { PAID_KEY_PREFIX, paidKeyName } from "@cairn/contract";
@@ -30,7 +31,11 @@ export type PaidPaneReaderOptions = Readonly<{
   /** The daemon's `pane.process_info` result for one pane. */
   readProcessInfo: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string) => void;
+  now?: () => number;
 }>;
+
+/** A read this long unanswered, over two lists or more, leaves the last answer worth nothing. */
+const UNRENEWED_AFTER_MS = 1_000;
 
 /**
  * Reads what a pane runs on from the arguments of the process in it now, never from its pane, terminal or
@@ -41,7 +46,7 @@ export class PaidPaneReader {
   readonly #options: PaidPaneReaderOptions;
   readonly #readings = new Map<string, Reading>();
   /** The read in flight for each terminal; dropped with the reading, so a late answer sets nothing. */
-  readonly #pending = new Map<string, symbol>();
+  readonly #pending = new Map<string, { askedAtMs: number; missed: number }>();
   readonly #said = new Set<string>();
 
   public constructor(options: PaidPaneReaderOptions) {
@@ -76,7 +81,9 @@ export class PaidPaneReader {
       const { cairn_agent_id: cairnAgentId, cairn_agent_id_status: status, agent_session: session } = agent;
       const reading = this.#current(agent);
       if (status !== "bound" || !cairnAgentId || reading === undefined || session?.kind !== "id") return [];
-      const key = reading.key !== null && reading.key === this.#conversationKey(session.value) ? reading.key : null;
+      const recorded = this.#conversationKey(session.value);
+      if (recorded === undefined) return [];
+      const key = reading.key !== null && reading.key === recorded ? reading.key : null;
       return [{ cairnAgentId, paidSeen: { tuple: session, key } }];
     });
   }
@@ -118,8 +125,15 @@ export class PaidPaneReader {
 
   #read(agent: RawAgentSnapshot, session: string): void {
     const { terminal_id: terminalId, pane_id: paneId, agent: kind } = agent;
-    if (this.#pending.has(terminalId)) return;
-    const asked = Symbol();
+    const now = this.#options.now ?? monotonicNowMs;
+    const waiting = this.#pending.get(terminalId);
+    if (waiting !== undefined) {
+      waiting.missed += 1;
+      // One list may pass a read that is merely slower than the lists, and a burst of lists takes no time at all.
+      if (waiting.missed > 1 && now() - waiting.askedAtMs >= UNRENEWED_AFTER_MS) this.#readings.delete(terminalId);
+      return;
+    }
+    const asked = { askedAtMs: now(), missed: 0 };
     this.#pending.set(terminalId, asked);
     void this.#options.readProcessInfo(paneId).then((info) => {
       if (this.#pending.get(terminalId) !== asked) return;

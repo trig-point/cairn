@@ -1951,6 +1951,54 @@ void test("an answer about a process that has since left marks nothing", async (
   assert.deepEqual([next.agents[0]?.paid_key, next.agents[0]?.paid_record], [undefined, "unreadable"]);
 });
 
+/** A paid conversation's reader, with the reads left for the test to answer and a clock it steps. */
+function heldReader(context: TestContext) {
+  const paths = scratch(context);
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  const conversations = paidConversationsPath(paths.root);
+  mkdirSync(conversations, { recursive: true });
+  writeFileSync(join(conversations, recorded), "work");
+  const paid = join(paths.root, "paid.json");
+  writeFileSync(paid, JSON.stringify({ cairnPaidKey: "work", cairnPaidMarker: join(paths.root, "marker") }));
+  const asked: ((info: unknown) => void)[] = [];
+  const clock = { nowMs: 0 };
+  const reader = new PaidPaneReader({ conversations, onDiagnostic: () => undefined, now: () => clock.nowMs,
+    readProcessInfo: () => new Promise((answer) => asked.push(answer)) });
+  const conversation = { ...agentIn("w1:p1"), cairn_agent_id: "bound-agent", cairn_agent_id_status: "bound" as const,
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id" as const, value: recorded } };
+  const list = () => {
+    const stamped = reader.apply({ event: "agent.list", agents: [conversation] });
+    assert.ok(stamped.event === "agent.list");
+    return { mark: stamped.agents[0]?.paid_key ?? stamped.agents[0]?.paid_record, seen: reader.seen(stamped.agents) };
+  };
+  const answer = async () => {
+    asked.at(-1)!({ shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, argv: ["claude", "--settings", paid] }] });
+    await new Promise((done) => setImmediate(done));
+  };
+  return { list, answer, clock, record: join(conversations, recorded) };
+}
+
+void test("a reading that the lists did not renew stops counting, and one slow read does not", async (context) => {
+  const { list, answer, clock } = heldReader(context);
+  list();
+  await answer();
+  assert.equal(list().mark, "work");
+  // A read slower than one list, and a burst of lists while it is on its way, leave a healthy row alone.
+  assert.equal(list().mark, "work");
+  assert.equal(list().mark, "work");
+  clock.nowMs = 5_000;
+  assert.equal(list().mark, "unreadable", "the process may be another by now");
+});
+
+void test("a paid record that cannot be read changes nothing in the agent's record", async (context) => {
+  const { list, answer, record } = heldReader(context);
+  list();
+  await answer();
+  assert.deepEqual(list().seen.map((update) => update.paidSeen.key), ["work"]);
+  writeFileSync(record, "not a key name!");
+  assert.deepEqual(list().seen, []);
+});
+
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
   const paths = scratch(context);
   const open = paidRoute(context, paths, 18456);

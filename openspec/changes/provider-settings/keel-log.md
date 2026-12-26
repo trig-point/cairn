@@ -74,3 +74,4 @@
 - 2026-12-25 | 4.52 | removed | operator | The step that saved the mode falls away with the mode.
 - 2026-12-25 | 4.52 | added | operator | Gemini uses the gateway as Claude and Codex do, with no saved choice.
 - 2026-12-25 | 7.45 | removed | operator | Taken into 4.52.
+- 2026-12-26 | 7.55 | added | split | The start page of 7.40 became a task and pull request of its own

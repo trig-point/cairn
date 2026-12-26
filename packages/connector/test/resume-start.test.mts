@@ -2849,12 +2849,10 @@ void test("every path that launches a paid conversation bills its key, and a sub
   }
 });
 
-void test("every way of starting a recorded paid conversation bills the key it names, and is refused with none", async (context) => {
-  // A request names its key; a resume Cairn makes by itself has the one saved by this agent's last launch.
+void test("a request to resume a recorded paid conversation bills the key it names, and is refused with none", async (context) => {
+  // A request has to name the key itself; one relayed from a lane is refused even then.
   const requests = [["page resume, managed start, setup check or reopen", {}], ["permission switch", { settingsFinal: true, permissionMode: "default" }],
     ["relayed resume", { relayed: true }]] as const;
-  const own = [["restart sweep", { unasked: true as const, name: "lane" }], ["upgrade", { duringUpgrade: true as const, priorTerminalId: "term-old" }],
-    ["cairn lane resume", {}]] as const;
   for (const [way, extra] of requests) {
     for (const paidKey of [undefined, "work"]) {
       const harness = await paidWorld(context);
@@ -2867,6 +2865,11 @@ void test("every way of starting a recorded paid conversation bills the key it n
       assert.equal((await readdir(`${harness.directory}.ran`).catch(() => [])).length, billed ? 1 : 0, way);
     }
   }
+});
+
+void test("a resume Cairn makes by itself bills the key of the agent's own last launch, and is refused with none", async (context) => {
+  const own = [["restart sweep", { unasked: true as const, name: "lane" }], ["upgrade", { duringUpgrade: true as const, priorTerminalId: "term-old" }],
+    ["cairn lane resume", {}]] as const;
   for (const [way, extra] of own) {
     for (const paidKey of [undefined, "work"]) {
       const harness = await paidWorld(context);
@@ -2877,6 +2880,9 @@ void test("every way of starting a recorded paid conversation bills the key it n
       assert.deepEqual(await harness.launchedKeys(), paidKey === undefined ? [] : ["work"], way);
     }
   }
+});
+
+void test("a Codex resume of a paid conversation bills the key it names, and is refused with none", async (context) => {
   for (const paidKey of [undefined, "work"]) {
     const harness = await paidCodexWorld(context, "work");
     const named = paidKey === undefined ? {} : { paidKey, expectedRoute: (await harness.question(paidKey, "gpt-5.5")).route };
@@ -3016,6 +3022,23 @@ void test("a paid start saves its key with the launch", async (context) => {
   await harness.replied();
   assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
   assert.equal(await savedKey(harness.path), "work");
+});
+
+void test("an agent started on a paid key is brought back on it by the sweep", async (context) => {
+  const harness = await paidWorld(context, {});
+  harness.receive(startPayload("claude", { paidKey: "work" }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", harness.diagnostics.join("\n"));
+  const started = await readAgentIdentities(harness.path);
+  assert.ok(started.kind === "ok" && started.records[0] !== undefined);
+  const [{ cairnAgentId, tuple, launchPaneId = "", launchTerminalId = "" }] = started.records as [AgentIdentityRecord];
+  // What the first list writes, and what the paid hook puts on the list of conversations.
+  await rewriteIdentityHints(harness.path, [{ cairnAgentId, attached: ATTACHED },
+    { cairnAgentId, lastBoundTerminalId: launchTerminalId, lastBoundPaneId: launchPaneId }]);
+  const restarted = await paidWorld(context, { [tuple.value]: "work" });
+  await writeFile(restarted.path, await readFile(harness.path, "utf8"));
+  await restarted.resume({ ...claudeResumeTarget(restarted.directory, tuple.value), paneId: launchPaneId, unasked: true, name: "lane" }, 0);
+  assert.deepEqual(await restarted.launchedKeys(), ["work"]);
 });
 
 void test("a paid record that cannot be read refuses the resume instead of billing the subscriptions", async (context) => {

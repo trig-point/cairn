@@ -430,7 +430,7 @@ async function relaunchPayload(snapshot: RawAgentSnapshot, others: readonly RawA
 void test("a switch of a paid agent names its key in the relaunch", async () => {
   const snapshot = agent({ paid_key: "work" });
   const target = world({ snapshot, paidKeyRefusalFor: () => Promise.resolve(undefined) });
-  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, operatorCurrent);
   await until(() => hasWrite(target.port, "keys"), "the exit is entered");
   departs(target);
   await until(() => hasWrite(target.port, "start"), "the relaunch is sent");
@@ -439,6 +439,31 @@ void test("a switch of a paid agent names its key in the relaunch", async () => 
   target.port.screen = BYPASS_BOX;
   target.feed.apply({ ...snapshot, permission_mode: "bypass", state_change_seq: 14 }, "occurrence-2");
   assert.equal(resultOf(await pending).outcome, "restarted");
+});
+
+void test("a switch of a paid row needs the live operator, before anything is stopped", async () => {
+  const target = world({ snapshot: agent({ paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined) });
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, () => false).then(reply => { answer = reply; });
+  await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
+  assert.deepEqual(target.port.calls, []);
+  assert.equal(errorOf(answer!).code, "operator-required");
+});
+
+void test("a paid row that changes after the exit text is typed gets no Enter", async () => {
+  for (const changed of [{ paid_key: "other" }, { paid_record: "unreadable" as const }]) {
+    const target = world({ snapshot: agent({ paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined) });
+    const sendText = target.port.sendText.bind(target.port);
+    target.port.sendText = (...sent: Parameters<typeof sendText>) => {
+      target.feed.apply(agent(changed));
+      return sendText(...sent);
+    };
+    let answer: ServerMessage | undefined;
+    void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, operatorCurrent).then(reply => { answer = reply; });
+    await until(() => answer !== undefined || hasWrite(target.port, "keys"), "the refusal or the Enter");
+    assert.equal(hasWrite(target.port, "keys"), false, JSON.stringify(changed));
+    assert.equal(resultOf(answer!).outcome, "exit-not-entered");
+  }
 });
 
 const ABSENT = "absent";
@@ -853,7 +878,7 @@ void test("a paid key removed during the wrap-up refuses the switch before the s
   let asked = 0;
   const target = world({ snapshot: agent({ agent_status: "working", paid_key: "work" }),
     paidKeyRefusalFor: () => Promise.resolve(++asked === 1 ? undefined : "Paid key work is not in Settings.") });
-  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, operatorCurrent);
   await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt");
   target.feed.apply(agent({ agent_status: "done", state_change_seq: 12, paid_key: "work" }));
   target.feed.roster();
@@ -870,7 +895,7 @@ void test("a paid key removed during the wrap-up refuses the switch before the s
 void test("a paid record that becomes unreadable during the wrap-up stops nothing", async () => {
   const target = world({ snapshot: agent({ agent_status: "working", paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined) });
   let answer: ServerMessage | undefined;
-  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, operatorCurrent).then(reply => { answer = reply; });
   await until(() => hasWrite(target.port, "prompt"), "the wrap-up prompt");
   target.feed.apply(agent({ agent_status: "done", state_change_seq: 12, paid_record: "unreadable" }));
   target.feed.roster();
@@ -888,7 +913,7 @@ void test("an agent that takes up work while its key is looked up is not stopped
     return Promise.resolve(undefined);
   } });
   let answer: ServerMessage | undefined;
-  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  void target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, operatorCurrent).then(reply => { answer = reply; });
   await until(() => answer !== undefined || target.port.writes().length > 0, "the refusal or the exit text");
   assert.deepEqual([asked, target.port.writes()], [2, []]);
   assert.equal(errorOf(answer!).message, "The agent is working again.");
@@ -898,7 +923,7 @@ void test("a paid switch that could not relaunch is raised as paid", async () =>
   const failed: FailedSwitch[] = [];
   const target = world({ snapshot: agent({ paid_key: "work" }), paidKeyRefusalFor: () => Promise.resolve(undefined), onStartFailed: (entry) => failed.push(entry) });
   target.port.startStep = { kind: "refused", code: "unsupported" };
-  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent);
+  const pending = target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent, operatorCurrent);
   await leave(target);
   await pending;
   assert.deepEqual(failed.map((entry) => entry.paid), [true]);
@@ -1714,7 +1739,7 @@ void test("a switch of a paid agent asks for its exact row, not for a subscripti
   const target = world({ snapshot: agent({ agent_status: "working", permission_mode: "default", paid_key: "work" }), accountRefusalFor: () => "no account",
     paidKeyRefusalFor: (_nodeId, name) => { asked.push(name); return Promise.resolve("Paid key work is not in Settings."); } });
   let answer: ServerMessage | undefined;
-  void target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  void target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent, operatorCurrent).then(reply => { answer = reply; });
   // A switch that goes on would wait for the agent for ever, so its first write ends the wait too.
   await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
   assert.deepEqual(target.port.calls, []);

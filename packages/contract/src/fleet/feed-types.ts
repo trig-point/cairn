@@ -92,9 +92,9 @@ export type RawAgentSnapshot = Readonly<{
   cairn_agent_id_status?: RawCairnAgentIdStatus;
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
-  /** The paid key this pane's conversation is recorded on, whether or not its proxy port works. */
+  /** The paid key the pane's process was started on, where its open conversation is recorded on the same one. */
   paid_key?: string;
-  /** The files that say whether the pane runs on a paid key could not be read. */
+  /** A paid conversation whose record or process could not be read, or whose process is not on its key. */
   paid_record?: "unreadable" | "unmatched";
   /** Present only for a Gemini lane on the gateway. */
   gemini_route?: "gateway";

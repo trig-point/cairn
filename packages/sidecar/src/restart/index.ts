@@ -309,9 +309,13 @@ export class AgentRestartHandler {
     this.#inAgentOrder = options.inAgentOrder ?? (async (_nodeId, _sessionId, _occurrenceId, operation) => await operation());
   }
 
-  public async handle(message: AgentRestartMessage, ownerId: string, origin: InputOrigin, operatorCurrent: () => boolean): Promise<ServerMessage> {
+  public async handle(message: AgentRestartMessage, ownerId: string, origin: InputOrigin, operatorCurrent: () => boolean,
+    liveOperator: () => boolean = () => false): Promise<ServerMessage> {
     if (origin !== "operator") return this.#operatorRequired(message);
-    const prepared = this.#prepare(message, ownerId, operatorCurrent);
+    // Money is the operator's: a paid row needs the live one on every host, where an ordinary row may need less.
+    const paidRow = this.#snapshotOf(message.nodeId, message.agentId)?.paid_key !== undefined;
+    if (paidRow && !liveOperator()) return this.#operatorRequired(message);
+    const prepared = this.#prepare(message, ownerId, paidRow ? () => operatorCurrent() && liveOperator() : operatorCurrent);
     if (prepared.kind === "reply") {
       return prepared.reply;
     }
@@ -655,6 +659,7 @@ export class AgentRestartHandler {
           return { kind: "reply", reply: this.#exitNotEntered(target) };
         }
       }
+      if (target.kind === "claude" && !this.#stillOnItsAccount(target)) return { kind: "reply", reply: this.#exitNotEntered(target) };
       const entered = await this.#effect(admission, "enter", effect => {
         progress.enterSent = true;
         return this.#options.port.sendKeys(message.nodeId, target.caller, record.paneId, ["Enter"], effect);
@@ -696,13 +701,13 @@ export class AgentRestartHandler {
   async #exitTextDelivered(target: Switch, watch: AgentWatch, admission: RestartAdmission | undefined, prior: RestartProcess | undefined): Promise<boolean> {
     if (target.kind === "gemini") return await this.#geminiExitTextDelivered(target, watch, admission, prior);
     const { message, record } = target;
-    while (target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false && this.#stillTheAgent(target) !== undefined) {
+    while (target.caller.operatorCurrent?.() !== false && admission?.canWrite() !== false && this.#stillOnItsAccount(target)) {
       const screen = await this.#options.port.readScreen(message.nodeId, record.paneId);
       if (screen.kind !== "read") return false;
       if (recognizeClaudeDraft(screen.text, EXIT_COMMAND)) {
         const current = await this.#options.port.readProcess?.(message.nodeId, record.paneId, target.kind);
         return !watch.expired && prior !== undefined && current !== undefined && sameProcess(prior, current)
-          && admission?.canWrite() !== false && this.#stillTheAgent(target) !== undefined;
+          && admission?.canWrite() !== false && this.#stillOnItsAccount(target);
       }
       if (await watch.next() === "expired") return false;
     }
@@ -954,6 +959,12 @@ export class AgentRestartHandler {
     if (latest.paid_key !== target.snapshot.paid_key) return this.#unavailable(target.message, "Paid key changed.");
     // Gemini's rest is read from its screen, which the draft check has just done.
     return target.kind === "gemini" || isResting(latest) ? undefined : this.#unavailable(target.message, "The agent is working again.");
+  }
+
+  /** Still the agent, and on the account it was accepted on. */
+  #stillOnItsAccount(target: Switch): boolean {
+    const latest = this.#stillTheAgent(target);
+    return latest !== undefined && latest.paid_record === undefined && latest.paid_key === target.snapshot.paid_key;
   }
 
   /** The agent's current record while it is still the same launch of the same conversation. */

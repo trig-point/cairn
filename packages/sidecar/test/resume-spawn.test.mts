@@ -1,3 +1,4 @@
+import type { AgentRestartHandler } from "../src/restart/index.ts";
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import type { AgentSpawnMessage, AgentSpawnedMessage, ServerMessage } from "@cairn/contract";
@@ -190,6 +191,28 @@ void test("the host marks every start from a lane's connection, and none from th
     await route.handle(spawnMessage("claude", "from-a-connection", ENDED_SESSION), sender);
   }
   assert.deepEqual(marks, [true, undefined]);
+});
+
+void test("the router says who is the live operator for a permission switch", async (context) => {
+  const live: boolean[] = [];
+  const restartHandler = { handle: (_message: unknown, _owner: unknown, _origin: unknown, _current: unknown, liveOperator: () => boolean) => {
+    live.push(liveOperator());
+    return Promise.resolve<ServerMessage>({ type: "error", code: "internal", message: "seen" });
+  } } as unknown as AgentRestartHandler;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
+    { restartHandler });
+  context.after(() => { controller.close(); consumer.close(); });
+  const route = controller.createDispositionTable()["agent.restart"];
+  assert.equal(route.kind, "handler");
+  const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
+    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    terminate: assert.fail };
+  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+    controller.openConnection(sender);
+    await route.handle({ type: "agent.restart" } as never, sender);
+  }
+  assert.deepEqual(live, [false, true]);
 });
 
 void test("on a host without Access only a connection with the configured token starts as the operator", async (context) => {
