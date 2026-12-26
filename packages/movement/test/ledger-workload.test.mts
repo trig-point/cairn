@@ -167,17 +167,11 @@ require("node:child_process").spawnSync(command, args, { stdio: "inherit" });
     env: { ...process.env, PATH: [directory, dirname(process.execPath), process.env.PATH].join(delimiter) },
     stdio: "ignore", windowsHide: true,
   });
-  const until = async (condition: () => boolean): Promise<void> => {
-    while (!condition()) {
-      context.signal.throwIfAborted();
-      await new Promise(setImmediate);
-    }
-  };
-  await until(() => existsSync(seen) && readFileSync(seen, "utf8").includes("--started"));
+  await eventually(context, () => existsSync(seen) && readFileSync(seen, "utf8").includes("--started"));
   const mark = /--started (.*\/started) /u.exec(readFileSync(seen, "utf8"))![1]!;
   assert.equal(existsSync(mark), true);
   push.kill("SIGKILL");
-  await until(() => !existsSync(dirname(mark)));
+  await eventually(context, () => !existsSync(dirname(mark)));
 });
 
 /** Waits for something another process does; the test runner's time limit is the only clock. */
@@ -228,7 +222,7 @@ console.log(JSON.stringify({ packages: ["fixture"], tasks: [{ package: "fixture"
   assert.equal(existsSync(dirname(argv[argv.indexOf("--started") + 1]!)), false);
 });
 
-void test("the push check finds task-ledger in ~/.local/bin when PATH does not have it", posixOnly, (context) => {
+void test("the push check finds task-ledger in the user's local bin when PATH does not have it", posixOnly, (context) => {
   const home = folder(context);
   const bin = join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });

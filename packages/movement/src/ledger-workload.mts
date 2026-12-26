@@ -49,7 +49,7 @@ export function resolveTaskLedger(
 }
 
 export function installedTaskLedger(inherited: NodeJS.ProcessEnv, cwd: string): string | undefined {
-  // A shell without ~/.local/bin on PATH must still wait in line.
+  // A shell without the user's local bin folder on PATH must still wait in line.
   const pathName = Object.keys(inherited).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
   const fallback = join(inherited.HOME || homedir(), ".local", "bin");
   const environment = { ...inherited, [pathName]: [inherited[pathName], fallback].filter(Boolean).join(delimiter) };

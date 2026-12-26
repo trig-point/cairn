@@ -458,7 +458,7 @@
         "reason": "child: spawn launches a child process in a unit test."
       },
       "packages/movement/test/ledger-workload.test.mts": {
-        "count": 6,
+        "count": 9,
         "reason": "Boundary file: runs the real starter and runLedgerWorkload with a stand-in task-ledger, because the start mark, exit codes and a killed push cross processes."
       },
       "packages/movement/test/movement.test.mts": {
@@ -554,7 +554,7 @@
         "reason": "runScript: spawnSync launches a child process in a unit test."
       },
       "scripts/heavy.test.mts": {
-        "count": 2,
+        "count": 4,
         "reason": "Boundary file: runs heavy.mts as a package script would, with a stand-in package manager and task-ledger."
       },
       "scripts/launchd-bootout-sites.test.mts": {
