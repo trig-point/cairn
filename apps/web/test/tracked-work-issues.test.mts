@@ -585,6 +585,25 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
     ["CAI-1", "Start the build, first seen T2, until now", ["Nothing new seen"], ["Lanes of m2 not read since T3"]],
     ["CAI-2", "Clean up after the merge (head abc), first seen T4, until T5 at the latest", ["T6  Merged: abc"], []],
   ]);
+  const [muse] = list.projects;
+  assert.ok(muse?.named && list.after !== "not-read" && list.after !== undefined);
+  const after = { ...list.after, leftOut: 0, damaged: 0, damagedCommits: 0, steps: [] };
+  const clean = { ...list, unreadable: [], damaged: [], damagedLeftOut: 0, after, projects: [{ ...muse, entries: [], leftOut: 0 }] };
+  const silent = { ...clean, projects: [{ ...muse, entries: [], leftOut: 0, recordedMs: 0 }] };
+  const rows: readonly (readonly [string, BoardList, boolean, string | null, string[]])[] = [
+    ["all read", clean, false, "No open step or stop recorded", ["No step recorded"]],
+    ["rows left out", { ...clean, projects: [{ ...muse, entries: [] }] }, false, null, ["No step recorded"]],
+    ["damaged entries", { ...clean, damaged: ["CAI-9"] }, false, null, ["No step recorded"]],
+    ["damaged entries left out", { ...clean, damagedLeftOut: 1 }, false, null, ["No step recorded"]],
+    ["last read failed", clean, true, null, ["No step recorded"]],
+    ["nothing recorded", silent, false, "Nothing recorded yet", ["Nothing recorded yet"]],
+  ];
+  for (const [name, input, failed, empty, under] of rows) {
+    const shown = boardTabView(input, "muse", String, failed);
+    assert.ok(shown.after !== null && shown.after !== "not-read");
+    assert.deepEqual([shown.empty, shown.after.leftOut], [empty, under], name);
+  }
+  assert.equal(boardTabView({ ...list, unreadable: ["projects"] }, "muse", String).retry, true);
   assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String).after, "not-read");
   assert.equal(boardTabView({ ...list, after: undefined }, "muse", String).after, null);
   for (const [itemId, change, line] of [["nova", {}, "The board setting does not name this project"], ["late", {}, "Over the limit"],

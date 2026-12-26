@@ -533,6 +533,10 @@ export const BOARD_WINDOW_DAYS = 7;
 /** A project the setting lists but the limit cuts, in the words the setting and the answer share. */
 export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
 export const BOARD_NOT_NAMED_WORDS = "The board setting does not name this project";
+export const BOARD_NO_OPEN_WORDS = "No open step or stop recorded";
+export const BOARD_NOTHING_SEEN_WORDS = "Nothing new seen";
+export const BOARD_AFTER_NOT_READ_WORDS = "Could not read what happened";
+export const BOARD_NO_STEP_WORDS = "No step recorded";
 export const BOARD_RECORD_LIMITS_TEXT = "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.";
 
 /** What the host saw on a ticket. A thing that it only saw says "seen": when it began is not known. */
@@ -724,6 +728,17 @@ export const boardSeenText = ({ at, what, about }: BoardStepRow["seen"][number],
 export const boardNotReadText = ({ source, on, lastRead }: BoardStepRow["notRead"][number], formatTime: FormatTime): string =>
   `${boardWords(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`;
 
+export const boardFellBackText = (fields: readonly string[]): string => `Board setting fields that fell back: ${fields.join(", ")}`;
+export const boardLeftOutText = (leftOut: number): string => `${leftOut} more left out`;
+export const boardDamagedText = ({ damaged, damagedLeftOut }: Readonly<{ damaged: readonly string[]; damagedLeftOut: number }>): string =>
+  `Entries that cannot be read: ${damaged.join(", ")}${damagedLeftOut === 0 ? "" : ` and ${damagedLeftOut} more`}`;
+/** What stands under the steps: how many are not among them, and why. */
+export const boardAfterRestLines = ({ leftOut, damaged, damagedCommits }: BoardAfter): string[] => [
+  ...(leftOut === 0 ? [] : [`${leftOut} more steps left out`]),
+  ...(damaged === 0 ? [] : [`Recorded steps that cannot be read: ${damaged}`]),
+  ...(damagedCommits === 0 ? [] : [`Commits that cannot be read: ${damagedCommits}`]),
+];
+
 function boardProjectLines(project: BoardList["projects"][number], formatTime: FormatTime): string[] {
   const title = `${project.name} (${project.itemId})`;
   if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : BOARD_NOT_NAMED_WORDS}`];
@@ -734,24 +749,23 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: F
   return [
     title,
     `  ${boardRecordedText(project)}`,
-    ...(rows.length === 0 && project.leftOut === 0 ? ["  No open step or stop recorded"] : rows),
-    ...(project.leftOut === 0 ? [] : [`  ${project.leftOut} more left out`]),
+    ...(rows.length === 0 && project.leftOut === 0 ? [`  ${BOARD_NO_OPEN_WORDS}`] : rows),
+    ...(project.leftOut === 0 ? [] : [`  ${boardLeftOutText(project.leftOut)}`]),
   ];
 }
 
-function boardAfterLines({ steps, leftOut, damaged, damagedCommits, note }: BoardAfter, formatTime: (timestamp: string) => string): string[] {
+function boardAfterLines(after: BoardAfter, formatTime: (timestamp: string) => string): string[] {
+  const { steps, leftOut, damaged, note } = after;
   return [
     `What happened after each step of the last ${BOARD_WINDOW_DAYS} days:`,
     `  ${note}`,
-    ...(steps.length + leftOut + damaged === 0 ? ["  No step recorded"] : []),
+    ...(steps.length + leftOut + damaged === 0 ? [`  ${BOARD_NO_STEP_WORDS}`] : []),
     ...steps.flatMap((step) => [
       `  ${step.ticket}  ${boardStepText(step, formatTime)}`,
-      ...(step.seen.length === 0 ? ["    Nothing new seen"] : step.seen.map((seen) => `    ${boardSeenText(seen, formatTime)}`)),
+      ...(step.seen.length === 0 ? [`    ${BOARD_NOTHING_SEEN_WORDS}`] : step.seen.map((seen) => `    ${boardSeenText(seen, formatTime)}`)),
       ...step.notRead.map((source) => `    ${boardNotReadText(source, formatTime)}`),
     ]),
-    ...(leftOut === 0 ? [] : [`  ${leftOut} more steps left out`]),
-    ...(damaged === 0 ? [] : [`  Recorded steps that cannot be read: ${damaged}`]),
-    ...(damagedCommits === 0 ? [] : [`  Commits that cannot be read: ${damagedCommits}`]),
+    ...boardAfterRestLines(after).map((line) => `  ${line}`),
   ];
 }
 
@@ -761,15 +775,14 @@ export function boardListLines(list: BoardList, formatTime: (timestamp: string) 
     `  ${boardWords(BOARD_GROUP_WORDS, group)}${types.length === 0 ? ": none" : ""}`,
     ...types.map(({ type, count: times }) => `    ${times}  ${boardWords(BOARD_STOP_WORDS, type)}`),
   ]);
-  const more = list.damagedLeftOut === 0 ? "" : ` and ${list.damagedLeftOut} more`;
   return [
-    ...(list.unreadable.length === 0 ? [] : [`Board setting fields that fell back: ${list.unreadable.join(", ")}`]),
+    ...(list.unreadable.length === 0 ? [] : [boardFellBackText(list.unreadable)]),
     ...(list.skipped.length === 0 ? [] : [`Named but no longer on the board: ${list.skipped.join(", ")}`]),
     // With the setting's projects unread, nothing can be said about which it names.
     ...(list.unreadable.includes("projects") ? [] : list.projects.length === 0 ? ["The board setting names no project"] : list.projects.flatMap((project) => boardProjectLines(project, formatTime))),
     ...(list.projects.some(({ named }) => named) ? [`Stops in the last ${BOARD_WINDOW_DAYS} days:`, ...stops, BOARD_RECORD_LIMITS_TEXT] : []),
-    ...(list.after === undefined ? [] : list.after === "not-read" ? ["Could not read what happened"] : boardAfterLines(list.after, formatTime)),
-    ...(list.damaged.length === 0 ? [] : [`Entries that cannot be read: ${list.damaged.join(", ")}${more}`]),
+    ...(list.after === undefined ? [] : list.after === "not-read" ? [BOARD_AFTER_NOT_READ_WORDS] : boardAfterLines(list.after, formatTime)),
+    ...(list.damaged.length === 0 ? [] : [boardDamagedText(list)]),
   ];
 }
 

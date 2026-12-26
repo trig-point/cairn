@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { before } from "node:test";
-import { InfiniteQueryObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { environmentManager, focusManager, InfiniteQueryObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { BoardList, ProjectDetail, SummaryDetail } from "@cairn/contract/tracked-work-page";
@@ -158,23 +158,52 @@ void test("CAI-6188: an arriving ticket opens as its task or itself, waits while
   assert.deepEqual(steps.map((step) => look(tracker, "ACME-7", step).kind), ["absent", "absent", "show", "more", "wait", "wait", "absent", "show"]);
 });
 
-void test("CAI-6971: the board list is read at most once a minute, reads nothing while disabled, and a failed read is an error", async () => {
-  const list: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], projects: [], stops: [], damaged: [], damagedLeftOut: 0 };
+const emptyBoard: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], projects: [], stops: [], damaged: [], damagedLeftOut: 0 };
+const settled = async (client: QueryClient) => { while (client.isFetching() > 0) await Promise.resolve(); };
+
+void test("CAI-6971: the board list is read at most once a minute, a failed read included, and reads nothing while disabled", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   const asked: (string | undefined)[] = [];
   const client = new QueryClient();
   const observe = async (project: string, enabled: boolean, reply: BoardList | null) => {
-    const observer = new QueryObserver(client, boardQueryOptions((id) => { asked.push(id); return Promise.resolve(reply); }, project, enabled));
+    const observer = new QueryObserver(client, boardQueryOptions((id) => { asked.push(id); return Promise.resolve(reply); }, project, enabled, true));
     const stop = observer.subscribe(() => undefined);
-    while (client.isFetching() > 0) await Promise.resolve();
-    const result = observer.getCurrentResult();
+    await settled(client);
+    const { data } = observer.getCurrentResult();
     stop();
-    return [result.isError, result.data === undefined];
+    return data;
   };
-  assert.deepEqual(await observe("closed", false, list), [false, true]);
-  assert.deepEqual(await observe("muse", true, list), [false, false]);
-  assert.deepEqual(await observe("muse", true, list), [false, false], "a tab opened again within the minute reads nothing");
-  assert.deepEqual(await observe("nova", true, null), [true, true], "a list not read is never an empty list");
-  assert.deepEqual(asked, ["muse", "nova"]);
-  const options = boardQueryOptions(() => Promise.resolve(list), "muse", true);
-  assert.deepEqual([options.refetchInterval, options.staleTime, options.refetchIntervalInBackground], [60_000, 60_000, false]);
+  assert.equal(await observe("closed", false, emptyBoard), undefined);
+  assert.deepEqual(await observe("muse", true, emptyBoard), { failed: false, list: emptyBoard });
+  assert.deepEqual(await observe("nova", true, null), { failed: true, list: null }, "a list not read is never an empty list");
+  context.mock.timers.tick(59_000);
+  await observe("muse", true, emptyBoard);
+  await observe("nova", true, null);
+  assert.deepEqual(asked, ["muse", "nova"], "neither is read again within its minute");
+  context.mock.timers.tick(1_000);
+  assert.deepEqual(await observe("muse", true, null), { failed: true, list: emptyBoard }, "a failed read keeps the last good list");
+  assert.deepEqual(asked, ["muse", "nova", "muse"]);
+});
+
+void test("CAI-6971: a read that ends while the page is hidden is followed by the next one after the page is shown again", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 0 });
+  // Without a window the library takes itself for a server and sets no interval.
+  environmentManager.setIsServer(() => false);
+  context.after(() => { environmentManager.setIsServer(() => typeof window === "undefined"); focusManager.setFocused(undefined); });
+  const replies: ((list: BoardList) => void)[] = [];
+  const client = new QueryClient();
+  const options = () => boardQueryOptions(() => new Promise((resolve) => { replies.push(resolve); }), "muse", true, focusManager.isFocused());
+  focusManager.setFocused(true);
+  const observer = new QueryObserver(client, options());
+  context.after(observer.subscribe(() => undefined));
+  focusManager.setFocused(false);
+  observer.setOptions(options());
+  replies[0]!(emptyBoard);
+  await settled(client);
+  context.mock.timers.tick(30_000);
+  focusManager.setFocused(true);
+  observer.setOptions(options());
+  assert.equal(replies.length, 1, "shown again within the minute, nothing is read yet");
+  context.mock.timers.tick(60_000);
+  assert.equal(replies.length, 2);
 });

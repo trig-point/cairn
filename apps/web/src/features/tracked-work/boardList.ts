@@ -1,5 +1,7 @@
-import { focusManager, queryOptions } from "@tanstack/react-query";
+import { focusManager, queryOptions, useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 import {
+  BOARD_NO_OPEN_WORDS, BOARD_NO_STEP_WORDS, BOARD_NOTHING_SEEN_WORDS, boardAfterRestLines, boardDamagedText, boardFellBackText, boardLeftOutText,
   BOARD_GROUP_WORDS, BOARD_NOT_NAMED_WORDS, BOARD_OVER_LIMIT_WORDS, BOARD_STOP_WORDS, BOARD_WINDOW_DAYS,
   boardClearText, boardEntryText, boardNotReadText, boardRecordedText, boardSeenText, boardStepText, boardWords, type BoardList,
 } from "@cairn/contract/tracked-work-page";
@@ -8,38 +10,60 @@ import type { BoardReader } from "../transport/index.ts";
 
 /** One read of a list is about half a second of the host's time, so no list is read more often. */
 const BOARD_READ_INTERVAL_MS = 60_000;
+const NOTHING_RECORDED = "Nothing recorded yet";
 
-/** The list of one project, or of all for the line above them. `enabled` is false while the page itself has no current reading. */
-export function boardQueryOptions(readBoard: BoardReader, project: string | undefined, enabled: boolean) {
+/** `list` is the newest answer, or after a failed read the last good one. */
+export interface BoardReading {
+  readonly failed: boolean;
+  readonly list: BoardList | null;
+}
+
+/** The list of one project, or of all for the line above them. `current` is false while the page has no current reading, `focused` while it is hidden. */
+export function boardQueryOptions(readBoard: BoardReader, project: string | undefined, current: boolean, focused: boolean) {
+  const queryKey = ["tracked-work", "board", project ?? null] as const;
   return queryOptions({
-    queryKey: ["tracked-work", "board", project ?? null] as const,
-    queryFn: async () => {
+    queryKey,
+    // A failed read is an answer too, so it also stands for its minute.
+    queryFn: async ({ client }): Promise<BoardReading> => {
       const list = await readBoard(project);
-      if (list === null) throw new Error("Board list read failed");
-      return list;
+      return list === null ? { failed: true, list: client.getQueryData<BoardReading>(queryKey)?.list ?? null } : { failed: false, list };
     },
-    // A function, so a page that loads or reconnects while hidden reads nothing.
-    enabled: () => enabled && focusManager.isFocused(),
-    retry: false,
+    enabled: current && focused,
     staleTime: BOARD_READ_INTERVAL_MS,
     refetchInterval: BOARD_READ_INTERVAL_MS,
-    refetchIntervalInBackground: false,
   });
+}
+
+/** A plain boolean from the focus: the query library does not see a function's answer change over time. */
+export function useBoardList(readBoard: BoardReader, project: string | undefined, enabled: boolean) {
+  const focused = useSyncExternalStore((changed) => focusManager.subscribe(changed), () => focusManager.isFocused(), () => true);
+  return useQuery(boardQueryOptions(readBoard, project, enabled, focused));
 }
 
 const STOP_LINE_TYPES = 3;
 
-/** The stops line and its three groups, or null when the setting names no project, since the number then has no source. */
+/** The stops line and what opens under it, or null when the setting names no project, since the number then has no source. */
 export function boardStopsText(list: BoardList): Readonly<{ line: string; detail: readonly string[] }> | null {
   const name = `Stops, ${BOARD_WINDOW_DAYS} days`;
   if (list.unreadable.includes("projects")) return { line: `${name}: not read`, detail: [] };
-  if (!list.projects.some((project) => project.named)) return null;
+  const named = list.projects.flatMap((project) => (project.named ? [project] : []));
+  if (named.length === 0) return null;
+  const namesOf = (projects: readonly { name: string }[]) => projects.map((project) => project.name).join(", ");
+  const silent = named.filter((project) => project.recordedMs === 0);
+  const over = list.projects.filter((project) => !project.named && project.overLimit);
+  const missing = [
+    ...(list.damaged.length + list.damagedLeftOut === 0 ? [] : [boardDamagedText(list)]),
+    ...(over.length === 0 ? [] : [`${BOARD_OVER_LIMIT_WORDS}: ${namesOf(over)}`]),
+    ...(silent.length === 0 ? [] : [`${NOTHING_RECORDED}: ${namesOf(silent)}`]),
+  ];
+  if (silent.length === named.length) return { line: `${name}: nothing recorded yet`, detail: missing };
   const words = ({ type, count }: BoardList["stops"][number]["types"][number]) => `${boardWords(BOARD_STOP_WORDS, type)} ${count}`;
   const top = list.stops.filter(({ group }) => group !== "waits").flatMap(({ types }) => types)
     .sort((left, right) => right.count - left.count || left.type.localeCompare(right.type)).slice(0, STOP_LINE_TYPES);
+  const found = top.length > 0 ? top.map(words).join(", ") : missing.length > 0 ? "none seen" : "none need a decision or are broken";
   return {
-    line: `${name}: ${top.length === 0 ? "none need a decision or are broken" : top.map(words).join(", ")}`,
-    detail: list.stops.map(({ group, types }) => `${boardWords(BOARD_GROUP_WORDS, group)}: ${types.length === 0 ? "none" : types.map(words).join(", ")}`),
+    line: `${name}: ${found}${missing.length === 0 ? "" : " (incomplete)"}`,
+    detail: [...list.stops.map(({ group, types }) => `${boardWords(BOARD_GROUP_WORDS, group)}: ${types.length === 0 ? "none" : types.map(words).join(", ")}`), ...missing],
   };
 }
 
@@ -66,12 +90,16 @@ export interface BoardTabView {
   readonly notes: readonly string[];
   /** Null when the project's entries are not in the answer; `notes` says why. */
   readonly rows: readonly BoardRow[] | null;
+  /** What to say for no rows; null when the notes or a failed read already say what is missing. */
+  readonly empty: string | null;
+  /** Nothing could be said about the project, so reading again may help. */
+  readonly retry: boolean;
   readonly after: BoardAfterView | "not-read" | null;
 }
 
-function afterView(after: BoardList["after"], formatTime: (timestamp: string) => string): BoardTabView["after"] {
-  if (after === undefined || after === "not-read") return after ?? null;
-  const { steps, leftOut, damaged, damagedCommits, note } = after;
+function afterView(after: Exclude<BoardList["after"], "not-read">, recorded: boolean, formatTime: (timestamp: string) => string): BoardTabView["after"] {
+  if (after === undefined) return null;
+  const { steps, leftOut, damaged, note } = after;
   return {
     count: steps.length + leftOut,
     note,
@@ -79,30 +107,27 @@ function afterView(after: BoardList["after"], formatTime: (timestamp: string) =>
       key: `${index}:${step.ticket}:${step.firstSeen}`,
       ticket: step.ticket,
       what: boardStepText(step, formatTime),
-      seen: step.seen.length === 0 ? ["Nothing new seen"] : step.seen.map((seen) => boardSeenText(seen, formatTime)),
+      seen: step.seen.length === 0 ? [BOARD_NOTHING_SEEN_WORDS] : step.seen.map((seen) => boardSeenText(seen, formatTime)),
       notRead: step.notRead.map((source) => boardNotReadText(source, formatTime)),
     })),
-    leftOut: [
-      ...(steps.length + leftOut + damaged === 0 ? ["No step recorded"] : []),
-      ...(leftOut === 0 ? [] : [`${leftOut} more steps left out`]),
-      ...(damaged === 0 ? [] : [`Recorded steps that cannot be read: ${damaged}`]),
-      ...(damagedCommits === 0 ? [] : [`Commits that cannot be read: ${damagedCommits}`]),
-    ],
+    leftOut: [...(steps.length + leftOut + damaged === 0 ? [recorded ? BOARD_NO_STEP_WORDS : NOTHING_RECORDED] : []), ...boardAfterRestLines(after)],
   };
 }
 
-/** What the Next steps tab of project `itemId` shows from its own list. */
-export function boardTabView(list: BoardList, itemId: string, formatTime: (timestamp: string) => string): BoardTabView {
-  const fellBack = list.unreadable.length === 0 ? [] : [`Board setting fields that fell back: ${list.unreadable.join(", ")}`];
-  const none = (line: string): BoardTabView => ({ notes: [...fellBack, line], rows: null, after: null });
+/** What the Next steps tab of project `itemId` shows from its own list. `failed` is true when the newest read gave none. */
+export function boardTabView(list: BoardList, itemId: string, formatTime: (timestamp: string) => string, failed = false): BoardTabView {
+  const fellBack = list.unreadable.length === 0 ? [] : [boardFellBackText(list.unreadable)];
+  const none = (line: string, retry = false): BoardTabView => ({ notes: [...fellBack, line], rows: null, empty: null, retry, after: null });
   // With the setting's projects unread, nothing can be said about which it names.
-  if (list.unreadable.includes("projects")) return none("Named projects not read");
+  if (list.unreadable.includes("projects")) return none("Named projects not read", true);
   const project = list.projects.find((candidate) => candidate.itemId === itemId);
   if (project === undefined) return none("Project not in the board's answer");
   if (!project.named) return none(project.overLimit ? BOARD_OVER_LIMIT_WORDS : BOARD_NOT_NAMED_WORDS);
-  const damaged = list.damaged.length === 0 ? [] : [`Entries that cannot be read: ${list.damaged.join(", ")}${list.damagedLeftOut === 0 ? "" : ` and ${list.damagedLeftOut} more`}`];
+  const damaged = list.damaged.length + list.damagedLeftOut > 0;
+  const recorded = project.recordedMs > 0;
+  const whole = recorded && project.leftOut === 0 && !damaged && !failed;
   return {
-    notes: [...fellBack, boardRecordedText(project), ...(project.leftOut === 0 ? [] : [`${project.leftOut} more left out`]), ...damaged],
+    notes: [...fellBack, boardRecordedText(project), ...(project.leftOut === 0 ? [] : [boardLeftOutText(project.leftOut)]), ...(damaged ? [boardDamagedText(list)] : [])],
     rows: project.entries.map((entry, index) => ({
       key: `${index}:${entry.ticket ?? ""}:${entry.name}`,
       ticket: entry.ticket,
@@ -110,6 +135,8 @@ export function boardTabView(list: BoardList, itemId: string, formatTime: (times
       clear: entry.kind === "stop" ? boardClearText(entry) : null,
       since: `since ${formatTime(entry.since)}`,
     })),
-    after: afterView(list.after, formatTime),
+    empty: project.entries.length > 0 ? null : !recorded ? NOTHING_RECORDED : whole ? BOARD_NO_OPEN_WORDS : null,
+    retry: false,
+    after: list.after === "not-read" ? "not-read" : afterView(list.after, recorded, formatTime),
   };
 }

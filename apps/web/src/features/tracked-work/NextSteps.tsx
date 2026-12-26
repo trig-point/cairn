@@ -1,9 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { BOARD_RECORD_LIMITS_TEXT } from "@cairn/contract/tracked-work-page";
+import { BOARD_AFTER_NOT_READ_WORDS, BOARD_RECORD_LIMITS_TEXT } from "@cairn/contract/tracked-work-page";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import type { BoardReader } from "../transport/index.ts";
-import { boardQueryOptions, boardTabView, type BoardAfterView, type BoardTabView } from "./boardList.ts";
+import { boardTabView, useBoardList, type BoardAfterView, type BoardTabView } from "./boardList.ts";
 import "./NextSteps.css";
 
 function Retry({ text, onRetry }: { readonly text: string; readonly onRetry: () => void }): React.JSX.Element {
@@ -42,9 +41,11 @@ function NextStepsView({ view, onOpenTicket, onRetry }: {
 }): React.JSX.Element {
   return (
     <div className="tracked-next">
-      {view.notes.map((line) => <p key={line} className="tracked-next__line">{line}</p>)}
+      {view.notes.map((line, index) => view.retry && index === view.notes.length - 1
+        ? <Retry key={line} text={line} onRetry={onRetry} />
+        : <p key={line} className="tracked-next__line">{line}</p>)}
       {view.rows === null ? null : <p className="tracked-next__line">{BOARD_RECORD_LIMITS_TEXT}</p>}
-      {view.rows?.length === 0 ? <p className="tracked-next__line">No open step or stop recorded</p> : null}
+      {view.empty === null ? null : <p className="tracked-next__line">{view.empty}</p>}
       {view.rows === null || view.rows.length === 0 ? null : (
         <ul className="tracked-next__rows" aria-label="Next steps">
           {view.rows.map((row) => (
@@ -59,7 +60,7 @@ function NextStepsView({ view, onOpenTicket, onRetry }: {
           ))}
         </ul>
       )}
-      {view.after === null ? null : view.after === "not-read" ? <Retry text="Could not read what happened" onRetry={onRetry} /> : <After after={view.after} />}
+      {view.after === null ? null : view.after === "not-read" ? <Retry text={BOARD_AFTER_NOT_READ_WORDS} onRetry={onRetry} /> : <After after={view.after} />}
     </div>
   );
 }
@@ -71,15 +72,16 @@ export function NextSteps({ readBoard, itemId, enabled, onOpenTicket }: {
   readonly enabled: boolean;
   readonly onOpenTicket?: ((ticket: string) => void) | undefined;
 }): React.JSX.Element {
-  const query = useQuery(boardQueryOptions(readBoard, itemId, enabled));
+  const query = useBoardList(readBoard, itemId, enabled);
   const retry = () => { void query.refetch(); };
+  const reading = query.data;
   // A failed read keeps the last answer on screen, under the line that says it failed.
   return (
     <>
-      {query.isError ? <Retry text="Could not read next steps" onRetry={retry} /> : null}
-      {query.data === undefined
-        ? query.isError ? null : <p role="status" className="tracked-next__line">Loading next steps</p>
-        : <NextStepsView view={boardTabView(query.data, itemId, formatEastern)} onOpenTicket={onOpenTicket} onRetry={retry} />}
+      {reading?.failed ? <Retry text="Could not read next steps" onRetry={retry} /> : null}
+      {reading?.list
+        ? <NextStepsView view={boardTabView(reading.list, itemId, formatEastern, reading.failed)} onOpenTicket={onOpenTicket} onRetry={retry} />
+        : reading === undefined && query.isFetching ? <p role="status" className="tracked-next__line">Loading next steps</p> : null}
     </>
   );
 }
