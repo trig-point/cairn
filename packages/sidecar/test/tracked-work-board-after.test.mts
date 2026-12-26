@@ -34,7 +34,7 @@ function board(context: TestContext) {
   };
   const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); 
     const start = lines.findIndex((line) => line.startsWith("What happened"));
-    assert.equal(lines[start + 1], "  Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing.");
+    assert.equal(lines[start + 1], "  Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.");
     return lines.slice(start + 2); };
   return { run, on, pass, step, status, reviews, answer, linesAt };
 }
@@ -75,12 +75,41 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     run.fleet = fleetOf([], { laptop: "offline" });
   }, [
     "  CAI-1  Start a review round, first seen 12:05, until now",
-    "    Nothing seen",
+    "    Nothing new seen",
     "    Lanes of laptop machine not read",
     "    Pull requests of o/r#8 not read",
     "    Approach checks not read",
     "    Review rounds of o/r#7 not read",
     "    Review rounds of o/r#8 not read",
+  ]],
+  ["a step that a lane ran through says that nothing new was seen", ({ run, on, pass, step, reviews }) => {
+    const seen = () => run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")]));
+    on(2, () => { run.links("CAI-1"); seen(); });
+    pass(5, { answers: [step(5, "CAI-1", "start-build")] });
+    on(10, seen);
+    pass(20, { answers: [step(20, "CAI-1", "clean-up")] });
+    on(30, seen);
+    reviews(30, {});
+  }, [
+    "  CAI-1  Clean up after the merge, first seen 12:20, until now",
+    "    12:30  Lane last seen: box/builder",
+    "  CAI-1  Start the build, first seen 12:05, until 12:20",
+    "    Nothing new seen",
+  ]],
+  ["an answer without the ticket or the pull request is read, a removed link is gone, and a damaged commit costs only itself", ({ run, on, pass, step, status, reviews }) => {
+    on(1, () => run.merged("CAI-2", 8, "open"));
+    on(2, () => run.links("CAI-2", 7, 9));
+    status(3, 7, "open");
+    status(3, 8, "merged", { mergedAt: time(6) });
+    on(3, () => run.commit(pull(9), { role: "pr-status" }, { outcome: "absent" }));
+    reviews(4, {});
+    on(4, () => run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { snapshot: { unnamedRounds: [], pullRequests: [] } }));
+    pass(5, { answers: [step(5, "CAI-2", "start-review-round")] }, [{ pullRequest: "o/r#7", head: HEAD, readMs: atMinute(5) }, { pullRequest: "o/r#7", head: NEXT, readMs: atMinute(5) }]);
+    run.openRows().exec("UPDATE board_commits SET pull_request = ' ' WHERE rowid = 2");
+  }, [
+    "  CAI-2  Start a review round, first seen 12:05, until now",
+    "    12:05  Commit first seen: o/r#7, commit aaaaaaaaa",
+    "  Commits that cannot be read: 1",
   ]],
   ["a merge that two tickets link stands on both", ({ run, on, pass, step, status, reviews }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge"), step(5, "CAI-2", "clear-to-merge")] });
@@ -95,7 +124,7 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     run.openRows().exec(`UPDATE board_entries SET ended_ms = ${atMinute(50)} WHERE ticket_key = 'CAI-2' AND ended_ms IS NOT NULL; UPDATE board_entries SET answer = 'cut' WHERE ticket_key = 'CAI-2' AND first_seen_ms = (SELECT max(first_seen_ms) FROM board_entries)`);
   }, [
     ...[["CAI-1", "Clean up after the merge", "12:30, until now"], ["CAI-1", "Start the build", "12:05, until 12:20"], ["CAI-2", "Start the build", "12:05, until 12:30"]].flatMap(([key, name, times]) =>
-      [`  ${key}  ${name}, first seen ${times}`, "    Nothing seen", "    Pull requests not read", "    Approach checks not read"]),
+      [`  ${key}  ${name}, first seen ${times}`, "    Nothing new seen", "    Pull requests not read", "    Approach checks not read"]),
     "  Recorded steps that cannot be read: 1",
     "Entries that cannot be read: CAI-2",
   ]],

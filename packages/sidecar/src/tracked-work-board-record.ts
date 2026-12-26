@@ -311,8 +311,8 @@ export function readBoardEvidence(database: Database): BoardEvidence {
   };
 }
 
-/** Every commit that a pass was shown, and whether a row of them is damaged. */
-export function readBoardCommits(database: Database): Readonly<{ commits: readonly ShownCommit[]; isDamaged: boolean }> {
+/** Every commit that a pass was shown, and how many rows of them are damaged. */
+export function readBoardCommits(database: Database): Readonly<{ commits: readonly ShownCommit[]; damaged: number }> {
   const read = database.prepare("SELECT * FROM board_commits ORDER BY rowid").all().map((row) => {
     try {
       return checkedCommit(row.pull_request, row.head, row.read_ms);
@@ -320,7 +320,7 @@ export function readBoardCommits(database: Database): Readonly<{ commits: readon
       return error instanceof Error ? error : new Error(String(error));
     }
   });
-  return { commits: read.filter((commit): commit is ShownCommit => !(commit instanceof Error)), isDamaged: read.some((commit) => commit instanceof Error) };
+  return { commits: read.filter((commit): commit is ShownCommit => !(commit instanceof Error)), damaged: read.filter((commit) => commit instanceof Error).length };
 }
 
 /** The next steps first seen after `sinceMs`, ended ones too, oldest first, and when each damaged entry was first seen on which ticket. */

@@ -179,11 +179,13 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 
 For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
 
-- **What can be missing.** The list shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A very short lane can be missed.
+- **What can be missing.** The list shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A very short lane can be missed. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.
+- **"Nothing new seen".** Nothing in the list falls into the time of the step. A lane that ran the whole time can still have been there.
 - **Times.** "First seen", "last seen" and "Seen merged" give the time Cairn saw it, not when it began or ended.
 - **Commits.** "Commit" beside a merge is the merge commit. "Head" is the pull request's own last commit.
 - **Two tickets.** Something that belongs to two tickets stands on both.
-- **"Not read".** Cairn cannot read that source now.
+- **"Not read".** That source gave no usable answer. An answer that does not name the ticket or the pull request counts as read, with nothing to show.
+- **"Commits that cannot be read".** That many stored commits are damaged. The others are shown.
 - **Length.** At most 50 steps are shown, fewer when they are long. The answer says how many were left out.
 - **"Could not read what happened".** The rest of the list is still complete.
 

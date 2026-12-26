@@ -549,11 +549,10 @@ export const BOARD_SEEN_WORDS = {
 export const BOARD_SOURCE_WORDS = {
   "lanes": "Lanes",
   "pull-requests": "Pull requests",
-  "commits": "Commits",
   "rounds": "Review rounds",
   "checks": "Approach checks",
 } as const;
-export const BOARD_AFTER_LIMITS_TEXT = "Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing.";
+export const BOARD_AFTER_LIMITS_TEXT = "Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.";
 /** An agent reads this part whole, so it stays small whichever limit comes first. */
 export const BOARD_AFTER_MAX_STEPS = 50;
 export const BOARD_AFTER_MAX_BYTES = 32 * 1024;
@@ -677,6 +676,8 @@ export const boardAfterSchema = zod.object({
   leftOut: count,
   /** Recorded steps that cannot be read, of any project. */
   damaged: count,
+  /** Stored commits that cannot be read, of any pull request. */
+  damagedCommits: count,
   /** What the reader must know before an empty list means anything. */
   note: label(500),
 }).strict();
@@ -720,18 +721,19 @@ function boardProjectLines(project: BoardList["projects"][number], formatTime: (
   ];
 }
 
-function boardAfterLines({ steps, leftOut, damaged, note }: BoardAfter, formatTime: (timestamp: string) => string): string[] {
+function boardAfterLines({ steps, leftOut, damaged, damagedCommits, note }: BoardAfter, formatTime: (timestamp: string) => string): string[] {
   return [
     `What happened after each step of the last ${BOARD_WINDOW_DAYS} days:`,
     `  ${note}`,
     ...(steps.length + leftOut + damaged === 0 ? ["  No step recorded"] : []),
     ...steps.flatMap(({ ticket, step, about, firstSeen, until, seen, notRead }) => [
       `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}`,
-      ...(seen.length === 0 ? ["    Nothing seen"] : seen.map(({ at, what, about: which }) => `    ${formatTime(at)}  ${wordsFor(BOARD_SEEN_WORDS, what)}: ${which}`)),
+      ...(seen.length === 0 ? ["    Nothing new seen"] : seen.map(({ at, what, about: which }) => `    ${formatTime(at)}  ${wordsFor(BOARD_SEEN_WORDS, what)}: ${which}`)),
       ...notRead.map(({ source, on }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read`),
     ]),
     ...(leftOut === 0 ? [] : [`  ${leftOut} more steps left out`]),
     ...(damaged === 0 ? [] : [`  Recorded steps that cannot be read: ${damaged}`]),
+    ...(damagedCommits === 0 ? [] : [`  Commits that cannot be read: ${damagedCommits}`]),
   ];
 }
 

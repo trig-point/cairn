@@ -4,7 +4,6 @@ import type { SessionTicketStore } from "./session-ticket-store.ts";
 import type { BoardEntry } from "./tracked-work-board-record.ts";
 import { refKey } from "./tracked-work-keys.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
-import { confirmedPrStatus } from "./tracked-work-pr-status.ts";
 import { pullKey } from "./tracked-work-review-tokens.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
@@ -26,12 +25,12 @@ export function readBoardAfter(store: TrackedWorkStore, sources: AfterSources, p
   const shown = steps.filter((step) => step.projects.some((project) => wanted.has(refKey(project))));
   // A damaged entry shows no step, but it ends the one before it.
   const starts = Map.groupBy([...steps.map(({ subject: { ref }, firstSeenMs }) => ({ ref, firstSeenMs })), ...damaged], ({ ref }) => refKey(ref));
-  const seenOf = shown.length === 0 ? undefined : ticketReader(store, sources, shown);
+  const reader = shown.length === 0 ? undefined : ticketReader(store, sources, shown);
   const rows = shown.map((step) => {
     const nextMs = Math.min(...starts.get(refKey(step.subject.ref))!.flatMap(({ firstSeenMs }) => firstSeenMs > step.firstSeenMs ? [firstSeenMs] : []));
-    return rowOf(step, Math.min(nextMs, step.endedMs ?? Infinity), seenOf!(step.subject.ref), nowMs);
+    return rowOf(step, Math.min(nextMs, step.endedMs ?? Infinity), reader!.seenOf(step.subject.ref), nowMs);
   }).sort((left, right) => Number(right.until === null) - Number(left.until === null) || right.firstSeen.localeCompare(left.firstSeen));
-  const slice = (take: number) => ({ steps: rows.slice(0, take), leftOut: Math.max(0, rows.length - take), damaged: damaged.length, note: BOARD_AFTER_LIMITS_TEXT });
+  const slice = (take: number) => ({ steps: rows.slice(0, take), leftOut: Math.max(0, rows.length - take), damaged: damaged.length, damagedCommits: reader?.damagedCommits ?? 0, note: BOARD_AFTER_LIMITS_TEXT });
   let [available, bytes] = [0, 0];
   for (const row of rows.slice(0, BOARD_AFTER_MAX_STEPS)) {
     bytes += Buffer.byteLength(JSON.stringify(row));
@@ -54,18 +53,25 @@ function rowOf({ ticketKey, answer, firstSeenMs }: BoardEntry, endMs: number, { 
   };
 }
 
-/** Reads once what all tickets share, then gives what is stored about one of them. */
-function ticketReader(store: TrackedWorkStore, { sessions, fleet }: AfterSources, steps: readonly BoardEntry[]): (ticket: ExternalRef) => Seen {
+/** Reads once what all tickets share, and once what is stored about each of them. A source counts as not read only without a usable answer: one that does not name the ticket or the pull request is read. */
+function ticketReader(store: TrackedWorkStore, { sessions, fleet }: AfterSources, steps: readonly BoardEntry[]): Readonly<{ damagedCommits: number; seenOf: (ticket: ExternalRef) => Seen }> {
   const keys = keysByTicket(store, steps);
   const read = sessions.forTickets([...keys.values()].flatMap((own) => [...own]));
   const lanes = read.kind === "read" ? Map.groupBy(read.rows, ({ reading }) => reading.kind === "ticket" ? reading.key : "") : undefined;
-  const { commits, isDamaged } = store.boardCommits();
-  const shared: NotRead[] = [...lanes === undefined ? [{ source: "lanes" as const, on: null }] : [...fleet().notReporting.values()].map(({ machine }) => ({ source: "lanes" as const, on: machine })),
-    ...isDamaged ? [{ source: "commits" as const, on: null }] : []];
+  const { commits, damaged } = store.boardCommits();
+  const shared: NotRead[] = lanes === undefined ? [{ source: "lanes" as const, on: null }] : [...fleet().notReporting.values()].map(({ machine }) => ({ source: "lanes" as const, on: machine }));
   const reviews = confirmedOf(store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }))?.snapshot;
   const tokens = confirmedOf(store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }))?.snapshot;
 
-  return (ticket) => {
+  const byTicket = new Map<string, Seen>();
+  return { damagedCommits: damaged, seenOf: (ticket) => {
+    const key = refKey(ticket);
+    const seen = byTicket.get(key) ?? readTicket(ticket);
+    byTicket.set(key, seen);
+    return seen;
+  } };
+
+  function readTicket(ticket: ExternalRef): Seen {
     const own = [...keys.get(refKey(ticket))!];
     const pulls = pullsOf(store, ticket);
     const parts = [pulls, lanesOf(own), checkOf(own), ...pulls.ids.map(roundsOf)];
@@ -73,7 +79,7 @@ function ticketReader(store: TrackedWorkStore, { sessions, fleet }: AfterSources
       facts: [...parts.flatMap(({ facts }) => facts), ...commits.filter(({ pullRequest }) => pulls.ids.includes(pullRequest)).map(({ pullRequest, head, readMs }): Fact => ({ atMs: readMs, what: "commit-seen", about: `${pullRequest}, commit ${short(head)}` }))],
       notRead: [...shared, ...parts.flatMap(({ notRead }) => notRead)],
     };
-  };
+  }
 
   /** A lane keeps its name over several sessions and rows, so it is seen first and last once. */
   function lanesOf(own: readonly string[]): Seen {
@@ -89,7 +95,8 @@ function ticketReader(store: TrackedWorkStore, { sessions, fleet }: AfterSources
     const all = tokens?.pullRequests.find((entry) => pullKey(entry) === id.toLowerCase());
     const last = reviews?.pullRequests.find((entry) => pullKey(entry) === id.toLowerCase());
     // The review store counts null rounds for a repository it does not know.
-    if (all?.rounds === null || (all?.recorded === undefined && last === undefined)) return { facts: [], notRead: [{ source: "rounds", on: id }] };
+    const isUnanswered = last === undefined && (all === undefined ? !reviews || !tokens : all.recorded === undefined);
+    if (all?.rounds === null || isUnanswered) return { facts: [], notRead: [{ source: "rounds", on: id }] };
     const [recorded, round] = [all?.recorded ?? [], last?.round];
     const resultOf = (index: number, commit: string) => round?.number === index + 1 && round.commit === commit ? `, ${round.result}` : "";
     const isListed = round && recorded[round.number - 1]?.commit === round.commit;
@@ -100,7 +107,7 @@ function ticketReader(store: TrackedWorkStore, { sessions, fleet }: AfterSources
 
   function checkOf(own: readonly string[]): Seen {
     const asked = reviews?.tickets?.find((entry) => own.includes(entry.ticket.toUpperCase()));
-    if (!asked?.check) return { facts: [], notRead: asked === undefined ? [{ source: "checks", on: null }] : [] };
+    if (!asked?.check) return { facts: [], notRead: reviews?.tickets === undefined ? [{ source: "checks", on: null }] : [] };
     const { runId, result, approved, asked: seats, at } = asked.check;
     return { facts: [{ atMs: msOf(at), what: "check-ended", about: `${runId}, ${result}, ${approved} of ${seats}` }], notRead: [] };
   }
@@ -119,22 +126,22 @@ function keysByTicket(store: TrackedWorkStore, steps: readonly BoardEntry[]): Re
   return keys;
 }
 
-/** The pull requests of every link read. State, time and commit of each come from one reading, the newest good one. */
+/** The pull requests of the newest link read. State, time and commit of each come from one reading, the newest good one. */
 function pullsOf(store: TrackedWorkStore, ticket: ExternalRef): Seen & Readonly<{ ids: readonly string[] }> {
-  const links = [...store.listObservations("open-links", ticket), ...store.listObservations("links", ticket)].flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [confirmed] : []);
-  const refs = [...new Map(links.flatMap(({ snapshot }) => snapshot.links.map(({ prRef }) => [refKey(prRef), prRef] as const))).values()];
+  const [links] = [...store.listObservations("open-links", ticket), ...store.listObservations("links", ticket)].flatMap(({ confirmed }) => confirmed ?? []).sort((left, right) => msOf(right.readAt) - msOf(left.readAt));
+  const refs = links?.snapshot?.links.map(({ prRef }) => prRef) ?? [];
   const parts = refs.map((prRef): Seen => {
     const id = prRef.externalId;
-    const status = confirmedPrStatus(store.readObservation(prRef, { role: "pr-status" }));
+    const status = confirmedOf(store.readObservation(prRef, { role: "pr-status" }));
     const [last] = [
-      ...store.listObservations("merge", prRef).flatMap(({ confirmed }) => confirmed?.outcome === "read" ? [{ readAt: confirmed.readAt, mergedAt: confirmed.sourceChangedAt, snapshot: confirmed.snapshot }] : []),
-      ...status === null ? [] : [{ readAt: status.readAt, mergedAt: status.snapshot.mergedAt ?? null, snapshot: status.snapshot }],
+      ...store.listObservations("merge", prRef).flatMap(({ confirmed }) => confirmed ? [{ readAt: confirmed.readAt, mergedAt: confirmed.sourceChangedAt, snapshot: confirmed.snapshot }] : []),
+      ...status === null ? [] : [{ readAt: status.readAt, mergedAt: status.snapshot?.mergedAt ?? null, snapshot: status.snapshot }],
     ].sort((left, right) => msOf(right.readAt) - msOf(left.readAt));
     if (last === undefined) return { facts: [], notRead: [{ source: "pull-requests", on: id }] };
     const { readAt, mergedAt, snapshot } = last;
-    if (snapshot.state !== "merged") return { facts: [], notRead: [] };
+    if (snapshot?.state !== "merged") return { facts: [], notRead: [] };
     const about = [id, "deliveredRevision" in snapshot && `commit ${short(snapshot.deliveredRevision)}`, snapshot.headOid && `head ${short(snapshot.headOid)}`].filter(Boolean).join(", ");
     return { facts: [mergedAt === null ? { atMs: msOf(readAt), what: "merge-seen", about } : { atMs: msOf(mergedAt), what: "merged", about }], notRead: [] };
   });
-  return { ids: refs.map(({ externalId }) => externalId), facts: parts.flatMap(({ facts }) => facts), notRead: [...links.length === 0 ? [{ source: "pull-requests" as const, on: null }] : [], ...parts.flatMap(({ notRead }) => notRead)] };
+  return { ids: refs.map(({ externalId }) => externalId), facts: parts.flatMap(({ facts }) => facts), notRead: [...links === undefined ? [{ source: "pull-requests" as const, on: null }] : [], ...parts.flatMap(({ notRead }) => notRead)] };
 }
