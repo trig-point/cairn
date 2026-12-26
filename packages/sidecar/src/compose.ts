@@ -1781,7 +1781,7 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews });
+    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder);
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,

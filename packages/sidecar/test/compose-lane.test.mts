@@ -138,6 +138,7 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
+    resolvesFolders?: true;
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
     unsupportedClose?: true;
@@ -285,7 +286,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
-        ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
+        ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
@@ -643,6 +644,27 @@ void test("a lane dial with the machine's credential gets a browser hello and le
   world.control.send(agentList("blocked"));
   await waitFor(() => lane.messages.filter((message) => message.type === "agent.state").length > statesBefore, "a feed update after the lane opened");
   assert.equal(world.control.readyState, WebSocket.OPEN, "the connector leg is still the machine's leg");
+});
+
+void test("CAI-6822: a composed sidecar asks the lane machine for a command folder before it stores the ask", async context => {
+  const world = await startWorld(context, {}, { resolvesFolders: true, holdReply: request => request.action === "directory.resolve" });
+  await waitFor(() => world.sidecar.connectorUplink?.actionCapabilitiesFor(LANE_NODE_ID).includes("directory.resolve") === true,
+    "folder capability");
+  const lane = await openLane(world);
+  const requestId = "post-command";
+  lane.socket.send(serializeFrame({ type: "operator.ask.request", requestId, operation: {
+    action: "post", id: randomUUID(), crew: "build", title: "Push?", body: "Run it.", options: [],
+    command: { nodeId: LANE_NODE_ID, folder: "/nowhere", text: "git push" },
+  } }));
+  const resolving = () => world.actionRequests.find(request => request.action === "directory.resolve");
+  await waitFor(() => resolving() !== undefined, "folder lookup");
+  world.control.send(serializeFrame({ type: "connector.action.reply", requestId: resolving()!.requestId, action: "directory.resolve",
+    outcome: "refused", reason: { code: "not-found" } }));
+  const findReply = () => lane.messages.find(message => "requestId" in message && message.requestId === requestId);
+  await waitFor(() => findReply() !== undefined, "command post reply");
+  const reply = findReply();
+  assert.ok(reply?.type === "error", JSON.stringify(reply));
+  assert.equal(reply.message, "Folder is invalid: /nowhere");
 });
 
 void test("a composed sidecar pins a lane review post to the admitted checkpoint", async context => {

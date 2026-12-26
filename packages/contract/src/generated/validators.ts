@@ -688,6 +688,7 @@ export const operatorAskResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("detail"),
     "link": zod.string().min(1).nullable(),
+    "folderUnchecked": zod.boolean().optional(),
     "ask": zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
       "crew": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")),

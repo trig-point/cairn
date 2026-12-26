@@ -713,6 +713,7 @@ export type OperatorAskResultMessage = {
   } | {
     kind: "detail";
     link: string | null;
+    folderUnchecked?: boolean | undefined;
     ask: {
       id: string;
       crew: string;

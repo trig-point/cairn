@@ -5,6 +5,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TerminalProtection, TerminalRecord, TerminalRow } from "./terminal-record.ts";
 import { createTerminalInput } from "./terminal-input.ts";
+import { realInputTimer } from "./input/index.ts";
 import { createOperatorList } from "./operator-list.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 
@@ -49,6 +50,10 @@ export const recordedGrant = (record: Pick<TerminalRecord, "rows">,
   return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
 };
 
+// Under the 10 s an ask post command waits for its reply.
+const POST_FOLDER_CHECK_MILLISECONDS = 3_000;
+export type FolderCheck = "resolved" | "invalid" | "unchecked";
+
 /** The browser's plain-terminal requests. Every one, and every pushed list, needs a live operator. */
 export function createTerminalOperator(options: TerminalOperatorOptions) {
   const { record, protection, authority, openDeadlineMs, nowMs = Date.now, monotonicNow = monotonicNowMs } = options;
@@ -60,6 +65,16 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
   const input = createTerminalInput({ record, protection, authority, find, live, operatorGrant,
     deadline: (nodeId) => Deadline.after(options.inputDeadlineMs(nodeId), monotonicNow),
     callerOf, notSentText, unreadable: UNREADABLE, signIn: SIGN_IN, fenceTimer: options.fenceTimer });
+
+  /** The resolver also answers "invalid" for a machine it cannot ask. */
+  const unresolved = (nodeId: string) =>
+    authority.controlReadiness(nodeId).acknowledgedFence === undefined ? "unreachable" as const : "invalid" as const;
+  const checkFolder = (nodeId: string, path: string, requestId: string): Promise<FolderCheck> => new Promise((settle) => {
+    const cancel = (options.fenceTimer ?? realInputTimer)(() => settle("unchecked"), POST_FOLDER_CHECK_MILLISECONDS);
+    void options.resolveFolder(nodeId, path, requestId).then(
+      (folder) => settle(!("reason" in folder) ? "resolved" : unresolved(nodeId) === "invalid" ? "invalid" : "unchecked"),
+      () => settle("unchecked")).finally(cancel);
+  });
 
   const open = async (request: OpenRequest, context: RouterHandlerContext): Promise<Terminal | Failure> => {
     const { id, nodeId } = request;
@@ -73,8 +88,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     }
     const folder = await options.resolveFolder(nodeId, request.workingDirectory, request.requestId);
     if ("reason" in folder) {
-      // The resolver also answers "invalid" for a machine it cannot ask.
-      return authority.controlReadiness(nodeId).acknowledgedFence === undefined
+      return unresolved(nodeId) === "unreachable"
         ? { code: "machine-not-connected", message: "Machine unavailable" }
         : { code: "validation-failed", message: "Folder is invalid" };
     }
@@ -202,6 +216,8 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     /** For an ask's run, which opens under its clicker and closes under its own row. */
     open: openOnce,
     close,
+    /** For an ask post, which reads a command folder before it stores the ask. */
+    checkFolder,
     disconnect: list.disconnect,
   };
 }

@@ -1413,6 +1413,8 @@ export const wireMessageTable = {
         },
         detail: {
           link: { ...nonEmptyStringField, nullable: true },
+          // Set on the reply to a post whose command folder no machine could be asked about.
+          folderUnchecked: { kind: "boolean", optional: true },
           ask: { kind: "object", fields: {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
             answer: { ...askTextField, nullable: true }, ticket: askTicketField,

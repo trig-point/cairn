@@ -197,6 +197,18 @@ void test("a folder that does not resolve sends nothing and records nothing", as
   assert.deepEqual([state.actions(), state.rows()], [[], []]);
 });
 
+void test("CAI-6822: an ask post reads a folder as Run does and gives up on a machine that does not answer", async (context) => {
+  const state = world(context);
+  const check = (folder: string) => state.operator.checkFolder(NODE, folder, "r");
+  assert.deepEqual([await check("repo"), await check("missing")], ["resolved", "invalid"]);
+  state.holdFolder();
+  const unanswered = check("repo");
+  state.expireTimers();
+  assert.deepEqual([await unanswered, state.delays.at(-1)], ["unchecked", 3_000]);
+  state.away();
+  assert.equal(await check("missing"), "unchecked");
+});
+
 void test("close names the recorded pane and terminal, and the list then drops the row", async (context) => {
   const state = world(context);
   const operator = state.page();

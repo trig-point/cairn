@@ -136,6 +136,12 @@ cairn answer get <id>
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
 
+When that machine is connected, the post looks up the folder there, as **Run** does. A folder that is
+not found refuses the post with `Folder is invalid: <folder>`, showing the folder as the host got
+it, so a path your shell rewrote is visible. Nothing is stored and you get no alert. When the machine
+is not connected, or does not answer within 3 seconds, the ask is posted and the command prints
+`folder not checked on <machine>`. `cairn ask get` prints the machine, folder and command.
+
 `--id` makes a retried post safe: the same id never posts twice. A review-round ask adds
 `--review-round <owner/repo>#<pr>:<round>` and three `--review-answer` values. `cairn ask receipt`
 reads this machine's record of what was posted for a pane, without asking the host.
