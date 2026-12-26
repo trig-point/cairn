@@ -588,7 +588,7 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
   assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String).after, "not-read");
   assert.equal(boardTabView({ ...list, after: undefined }, "muse", String).after, null);
   for (const [itemId, change, line] of [["tare", {}, "The board setting does not name this project"], ["late", {}, "Over the limit"],
-    ["gone", {}, "Project not in the board's answer"], ["muse", { unreadable: ["projects"] }, "Named projects not read"]] as const) {
+    ["gone", {}, "Project not in the board's answer"], ["muse", { unreadable: ["projects"] as string[] }, "Named projects not read"]] as const) {
     const none = boardTabView({ ...list, ...change }, itemId, String);
     assert.deepEqual([none.notes.at(-1), none.rows, none.after], [line, null, null], line);
   }
