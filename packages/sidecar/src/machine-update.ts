@@ -16,6 +16,8 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   isAdmitted: (nodeId: string) => boolean;
   /** Whether the machine is connected and opens terminals now. */
   opensTerminals: (nodeId: string) => boolean;
+  /** Each machine's build from the hellos that came before these updates were made. */
+  reportedBuilds?: ReadonlyMap<string, string> | undefined;
 }>;
 
 type Click = Readonly<{ nodeId: string; runId: string; endedRunId?: string | undefined }>;
@@ -149,19 +151,22 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     } },
   };
 
+  /** Every hello that names a build, in any order with the exit code. A finished update keeps the build it reached. */
+  function reported(nodeId: string, build: string): void {
+    guarded(undefined, db => {
+      const run = latestUpdate(db, nodeId);
+      if (run === undefined || run.reportedBuild === build || machineUpdateOutcome(run) === "updated") return;
+      saveUpdate(db, { ...run, reportedBuild: build });
+      changed(db, nodeId);
+    });
+  }
+  for (const [nodeId, build] of options.reportedBuilds ?? []) reported(nodeId, build);
+
   return {
     ...runs,
     dispositions,
     disconnect: list.disconnect,
-    /** Every hello that names a build, in any order with the exit code. A finished update keeps the build it reached. */
-    reported(nodeId: string, build: string): void {
-      guarded(undefined, db => {
-        const run = latestUpdate(db, nodeId);
-        if (run === undefined || run.reportedBuild === build || machineUpdateOutcome(run) === "updated") return;
-        saveUpdate(db, { ...run, reportedBuild: build });
-        changed(db, nodeId);
-      });
-    },
+    reported,
     lastUpdateFailed: (nodeId: string): boolean => guarded(false, db => {
       const run = latestUpdate(db, nodeId);
       return run !== undefined && machineUpdateOutcome(run) === "failed";

@@ -1787,12 +1787,11 @@ async function composeStartedSidecar(
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
-  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions,
+  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
     // Every click is refused until the host builds the command (CAI-7073).
     updateFor: () => undefined,
     isAdmitted: nodeId => machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId),
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
-  for (const [nodeId, build] of reportedBuilds) updates.reported(nodeId, build);
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
