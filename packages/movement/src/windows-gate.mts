@@ -30,10 +30,10 @@ const systemProgram = (name: string): string | undefined => {
 // Git outlives no notice here and `sh` waits on: only WMI names `sh`'s parent without another PowerShell start.
 function parentOf(pid: number, folder: string): number | undefined {
   const script = join(folder, "parent.js");
-  const host = systemProgram("cscript.exe");
+  const scriptRunner = systemProgram("cscript.exe");
   writeFileSync(script, 'var rows = new Enumerator(GetObject("winmgmts:").ExecQuery("SELECT ParentProcessId FROM Win32_Process WHERE ProcessId=" + WScript.Arguments(0)));\nif (!rows.atEnd()) WScript.Echo(rows.item().ParentProcessId);\n');
-  const found = host === undefined ? 0
-    : Number(spawnSync(host, ["//nologo", "//E:JScript", script, String(pid)], { encoding: "utf8", timeout: 10_000, windowsHide: true }).stdout);
+  const found = scriptRunner === undefined ? 0
+    : Number(spawnSync(scriptRunner, ["//nologo", "//E:JScript", script, String(pid)], { encoding: "utf8", timeout: 10_000, windowsHide: true }).stdout);
   if (found > 0) return found;
   process.stderr.write("pre-push: cannot find git's process; a killed git will not end this check\n");
   return undefined;
