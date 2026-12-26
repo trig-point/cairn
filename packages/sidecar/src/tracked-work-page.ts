@@ -776,7 +776,11 @@ export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: P
   const selection = selectProject(item, evidence, undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
-  return order === null ? "not-judged" : order.map(({ task, step }) => ({ task, ticket: step?.identifier ?? keys.get(task)!, issue: step?.issueRef ?? null }));
+  const ready = (order ?? []).flatMap(({ task, step }) => {
+    const ticket = step?.identifier ?? keys.get(task);
+    return ticket === undefined ? [] : [{ task, ticket, issue: step?.issueRef ?? null }];
+  });
+  return ready.length === order?.length ? ready : "not-judged";
 }
 
 /** A project without a plan keeps the priority order of `deriveAttention`. */

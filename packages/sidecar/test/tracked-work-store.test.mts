@@ -1394,6 +1394,7 @@ void test("a store without the board record takes it, and a project taken off th
   store.close();
 });
 
+const DAY_MS = 24 * 60 * 60_000;
 const KEPT_PROJECT = ref("project-1");
 const readyOrder = (...keys: string[]) => keys.map((key) => ({ task: key, ticket: key, issue: ref(`issue-${key}`) }));
 const commitOf = (number: number, head: string, minute: number) => ({ pullRequest: `o/r#${number}`, head, readMs: minuteMs(minute) });
@@ -1432,11 +1433,23 @@ void test("orders and commits go after 90 days, but not the order in force when 
   pass(minuteMs(0) + BOARD_RECORD_KEEP_MS, readyOrder("CAI-2"), later);
   assert.deepEqual(kept(), [[0, 1], [merged, shown]], "the first order still held when the 90 days began");
   pass(minuteMs(1) + BOARD_RECORD_KEEP_MS, readyOrder("CAI-2"), later);
-  assert.deepEqual(kept(), [[1], [shown]]);
-  pass(minuteMs(2) + BOARD_RECORD_KEEP_MS, readyOrder("CAI-2"), later);
+  assert.deepEqual(kept(), [[1], [merged, shown]], "a commit waits a day longer");
+  pass(minuteMs(1) + BOARD_RECORD_KEEP_MS + DAY_MS, readyOrder("CAI-2"), later);
   assert.deepEqual(kept(), [[1], [shown]], "still in force and still shown, with the first read's time");
   savePass(store, 0, { recorded: null, atMs: minuteMs(3) + 3 * BOARD_RECORD_KEEP_MS });
   assert.deepEqual(kept(), [[], []], "nobody looked at the project any more");
+  store.close();
+});
+
+void test("a commit last shown 89 days ago keeps its first read when another project's pass comes before it is shown again", (context) => {
+  const store = openStore(scratch(context));
+  const show = (atMs: number, readMs: number) => assert.equal(store.saveBoardPass({ ...boardPass(0), atMs, recorded: { project: KEPT_PROJECT, continues: true, order: [], commits: [{ ...commitOf(7, "aaa", 0), readMs }] } }).kind, "saved");
+  show(minuteMs(0), minuteMs(0));
+  show(minuteMs(-1) + DAY_MS, minuteMs(1));
+  const backMs = minuteMs(1) + BOARD_RECORD_KEEP_MS;
+  savePass(store, 0, { atMs: backMs, recorded: { project: ref("project-2"), continues: false, ...NOTHING_KEPT } });
+  show(backMs, backMs);
+  assert.deepEqual(store.boardEvidence().commits, [commitOf(7, "aaa", 0)]);
   store.close();
 });
 
@@ -1457,7 +1470,7 @@ void test("a store of the version before keeps its board entries, which say that
   store.close();
 });
 
-const WEEK_MS = 7 * 24 * 60 * 60_000;
+const WEEK_MS = 7 * DAY_MS;
 /** A store whose clock is seven days and ten minutes after the first pass, so minute 10 is where the window starts. */
 function boardListStore(context: TestContext, named = 2) {
   const opened = storeWithProjects(context, { now: () => new Date(minuteMs(10) + WEEK_MS) });

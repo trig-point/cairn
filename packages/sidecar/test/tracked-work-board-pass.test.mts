@@ -391,8 +391,35 @@ void test("an entry keeps the pass that made it count and the one reason why it 
   assert.deepEqual(ends(it), ["board 6 no-answer"], "a doubt about the project that is over");
 });
 
+void test("a project's own entry ends for the project's reason, and its doubt is no gap", async (context) => {
+  const members: Members = { "CAI-1": "started", "CAI-2": "started" };
+  const it = board(context, members, []);
+  // Linear gives both kinds of ID, so only the kind of the entry tells this project from the ticket.
+  const sameId = issue("CAI-2");
+  assert.equal(it.run.store.register({ projectRef: sameId, words: "same", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const own = () => { it.run.poll(); it.run.links("CAI-1"); if (members["CAI-2"] === "completed") it.run.merged("CAI-2", 2, "merged"); else it.run.links("CAI-2"); };
+  const doubt = () => { it.run.poll(sameId, {}, []); it.run.fail(sameId, { role: "membership" }); };
+  it.list(PROJECT, sameId);
+  it.reads = () => { own(); doubt(); };
+  await it.pass(6);
+  it.reads = () => { own(); it.run.poll(sameId, {}, []); };
+  await it.pass();
+  it.reads = () => { own(); doubt(); };
+  await it.pass(6);
+  members["CAI-2"] = "completed";
+  it.list(PROJECT);
+  await it.pass();
+  assert.deepEqual(ends(it).filter((entry) => entry.startsWith(sameId.externalId)), [`${sameId.externalId} 6 no-answer`, `${sameId.externalId} 13 project-not-listed`]);
+});
+
 void test("an entry that ended while the project's passes did not go on says so, also when the new answer comes later", async (context) => {
   const off = (it: Board) => { it.run.now += MINUTE; it.restart(); };
+  const unread = async (it: Board, ref: typeof PROJECT) => {
+    const { reads } = it;
+    it.reads = () => { reads(); it.run.fail(ref, { role: "membership" }); };
+    await it.pass();
+    it.reads = reads;
+  };
   const rows: Readonly<Record<string, readonly [expected: string, change: (it: Board, members: Members) => Promise<void> | void]>> = {
     "a restart": ["CAI-1 6 another-answer gap", (it) => { off(it); ask(it); }],
     "a missed pass": ["CAI-1 6 another-answer gap", (it) => { it.run.now += 3 * MINUTE; ask(it); }],
@@ -404,11 +431,28 @@ void test("an entry that ended while the project's passes did not go on says so,
       await it.pass(3);
       it.reads = () => { it.run.poll(); it.run.status(7); it.run.reviews(7); };
     }],
+    "a pass that failed": ["CAI-1 6 another-answer gap", async (it) => {
+      const { reads } = it;
+      it.reads = () => { reads(); it.raw.exec("BEGIN IMMEDIATE"); };
+      await it.pass();
+      it.raw.exec("ROLLBACK");
+      it.reads = reads;
+      ask(it);
+    }],
+    "a pass that did not read the project whole": ["CAI-1 6 another-answer gap", async (it) => { await unread(it, PROJECT); ask(it); }],
+    "the same of a second project that has the ticket": ["CAI-1 6 another-answer gap", async (it) => { await unread(it, OTHER); ask(it); }],
+    "the same, and that project was taken off the setting before": ["CAI-1 6 another-answer", async (it) => { await unread(it, OTHER); it.list(PROJECT); await it.pass(2); ask(it); }],
     "a restart, and the old answer came again before the new one": ["CAI-1 6 another-answer", async (it) => { off(it); await it.pass(); ask(it); }],
   };
   for (const [name, [expected, change]] of Object.entries(rows)) await context.test(name, async (inner) => {
     const members: Members = { "CAI-1": "started" };
     const it = board(inner, members, []);
+    if (name.includes("project that has") || name.includes("taken off")) {
+      const { reads } = it;
+      it.reads = () => { reads(); it.second({ "CAI-1": "started" }, []); };
+      it.reads();
+      it.list(PROJECT, OTHER);
+    }
     await it.pass(6);
     await change(it, members);
     await it.pass(2);
@@ -449,14 +493,15 @@ void test("the order of the ready tickets starts with the page's next step and i
   await it.pass(2);
   assert.deepEqual([it.orders().slice(2), it.onPage()], [["6 CAI-3 CAI-1? CAI-2"], "CAI-3"], "one ticket that could not be judged");
   it.plan.after = () => {};
+  await it.pass(2);
   assert.equal(it.run.store.changeBoardSetting({ operatorFromRound: 5 }, DIRECTOR).kind, "saved");
   await it.pass(2);
   it.run.now += MINUTE;
   it.restart();
   await it.pass(2);
-  assert.deepEqual(it.orders().slice(3), ["8 CAI-3 CAI-1 CAI-2", "11 CAI-3 CAI-1 CAI-2"], "another setting, then a restart");
+  assert.deepEqual(it.orders().slice(3), ["8 CAI-3 CAI-1 CAI-2", "10 CAI-3 CAI-1 CAI-2", "13 CAI-3 CAI-1 CAI-2"], "judged again, only the setting's number, and a restart");
   const settings = it.run.store.boardEvidence().orders.map(({ setting }) => setting);
-  assert.deepEqual(settings.map((setting) => setting - settings[0]!), [0, 0, 0, 1, 1]);
+  assert.deepEqual(settings.map((setting) => setting - settings[0]!), [0, 0, 0, 0, 1, 1]);
 });
 
 void test("an order that could not be judged and a project without a plan are stored as that, not as no ready ticket", async (context) => {
@@ -470,6 +515,29 @@ void test("an order that could not be judged and a project without a plan are st
   it.plan.tasks = [];
   await it.pass(2);
   assert.deepEqual(it.orders(), ["1 not-judged", "3 no-plan", "5 "]);
+});
+
+void test("an error in the order is reported and costs the project no answer", async (context) => {
+  const it = readyBoard(context);
+  const { store } = it.run;
+  it.store = new Proxy(store, { get: (_, name) => {
+    const value = Reflect.get(store, name, store) as unknown;
+    return name === "membershipStamp" ? () => assert.fail("broken order") : typeof value === "function" ? (value as (...given: unknown[]) => unknown).bind(store) : value;
+  } });
+  it.restart();
+  await it.pass(2);
+  assert.deepEqual([it.orders(), it.entries().length, it.recorded()], [["1 not-judged"], 3, ["board 1-2"]]);
+  assert.match(it.reported.join(), /broken order/u);
+});
+
+void test("a ready task whose ticket is not known makes the whole order not judged, and the project is still written", async (context) => {
+  const gone = board(context);
+  const [item] = gone.run.store.listItems();
+  assert.equal(gone.run.store.updateInputs(item!.itemId, item!.version, { keelSource: KEEL_SOURCE }).kind, "updated");
+  gone.run.fleet = fleetOf([], {}, []);
+  gone.reads = () => { gone.run.poll(); gone.run.commit(PROJECT, { role: "project" }, { outcome: "absent" }); };
+  await gone.pass(2);
+  assert.deepEqual([gone.run.store.boardEvidence().orders.map(({ order }) => order), gone.recorded(), gone.reported], [["not-judged"], ["board 1-2"], []]);
 });
 
 void test("each last commit of an open pull request is stored once, with the first read that showed it", async (context) => {

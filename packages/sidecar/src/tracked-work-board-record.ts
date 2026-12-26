@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
 import { BOARD_WINDOW_DAYS, type BoardList } from "@cairn/contract/tracked-work-page";
 
-export const BOARD_RECORD_KEEP_MS = 90 * 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+export const BOARD_RECORD_KEEP_MS = 90 * DAY_MS;
 
 /** A migration step of the tracked work store, so an edit here never reaches a store that already applied it. */
 export const BOARD_RECORD_TABLES = `
@@ -37,7 +38,6 @@ export const BOARD_EVIDENCE_TABLES = `
     pull_request TEXT NOT NULL, head TEXT NOT NULL, read_ms INTEGER NOT NULL, last_pass_ms INTEGER NOT NULL, PRIMARY KEY (pull_request, head)
   ) STRICT;
 `;
-const DAY_MS = 24 * 60 * 60_000;
 
 type AnswerFields = Readonly<Record<string, unknown>>;
 /** A `BoardAnswer` as stored. The names are plain text, because an old entry may hold a type that a later version no longer has. */
@@ -228,7 +228,8 @@ function deleteOld(database: Database, beforeMs: number): void {
   database.prepare(`DELETE FROM board_entries WHERE ended_ms < ?
     AND NOT EXISTS (SELECT 1 FROM board_entries AS still WHERE still.cause = board_entries.cause AND still.ended_ms IS NULL)`).run(beforeMs);
   database.prepare("DELETE FROM board_recorded WHERE until_ms < ?").run(beforeMs);
-  database.prepare("DELETE FROM board_commits WHERE last_pass_ms < ?").run(beforeMs);
+  // The last pass that saw a commit is up to a day later than its row says.
+  database.prepare("DELETE FROM board_commits WHERE last_pass_ms < ?").run(beforeMs - DAY_MS);
   // The order in force when the 90 days begin stays, unless its project has no recorded time left.
   database.prepare(`DELETE FROM board_orders WHERE at_ms < ? AND (
     EXISTS (SELECT 1 FROM board_orders AS later WHERE later.connection_id = board_orders.connection_id AND later.external_id = board_orders.external_id

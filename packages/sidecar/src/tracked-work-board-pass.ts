@@ -29,6 +29,9 @@ type Facts = BoardFacts & Readonly<{ isReviewed: boolean; order: ReadyOrder }>;
 type Run = { readonly setting: number; readonly settings: Omit<BoardSettings, "clearedCauses">; readonly mayClear: boolean; readonly held: Set<string>; readonly judged: Set<string>;
   readonly nothingLeft: Set<string>; readonly finished: Set<string>; readonly counted: BoardFinding[]; complete: boolean; saved: boolean };
 
+/** The last pass of an unbroken row of passes over a project, and the first one of that row. */
+type Span = Readonly<{ last: number; from: number }>;
+
 type StopName = keyof typeof BOARD_STOPS;
 /** These say the same of every ticket; the other doubts about lanes are about one. */
 const DOUBTS_OF_ALL_LANES: ReadonlySet<string> = new Set(["lanes-not-read", "machine-list-not-current", "host-just-started"]);
@@ -45,8 +48,12 @@ export class BoardPasses {
   readonly #now: () => number;
   readonly #startedAt: number;
   readonly #pending = new Map<string, Pending>();
-  /** The last pass that wrote each project, and the first of those that went on one from the other up to it. */
-  readonly #recorded = new Map<string, Readonly<{ last: number; from: number }>>();
+  /** The passes that wrote each project, and those of them that also read it whole. */
+  readonly #recorded = new Map<string, Span>();
+  readonly #readWhole = new Map<string, Span>();
+  /** The projects listed in this pass or the one before. */
+  #listed: readonly ExternalRef[] = [];
+  #listedNow: readonly ExternalRef[] = [];
   readonly #waits: ReadyWaits;
   #memory: Memory | undefined;
   #counted: readonly BoardFinding[] = [];
@@ -80,6 +87,9 @@ export class BoardPasses {
     // In a fixed order, whatever the setting's, so a ticket of two projects always has its answer from the same one.
     const listed = setting.projects.flatMap((itemId) => store.item(itemId) ?? []).filter(({ abandonment }) => abandonment === null)
       .sort((left, right) => refKey(left.projectRef) < refKey(right.projectRef) ? -1 : 1);
+    const listedNow = listed.map(({ projectRef }) => projectRef);
+    this.#listed = [...this.#listedNow, ...listedNow];
+    this.#listedNow = listedNow;
     const run: Run = { setting: setting.sequence ?? 0, settings: { operatorFromRound: setting.operatorFromRound, operatorSteps: new Set() }, mayClear: !setting.unreadable.includes("operatorFromRound"),
       held: new Set(), judged: new Set(), nothingLeft: new Set(), finished: new Set(), counted: [], complete: true, saved: false };
     for (const item of listed) {
@@ -87,7 +97,7 @@ export class BoardPasses {
       if (signal.aborted) return;
       this.#tryProject(item, staleAfterMs, memory, run);
     }
-    this.#endLeft(memory, run, isListRead && !setting.unreadable.includes("limit") ? listed.map(({ projectRef }) => projectRef) : undefined);
+    this.#endLeft(memory, run, isListRead && !setting.unreadable.includes("limit") ? listedNow : undefined);
     this.#counted = run.counted;
   }
 
@@ -141,11 +151,11 @@ export class BoardPasses {
     }
     if (facts.incomplete !== null) this.#keepTickets(item, memory, run, facts.finished);
     const name = refKey(projectRef);
-    const before = this.#recorded.get(name);
-    const continues = before?.last === this.#number - 1;
+    const continues = this.#recorded.get(name)?.last === this.#number - 1;
     const commits = facts.inputs.flatMap(({ pullRequests }) => pullRequests.open.map(({ id, head, readAt }) => ({ pullRequest: id, head, readMs: Date.parse(readAt) })));
     if (!this.#save(change, { project: projectRef, continues, order: facts.order, commits }, now, memory, run)) return false;
-    this.#recorded.set(name, { last: this.#number, from: continues ? before.from : this.#number });
+    this.#goOn(this.#recorded, name);
+    if (facts.incomplete === null) this.#goOn(this.#readWhole, name);
     return facts.incomplete === null;
   }
 
@@ -166,14 +176,22 @@ export class BoardPasses {
 
   #end(open: Open, reason: BoardEnd["reason"], { ended, afterGap }: Change): void {
     ended.push({ subject: open.subject, reason });
-    if (this.#isAfterGap(open, open.projects)) afterGap.push(open.subject);
+    if (this.#isAfterGap(open)) afterGap.push(open.subject);
   }
 
-  /** Whether a gap lies between the last pass that gave the answer and this one, in the project looked at last of those that had it. */
-  #isAfterGap({ givenIn = 0 }: Open, projects: readonly ExternalRef[]): boolean {
-    const runs = projects.flatMap((project) => this.#recorded.get(refKey(project)) ?? []);
-    const newest = Math.max(...runs.map(({ last }) => last));
-    return newest < this.#number - 1 || runs.some(({ last, from }) => last === newest && from > givenIn);
+  #goOn(spans: Map<string, Span>, name: string): void {
+    const before = spans.get(name);
+    spans.set(name, { last: this.#number, from: before?.last === this.#number - 1 ? before.from : this.#number });
+  }
+
+  /**
+   * Whether any listed project that the entry names was not read whole in a pass since the answer was last given. A
+   * project's own entry needs only the pass, because its answer is the doubt that keeps the project from being whole.
+   */
+  #isAfterGap({ subject, projects, givenIn = 0 }: Open): boolean {
+    const spans = subject.kind === "project" ? this.#recorded : this.#readWhole;
+    const looked = projects.filter((project) => isIn(this.#listed, project)).map((project) => spans.get(refKey(project)));
+    return looked.length === 0 || looked.some((span) => span === undefined || span.last < this.#number - 1 || span.from > givenIn);
   }
 
   /** Undefined until the project's tickets were read since the host started. */
@@ -194,8 +212,8 @@ export class BoardPasses {
     const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
     const facts = loadBoardFacts(item, { store, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt });
-    const order = readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
-      policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf));
+    const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
+      policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: (connectionId) => store.outsideTickets(connectionId) }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 
@@ -231,7 +249,7 @@ export class BoardPasses {
     const isSlow = answer.kind === "stop" && !RETURNING_STOPS.has(answer.type);
     if (!(isSlow ? now - firstSeenMs >= BOARD_STOP_COUNTS_AFTER_MS : firstPass < this.#number)) return;
     answers.push({ ...found, firstSeenMs });
-    if (open !== undefined && this.#isAfterGap(open, found.projects)) afterGap.push(found.subject);
+    if (open !== undefined && this.#isAfterGap(open)) afterGap.push(found.subject);
   }
 
   /** Adds each earlier stop of the subject whose condition is gone, except one that stays its open entry: the store refuses that. */
@@ -318,7 +336,7 @@ function leftReason({ subject, projects }: Open, run: Run, listed: readonly Exte
   const issue = refKey(subject.ref);
   const isLeft = subject.kind === "project" ? !isListed : !mayBeHeld(issue, run) && (run.complete || !isListed || run.nothingLeft.has(issue));
   if (!isLeft) return undefined;
-  if (run.finished.has(issue)) return "ticket-ended";
+  if (subject.kind === "ticket" && run.finished.has(issue)) return "ticket-ended";
   return isListed ? "ticket-left" : "project-not-listed";
 }
 
