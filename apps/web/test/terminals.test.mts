@@ -841,6 +841,47 @@ void test("a finger swipe down a terminal reads older output once on both pages,
   await assertSwipeReadsOlderRows("/agents/session-invoice-retry");
 });
 
+/** The agent page's terminal at desktop size, with the pointer on its text. */
+async function wheeledAgentTerminal(screenOnlyReads: number): Promise<Page> {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+    epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+  await page.getByText("ready").first().waitFor();
+  await page.evaluate((reads) => { window.terminalScreenOnlyReads = reads; }, screenOnlyReads);
+  await page.locator(".xterm-screen").hover({ position: { x: 100, y: 20 } });
+  return page;
+}
+
+void test("the mouse wheel reads again after a history read that brought only the screen", async () => {
+  const page = await wheeledAgentTerminal(1);
+  await page.mouse.wheel(0, -100);
+  await page.getByRole("button", { name: "Back to live" }).waitFor();
+  await page.mouse.wheel(0, -100);
+  await page.getByText(/^older-\d+/u).first().waitFor();
+  assert.equal((await sentOf(page, "agent.recent")).length, 2);
+  await page.close();
+});
+
+void test("a wheel turn below the terminal's last row moves the view", async () => {
+  const page = await wheeledAgentTerminal(0);
+  await page.mouse.wheel(0, -100);
+  await page.getByText(/^older-\d+/u).first().waitFor();
+  const strip = await page.locator(".xterm").evaluate((terminal) => {
+    const box = terminal.parentElement!.getBoundingClientRect();
+    const below = terminal.getBoundingClientRect().bottom;
+    return { x: box.x + 100, y: (below + box.bottom) / 2, height: box.bottom - below };
+  });
+  assert.ok(strip.height > 1, `no room below the last row: ${String(strip.height)} px`);
+  const rows = () => page.locator(".xterm-rows").innerText();
+  const before = await rows();
+  await page.mouse.move(strip.x, strip.y);
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction((shown) => (document.querySelector(".xterm-rows") as HTMLElement).innerText !== shown, before);
+  await page.close();
+});
+
 void test("the kill dialog names no terminal while the only other terminal is still opening", async () => {
   const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
   const { paneId, terminalId, ...opening } = { ...ROW, nodeId: "orbit", state: "pending" };

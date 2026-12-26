@@ -248,6 +248,14 @@ function createBrowserTerminalFactory(fontSize: number): BrowserTerminalFactory 
 /** Reports both wheel directions so reversing a pending gesture cancels its distance. */
 function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lines: number) => void): () => void {
   const handleWheel = (wheelEvent: WheelEvent): void => {
+    // xterm hears no turn from the strip of the box its rows leave empty, so the turn is passed on to it.
+    const scroller = wheelEvent.target === host
+      ? host.querySelector(".xterm:not(.enable-mouse-events) .xterm-scrollable-element")
+      : null;
+    if (scroller !== null) {
+      scroller.dispatchEvent(new WheelEvent(wheelEvent.type, wheelEvent));
+      return;
+    }
     if (wheelEvent.deltaY !== 0) {
       const rowCount = rows();
       const screenHeight = host.querySelector(".xterm-screen")?.getBoundingClientRect().height;

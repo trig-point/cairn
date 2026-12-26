@@ -439,7 +439,8 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
           const buffer = terminal.buffer.active;
           preservedDistance = buffer.baseY - buffer.viewportY + lines;
         }
-      } else if (!scrolledUp && lines >= 0) {
+      } else if ((!scrolledUp || held?.headline === EARLIER_ROWS_UNAVAILABLE) && lines >= 0) {
+        // A screen-only or failed read leaves one blank line above, and standing on it must not stop the retry.
         requestReadIfStale(lines, true);
       }
     },
