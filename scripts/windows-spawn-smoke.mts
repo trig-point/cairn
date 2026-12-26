@@ -89,7 +89,7 @@ function select(options: SmokeOptions, io: SmokeIo, record: (entry: unknown) => 
     return { problem: `${options.machine} reports computer ${String(facts.computer)}, not ${options.expectComputerName}` };
   }
   if (!/^[0-9a-f]{40}$/u.test(served)) return { problem: `the installed build is unreadable: ${served}` };
-  if (served !== options.target) return { problem: `the installed build is ${served.slice(0, 8)}, not ${options.target.slice(0, 8)}; install build-${options.target} on ${options.machine} first` };
+  if (served !== options.target) return { problem: `the installed build is ${served.slice(0, 8)}, not ${options.target.slice(0, 8)}; install build ${options.target} on ${options.machine} first` };
   if (typeof facts.node !== "string" || facts.node.trim() === "") return { problem: "the test machine config has no node ID" };
   if (typeof facts.endpoint !== "string") return { problem: "the test machine config has no Herdr endpoint" };
   return { node: facts.node, endpoint: facts.endpoint, archiveSha256: archive.asset.digest };

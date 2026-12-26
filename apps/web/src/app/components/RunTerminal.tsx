@@ -5,14 +5,18 @@ import { Button } from "../../shared/ui/button.tsx";
 
 export const SIGN_IN_AGAIN = "Sign in again";
 
+export const QUIET_BUTTON = "button-quiet pointer-coarse:min-h-[44px]";
+
 /** Closes the terminal that a command runs in, which ends the command. */
-export function CloseTerminal({ terminalId, onSettled }: { terminalId: string; onSettled: () => Promise<void> }): React.JSX.Element | null {
+export function CloseTerminal({ terminalId, onSettled, quiet = false }: { terminalId: string; onSettled?: () => Promise<void>; quiet?: boolean }): React.JSX.Element | null {
   const terminals = useTerminalClient();
   // "always": a click held for the network would act later, with no click at that moment.
-  const close = useMutation({ networkMode: "always", mutationFn: async () => await terminals?.close(terminalId) ?? null, onSettled });
+  const close = useMutation({ networkMode: "always", mutationFn: async () => await terminals?.close(terminalId) ?? null,
+    onSettled: () => onSettled?.() });
   if (terminals === undefined) return null;
+  const button = { disabled: close.isPending, onClick: () => close.mutate(), children: close.isPending ? "Closing" : "Close" };
   return <>
-    <Button variant="outline" disabled={close.isPending} onClick={() => close.mutate()}>{close.isPending ? "Closing" : "Close"}</Button>
+    {quiet ? <button type="button" className={QUIET_BUTTON} {...button} /> : <Button variant="outline" {...button} />}
     {close.data != null && <p className="m-0" role="alert">{close.data === "Operator sign-in required" ? SIGN_IN_AGAIN : close.data}</p>}
   </>;
 }

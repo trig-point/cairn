@@ -29,6 +29,7 @@ import { SETTINGS_USAGE, runSettingsCommand } from "./settings.ts";
 import { parseGatewayKinds } from "./gateway-kind-selection.ts";
 import { INSTALL_OPTIONS } from "./install-command.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
+import { runModelGatewayStopCommand } from "./model-gateway-stop.ts";
 import { runModelGatewayUpdateCommand } from "./model-gateway-update.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
@@ -95,6 +96,8 @@ const USAGE = [
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
   "  cairn model-gateway update [--yes]",
+  "  cairn model-gateway stop [--yes]",
+  "  cairn model-gateway start",
   "  cairn model-gateway remove gemini <fingerprint> [--yes]",
   "  cairn model-gateway replace gemini <fingerprint>",
   "  cairn model-gateway endpoint add|change|key|on|off|remove|list",
@@ -325,6 +328,7 @@ async function runModelGatewayCli(argumentList: readonly string[], signal: Abort
   if (argumentList[1] === "usage") return runModelGatewayUsageCli(argumentList.slice(1), adapter, signal);
   const print = (line: string) => { process.stdout.write(`${line}\n`); };
   if (argumentList[1] === "update") return runModelGatewayUpdateCommand(argumentList.slice(1), { environment: process.env, platform: process.platform, adapter, print });
+  if (argumentList[1] === "stop" || argumentList[1] === "start") return runModelGatewayStopCommand(argumentList.slice(1), { environment: process.env, adapter, print });
   return runModelGatewayLoginCommand(argumentList.slice(1), {
     environment: process.env, platform: process.platform, adapter, print,
     dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
