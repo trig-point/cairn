@@ -294,8 +294,9 @@ including `--template` for saved spawn templates.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
-  open one; Enter also opens the only folder left. Type a path with a slash (on Windows, a
-  backslash or drive works too) and press Enter to go there.
+  open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
+  folder left. Text with a slash or backslash, or starting with a drive such as `C:`, is a path:
+  press Enter to go there.
 - **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
   **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
   and `cairn lane start --template <id>` uses one.
