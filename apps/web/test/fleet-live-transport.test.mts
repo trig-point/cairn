@@ -2459,7 +2459,7 @@ void test("CAI-6971: a board read outlives a change of selection, and ends with 
   const sentId = () => lastSent(tracked.sent, "tracked-work.slice.get").requestId;
   const answered = tracked.reader.readBoard("muse");
   assert.deepEqual(JSON.parse(lastSent(tracked.sent, "tracked-work.slice.get").request), { list: "board", project: "muse" });
-  tracked.reader.select(select("tare"));
+  tracked.reader.select(select("nova"));
   tracked.deliver(JSON.stringify({ type: "tracked-work.slice.snapshot", requestId: sentId(), slice: JSON.stringify(list) }));
   assert.deepEqual(await answered, list);
   const refused = tracked.reader.readBoard();

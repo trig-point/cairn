@@ -7,7 +7,7 @@ import {
 import type { BoardReader } from "../transport/index.ts";
 
 /** One read of a list is about half a second of the host's time, so no list is read more often. */
-export const BOARD_READ_INTERVAL_MS = 60_000;
+const BOARD_READ_INTERVAL_MS = 60_000;
 
 /** The list of one project, or of all for the line above them. `enabled` is false while the page itself has no current reading. */
 export function boardQueryOptions(readBoard: BoardReader, project: string | undefined, enabled: boolean) {
@@ -43,7 +43,7 @@ export function boardStopsText(list: BoardList): Readonly<{ line: string; detail
   };
 }
 
-export interface BoardRow {
+interface BoardRow {
   readonly key: string;
   /** Null for a stop of the whole project. */
   readonly ticket: string | null;
@@ -52,7 +52,7 @@ export interface BoardRow {
   readonly since: string;
 }
 
-export interface BoardStepView {
+interface BoardStepView {
   readonly key: string;
   readonly ticket: string;
   readonly what: string;

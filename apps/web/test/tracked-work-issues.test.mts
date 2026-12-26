@@ -564,7 +564,7 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
         { ticket: null, kind: "stop", name: "plan-not-read", action: "read-plan", since: "T1" },
         { ticket: "CAI-1", kind: "step", name: "start-build", action: null, since: "T2" },
       ] },
-      { itemId: "tare", name: "Tare", named: false, overLimit: false },
+      { itemId: "nova", name: "Nova", named: false, overLimit: false },
       { itemId: "late", name: "Late", named: false, overLimit: true },
     ],
     after: { leftOut: 3, damaged: 1, damagedCommits: 2, note: "Note.", steps: [
@@ -587,7 +587,7 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
   ]);
   assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String).after, "not-read");
   assert.equal(boardTabView({ ...list, after: undefined }, "muse", String).after, null);
-  for (const [itemId, change, line] of [["tare", {}, "The board setting does not name this project"], ["late", {}, "Over the limit"],
+  for (const [itemId, change, line] of [["nova", {}, "The board setting does not name this project"], ["late", {}, "Over the limit"],
     ["gone", {}, "Project not in the board's answer"], ["muse", { unreadable: ["projects"] as string[] }, "Named projects not read"]] as const) {
     const none = boardTabView({ ...list, ...change }, itemId, String);
     assert.deepEqual([none.notes.at(-1), none.rows, none.after], [line, null, null], line);

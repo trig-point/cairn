@@ -35,7 +35,7 @@ function After({ after }: { readonly after: BoardAfterView }): React.JSX.Element
 }
 
 /** The tab's content for one answer. `onOpenTicket` opens a row's ticket; without it the key is plain text. */
-export function NextStepsView({ view, onOpenTicket, onRetry }: {
+function NextStepsView({ view, onOpenTicket, onRetry }: {
   readonly view: BoardTabView;
   readonly onOpenTicket?: ((ticket: string) => void) | undefined;
   readonly onRetry: () => void;

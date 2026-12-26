@@ -173,8 +173,8 @@ void test("CAI-6971: the board list is read at most once a minute, reads nothing
   assert.deepEqual(await observe("closed", false, list), [false, true]);
   assert.deepEqual(await observe("muse", true, list), [false, false]);
   assert.deepEqual(await observe("muse", true, list), [false, false], "a tab opened again within the minute reads nothing");
-  assert.deepEqual(await observe("tare", true, null), [true, true], "a list not read is never an empty list");
-  assert.deepEqual(asked, ["muse", "tare"]);
+  assert.deepEqual(await observe("nova", true, null), [true, true], "a list not read is never an empty list");
+  assert.deepEqual(asked, ["muse", "nova"]);
   const options = boardQueryOptions(() => Promise.resolve(list), "muse", true);
   assert.deepEqual([options.refetchInterval, options.staleTime, options.refetchIntervalInBackground], [60_000, 60_000, false]);
 });

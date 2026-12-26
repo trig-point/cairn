@@ -376,7 +376,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
   }
 
   /** False when the message was not sent, including a send racing a socket close. */
-  function trySend(message: TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage): boolean {
+  function trySend(message: TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | TrackedWorkSliceGetMessage): boolean {
     try {
       return connection === "connected" && send(JSON.stringify(message));
     } catch {
@@ -506,18 +506,13 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     },
     readBoard: (project) => {
       const encoded = encodeTrackedWorkSliceRequest({ list: "board", ...(project === undefined ? {} : { project }) });
-      if (!active || connection !== "connected" || !encoded.ok) return Promise.resolve(null);
+      if (!active || !encoded.ok) return Promise.resolve(null);
       const requestId = createClientRequestId(boardPrefix);
       const message: TrackedWorkSliceGetMessage = { type: "tracked-work.slice.get", requestId, version: "1", request: encoded.value };
       return new Promise<BoardList | null>((resolve) => {
         const timer = setTimeout(() => endBoard(requestId, null), TRACKED_WORK_REQUEST_DEADLINE_MS);
         boardReads.set(requestId, { startedAt: now(), timer, resolve });
-        try {
-          if (send(JSON.stringify(message))) return;
-        } catch {
-          // A send racing a socket close settles as a failed read.
-        }
-        endBoard(requestId, null);
+        if (!trySend(message)) endBoard(requestId, null);
       });
     },
     register: (project) => {
