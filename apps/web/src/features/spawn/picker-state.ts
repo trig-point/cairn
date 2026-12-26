@@ -93,6 +93,14 @@ function steppedHighlight(highlighted: string | null, step: 1 | -1, paths: reado
   return paths[next] ?? null;
 }
 
+export function visibleRecentFolders(draft: string, paths: readonly string[]): readonly string[] {
+  return draft.length === 0 ? paths : [];
+}
+
+export function resolvedRecentFolder(machine: string, requestId: string | null, response: DirectoryResolvedMessage): string | null {
+  return response.nodeId === machine && response.requestId === requestId && "relativePath" in response ? response.relativePath : null;
+}
+
 export function shouldOpenDirectoryPicker(
   resolveRequestId: string | null,
   pickerRequestId: string | null,

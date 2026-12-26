@@ -12,6 +12,8 @@ import {
   filterKeyAction,
   folderFilterView,
   initialDirectoryPickerState,
+  resolvedRecentFolder,
+  visibleRecentFolders,
 } from "../src/features/spawn/picker-state.ts";
 
 // Test contract corrected because: the picker no longer keeps a listing history stack. CAI-1888
@@ -134,4 +136,24 @@ void test("keys do nothing while an input method is composing", () => {
   assert.deepEqual(press("ArrowDown", false), { type: "highlight", step: 1, paths: ["Developer"] });
   assert.equal(press("Enter", true), null);
   assert.equal(press("ArrowDown", true), null);
+});
+
+void test("recent folders show only with an empty picker input", () => {
+  const folders = ["/work/recent"];
+  assert.deepEqual(visibleRecentFolders("", folders), folders);
+  assert.deepEqual(visibleRecentFolders("recent", folders), []);
+  assert.deepEqual(visibleRecentFolders("/work/", folders), []);
+  assert.deepEqual(visibleRecentFolders("", []), []);
+});
+
+void test("a recent choice fills only the path returned for its request on the selected machine", () => {
+  const response = { type: "directory.resolved" as const, requestId: "request", nodeId: "box-a", relativePath: "project" };
+  assert.equal(resolvedRecentFolder("box-a", "request", response), "project");
+  assert.equal(resolvedRecentFolder("box-b", "request", response), null);
+  assert.equal(resolvedRecentFolder("box-a", "different", response), null);
+});
+
+void test("a missing recent folder never fills the working directory", () => {
+  const response = { type: "directory.resolved" as const, requestId: "request", nodeId: "box-a", reason: "not_found" as const };
+  assert.equal(resolvedRecentFolder("box-a", "request", response), null);
 });

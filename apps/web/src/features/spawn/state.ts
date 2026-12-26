@@ -1,4 +1,5 @@
 import {
+  RECENT_FOLDERS_LIMIT,
   UNLINKABLE_PARENT_REASON,
   advanceActionStage,
   isGroupLeader,
@@ -12,6 +13,7 @@ import {
   type ErrorMessage,
   type FleetGroupableAgent,
   type RecentClosedLane,
+  type RecentLaneHistory,
   type SavedLaneTemplate,
   type ServerMessage,
 } from "@cairn/contract";
@@ -294,6 +296,21 @@ export function spawnDraftFromDeepLink(
       ? {}
       : { parentAgentId: link.parent, parentNodeId: link.parentMachine ?? null }),
   };
+}
+
+export function recentFolderChoices(
+  machine: string,
+  folders: RecentLaneHistory["folders"],
+  agents: readonly Pick<AgentRow, "machine" | "cwd">[],
+): string[] {
+  if (folders === undefined) return [];
+  const paths = new Set(Object.hasOwn(folders, machine) ? folders[machine] : undefined);
+  for (const agent of agents) {
+    if (paths.size >= RECENT_FOLDERS_LIMIT) break;
+    const cwd = agent.cwd?.trim();
+    if (agent.machine === machine && cwd) paths.add(cwd);
+  }
+  return [...paths];
 }
 
 export function recentLanesRefreshKey(

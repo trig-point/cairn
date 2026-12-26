@@ -4,7 +4,7 @@ import test, { before } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RecentClosedLane } from "@cairn/contract";
 import type { RecentlyClosedLanesProps } from "../src/features/spawn/components/RecentlyClosedLanes.tsx";
-import { draftFromRecentLane, emptySpawnDraft, recentLanesRefreshKey, updateSpawnDraft } from "../src/features/spawn/state.ts";
+import { draftFromRecentLane, emptySpawnDraft, recentFolderChoices, recentLanesRefreshKey, updateSpawnDraft } from "../src/features/spawn/state.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
@@ -85,4 +85,20 @@ void test("choosing a Claude or Codex conversation empties model and effort, and
     const chosen = updateSpawnDraft({ ...emptySpawnDraft, kind, model: "opus", effort: "high" }, "resume", SESSION);
     assert.deepEqual([[recent.model, recent.effort], [chosen.model, chosen.effort]], [kept, kept], kind);
   }
+});
+
+void test("recent folder choices use only the selected machine and fill remaining slots in fleet order", () => {
+  const agents = [
+    { machine: "box-b", cwd: "/other" },
+    { machine: "box-a", cwd: "/live-second" },
+    { machine: "box-a", cwd: "/known" },
+    { machine: "box-a", cwd: "/live-first" },
+    { machine: "box-a", cwd: "/last-slot" },
+    { machine: "box-a", cwd: "/over-limit" },
+  ];
+  const folders = { "box-a": ["/known", "/previous"] };
+  assert.deepEqual(recentFolderChoices("box-a", folders, agents), ["/known", "/previous", "/live-second", "/live-first", "/last-slot"]);
+  assert.deepEqual(recentFolderChoices("box-b", folders, agents), ["/other"]);
+  assert.deepEqual(recentFolderChoices("box-c", folders, agents), []);
+  assert.deepEqual(recentFolderChoices("box-a", undefined, agents), []);
 });

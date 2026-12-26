@@ -10,7 +10,7 @@ import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials }
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
 import type { LaunchTarget } from "./spawn/launches.ts";
-import { readRecentClosedLanes } from "./recent-lanes.ts";
+import { readRecentLaneHistory } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
@@ -2080,7 +2080,7 @@ async function composeStartedSidecar(
       readFleetOccupancy: readOccupancy,
       readLaneCounts: () => countLiveLanes(consumer.laneCountInventory()),
       readRecentLanes: () => (
-        reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
+        reservations === undefined ? { lanes: [] } : readRecentLaneHistory(reservations.closedLaneCandidates(), consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },

@@ -16,6 +16,7 @@ import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from 
 export type ClosedLaneCandidate = Readonly<{
   name: string; machine: string; kind: string; phase: string; order: number;
   workingDirectory?: string | undefined; endedAt?: string | undefined;
+  startedAt?: string | undefined; occurrenceId?: string | undefined;
   sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
 }>;
 
@@ -1084,6 +1085,7 @@ export class LaneReservations {
       candidates.push({
         name: row.request.name, machine: row.request.nodeId, kind: row.request.kind, phase: row.phase, order,
         workingDirectory: row.workingDirectory, endedAt: row.endedAt, sessionId,
+        startedAt: row.liveAt ?? row.createdAt, occurrenceId: pinnedOccurrence(row),
         model: row.reply?.model ?? row.replyFields?.model, effort: row.reply?.effort ?? row.replyFields?.effort,
       });
     }

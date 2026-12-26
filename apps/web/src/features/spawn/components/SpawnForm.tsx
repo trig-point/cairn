@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { oneShotRefusal, type RecentClosedLane, type SavedLaneTemplate } from "@cairn/contract";
+import { oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
@@ -18,6 +18,7 @@ import {
   listSpawnMachineOptions,
   listSpawnParentOptions,
   readStoredSpawnDraft,
+  recentFolderChoices,
   resolveSpawnParentNode,
   spawnParentOptionValue,
   updateSpawnDraft,
@@ -64,7 +65,7 @@ export interface SpawnFormProps {
   readonly snapshot: FleetSnapshot;
   readonly initialDraft?: Partial<SpawnDraft>;
   readonly pendingRecord?: SpawnRecord | undefined;
-  readonly recentLanes?: Readonly<{ lanes: readonly RecentClosedLane[] | undefined; isLoading: boolean; isError: boolean }> | undefined;
+  readonly recentLanes?: Readonly<{ lanes: readonly RecentClosedLane[] | undefined; folders?: RecentLaneHistory["folders"]; isLoading: boolean; isError: boolean }> | undefined;
   readonly templates?: SavedLaneTemplatesProps | undefined;
   readonly onSubmit?: (draft: SpawnDraft, previousRequestId?: string) => void;
   readonly onDiscard?: (requestId: string) => void;
@@ -847,7 +848,9 @@ export function SpawnForm({
         <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} disabled={isPending} onChange={updateDraft} />
 
         <WorkingDirectoryPicker
+          key={draft.machine}
           machine={draft.machine}
+          recentFolders={recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents)}
           value={draft.workingDirectory}
           disabled={isPending}
           canBrowse={canBrowseDirectories}

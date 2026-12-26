@@ -304,6 +304,7 @@ including `--template` for saved spawn templates.
 - **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
   **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
   and `cairn lane start --template <id>` uses one.
+- Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to check it and fill the working directory. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of

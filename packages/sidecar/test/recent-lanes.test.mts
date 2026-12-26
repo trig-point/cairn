@@ -5,17 +5,17 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
-import { readRecentClosedLanes, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
+import { readRecentClosedLanes, readRecentLaneHistory, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
 const sid = (suffix: number) => `10000000-0000-4000-8000-${String(suffix).padStart(12, "0")}`;
 
-const reportingFeed = (inventories: Record<string, "stale" | undefined | object>) => ({
+const reportingFeed = (inventories: Record<string, "stale" | undefined | object>, roster: unknown[] = [{ nodeId: "box-a", message: { sessionId: sid(52) } }]) => ({
   availability: () => new Map(Object.keys(inventories).map((node) => [node, inventories[node] !== undefined])),
   unavailableValue: () => undefined,
   liveFleetInventory: (node: string) => inventories[node],
-  getRoster: () => [{ nodeId: "box-a", message: { sessionId: sid(52) } }],
+  getRoster: () => roster,
 }) as unknown as Parameters<typeof readRecentClosedLanes>[1];
 
 void test("selectRecentClosedLanes filters live rows, sanitizes fields, deduplicates, sorts newest-first, and caps at ten", () => {
@@ -106,7 +106,7 @@ void test("recent lanes HTTP route enforces operator auth, refuses POST, and cap
     name: `closed-${index}`, machine: "box-a", kind: "claude" as const, endedAt: "2026-12-09T12:00:00.000Z",
     workingDirectory: "/work/a", sessionId: sid(30 + index), model: "opus", effort: "medium" as const,
   }));
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { readRecentLanes: () => sample });
+  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { readRecentLanes: () => ({ lanes: sample, folders: { "box-a": ["/work/a"] } }) });
   context.after(() => closeTestSidecar(handle));
   const url = `http://${handle.address.host}:${handle.address.port}${RECENT_LANES_PATH}`;
   assert.equal((await fetch(url)).status, 403);
@@ -117,4 +117,23 @@ void test("recent lanes HTTP route enforces operator auth, refuses POST, and cap
   const parsed = recentClosedLanesResponseSchema.parse(await ok.json());
   assert.equal(parsed.lanes.length, 10);
   assert.equal(parsed.lanes[0]?.name, "closed-0");
+  assert.deepEqual(parsed.folders, { "box-a": ["/work/a"] });
+});
+
+void test("recent folders rank starts per machine before the fleet-wide lane cap", () => {
+  const closed = (machine: string, workingDirectory: string, endedAt: string, startedAt?: string) =>
+    ({ name: workingDirectory, machine, workingDirectory, endedAt, startedAt, kind: "codex", phase: "done", order: 0 });
+  const candidates = [
+    ...Array.from({ length: 11 }, (_, index) => closed("box-b", "/other/" + String(index), "2026-12-24T00:00:00Z")),
+    closed("box-a", "/old", "2026-12-23T00:00:00Z", "2026-12-20T00:00:00Z"),
+    closed("box-a", "/new", "2026-12-22T00:00:00Z"),
+    closed("box-a", "/new", "2026-12-21T00:00:00Z"),
+    { ...closed("box-a", "/wrong", "", "2026-12-23T00:00:00Z"), phase: "live", occurrenceId: "occ-live" },
+  ];
+  const result = readRecentLaneHistory(candidates, reportingFeed({ "box-a": {}, "box-b": {} }, [
+    { nodeId: "box-a", message: { occurrenceId: "occ-live", sessionId: sid(52), cwd: "/running" } },
+  ]));
+  assert.deepEqual(result.folders?.["box-a"], ["/running", "/new", "/old"]);
+  assert.equal(result.folders?.["box-b"]?.length, 5);
+  assert.equal(result.lanes.every((lane) => lane.machine === "box-b"), true);
 });

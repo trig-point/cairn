@@ -23,11 +23,13 @@ import {
   folderFilterView,
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
+  resolvedRecentFolder,
+  visibleRecentFolders,
   type DirectoryPickerAction,
   type DirectoryPickerState,
 } from "../picker-state.ts";
 
-type ResolveIntent = "validate" | "open" | "navigate";
+type ResolveIntent = "validate" | "open" | "navigate" | "choose";
 
 function reasonText(reason: string): string {
   switch (reason) {
@@ -40,6 +42,7 @@ function reasonText(reason: string): string {
 
 export function WorkingDirectoryPicker({
   machine,
+  recentFolders = [],
   value,
   disabled,
   canBrowse = true,
@@ -49,6 +52,7 @@ export function WorkingDirectoryPicker({
   fieldId = "spawn-working-directory",
 }: {
   readonly machine: string;
+  readonly recentFolders?: readonly string[];
   readonly value: string;
   readonly disabled: boolean;
   readonly canBrowse?: boolean;
@@ -68,7 +72,7 @@ export function WorkingDirectoryPicker({
     if (resolveState?.kind !== "resolved") return;
     const response = resolveState.response;
     const resolvedPath = "relativePath" in response ? response.relativePath : null;
-    if (resolveIntent !== "validate" && pickerState.awaitedRequestId !== resolveRequestId) {
+    if (response.nodeId !== machine || (resolveIntent !== "validate" && pickerState.awaitedRequestId !== resolveRequestId)) {
       setResolveRequestId(null);
       return;
     }
@@ -76,10 +80,16 @@ export function WorkingDirectoryPicker({
       dispatchPicker({ type: "open", path: response.relativePath });
     } else if (resolveIntent === "navigate" && resolvedPath !== null) {
       dispatchPicker({ type: "navigate", path: resolvedPath });
+    } else if (resolveIntent === "choose") {
+      const chosenFolder = resolvedRecentFolder(machine, pickerState.awaitedRequestId, response);
+      if (chosenFolder !== null) {
+        onChange(chosenFolder);
+        dispatchPicker({ type: "close" });
+      }
     }
     // A miss keeps its request because dropping it would unmount the message it just produced.
     if (resolvedPath !== null) setResolveRequestId(null);
-  }, [pickerState.awaitedRequestId, resolveIntent, resolveRequestId, resolveState]);
+  }, [machine, onChange, pickerState.awaitedRequestId, resolveIntent, resolveRequestId, resolveState]);
 
   useEffect(() => {
     if (!pickerState.isOpen) return;
@@ -162,6 +172,8 @@ export function WorkingDirectoryPicker({
           isListingPending={directoryState?.kind === "pending" || directoryState === undefined}
           onSubmitPathDraft={submitPathDraft}
           onChoose={chooseCurrent}
+          recentFolders={visibleRecentFolders(pickerState.pathDraft, recentFolders)}
+          onChooseRecent={(path) => requestResolve(path, "choose")}
         />
       ) : null}
     </div>
@@ -178,6 +190,8 @@ function DirectoryTreePanel({
   isListingPending,
   onSubmitPathDraft,
   onChoose,
+  recentFolders,
+  onChooseRecent,
 }: {
   readonly machine: string;
   readonly disabled: boolean;
@@ -188,6 +202,8 @@ function DirectoryTreePanel({
   readonly isListingPending: boolean;
   readonly onSubmitPathDraft: () => void;
   readonly onChoose: () => void;
+  readonly recentFolders: readonly string[];
+  readonly onChooseRecent: (path: string) => void;
 }): React.JSX.Element {
   const directoryTransport = useDirectoryTransport();
   const knownNames = useRef(new Map<string, string>());
@@ -293,6 +309,14 @@ function DirectoryTreePanel({
       {isListingPending || currentListing === undefined ? <span role="status">Loading directories...</span> : null}
       {loadFailure === null ? null : <span role="alert" className="text-caution">{loadFailure}</span>}
       {currentListing?.truncated ? <span className="text-step--1 text-caution" role="status">This directory is truncated. Hidden children are not shown.</span> : null}
+      {recentFolders.length === 0 ? null : (
+        <section aria-label="Recent folders" className="grid min-w-0 gap-px">
+          <span className="text-ink-3">Recent folders</span>
+          {recentFolders.map((path) => (
+            <button className="min-w-0 break-all pl-1 text-left text-ink-2" key={path} type="button" disabled={disabled} onClick={() => onChooseRecent(path)}>{path}</button>
+          ))}
+        </section>
+      )}
       {filter === null ? <div {...tree.getContainerProps("Directories")} className="grid max-h-64 gap-px overflow-auto">
         {tree.getItems().map((item) => (
           <button
