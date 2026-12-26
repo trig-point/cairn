@@ -43,13 +43,15 @@ import {
   type SessionInputMessage,
   type SessionPromptMessage,
   isSetupCheckAgentName,
+  supportedAgentKindFor,
+  type SupportedAgentKind,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readComposer } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
-import { PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
+import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
   occurrenceLeaseKey,
@@ -107,6 +109,7 @@ export interface OccurrenceLocator {
   occurrenceAfterReconnect?(nodeId: string, occurrenceId: string): string | undefined;
 }
 
+type OccurrenceTarget = Readonly<{ nodeId: string; occurrenceId?: string | undefined }>;
 type LocatedOccurrence = NonNullable<ReturnType<OccurrenceLocator["locateOccurrence"]>>;
 
 function canConfirmOccurrencePrompt(
@@ -233,6 +236,16 @@ export const realInputTimer: InputTimer = (callback, delayMs) => {
   return () => clearTimeout(handle);
 };
 
+/** How long a refused message waits before the agent's input line is read again. */
+export const OCCUPIED_LINE_RETRY_MS = 5_000;
+
+function abortOf(signal: AbortSignal): Pick<PromptStartWatch, "onSettled"> {
+  return { onSettled: (wake) => {
+    signal.addEventListener("abort", wake, { once: true });
+    return () => signal.removeEventListener("abort", wake);
+  } };
+}
+
 export type PromptStartedBy = PromptAcceptedMessage["startedBy"];
 
 class PromptHeldInComposerError extends Error {}
@@ -316,6 +329,9 @@ type SessionPromptContext = Readonly<{
   sender?: PromptSender | undefined;
   /** An approved slash command from another agent: typed only over an idle, empty composer, and no turn follows. */
   idleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> | undefined;
+  /** A sidecar-written notice is typed whatever the input line holds. */
+  notice?: boolean | undefined;
+  onLineOccupied?: (() => void) | undefined;
 }>;
 
 type OccurrencePromptContext = Readonly<{
@@ -455,6 +471,9 @@ export interface SessionInputHandlerOptions {
   /** The same, for an agent addressed by its occurrence before it has a session. */
   readonly inputStateForAgent?: (nodeId: string, agentId: string) => AgentStateMessage["state"] | undefined;
   readonly observer: PaneObserver;
+  /** The visible screen with its colours, read right before a write that is not the operator's; absent means no such check. */
+  readonly readScreen?: (nodeId: string, paneId: string) => Promise<string>;
+  readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined) => string | undefined;
   readonly deliveryTimeoutMs: number;
   readonly pollIntervalMs: number;
   readonly observationLines: number;
@@ -948,6 +967,8 @@ export class SessionInputHandler {
   readonly #inputStateFor: SessionInputHandlerOptions["inputStateFor"];
   readonly #inputStateForAgent: SessionInputHandlerOptions["inputStateForAgent"];
   readonly #observer: PaneObserver;
+  readonly #readScreen: SessionInputHandlerOptions["readScreen"];
+  readonly #occupiedLineReason: SessionInputHandlerOptions["occupiedLineReason"];
   readonly #deliveryTimeoutMs: number;
   readonly #pollIntervalMs: number;
   readonly #observationLines: number;
@@ -977,6 +998,8 @@ export class SessionInputHandler {
     this.#inputStateFor = options.inputStateFor;
     this.#inputStateForAgent = options.inputStateForAgent;
     this.#observer = options.observer;
+    this.#readScreen = options.readScreen;
+    this.#occupiedLineReason = options.occupiedLineReason;
     this.#deliveryTimeoutMs = options.deliveryTimeoutMs;
     this.#pollIntervalMs = options.pollIntervalMs;
     this.#observationLines = options.observationLines;
@@ -992,6 +1015,7 @@ export class SessionInputHandler {
    * returned message settles the prompt. Aborting `signal` ends the prompt's start watch.
    * `onPromptNotTyped` hears a prompt write the machine proved never reached the pane.
    * With `receiptOnly`, the write receipt settles the prompt without waiting for a turn to start.
+   * A first brief refused over an occupied input line is sent again until `signal` ends its start.
    */
   public async handleClientMessage(
     message: SessionInputMessage | SessionPromptMessage,
@@ -1003,16 +1027,16 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
     if (refusal !== undefined) return refusal;
 
     const sequence = message.type === "session.prompt" ? this.#reservePromptSequence() : undefined;
-    const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
     const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
-    return this.#enqueueSessionFrame(
+    let lineOccupied = false;
+    const send = (reconnectDeadline = this.#now() + this.#deliveryTimeoutMs) => this.#enqueueSessionFrame(
       sessionChainKey,
       message.requestId,
       () => {
@@ -1025,12 +1049,59 @@ export class SessionInputHandler {
               ownerId,
               deliveryText,
               { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
+                onLineOccupied: () => { lineOccupied = true; dispatch.onLineOccupied?.(); },
                 onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
                 onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
               origin,
             );
       },
     );
+    let answer = await send();
+    // Each wait is outside the session's order, so other input still reaches the agent.
+    while (lineOccupied && signal !== undefined && !signal.aborted && (dispatch.kickoff === true || this.#isFirstPrompt(message, undefined))) {
+      await this.#waitFor(OCCUPIED_LINE_RETRY_MS, abortOf(signal));
+      if (signal.aborted) break;
+      lineOccupied = false;
+      answer = await send();
+    }
+    return answer;
+  }
+
+  /**
+   * Why nothing but the operator's own input may be typed at this session now, read from its screen; undefined when
+   * it may. A working agent takes text as it comes. An agent that is not on the feed cannot be read.
+   */
+  public async occupiedLine(
+    { nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>,
+  ): Promise<string | undefined> {
+    const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
+    if (this.#readScreen === undefined || this.#occupiedLineReason === undefined) return undefined;
+    if (session === undefined) return PANE_UNREAD_TEXT;
+    const agent = this.#occupantOf(nodeId, session.occurrenceId);
+    if (agent?.agentStatus === "working") return undefined;
+    try {
+      return this.#occupiedLineReason(await this.#readScreen(nodeId, session.paneId), supportedAgentKindFor(agent?.agentKind));
+    } catch (failure: unknown) {
+      return `${PANE_UNREAD_TEXT}: ${describeFailure(failure)}`;
+    }
+  }
+
+  #occupantOf(nodeId: string, occurrenceId: string | undefined): LocatedOccurrence | undefined {
+    return occurrenceId === undefined ? undefined : this.#occurrenceLocator?.locateOccurrence(nodeId, occurrenceId);
+  }
+
+  /** The last step before a write that is not the operator's: the refusal, with nothing typed, or undefined to type. */
+  async #refuseOccupiedLine(
+    message: SessionInputMessage | SessionKeysMessage | SessionPromptMessage, paneId: string, operationName: string,
+    checked: boolean, prompt?: Pick<SessionPromptContext, "notice" | "idleEmpty" | "onLineOccupied">,
+  ): Promise<ErrorMessage | undefined> {
+    // The connector's strict read is the only screen check a command takes.
+    if (!checked || prompt?.notice === true || prompt?.idleEmpty !== undefined) return undefined;
+    const reason = await this.occupiedLine(message);
+    if (reason === undefined) return undefined;
+    prompt?.onLineOccupied?.();
+    return createError(message.requestId, "operator-session-required",
+      `Failed to deliver session ${operationName} to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${reason}`);
   }
 
   public async deliverKeys(
@@ -1253,6 +1324,10 @@ export class SessionInputHandler {
     if (keyBatches === undefined) {
       return createError(message.requestId, "validation-failed", "Unsupported terminal key", "data");
     }
+    // The effort keys are the operator's own, but Claude would read them inside a draft or a menu.
+    const effortOnClaude = message.effort === true && this.#occupantOf(message.nodeId, session.occurrenceId)?.agentKind === "claude";
+    const occupied = await this.#refuseOccupiedLine(message, session.paneId, "keys", origin !== "operator" || effortOnClaude);
+    if (occupied !== undefined) return occupied;
     let writtenBatches = 0;
     try {
       if (pasteText !== undefined) {
@@ -1853,7 +1928,6 @@ export class SessionInputHandler {
       return sessionPaneNotFound(message);
     }
 
-    const operationName = message.type === "session.input" ? "input" : "prompt";
     const keystroke = isTerminalKeystroke(message);
     // An image-only prompt has no text of the operator's to find in the pane.
     const observesText = !keystroke && normalizePaneText(deliveryText).length > 0;
@@ -1884,24 +1958,8 @@ export class SessionInputHandler {
     if (message.type === "session.prompt") {
       return await this.#deliverPrompt(message, admission, admissionValidator, baselineResult, prompt, session.occurrenceId, baseline?.note);
     }
-    try {
-      await this.#port.sendText(
-        message.nodeId,
-        session.paneId,
-        message.data,
-        admissionValidator,
-      );
-    } catch (failure: unknown) {
-      const rejectedAdmission = admissionVerdictFromFailure(failure);
-      if (rejectedAdmission !== undefined) {
-        return createAdmissionError(message.requestId, admission, rejectedAdmission);
-      }
-      return createError(
-        message.requestId,
-        routerCodeFromFailure(failure) ?? "internal",
-        `Failed to deliver session ${operationName} to pane ${session.paneId}: ${describeFailure(failure)}`,
-      );
-    }
+    const untyped = await this.#typeSessionInput(message, admission, admissionValidator);
+    if (untyped !== undefined) return untyped;
 
     this.#sessionInputWritten(message, session.occurrenceId);
     const observationResult = keystroke || await this.#confirmOrdinaryDelivery(
@@ -1909,7 +1967,7 @@ export class SessionInputHandler {
       session.paneId,
       baselineResult as number,
       deliveryText,
-      operationName,
+      "input",
     );
     if (observationResult !== true) {
       return observationResult;
@@ -1922,6 +1980,27 @@ export class SessionInputHandler {
       epoch: admission.epoch,
     });
     return acceptedMessage;
+  }
+
+  /** Types raw text; the reply names why it was not typed. */
+  async #typeSessionInput(message: SessionInputMessage, admission: InputAdmission, admissionValidator: InputAdmissionValidator): Promise<ErrorMessage | undefined> {
+    const { nodeId, paneId, origin } = admission;
+    const occupied = await this.#refuseOccupiedLine(message, paneId, "input", origin !== "operator");
+    if (occupied !== undefined) return occupied;
+    try {
+      await this.#port.sendText(nodeId, paneId, message.data, admissionValidator);
+      return undefined;
+    } catch (failure: unknown) {
+      const rejectedAdmission = admissionVerdictFromFailure(failure);
+      if (rejectedAdmission !== undefined) {
+        return createAdmissionError(message.requestId, admission, rejectedAdmission);
+      }
+      return createError(
+        message.requestId,
+        routerCodeFromFailure(failure) ?? "internal",
+        `Failed to deliver session input to pane ${paneId}: ${describeFailure(failure)}`,
+      );
+    }
   }
 
   #sessionInputWritten(message: SessionInputMessage, occurrenceId: string | undefined): void {
@@ -1999,7 +2078,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, onLineOccupied }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -2025,6 +2104,8 @@ export class SessionInputHandler {
       // The first delivery of this ID decides, so a repeat never reads as a refusal of it.
       if (claim === "taken") return createError(message.requestId, "delivery-unconfirmed", "Message already sent");
       if (claim !== undefined) imagesSaved = await this.#saveSentImages(message, admission.origin, claim);
+      const occupied = await this.#refuseOccupiedLine(message, admission.paneId, "prompt", admission.origin !== "operator", { notice, idleEmpty, onLineOccupied });
+      if (occupied !== undefined) return occupied;
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       try {
@@ -2235,18 +2316,18 @@ export class SessionInputHandler {
     });
   }
 
-  async #readPromptBaseline(message: Readonly<{ nodeId: string; occurrenceId?: string | undefined }>, paneId: string, prompt: string,
+  async #readPromptBaseline(message: OccurrenceTarget, paneId: string, prompt: string,
     { kickoff, signal }: Readonly<{ kickoff?: boolean | undefined; signal: AbortSignal | undefined }>) {
     return this.#isFirstPrompt(message, kickoff)
-      ? await this.#readFirstPromptBaseline(message.nodeId, paneId, prompt, signal)
-      : await this.#readOccurrenceBaseline(message.nodeId, paneId, prompt);
+      ? await this.#readFirstPromptBaseline(message, paneId, prompt, signal)
+      : await this.#readOccurrenceBaseline(message, paneId, prompt);
   }
 
   /**
    * The spawn relay marks a lane's first brief; the setup check's frame has no mark, only its agent's reserved name.
    * Only a Claude or Codex screen can be recognised, so reading another kind's again would only delay it.
    */
-  #isFirstPrompt(message: Readonly<{ nodeId: string; occurrenceId?: string | undefined }>, kickoff: boolean | undefined): boolean {
+  #isFirstPrompt(message: OccurrenceTarget, kickoff: boolean | undefined): boolean {
     if (message.occurrenceId === undefined) return false;
     const agent = this.#occurrenceLocator?.locateOccurrence(message.nodeId, message.occurrenceId);
     if (agent?.agentKind !== "claude" && agent?.agentKind !== "codex") return false;
@@ -2254,13 +2335,13 @@ export class SessionInputHandler {
   }
 
   /** A new agent may already read as running before it draws its box, leaving the text as its only proof. */
-  async #readFirstPromptBaseline(nodeId: string, paneId: string, prompt: string, signal: AbortSignal | undefined) {
+  async #readFirstPromptBaseline(target: OccurrenceTarget, paneId: string, prompt: string, signal: AbortSignal | undefined) {
     const deadline = this.#now() + this.#deliveryTimeoutMs;
-    let read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt);
+    let read = await this.#readOccurrenceBaseline(target, paneId, prompt);
     while (read.count === undefined && read.menuOpen !== true && this.#now() < deadline && signal?.aborted !== true) {
       await this.#waitFor(Math.min(this.#pollIntervalMs, deadline - this.#now()));
       // Each read gets what is left of the wait, never a whole timeout of its own.
-      read = await this.#readOccurrenceBaseline(nodeId, paneId, prompt, Math.max(0, deadline - this.#now()));
+      read = await this.#readOccurrenceBaseline(target, paneId, prompt, Math.max(0, deadline - this.#now()));
     }
     return read;
   }
@@ -2274,13 +2355,21 @@ export class SessionInputHandler {
     const slash = isSlashPrompt(message.prompt);
     const { sender } = context;
     if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
-    const { menuOpen, ...baseline } = slash
-      ? await this.#readOccurrenceBaseline(message.nodeId, paneId, deliveryText)
+    const { menuOpen, read, ...baseline } = slash
+      ? await this.#readOccurrenceBaseline(message, paneId, deliveryText)
       : await this.#readPromptBaseline(message, paneId, deliveryText, context);
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
     if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
+      // Recent text can show a menu that the screen no longer does; waiting for the line would then never help.
+      if (await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
       return { count: createError(message.requestId, "operator-session-required",
         `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: a menu is open on screen`) };
+    }
+    // An unread screen may hold a menu, and an ask's answer gets no later screen check.
+    const agent = this.#occupantOf(message.nodeId, message.occurrenceId);
+    if (sender?.via === "ask" && read !== true && agent !== undefined && agent.agentStatus !== "working") {
+      return { count: createError(message.requestId, "operator-session-required",
+        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${PANE_UNREAD_TEXT}`) };
     }
     return slash ? { count: undefined } : baseline;
   }
@@ -2431,11 +2520,13 @@ export class SessionInputHandler {
     return this.#activity?.watchSession(message.nodeId, message.sessionId, watch.observe, occurrence);
   }
 
-  async #readOccurrenceBaseline(nodeId: string, paneId: string, prompt: string, timeoutMs = this.#deliveryTimeoutMs): Promise<{ count: number | undefined; note?: string; menuOpen?: true }> {
+  async #readOccurrenceBaseline({ nodeId, occurrenceId }: OccurrenceTarget, paneId: string, prompt: string, timeoutMs = this.#deliveryTimeoutMs): Promise<{ count: number | undefined; note?: string; menuOpen?: true; read?: true }> {
+    let read = false;
     try {
       let menuOpen = false;
-      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { menuOpen = readComposer(screen) === "menu"; }, timeoutMs);
-      const menu = menuOpen ? { menuOpen: true as const } : {};
+      const claudePane = this.#occupantOf(nodeId, occurrenceId)?.agentKind === "claude";
+      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { read = true; menuOpen = readComposer(screen, claudePane) === "menu"; }, timeoutMs);
+      const menu = { ...(menuOpen ? { menuOpen: true as const } : {}), ...(read ? { read: true as const } : {}) };
       return count === undefined ? { count, note: `could not establish a prompt text baseline in pane ${paneId}`, ...menu } : { count, ...menu };
     } catch (failure: unknown) {
       // A missing baseline disables text confirmation, while working evidence can still settle the write.
