@@ -59,7 +59,7 @@ export const HOST_INSTALL_BUILT_FILES = [
  * The schema requires a tunnel block on every machine, but only the host runs a tunnel, so a member
  * records this name, which no member process reads.
  */
-const MEMBER_TUNNEL_NAME_PLACEHOLDER = "cairn-member-no-tunnel";
+export const MEMBER_TUNNEL_NAME_PLACEHOLDER = "cairn-member-no-tunnel";
 
 export const LOOPBACK_BIND_HOST = "127.0.0.1";
 export const DEFAULT_INSTALL_SIDECAR_PORT = 8420;

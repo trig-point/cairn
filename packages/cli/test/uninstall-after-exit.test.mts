@@ -16,7 +16,7 @@ import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
 import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { finishTests, test as sharedTest } from "./support/shared-test-powershell.mts";
-import { request, type Fixture, sandbox, scratchHome, put, windowsServices, plantInventory } from "./support/uninstall-fixture.mts";
+import { domain, request, type Fixture, sandbox, scratchHome, put, windowsServices, plantInventory } from "./support/uninstall-fixture.mts";
 
 const root = "D:\\data 100%\\Cairn";
 const removal = { tools: win32.join(root, "tools"), bin: win32.join(root, "bin"), root, launchers: [win32.join(root, "bin", "cairn.cmd"), win32.join(root, "bin", "cairn.mjs")] };
@@ -211,14 +211,24 @@ void sharedTest("CAI-3187 win32: uninstall run through the launcher removes the 
   const output = fixture.output.join("\n");
   assert.ok(fixture.output.includes(`Removing ${run.tools} and ${run.bin} after this uninstall exits.`), output);
   assert.equal(/remove it after it exits|Nothing to remove/u.test(output), false, output);
-  assert.equal(fixture.output.filter(line => !line.startsWith("Command log: ")).at(-1), "Cairn uninstall completed.");
+  const completion = fixture.output.filter(line => !line.startsWith("Command log: ") && !line.startsWith("Delete this yourself: Cloudflare ")).at(-1);
+  assert.equal(completion, "Cairn uninstall completed.", output);
 }));
 
 void sharedTest("CAI-3187 win32: when the after-exit removal cannot start, both folders are named with their command and the run is incomplete", async () => sandbox(async (fixture) => {
   const run = await fromBootstrapNode(fixture, () => Promise.reject(new Error("cmd.exe missing")));
+  const line = `Delete this yourself: Cloudflare DNS record browser.${domain}, in the zone's DNS > Records.`;
+  const beforeRemove: number[] = [];
+  run.windows.control.beforeRemove = () => { beforeRemove.push(fixture.output.filter(notice => notice === line).length); };
   assert.equal(await runUninstallCommand(["--yes"], run.context), 1, fixture.output.join("\n"));
   const output = fixture.output.join("\n");
   for (const path of [run.tools, run.bin]) assert.ok(fixture.output.some((line) => line.startsWith(`Kept ${path}: `) && line.includes("Remove-Item -LiteralPath")), output);
+  await assert.rejects(readFile(fixture.paths.configPath), { code: "ENOENT" });
+  assert.ok(beforeRemove.length > 0, output);
+  assert.ok(beforeRemove.every(count => count === 1), output);
+  const failureAt = fixture.output.findIndex(notice => notice.includes("cmd.exe missing"));
+  assert.equal(fixture.output.filter(notice => notice === line).length, 2, output);
+  assert.ok(failureAt >= 0 && fixture.output.lastIndexOf(line) > failureAt, output);
   assert.match(output, /cmd\.exe missing/u);
   assert.equal(output.includes("Cairn uninstall completed."), false, output);
 }));

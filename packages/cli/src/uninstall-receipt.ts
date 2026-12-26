@@ -4,7 +4,6 @@ import type { AdmissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { legacyCorpusGithub, type GithubCall } from "./uninstall-legacy-corpus.ts";
-import { reportUninstallCommandFailure, runUninstallTool } from "./uninstall-command.ts";
 import { rm, rmdir } from "node:fs/promises";
 import { dirname, posix, win32 } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
@@ -28,12 +27,6 @@ import { sameUserValue, type UserEnvironment } from "./windows-user-environment.
 
 type Entry<Kind extends ReceiptEntry["kind"]> = Extract<ReceiptEntry, { kind: Kind }>;
 
-/** Runs a recorded cloudflared; only the CLI entry passes the real one, so without it a recorded tunnel is named, never deleted. */
-export type TunnelDelete = (cloudflared: string, argumentsList: readonly string[]) => Promise<Readonly<{ exitCode: number; output: string }>>;
-
-/** cloudflared's answer for a tunnel that is already gone: deleted by an earlier run that then stopped, or by hand in the dashboard. */
-const TUNNEL_GONE = /has already been deleted/iu;
-
 /** What the replay needs from the uninstall around it. */
 export type ReplayContext = ProgressContext & Readonly<{
   clock?: Pick<AdmissionClock, "now" | "schedule">;
@@ -42,10 +35,8 @@ export type ReplayContext = ProgressContext & Readonly<{
   userEnvironment?: UserEnvironment | undefined;
   windowsHolder?: () => Readonly<{ manager: Pick<ReturnType<typeof createWindowsTaskServiceManager>, "inspect" | "render" | "remove">; spec: ServiceSpec }>;
   reportedDockerLeftovers?: Set<string>;
-  github: GithubCall | undefined; deleteTunnel: TunnelDelete | undefined;
+  github: GithubCall | undefined;
   removeAgentClis: boolean; ask: ((question: string) => Promise<boolean>) | undefined;
-  /** Ids of the recorded tunnels `deleteRecordedTunnels` deleted before today's uninstall ran. */
-  deletedTunnels: ReadonlySet<string>;
 }>;
 
 /** What today's uninstall planned, which the replay must not undo or repeat. */
@@ -329,10 +320,8 @@ async function pathOutcome(entry: Entry<"folder" | "file">, base: ReplayBase, pl
 /** True when the receipt asks for something today's uninstall did not plan. */
 export function replayWork(plan: ReplayPlan): boolean {
   return plan.services.length + plan.docker.length + plan.lines.length + plan.segments.length + plan.environment.length + plan.settings.length + plan.trust.length
-    + plan.state.remove.length + plan.agentClis.length + plan.failures.length > 0 || plan.remotes.some(deletableTunnel);
+    + plan.state.remove.length + plan.agentClis.length + plan.failures.length > 0;
 }
-
-const deletableTunnel = (entry: Entry<"remote">) => entry.resource === "tunnel" && entry.ownership === "created" && entry.id !== undefined && entry.cloudflared !== undefined;
 
 const serviceLabel = (entry: Entry<"launchd"> | Entry<"windows-task">) => entry.kind === "launchd" ? entry.label : entry.taskName;
 
@@ -349,14 +338,12 @@ export function previewReplay(plan: ReplayPlan, removeAgentClis: boolean): strin
     ...plan.state.remove.map((path) => `Would remove ${path}.`),
     ...plan.agentClis.map(({ cli, paths, kept = [] }) => paths.length === 0 ? `Would keep ${kept.join(", ")}: it was there before Cairn installed ${cli}.`
       : removeAgentClis ? `Would remove the ${cli} CLI that setup installed: ${paths.join(", ")}.`
-      : `Would keep the ${cli} CLI that setup installed (${paths.join(", ")}); pass --remove-agent-clis to remove it.`),
-    ...plan.remotes.filter(deletableTunnel).map(({ name }) => `Would delete the Cloudflare tunnel ${name}.`)];
+      : `Would keep the ${cli} CLI that setup installed (${paths.join(", ")}); pass --remove-agent-clis to remove it.`)];
 }
 
 /**
  * Runs the four phases after today's uninstall: services and containers, shared edits, files and folders, then off-machine
- * resources, whose recorded tunnels `deleteRecordedTunnels` already deleted. Returns false when something could not be undone;
- * the receipt then stays for a rerun.
+ * resources. If an undo fails, the receipt stays for a rerun.
  */
 export async function applyReplay(plan: ReplayPlan, base: ReplayBase, context: ReplayContext): Promise<boolean> {
   const print = context.print;
@@ -573,32 +560,11 @@ const REMOTE_LABELS: Readonly<Record<Entry<"remote">["resource"], string>> = {
 
 const CAIRN_KEY_TITLE = /^cairn-[A-Za-z0-9._-]+-(?:corpus|snapshot)$/u;
 
-/**
- * Deletes each tunnel Cairn created with its recorded cloudflared, before today's uninstall can remove that binary with the
- * bootstrap tools. A missing cloudflared leaves the tunnel to be named. Returns the ids deleted, or undefined when a delete
- * failed; the caller then stops before anything else goes, so the rerun still has the cloudflared it needs.
- */
-export async function deleteRecordedTunnels(loaded: LoadedReceipt, deleteTunnel: TunnelDelete | undefined, print: (line: string) => void): Promise<ReadonlySet<string> | undefined> {
-  const deleted = new Set<string>();
-  let failed = false;
-  const tunnels = (loaded.receipt?.entries ?? []).filter((entry): entry is Entry<"remote"> => entry.kind === "remote").filter(deletableTunnel);
-  for (const entry of deleteTunnel === undefined ? [] : tunnels) {
-    if (await entryAt(entry.cloudflared!) === undefined) continue;
-    const result = await deleteTunnel!(entry.cloudflared!, ["tunnel", "delete", "--force", entry.id!]).catch(() => ({ exitCode: 1, output: "" }));
-    const gone = result.exitCode !== 0 && TUNNEL_GONE.test(result.output);
-    if (result.exitCode !== 0 && !gone) { print(`Could not delete the Cloudflare tunnel ${entry.name}: cloudflared exited ${String(result.exitCode)}.`); failed = true; continue; }
-    print(gone ? `The Cloudflare tunnel ${entry.name} was already deleted.` : `Deleted the Cloudflare tunnel ${entry.name}.`);
-    deleted.add(entry.id!);
-  }
-  return failed ? undefined : deleted;
-}
-
 async function removeRemotes(plan: ReplayPlan, base: ReplayBase, context: ReplayContext): Promise<void> {
   const print = context.print;
   for (const entry of plan.remotes) {
     if (entry.resource === "deploy-key" && entry.id !== undefined
       && (base.deletedKeyIds.includes(Number(entry.id)) || base.retainedDeployKeyIds?.includes(Number(entry.id)))) continue;
-    if (entry.resource === "tunnel" && entry.id !== undefined && context.deletedTunnels.has(entry.id)) continue;
     if (entry.resource === "github-repo" && entry.ownership === "created") print(`Kept GitHub repository ${entry.name}: it holds your corpus.`);
     else if (entry.ownership !== "pre-existing") print(`${REMOTE_LABELS[entry.resource]} ${entry.name}: delete it at ${entry.where}.`);
   }
@@ -643,14 +609,6 @@ export async function removeReceipt(loaded: LoadedReceipt, protectedRoots: reado
   }
   return true;
 }
-
-/** The real cloudflared, for the CLI entry only. */
-export const runCloudflared: TunnelDelete = async (cloudflared, argumentsList) => {
-  try {
-    const result = await runUninstallTool(cloudflared, argumentsList, undefined, {}, "network");
-    return { exitCode: result.exitCode, output: `${result.stdout}${result.stderr}` };
-  } catch (error) { reportUninstallCommandFailure(error); return { exitCode: 1, output: "" }; }
-};
 
 /** The folders the receipt may name: under home, Cairn's config and state homes, or the bootstrap root. */
 export function replayRoots(home: string, configHome: string, stateHome: string, bootstrapRoot: string | undefined): string[] {
