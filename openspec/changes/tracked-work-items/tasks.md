@@ -314,14 +314,20 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.9. Where the stored facts can't show what was looked up, the pull request says so and proposes how to measure it. Tests: a question that is still open; a message that needs no answer; a store that cannot be read.
 - [ ] 9.30 Each next step the board recorded is compared with what then happened to the ticket (CAI-7055)
   Split from 9.9. The decision on a second stage rests on it, so what cannot be told is never counted as matched. Tests: the same step; another step; a lane start out of the board's order; a step in time that was not recorded; a merge of a commit that nobody reviewed.
-- [ ] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
+- [x] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
   Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
 - [x] 9.32 The board's rules say when a stop is really cleared, for every kind of stop (CAI-7057)
   Split from 9.8, whose pass is the only caller. For each stop a table names the facts that can hide it. Tests, over the whole table: a stop hidden by each fact stays uncleared; a stop whose condition is gone is cleared; a stop without a line fails.
 - [x] 9.33 The host counts how often a pull request was merged at a commit that nobody reviewed (CAI-7059)
   Split from 9.30. It compares the pull request's own last commit, never the squash commit, with the last review recorded before the merge. Tests: a review recorded after the merge; a merge stored without the commit; no review; a result that was not recorded.
-- [ ] 9.34 The host keeps the evidence of what happened to a ticket after the board named its next step (CAI-7060)
+- [x] 9.34 The host keeps the evidence of what happened to a ticket after the board named its next step (CAI-7060)
   Split from 9.30, whose approach check found that most sources keep only their newest value. The board's setting stays empty until this is installed. Tests: each reason why an entry ends; a restart and a gap; a ticket that got a new key; a damaged row beside a good entry.
+- [ ] 9.35 A click on a project selects it at once, and its last content shows while the page reads again (CAI-7088)
+  Today the old project stays on screen until the answer arrives, about three seconds. Tests: a second click before the first answer; a late answer of the first click; a failed read; a project opened before; the way back to a link's ticket.
+- [ ] 9.36 A box on the map says only what it waits for when that is known, without "Waiting" beside it (CAI-7089)
+  The full text stays in the tooltip, and the colour that marks a waiting box stays. Tests: a known reason; no reason; the list below the map.
+- [ ] 9.37 The review store sends when a round started, so a round counts at its start and not only when it was recorded (CAI-7083)
+  Split from 9.30, which accepts the field before anything sends it. Tests: a round with a start; an older round without one; a start after the end.
 
 The first stage of the design from 6.47. The board only shows what it would do: it starts no lane, sends nothing, merges nothing and changes no merge rule. A second stage, in which it acts, needs the operator's own yes and has no tasks here.
 
@@ -487,7 +493,10 @@ The first stage of the design from 6.47. The board only shows what it would do: 
     { "task": "9.31", "ticket": "CAI-7056", "noPr": null, "dependsOn": ["9.29"], "complexity": "standard", "gate": "none" },
     { "task": "9.32", "ticket": "CAI-7057", "noPr": null, "dependsOn": ["9.7"], "complexity": "judgment", "gate": "none" },
     { "task": "9.33", "ticket": "CAI-7059", "noPr": null, "dependsOn": ["9.18"], "complexity": "standard", "gate": "none" },
-    { "task": "9.34", "ticket": "CAI-7060", "noPr": null, "dependsOn": ["9.8"], "complexity": "judgment", "gate": "none" }
+    { "task": "9.34", "ticket": "CAI-7060", "noPr": null, "dependsOn": ["9.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.35", "ticket": "CAI-7088", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "9.36", "ticket": "CAI-7089", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "9.37", "ticket": "CAI-7083", "noPr": null, "dependsOn": ["9.30"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

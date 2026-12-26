@@ -5,7 +5,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TerminalProtection, TerminalRecord, TerminalRow } from "./terminal-record.ts";
 import { createTerminalInput } from "./terminal-input.ts";
-import { realInputTimer } from "./input/index.ts";
+import { createOperatorList } from "./operator-list.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 
 export type TerminalOperatorOptions = Readonly<{
@@ -53,7 +53,6 @@ export const recordedGrant = (record: Pick<TerminalRecord, "rows">,
 export function createTerminalOperator(options: TerminalOperatorOptions) {
   const { record, protection, authority, openDeadlineMs, nowMs = Date.now, monotonicNow = monotonicNowMs } = options;
   const opening = new Map<string, Promise<Terminal | Failure>>();
-  const lists = new Map<RouterHandlerContext, () => void>();
   const find = (id: string) => record.rows()?.find((row) => row.id === id);
   const deadline = () => Deadline.after(openDeadlineMs, monotonicNow);
   const operatorGrant = (row: Readonly<{ id: string; paneId: string; terminalId: string }>, context: RouterHandlerContext) =>
@@ -149,46 +148,23 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
       : { code: "internal", message: "Terminal close failed" };
   };
 
-  /** The list is only pushed on a change, so a sign-in that ends needs its own word to the page. */
-  const atSignInEnd = (context: RouterHandlerContext, tell: () => void): (() => void) => {
-    const expiresAt = context.operatorAccess?.expiresAt;
-    if (expiresAt === undefined) return () => undefined;
-    // A wait longer than the longest timer fires early, while the sign-in is still good.
-    const arm = (): (() => void) => (options.fenceTimer ?? realInputTimer)(() => {
-      if (live(context)) disarm = arm();
-      else tell();
-    }, Math.min(Math.max(expiresAt - Date.now(), 0), 2 ** 31 - 1));
-    let disarm = arm();
-    return () => disarm();
-  };
-
-  const subscribe = (requestId: string, context: RouterHandlerContext): void => {
-    lists.get(context)?.();
-    let stop: () => void = () => undefined;
-    const push = (): void => {
-      // The sign-in timer still owes this page its answer, so it is left armed.
-      if (!live(context)) return;
+  const list = createOperatorList({
+    live, onChange: push => record.onChange(push), timer: options.fenceTimer,
+    message: (requestId) => {
       const rows = record.rows();
-      context.send(rows === undefined ? { type: "error", requestId, ...UNREADABLE }
-        : { type: "terminal.list", requestId, terminals: rows.map(wireRow) });
-    };
-    const unwatch = record.onChange(push);
-    const disarm = atSignInEnd(context, () => {
-      stop();
-      context.send({ type: "error", requestId, ...SIGN_IN });
-    });
-    stop = () => {
-      unwatch();
-      disarm();
-    };
-    lists.set(context, stop);
-    push();
+      return rows === undefined ? { type: "error", requestId, ...UNREADABLE } : { type: "terminal.list", requestId, terminals: rows.map(wireRow) };
+    },
+    signedOut: requestId => ({ type: "error", requestId, ...SIGN_IN }),
+  });
+  const subscribe = (requestId: string, context: RouterHandlerContext): void => {
+    list.subscribe(requestId, context);
     for (const nodeId of new Set(record.rows()?.map((row) => row.nodeId))) void protection.reconcile(nodeId);
   };
 
   const reply = (context: RouterHandlerContext, requestId: string, result: object, message: () => ServerMessage) => {
     context.send("code" in result ? { type: "error", requestId, ...result as Failure } : message());
   };
+
   const permitted = (requestId: string, context: RouterHandlerContext): boolean => {
     if (live(context)) return true;
     context.send({ type: "error", requestId, ...SIGN_IN });
@@ -226,9 +202,6 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     /** For an ask's run, which opens under its clicker and closes under its own row. */
     open: openOnce,
     close,
-    disconnect: (context: RouterHandlerContext): void => {
-      lists.get(context)?.();
-      lists.delete(context);
-    },
+    disconnect: list.disconnect,
   };
 }

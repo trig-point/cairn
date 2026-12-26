@@ -7,9 +7,14 @@ export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
 export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
-/** Setup reads these two lines from the install's output. */
+/** Signs in on the gateway machine, host or member. */
+export const GATEWAY_LOGIN_COMMAND = "cairn model-gateway login";
+
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
+
+/** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
+export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
 
 const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const NOT_CHECKED = ". Not checked: ";
@@ -20,19 +25,16 @@ export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unch
   return `Ready: ${names(ready) || "none"}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
 }
 
-export function isGatewayPartlyCheckedLine(line: string): boolean {
-  return line.startsWith("Ready: ") && line.includes(NOT_CHECKED);
-}
-
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
+
+export const gatewayName = (kind: ModelBalancerId): string => kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
 
 /** The line for a balancer whose image is a pin an earlier release named; nothing for any other image. */
 export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): string | undefined {
   const pin = findGatewayPin(kind, image);
   const current = MODEL_GATEWAY_IMAGES[kind].reference;
   if (pin === undefined || pin.reference === current) return undefined;
-  const name = kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
-  const line = `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
+  const line = `${gatewayName(kind)} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
   return kind === "claude" ? `${line} Update with: cairn model-gateway update` : line;
 }
 

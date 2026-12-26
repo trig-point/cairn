@@ -39,6 +39,7 @@ import { SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
+import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
@@ -190,7 +191,6 @@ import {
   type PaneSourceProvider,
 } from "./attach/pane-sources.ts";
 import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
-import { readGeminiMode } from "./provider-settings.ts";
 import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTimer } from "./shutdown.ts";
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
@@ -222,7 +222,6 @@ import {
 
 export type ComposeSidecarOptions = Readonly<{
   laneTemplatesPath?: StartSidecarOptions["laneTemplatesPath"];
-  providerSettingsPaths?: StartSidecarOptions["providerSettingsPaths"];
   paneSources?: PaneSourceProvider;
   /**
    * Feed sources for machines that reach the sidecar over their own connector leg (task 2.10).
@@ -649,20 +648,6 @@ function composeProfile(config: CairnConfig, options: ComposeSidecarOptions, dia
   };
 }
 
-function geminiModeUplinkOptions(
-  paths: ComposeSidecarOptions["providerSettingsPaths"], diagnostics: (message: string, error?: unknown) => void,
-): Pick<ConnectorUplinkServerOptions, "geminiModeFor"> {
-  if (paths === undefined) return {};
-  return { geminiModeFor: () => readGeminiMode(paths.settingsPath,
-    (error) => diagnostics("The saved Gemini mode could not be read.", error)) };
-}
-
-function announcedProviderSettings(
-  paths: ComposeSidecarOptions["providerSettingsPaths"], onSaved: () => void,
-): ComposeSidecarOptions["providerSettingsPaths"] {
-  return paths === undefined ? undefined : { ...paths, onSaved };
-}
-
 function agentProfileUplinkOptions(
   store: ReturnType<typeof createAgentProfileStore>,
   admissionGate: StartupAdmissionGate,
@@ -1027,6 +1012,9 @@ async function composeStartedSidecar(
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
     onDiagnostic: (message) => diagnostics(message),
   });
+  const machineUpdates: { current?: MachineUpdates | undefined } = {};
+  // The uplink listens before the updates exist, and a hello from that time still settles a run.
+  const reportedBuilds = new Map<string, string>();
   const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     github, config, statePath, diagnostics, policy: lanePolicyFor(config),
@@ -1097,7 +1085,11 @@ async function composeStartedSidecar(
             feed?.restateStatuses(feed.availability().keys());
           }
         },
-        saveMachineReport: (nodeId, generation, report) => machineReports.record(nodeId, generation, report),
+        saveMachineReport: (nodeId, generation, report) => {
+          machineReports.record(nodeId, generation, report);
+          reportedBuilds.set(nodeId, report.build);
+          machineUpdates.current?.reported(nodeId, report.build);
+        },
         joinDestination: hostJoinDestination(config),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
@@ -1109,7 +1101,6 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
-        ...geminiModeUplinkOptions(options.providerSettingsPaths, diagnostics),
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
@@ -1301,6 +1292,7 @@ async function composeStartedSidecar(
       uplink?.closeRevokedLegs(admittedGenerations);
       gatewayKeys?.registryChanged();
       machineReports.keepAdmitted();
+      machineUpdates.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {
@@ -1774,11 +1766,21 @@ async function composeStartedSidecar(
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
     { configured: config.sidecar.directorCopyCrews });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
-  const askRuns = createAskRuns({ database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
+  const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
-    diagnostics, timer: options.fenceReadinessTimer });
-  paneProtection.useRunHolds(askRuns);
+    diagnostics, timer: options.fenceReadinessTimer };
+  const askRuns = createAskRuns(runOptions);
+  const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
+    // Every click is refused until the host builds the command (CAI-7073).
+    updateFor: () => undefined,
+    admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
+    opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
+  paneProtection.useRunHolds({
+    holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
+    mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
+  });
   askRuns.resume();
+  updates.resume();
   const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
@@ -1839,6 +1841,7 @@ async function composeStartedSidecar(
       ...controller.createDispositionTable(inbox),
       "operator.ask.request": asks,
       ...askRuns.dispositions,
+      ...updates.dispositions,
       "operator.ruling.request": rulings,
       "agent.command.request": agentCommandDisposition({ feed: consumer, identities: senderIdentity, asks, leases,
         holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
@@ -1970,6 +1973,7 @@ async function composeStartedSidecar(
       asks.disconnect(context);
       railGroups.disconnect(context);
       terminalOperator.disconnect(context);
+      updates.disconnect(context);
       agentRoles.disconnect(context);
       controller.closeConnection(context);
     },
@@ -2041,7 +2045,6 @@ async function composeStartedSidecar(
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
-      providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
         dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
@@ -2081,6 +2084,7 @@ async function composeStartedSidecar(
     inbox.close();
     rulings.close();
     askRuns.close();
+    updates.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2155,6 +2159,7 @@ async function composeStartedSidecar(
         inbox.close();
         rulings.close();
         askRuns.close();
+        updates.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();
