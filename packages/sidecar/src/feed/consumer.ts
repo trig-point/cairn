@@ -2091,8 +2091,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state.readOutcome = !canRecognizePrompt ? PROMPT_UNRECOGNIZED
         : recognizeEmptyPrompt(paneText, state.agentKind) ? EMPTY_PROMPT
           : recognizeTurnInProgress(paneText, state.agentKind) ? TURN_RUNNING : PROMPT_UNRECOGNIZED;
-      state.knownStartupScreen = state.readOutcome.kind === "unrecognized"
-        && this.matchesStartupScreen(machine.agents.get(state.agentId), paneText);
+      state.knownStartupScreen = this.matchesStartupScreen(state.readOutcome, machine.agents.get(state.agentId), paneText);
     } else {
       const observation = question.observer.observation(machine.source.nodeId, state.paneId);
       state.readOutcome = {
@@ -2124,9 +2123,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return state.waiting ? state.readOutcome : NOT_READ;
   }
 
-  private matchesStartupScreen(record: InternalAgentRecord | undefined, paneText: string): boolean {
+  private matchesStartupScreen(outcome: ScreenReadOutcome, record: InternalAgentRecord | undefined, paneText: string): boolean {
     const idStatus = record?.snapshot.cairn_agent_id_status;
-    return record?.hasWorked === false && (idStatus === "bound" || idStatus === "unproven")
+    return outcome.kind === "unrecognized" && record?.hasWorked === false && (idStatus === "bound" || idStatus === "unproven")
       && this.options.isKnownStartupScreen?.(paneText) === true;
   }
 
