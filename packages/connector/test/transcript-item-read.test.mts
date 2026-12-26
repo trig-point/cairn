@@ -18,7 +18,8 @@ import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 import { CodexAppServerError, type CodexAppServerCall } from "../src/transcript/codex/app-server.ts";
 import { CodexTranscriptReader } from "../src/transcript/codex/mapping.ts";
 import { GeminiTranscriptReader } from "../src/transcript/gemini/mapping.ts";
-import { transcriptMask } from "../src/transcript/mask.ts";
+import { outputSliceOf } from "../src/transcript/indexed-paging.ts";
+import { transcriptMask, type MaskedText } from "../src/transcript/mask.ts";
 import {
   TranscriptReaderRegistry,
   TranscriptReadRefusal,
@@ -74,8 +75,7 @@ class OutputReader implements TranscriptReader {
     if (output === undefined) {
       return Promise.reject(new TranscriptReadRefusal("not-found", "no such item"));
     }
-    const full = Buffer.from(output, "utf8");
-    return Promise.resolve({ bytes: full.subarray(request.offset, request.offset + request.maxBytes), totalBytes: full.length });
+    return Promise.resolve(outputSliceOf(output as MaskedText, request.offset, request.maxBytes));
   }
 }
 

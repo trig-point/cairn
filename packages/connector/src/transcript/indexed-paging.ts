@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { findSentIds } from "@cairn/contract";
 import { isHarnessVersion, type TranscriptClip } from "@cairn/contract/fleet";
 import { JsonlFileReaderError, type JsonlRawRecord } from "./jsonl-file-reader.ts";
-import { maskedJson, type MaskedItem, type MaskedText, type TextMask } from "./mask.ts";
+import { maskedJson, type MaskedBytes, type MaskedItem, type MaskedText, type TextMask } from "./mask.ts";
 import { TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptReaderPage } from "./registry.ts";
 
 /**
@@ -554,7 +554,7 @@ export async function rereadIndexedRecord(
 
 export function outputSliceOf(text: MaskedText, offset: number, maxBytes: number): TranscriptItemOutput {
   const full = Buffer.from(text, "utf8");
-  return { bytes: full.subarray(offset, offset + maxBytes), totalBytes: full.length };
+  return { bytes: full.subarray(offset, offset + maxBytes) as MaskedBytes, totalBytes: full.length };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

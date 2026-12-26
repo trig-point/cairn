@@ -204,17 +204,19 @@ A transcript read SHALL travel to the agent's machine over its connector as requ
 - **THEN** the item arrives clipped with its full size stated, and no reply frame exceeds 128 KiB
 
 ### Requirement: Keys in a transcript are masked before the text is cut
-The connector SHALL replace every key it recognizes with `‹redacted›` in each text that `transcript.read` and `transcript.item.read` return: prompts, replies, progress notes, tool names, input summaries, and tool outputs with their chunks. What a person typed is masked too. The whole text is masked before its first cut, and the cuts take only masked text, so a reader that skips the mask does not compile. Item IDs, paths, digests and cursors come from the raw record. Sender offsets, shown sizes, total sizes and chunk offsets count the masked text.
+The connector SHALL replace every key it recognizes with `‹redacted›` in each text that `transcript.read` and `transcript.item.read` return: prompts, replies, progress notes, tool names, input summaries, and tool outputs with their chunks. What a person typed is masked too. The whole text is masked before its first cut, and a page's texts and an output's bytes have a type that only the mask and the cuts after it make, so a reader that skips the mask does not compile. Item IDs, paths, digests and cursors come from the raw record. Sender offsets, shown sizes, total sizes and chunk offsets count the masked text.
 
 A key is recognized in one of these ways:
 
 - It has a shape in the shared list (`packages/corpus-core/src/secret-scan.ts`), other than its last entry, the assignment to a field with a telling name. An OpenAI key needs a known segment after its prefix (project, service account or admin) or one unbroken run, so a hyphenated package name with the same prefix stays.
-- It is a private key block. With an END line the block is masked up to that line and never past another BEGIN line. Without one, the header and the key's own lines are masked, and only when 40 or more base64 characters follow the header. A header quoted alone is left unchanged.
+- It is a private key: a BEGIN marker with 40 or more base64 characters after it, on the same line or on the next lines, after at most ten metadata lines and one blank line. The key is masked up to its END marker and never past another BEGIN marker. Without an END marker, the header and the key's own lines are masked, together with the file name and line number that a search or read tool writes before each line. Markers with no key after the BEGIN marker, as in code that handles keys, are left unchanged.
 - It is this machine's gateway key, by value and by the shape Cairn generates, or the connector's own credential, by value and in the base64url form it travels in. The gateway key file is read once per action, and a value read earlier stays masked.
 
 When the gateway key file is missing, unsafe or unreadable, the chat SHALL still be served, with one log line that names the reason and no value. A new key does not rebuild a session's index. A stored output is read and masked whole for each chunk; if its masked size changes between two chunks, the chat stops and says that the output changed size.
 
-Nothing is guessed from a field's name or from how random a value looks. These stay visible: secrets with no known shape, such as passwords; terminal screens; an ask's output; the transcript files themselves; conversation titles; a key broken by a hard line break or a color code; and the rest of a private key whose BEGIN line is not in the text. Codex 0.177.3 does not list an agent message that is still being written, so half a key cannot show that way.
+A key directly after a terminal color code or a written line break is recognized too.
+
+Nothing is guessed from a field's name or from how random a value looks. These stay visible: secrets with no known shape, such as passwords; terminal screens; an ask's output; the transcript files themselves; conversation titles; a key with a hard line break or a color code inside it; and the rest of a private key whose BEGIN line is not in the text. Codex 0.177.3 does not list an agent message that is still being written, so half a key cannot show that way.
 
 #### Scenario: A key where a text is cut
 - **WHEN** a key lies across the end of an input summary, of the inline clip or of an output chunk, in a Claude Code, Codex or Gemini session

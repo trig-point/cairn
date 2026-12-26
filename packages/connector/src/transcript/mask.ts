@@ -9,6 +9,8 @@ declare const maskedBrand: unique symbol;
 /** Text a mask has seen whole. Every cut takes only this, so unmasked text does not compile there. */
 export type MaskedText = string & { readonly [maskedBrand]: true };
 export type TextMask = (text: string) => MaskedText;
+/** The bytes of a masked text, or a slice of them. */
+export type MaskedBytes = Buffer & { readonly [maskedBrand]: true };
 /** Opens the mask for one action. */
 export type OpenMask = () => TextMask;
 
@@ -23,14 +25,14 @@ type Range = Readonly<{ start: number; end: number }>;
 
 const BEGIN = "-----BEGIN ";
 const PRIVATE_KEY_HEADER = new RegExp(`${BEGIN}(${PRIVATE_KEY_LABEL})-----`, "g");
-const LINE_LEAD = "[ \\t]*(?:\\d+[\\t→:|-])?[ \\t]*[-+]?";
-const LINE_END = "[ \\t\\r\\\\]*\\n";
-/** A header, its metadata lines and one blank line, then the key's lines: full ones and a shorter last one. */
-const KEY_WITHOUT_END = new RegExp(
-  `^${PRIVATE_KEY_HEADER.source}${LINE_END}(?:${LINE_LEAD}[A-Za-z][A-Za-z-]*: [^\\n]*\\n){0,10}(?:${LINE_LEAD}${LINE_END})?`
-    + `${LINE_LEAD}[A-Za-z0-9+/=]{40,}(?:${LINE_END}${LINE_LEAD}[A-Za-z0-9+/=]{40,})*`
-    + `(?:${LINE_END}${LINE_LEAD}[A-Za-z0-9+/=]+(?![ \\t]*[\\w→:|-]))?`,
-);
+const KEY_RUN = /[A-Za-z0-9+/=]{40,}/g;
+const LAST_RUN = /[A-Za-z0-9+/=]+(?![A-Za-z0-9+/=]|[ \t]*[\w→:|-])/g;
+const METADATA = /[A-Za-z][A-Za-z-]{0,40}: /;
+const MAX_STEPPED_LINES = 11;
+/** The longest file name, line number and the like that a tool writes before a line. */
+const MAX_LEAD_CHARACTERS = 4_096;
+/** A terminal color code, also written out as in a JSON text. */
+const COLOR_CODE = new RegExp(`(?:${String.fromCodePoint(0x1b)}|\\\\(?:u001[bB]|x1[bB]|e|033))\\[[0-9;]*[A-Za-z]`, "g");
 // The shared shape also takes a hyphenated package name with the same prefix for a key, and chats name packages.
 const OPENAI_KEY = /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})\b/;
 const HANDLED_HERE: ReadonlySet<string> = new Set(["credential assignment", "PEM private key block", "OpenAI API key", "JWT"]);
@@ -50,7 +52,7 @@ export function transcriptMask(
   ownSecrets: readonly string[],
   gatewayKey?: Readonly<{ path: string | undefined; onDiagnostic: (message: string) => void }>,
 ): OpenMask {
-  const values = new Set(ownSecrets.flatMap((secret) => [secret, Buffer.from(secret, "utf8").toString("base64url")]));
+  const values = new Set(ownSecrets.filter((secret) => secret !== "").flatMap((secret) => [secret, Buffer.from(secret, "utf8").toString("base64url")]));
   let reported: string | undefined;
   return () => {
     if (gatewayKey?.path !== undefined) {
@@ -74,12 +76,15 @@ export function maskedJson(value: unknown, mask: TextMask): MaskedText {
 }
 
 function maskText(text: string, values: readonly string[]): MaskedText {
-  // An escape written out, such as \n, hides the start of the token after it; the lengths stay equal.
-  const searched = text.includes("\\") ? text.replace(/\\([nrt])/g, (_escape, letter) => (letter === "n" ? " \n" : "  ")) : text;
+  // A color code or a written escape, such as \n, hides the start of the key after it; the lengths stay equal.
+  const plain = text.replace(COLOR_CODE, (code) => " ".repeat(code.length));
+  const searched = plain.replace(/\\([nrt])/g, (_escape, letter) => (letter === "n" ? " \n" : "  "));
   const shapes = hasJwt(searched) ? [...KEY_SHAPES, ...JWT_SHAPES] : KEY_SHAPES;
   const found = [
     ...shapes.flatMap((shape) => Array.from(searched.matchAll(shape), (match) => ({ start: match.index, end: match.index + match[0].length }))),
     ...privateKeyRanges(searched),
+    // A Windows path such as C:\new holds no line break, so its lines are whole only here.
+    ...(searched === plain ? [] : privateKeyRanges(plain)),
     ...values.flatMap((value) => valueRanges(text, value)),
   ].sort((left, right) => left.start - right.start);
   let shown = "";
@@ -99,15 +104,77 @@ function valueRanges(text: string, value: string): Range[] {
   return ranges;
 }
 
-/** Each private key block up to its own END line, never past another BEGIN; a header quoted alone is no key. */
+/** Each private key up to its own END marker, never past another BEGIN; markers without key material are no key. */
 function privateKeyRanges(text: string): Range[] {
   return Array.from(text.matchAll(PRIVATE_KEY_HEADER)).flatMap((header) => {
     const start = header.index;
-    const nextBegin = text.indexOf(BEGIN, start + header[0].length);
-    const block = text.slice(start, nextBegin === -1 ? undefined : nextBegin);
+    const bodyAt = start + header[0].length;
+    const nextBegin = text.indexOf(BEGIN, bodyAt);
+    const body = text.slice(bodyAt, nextBegin === -1 ? undefined : nextBegin);
+    const before = text.slice(Math.max(0, start - MAX_LEAD_CHARACTERS), start);
+    const keyEnd = keyMaterialEnd(body, before.slice(before.lastIndexOf("\n") + 1));
+    if (keyEnd === undefined) return [];
     const footer = `-----END ${header[1] ?? ""}-----`;
-    const footerAt = block.indexOf(footer);
-    const length = footerAt === -1 ? KEY_WITHOUT_END.exec(block)?.[0].length : footerAt + footer.length;
-    return length === undefined ? [] : [{ start, end: start + length }];
+    const footerAt = body.indexOf(footer);
+    return [{ start, end: bodyAt + (footerAt === -1 ? keyEnd : footerAt + footer.length) }];
   });
+}
+
+/** What a tool writes before a line, alike for every line of one file: no punctuation, and any number as 0. */
+function leadOf(text: string): string {
+  return text.replace(/\d+/g, "0").replace(/[^\p{L}0]/gu, "");
+}
+
+/**
+ * Where the key directly after a header ends, or undefined when none is there. A key line may start with
+ * what stands before the header, as in a search result; metadata lines and a blank one are stepped over.
+ */
+function keyMaterialEnd(body: string, beforeHeader: string): number | undefined {
+  let keyEnd: number | undefined;
+  // The rest of the header's own line holds a key only when it is written on one line.
+  let allowed = "";
+  let keyLead: string | undefined;
+  let lineAt = 0;
+  for (const [index, line] of linesOf(body)) {
+    if (index === 1) allowed = leadOf(beforeHeader);
+    const run = lastRun(line, KEY_RUN, (lead) => (keyLead === undefined ? allowed.startsWith(lead) : lead === keyLead));
+    if (run !== undefined) {
+      keyEnd = lineAt + run.end;
+      if (index > 0) keyLead = run.lead;
+      if (leadOf(line.slice(run.end)) !== "") return keyEnd;
+    } else if (keyEnd !== undefined) {
+      const tail = lastRun(line, LAST_RUN, (lead) => lead === (keyLead ?? ""));
+      return tail === undefined ? keyEnd : lineAt + tail.end;
+    } else if (!isStepped(line, allowed, index)) {
+      return undefined;
+    }
+    lineAt += line.length + 1;
+  }
+  return keyEnd;
+}
+
+function* linesOf(text: string): Generator<readonly [index: number, line: string]> {
+  for (let index = 0, at = 0; at <= text.length; index += 1) {
+    const lineEnd = text.indexOf("\n", at);
+    const line = text.slice(at, lineEnd === -1 ? undefined : lineEnd);
+    yield [index, line];
+    at += line.length + 1;
+  }
+}
+
+function isStepped(line: string, allowed: string, index: number): boolean {
+  const metadata = index === 0 ? null : METADATA.exec(line);
+  return index <= MAX_STEPPED_LINES && line.length <= MAX_LEAD_CHARACTERS
+    && allowed.startsWith(leadOf(metadata === null ? line : line.slice(0, metadata.index)));
+}
+
+/** The last run of key characters in a line that has an accepted lead before it; a path can look like an earlier one. */
+function lastRun(line: string, runs: RegExp, accepts: (lead: string) => boolean): Readonly<{ lead: string; end: number }> | undefined {
+  let last: Readonly<{ lead: string; end: number }> | undefined;
+  for (const run of line.matchAll(runs)) {
+    if (run.index > MAX_LEAD_CHARACTERS) break;
+    const lead = leadOf(line.slice(0, run.index));
+    if (accepts(lead)) last = { lead, end: run.index + run[0].length };
+  }
+  return last;
 }

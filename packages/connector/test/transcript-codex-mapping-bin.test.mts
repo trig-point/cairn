@@ -11,6 +11,7 @@ import { CONNECTOR_PROTOCOL_VERSION, serializeFrame } from "@cairn/contract/flee
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 
 import { buildConnector } from "../src/bin.ts";
+import type { TranscriptReader } from "../src/transcript/registry.ts";
 import { fakeAppServerWorld, standardReply } from "./support/fake-app-server.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { waitUntil } from "./support/settle.mts";
@@ -158,6 +159,51 @@ function configInput(uplinkPort: number, credentialPath: string, stateRoot: stri
     },
   };
 }
+
+void test("the readers of a connector built from config mask its own credential and its gateway key", async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-transcript-wiring-"));
+  const [secret, gatewayKey] = ["made up machine secret", "made-up.gateway.key.value"];
+  const text = `${secret} and ${gatewayKey}`;
+  const world = fakeAppServerWorld(standardReply({
+    "thread/items/list": (id) => JSON.stringify({ id, result: { data: [{ item: { type: "agentMessage", id: "reply", text } }], nextCursor: null } }),
+  }));
+  let connector: Awaited<ReturnType<typeof buildConnector>> | undefined;
+  let testFailure: unknown;
+  try {
+    const credentialPath = join(fixtureRoot, "machine.json");
+    const clientKeyPath = join(fixtureRoot, "client-key");
+    const claudeProject = join(fixtureRoot, "claude", "projects", "wiring");
+    const geminiLogs = join(fixtureRoot, "gemini", "brain", CLAUDE_SESSION_ID, ".system_generated", "logs");
+    await mkdir(claudeProject, { recursive: true });
+    await mkdir(geminiLogs, { recursive: true });
+    await writeFile(credentialPath, JSON.stringify({ nodeId: "transcript-wiring-node", secret }));
+    await writeFile(clientKeyPath, gatewayKey, { mode: 0o600 });
+    await writeFile(join(claudeProject, `${CLAUDE_SESSION_ID}.jsonl`), `${JSON.stringify({ type: "assistant", uuid: "a", message: { id: "m", content: [{ type: "text", text }] } })}\n`);
+    await writeFile(join(geminiLogs, "transcript_full.jsonl"), `${JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", content: text })}\n`);
+    const input = configInput(1, credentialPath, join(fixtureRoot, "state"), fixtureRoot);
+    const parsed = configSchema.parse({ ...input, connector: {
+      ...input.connector,
+      transcript: { ...input.connector?.transcript, geminiHome: join(fixtureRoot, "gemini") },
+      modelGateway: { mode: "client", relayUrl: "ws://127.0.0.1:18454", clientKeyPath, codex: { port: 18_455 } },
+    } });
+    connector = await buildConnector({ ...parsed, daemon: { ...parsed.daemon, nodeId: "transcript-wiring-node" } }, () => undefined,
+      () => Promise.resolve({ kind: "failed", reason: "no codex catalog in this test" }), undefined, world.server);
+    const { readers } = (connector as unknown as { options: { transcript: { readers: Record<string, TranscriptReader> } } }).options.transcript;
+    for (const [vendor, sessionId] of [["claude", CLAUDE_SESSION_ID], ["codex", THREAD_ID], ["gemini", CLAUDE_SESSION_ID]] as const) {
+      const page = await readers[vendor]?.read({ sessionId, direction: "before", limit: 5, signal: new AbortController().signal });
+      assert.deepEqual(page?.entries.map(({ item }) => item.kind === "agent" && item.text), ["‹redacted› and ‹redacted›"], vendor);
+    }
+  } catch (error: unknown) {
+    testFailure = error;
+    throw error;
+  } finally {
+    await tearDown([
+      () => connector?.stop(),
+      () => { world.server.stop(); },
+      () => rm(fixtureRoot, { force: true, recursive: true }),
+    ], testFailure);
+  }
+});
 
 void test("a connector built from config serves transcript.read at the configured clip and frame limits, not the defaults", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-transcript-limits-"));
