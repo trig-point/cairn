@@ -1478,6 +1478,7 @@ export class ActionExecutor {
   }
 
   private readonly imagePromptPanes = new Map<string, PendingAction>();
+  private readonly panesWithImageDrafts = new Set<string>();
 
   private async execute(entry: PendingAction): Promise<ActionResult> {
     switch (entry.request.action) {
@@ -2793,9 +2794,8 @@ export class ActionExecutor {
     let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
     try {
-      this.refuseHeldImageDraft(textBaseline?.composerHasImages);
       const agent = payload.expectedAgent !== undefined || images !== undefined
-        ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent, images === undefined && textBaseline === undefined) : undefined;
+        ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
       const claudeImages = images !== undefined && classifyPaneAgent(agent) === "claude";
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
@@ -2825,19 +2825,29 @@ export class ActionExecutor {
   }
 
   private writeAgentPrompt(entry: PendingAction, paneId: string, text: string) {
-    const hooks = this.unroutedGemini?.tracks(paneId) === true ? { beforeWrite: () => this.requireRoutedGemini(entry, paneId, undefined, true) } : undefined;
+    const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
+    const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
+    const hooks = checkGemini || checkImages ? { beforeWrite: async () => {
+      if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
+      if (checkImages) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
+    } } : undefined;
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
   }
 
-  private refuseHeldImageDraft(hasImages: boolean | undefined): void {
-    if (hasImages === true) throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
+  private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
+    if (!this.panesWithImageDrafts.has(paneId)) return;
+    if (baseline?.composerReading !== "ready" || baseline.composerHasImages) {
+      throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
+    }
+    this.panesWithImageDrafts.delete(paneId);
   }
 
   private async executeClaudeImagePrompt(entry: PendingAction, payload: PromptInputActionPayload, result: PromptActionResult,
     occupant: ClaudeOccupant | undefined): Promise<PromptActionResult> {
     const { paneId } = payload;
+    await this.resizesSettled(entry, paneId);
     const baseline = await this.promptBaselineOf(entry, paneId);
-    this.refuseHeldImageDraft(baseline?.composerHasImages);
+    this.refuseHeldImageDraft(paneId, baseline);
     if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError(baseline?.composerReading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", "Claude input line is unavailable");
     const imagePaths = result.attachmentPaths ?? [];
     const imageNumbers = await this.pasteClaudeImages(entry, occupant, imagePaths, baseline);
@@ -2855,6 +2865,7 @@ export class ActionExecutor {
     const submission = sameClaudeOccupant(prompted.agent, occupant)
       ? await this.confirmClaudeImagePrompt(entry, paneId, occupant, baseline, { text: payload.text, imagePaths, imageNumbers })
       : "unconfirmed";
+    if (submission === "confirmed") this.panesWithImageDrafts.delete(paneId);
     return { ...result, submission };
   }
 
@@ -2864,18 +2875,22 @@ export class ActionExecutor {
       throw new ActionRefusalError("attachment-paste-failed", "Too little time to paste every image");
     }
     let numbers: readonly number[] = [];
+    let waitingForMarker = false;
     const stageCutoff = Deadline.at(entry.deadline.atMs - CLAUDE_IMAGE_SUBMIT_RESERVE_MS - CLAUDE_IMAGE_STAGE_MS, this.clock);
     try {
       // Claude reads pasted paths asynchronously, so wait for each image to keep their order.
       for (const path of paths) {
         const deadline = Deadline.after(CLAUDE_IMAGE_STAGE_MS, this.clock).earliest(stageCutoff);
-        await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u001b[200~${path}\u001b[201~` }, "ok", deadline);
+        await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u001b[200~${path}\u001b[201~` }, "ok", deadline,
+          { onWritten: () => this.panesWithImageDrafts.add(paneId) });
+        waitingForMarker = true;
         numbers = await this.waitForClaudeImageDraft(entry, paneId, baseline, numbers, deadline);
+        waitingForMarker = false;
       }
       return numbers;
     } catch (error) {
       this.onDiagnostic("Claude image paste stopped", safeErrorName(error));
-      if (entry.sent && !await this.clearClaudeImageDraft(entry, occupant)) return undefined;
+      if (entry.sent && (!await this.clearClaudeImageDraft(entry, occupant, waitingForMarker) || waitingForMarker)) return undefined;
       entry.sent = false;
       throw new ActionRefusalError("attachment-paste-failed", "Image message was not submitted");
     }
@@ -2894,14 +2909,17 @@ export class ActionExecutor {
     throw new Error("Claude did not show the pasted image");
   }
 
-  private async clearClaudeImageDraft(entry: PendingAction, occupant: ClaudeOccupant): Promise<boolean> {
+  private async clearClaudeImageDraft(entry: PendingAction, occupant: ClaudeOccupant, pendingImage = false): Promise<boolean> {
     const { paneId } = occupant;
     try {
       const maxClears = 3;
       for (let clears = 0; clears <= maxClears; clears += 1) {
         if (!sameClaudeOccupant(await this.paneAgent(entry, paneId, { readOnly: true }), occupant)) return false;
         const screen = await this.promptBaselineOf(entry, paneId);
-        if (screen?.composerEmpty) return true;
+        if (screen?.composerEmpty && (!pendingImage || clears > 0)) {
+          if (!pendingImage) this.panesWithImageDrafts.delete(paneId);
+          return true;
+        }
         if (screen?.composerReading !== "ready" || clears === maxClears
           || entry.deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS) return false;
         await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok");
@@ -2960,13 +2978,12 @@ export class ActionExecutor {
     }
   }
 
-  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: PromptInputActionPayload["expectedAgent"], checkDraft: boolean) {
+  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: PromptInputActionPayload["expectedAgent"]) {
     const occupant = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
     if (expectedAgent !== undefined && (occupant?.pane_id !== paneId || occupant.terminal_id !== expectedAgent.terminalId
       || asOptionalRecord(occupant.agent_session)?.value !== expectedAgent.sessionId)) {
       throw new ActionRefusalError("not-found", "Posting agent no longer occupies this pane");
     }
-    if (checkDraft && claudeOccupantOf(occupant) !== undefined) this.refuseHeldImageDraft((await this.promptBaselineOf(entry, paneId))?.composerHasImages);
     return occupant;
   }
 
@@ -3013,7 +3030,7 @@ export class ActionExecutor {
   }
 
   private async textPromptBaseline(entry: PendingAction, paneId: string): Promise<Readonly<{
-    occupant: ClaudeOccupant; turn: string | null; composerHasImages: boolean;
+    occupant: ClaudeOccupant; turn: string | null;
   }> | undefined> {
     const deadline = Deadline.at(Math.min(this.clock() + TEXT_PROMPT_BASELINE_LIMIT_MS,
       entry.deadline.atMs - TEXT_PROMPT_WRITE_RESERVE_MS), this.clock);
@@ -3023,7 +3040,7 @@ export class ActionExecutor {
       const occupant = claudeOccupantOf(agent);
       if (classifyPaneAgent(agent) !== "claude" || occupant?.paneId !== paneId || !occupant.terminalId || !occupant.sessionId) return undefined;
       const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline);
-      return { occupant, turn: latestTextTurn(screen), composerHasImages: promptBaseline(screen).composerHasImages };
+      return { occupant, turn: latestTextTurn(screen) };
     } catch (error: unknown) {
       this.onDiagnostic("Could not read the pane before sending the text prompt", error);
       return undefined;
@@ -3166,6 +3183,8 @@ export class ActionExecutor {
   private async refuseUnlessComposerReady(
     entry: PendingAction, paneId: string, first?: PromptInputActionPayload["firstClaudeBrief"],
   ): Promise<ClaudeOccupant | undefined> {
+    const format = first === undefined ? "text" : "ansi";
+    const composerReading = (screen: string) => format === "ansi" ? promptBaseline(screen).composerReading : readComposer(screen);
     let screen: string;
     let agent: unknown;
     try {
@@ -3180,13 +3199,13 @@ export class ActionExecutor {
         return;
       }
       await this.resizesSettled(entry, paneId);
-      screen = await this.visibleScreen(entry, paneId, { readOnly: true });
+      screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, format);
       entry.composerReads += 1;
       // Mid-redraw after a resize the old rules are still wrapped, so an unconfirmed screen is read again.
-      while (readComposer(screen) === "unconfirmed"
+      while (composerReading(screen) === "unconfirmed"
         && entry.deadline.remainingMs() >= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS) {
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
-        screen = await this.visibleScreen(entry, paneId, { readOnly: true });
+        screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, format);
         entry.composerReads += 1;
       }
     } catch (error: unknown) {
@@ -3197,7 +3216,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.prompt ${entry.request.requestId} could not read the pane before typing`, error);
       throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
     }
-    const reading = readComposer(screen);
+    const reading = composerReading(screen);
     entry.composerReading = reading;
     if (reading === "menu") {
       throw new ActionRefusalError("prompt-menu-open", "a menu or question is open");

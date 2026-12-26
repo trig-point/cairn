@@ -380,12 +380,16 @@ void test("a pane that never shows a composer is refused as unconfirmed inside i
   assert.ok(time.nowMs < 1998, `refused at ${String(time.nowMs)} ms`);
 });
 
-void test("a prompt admitted while the same pane is resizing reads the screen only after the resize settles", hang, async () => {
+for (const kind of ["prompt", "image prompt"]) void test(`a ${kind} admitted while the same pane is resizing reads the screen only after the resize settles`, hang, async () => {
+  const attachments = kind === "prompt" ? undefined : {
+    write: async () => [IMAGE_PATH], remove: async () => undefined, forgetPane: async () => undefined,
+  };
   const daemon = new GuardDaemon("claude", MID_RESIZE_SCREEN);
   let finishResize = (): void => undefined;
   let readsDuringResize = -1;
   const reply = await sendPrompt(daemon, true, {
-    budgetMs: 1998,
+    budgetMs: attachments === undefined ? 1998 : BUDGET_MILLISECONDS,
+    ...(attachments === undefined ? {} : { attachments }),
     resizePane: () => new Promise((resolve) => {
       finishResize = () => resolve({ kind: "applied", geometry: { columns: 109, rows: 20 } });
     }),
@@ -405,7 +409,7 @@ void test("a prompt admitted while the same pane is resizing reads the screen on
   });
   assert.equal(readsDuringResize, 0);
   assert.equal(reply.outcome, "ok");
-  assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.prompt"]);
+  assert.deepEqual(daemon.methods().slice(0, 3), ["agent.get", "pane.read", attachments === undefined ? "agent.prompt" : "pane.send_text"]);
 });
 
 void test("a command admitted while its pane is resizing reads the screen only after the resize settles", hang, async () => {
@@ -596,6 +600,25 @@ void test("a Windows Claude first brief still in the same composer gets only one
   assert.deepEqual(replies.map(reply => reply.outcome), ["unknown", "ok"]);
   assert.deepEqual(late.methods(), ["agent.get", "pane.read", "agent.prompt"]);
 
+});
+
+void test("a dim suggestion lets a Windows first brief recover a swallowed Enter", hang, async () => {
+  const brief = "Reply with READY";
+  class SuggestionDaemon extends GuardDaemon {
+    public override request(...args: Parameters<GuardDaemon["request"]>) {
+      if (args[1] === "pane.read" && !this.typed()) {
+        const suggestion = 'Try "npm test"';
+        const painted = args[2].format === "ansi" ? `\u001b[2m${suggestion}\u001b[0m` : suggestion;
+        this.screen = `${RULE}\n❯\u00a0${painted}\n${RULE}`;
+      }
+      return super.request(...args);
+    }
+  }
+  const daemon = new SuggestionDaemon("claude", IDLE_SCREEN);
+  daemon.afterPrompt = () => { daemon.screen = `${RULE}\n❯\u00a0${brief}\n${RULE}`; };
+  assert.equal((await sendPrompt(daemon, true, { firstBrief: brief, platform: "win32" })).outcome, "ok");
+  assert(daemon.calls.some(call => call.method === "pane.read" && call.params.format === "ansi"));
+  assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["enter"]]);
 });
 
 const PROOF: CommandProofReader = { mark: () => Promise.resolve(42), read: () => Promise.resolve(undefined) };

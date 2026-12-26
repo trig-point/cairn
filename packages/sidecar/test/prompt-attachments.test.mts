@@ -416,6 +416,12 @@ void test("a cleared partial image paste says the message was not sent", async (
     (failure: unknown) => failure instanceof PromptAttachmentRefusal && failure.message === "Image message was not sent.");
 });
 
+void test("a refusal for an earlier held image draft proves this prompt typed nothing", async () => {
+  const { remote } = remotePort({ promptAttachments: true, refusal: "prompt-image-draft-held" });
+  await assert.rejects(remote.submitPrompt(NODE_ID, PANE_ID, "look", admission(), undefined, [png(17)]),
+    (failure: unknown) => failure instanceof PromptAttachmentRefusal && Reflect.get(failure, "nothingTyped") === true);
+});
+
 void test("an image prompt Claude Code still holds reads as still in its input box, unconfirmed, never as a failure", async () => {
   const result = { accepted: true, attachmentPaths: ["/s/a.png"] };
   const { remote: heldRemote } = remotePort({ promptAttachments: true, result: { ...result, submission: "held" } });

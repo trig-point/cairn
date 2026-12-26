@@ -76,6 +76,10 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
     _expectedResultType: string,
     options: DaemonRequestOptions = {},
   ): Promise<Readonly<Record<string, unknown>>> {
+    if (options.beforeWrite !== undefined) {
+      const { beforeWrite, ...rest } = options;
+      return beforeWrite().then(() => this.request(_nodeId, method, params, _expectedResultType, rest));
+    }
     const verdict = options.admission?.admit();
     if (verdict !== undefined && verdict.kind !== "ok") {
       return Promise.reject(new Error(`admission refused: ${verdict.kind}`));
@@ -204,7 +208,7 @@ type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frame
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[] }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -221,7 +225,7 @@ function promptWorld(
     promptAttachments: imagePaths === undefined ? attachmentStore : { ...attachmentStore, write: () => Promise.resolve(imagePaths) },
   });
   const payload = options.withImage === false
-    ? { paneId: PANE_ID, text: PROMPT_TEXT, ...(options.verifySubmission === true ? { verifySubmission: true as const } : {}) }
+    ? { paneId: PANE_ID, text: PROMPT_TEXT }
     : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })) };
   executor.receive({
     type: "connector.action.request",
@@ -347,11 +351,21 @@ void test("a missing marker for the second paste blocks submission", hang, async
   assert.equal(world.daemon.methods().includes("agent.prompt"), false);
 });
 
-void test("a text prompt cannot submit the image draft left by an earlier attempt", hang, async () => {
-  const world = promptWorld(new ScriptedDaemon("claude", [HELD_SCREEN]), { withImage: false, verifySubmission: true });
-  const reply = await runUntilReply(world);
-  assert(reply?.outcome === "refused");
-  assert.equal(reply.reason.code, "prompt-image-draft-held");
+void test("a paste whose image never appears is cleared but stays held", hang, async () => {
+  const world = promptWorld(new ScreenAfterPaste(BEFORE_SCREEN, 1));
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  assert.deepEqual(world.daemon.methods().filter(method => /send_|agent.prompt/u.test(method)), ["pane.send_text", "pane.send_keys"]);
+});
+
+void test("a held image draft blocks both a report and a slash command", hang, async () => {
+  const world = promptWorld(new FailedPaste("claude", [BEFORE_SCREEN, HELD_SCREEN]), { imagePaths: [IMAGE_PATH, SECOND_IMAGE_PATH] });
+  assert.equal(submissionOf(await runUntilReply(world)), "held");
+  for (const text of ["A follow-up report", "/model"]) {
+    world.executor.receive({ type: "connector.action.request", requestId: text, nodeId: NODE_ID, budgetMs: BUDGET_MILLISECONDS,
+      fence: 3, daemonGeneration: 7, action: "agent.prompt", payload: { paneId: PANE_ID, text } }, world.link);
+    await settle();
+    assert.equal((JSON.parse(world.frames.at(-1)!) as ConnectorActionReplyFrame).outcome, "refused");
+  }
   assert.equal(world.daemon.methods().includes("agent.prompt"), false);
 });
 

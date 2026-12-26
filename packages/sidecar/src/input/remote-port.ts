@@ -551,7 +551,7 @@ function attachmentFailure(failure: unknown, withImages: boolean): unknown {
     return failure;
   }
   if (failure.message.includes("prompt-image-draft-held")) {
-    return new PromptAttachmentRefusal(PROMPT_HELD_TEXT, "operator-session-required");
+    return Object.assign(new PromptAttachmentRefusal(PROMPT_HELD_TEXT, "operator-session-required"), { nothingTyped: failure.nothingTyped });
   }
   if (!withImages) return failure;
   if (failure.routerCode === "delivery-unconfirmed") {
