@@ -734,7 +734,8 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       await sends.at(-1);
       const { ask } = await detail(operator, { action: "get", id });
       assert.deepEqual([ask.delivery, ask.deliveryReason, ask.deliveryInputLine, ask.deliveryAgent, ask.answer],
-        ["not-delivered", "Input line has text", inputLine, "agent-poster", "Wait for CI"]);
+        ["not-delivered", "Input line has text", { ...inputLine, sessionId: "session-poster", occurrenceId: ask.deliveryInputLine?.occurrenceId }, "agent-poster", "Wait for CI"]);
+      assert.ok(ask.deliveryInputLine?.occurrenceId);
       const asLane = (await detail(member, { action: "get", id })).ask;
       assert.deepEqual([asLane.deliveryReason, asLane.deliveryInputLine, asLane.directorDelivery?.deliveryInputLine],
         ["Input line has text", undefined, undefined]);

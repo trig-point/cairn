@@ -239,7 +239,9 @@ const askDeliveryFields = {
   // Set when the answer was held back because the agent's input line holds text.
   deliveryInputLine: {
     kind: "object", optional: true,
-    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+    // The conversation that refused: Clear line is offered only while the pane still holds it.
+    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+      sessionId: { ...nonEmptyStringField, optional: true }, occurrenceId: { ...nonEmptyStringField, optional: true } },
   },
 } as const;
 export const OPERATOR_ANSWERS_PATH = "/operator-answers";

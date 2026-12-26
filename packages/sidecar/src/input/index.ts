@@ -15,7 +15,8 @@
  * CSI sequences, OSC strings, and single-character escapes
  * are stripped, and whitespace is collapsed so terminal styling and wrapping do not affect the result.
  */
-import { inputLineRows,
+import {
+  inputLineRows,
   checkEncodedPromptAttachments,
   errorSchema,
   inputAcceptedSchema,
@@ -486,7 +487,10 @@ export interface SessionInputHandlerOptions {
   /** The same, for an agent addressed by its occurrence before it has a session. */
   readonly inputStateForAgent?: (nodeId: string, agentId: string) => AgentStateMessage["state"] | undefined;
   readonly observer: PaneObserver;
-  /** The visible screen with its colours, read right before a write that is not the operator's; absent means no such check. */
+  /**
+   * The visible screen with its colours, read before a write that is not the operator's, and for the text in the
+   * input line when a menu refuses one that is; absent means neither look.
+   */
   readonly readScreen?: (nodeId: string, paneId: string) => Promise<string>;
   readonly occupiedLineReason?: (screen: string, agentKind: SupportedAgentKind | undefined) => string | undefined;
   readonly deliveryTimeoutMs: number;

@@ -242,11 +242,11 @@ export class RemoteInputPort implements DaemonInputPort {
     }
   }
 
-  /** Only the operator's own messages, and only to a machine whose Clear line can then empty the box. */
   public clearLineOffered(nodeId: string): boolean {
     return this.#clearLineFor(nodeId);
   }
 
+  /** Only the operator's own messages, and only to a machine whose Clear line can then empty the box. */
   #inputLineCheck(nodeId: string, admission: InputAdmissionValidator): { inputLineCheck?: true } {
     return admission.inputAdmission.origin === "operator" && this.#clearLineFor(nodeId) ? { inputLineCheck: true } : {};
   }

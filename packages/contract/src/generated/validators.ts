@@ -745,6 +745,8 @@ export const operatorAskResultSchema = zod.object({
       "deliveryInputLine": zod.object({
         "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
         "tooLong": zod.literal(true).optional(),
+        "sessionId": zod.string().min(1).optional(),
+        "occurrenceId": zod.string().min(1).optional(),
       }).strip().optional(),
       "directorDelivery": zod.object({
         "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
@@ -756,6 +758,8 @@ export const operatorAskResultSchema = zod.object({
         "deliveryInputLine": zod.object({
           "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
           "tooLong": zod.literal(true).optional(),
+          "sessionId": zod.string().min(1).optional(),
+          "occurrenceId": zod.string().min(1).optional(),
         }).strip().optional(),
         "machine": zod.string().min(1).optional(),
       }).strip().optional(),

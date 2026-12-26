@@ -130,10 +130,11 @@ function AskInputLine({ machine, pane, agentName, inputLine: saved }: {
   const { store } = useLeaseTransport();
   if (inputLine === undefined) return null;
   const agent = fleet === undefined ? undefined : applyFeeds(fleet).agents.find(row => row.machine === machine && row.paneId === pane);
-  const onClear = agent === undefined || agent.sessionId === null ? undefined : clearLineForAgent(agent,
+  // Another conversation in this pane can show look-alike rows, so only the one that refused is cleared from here.
+  const same = agent !== undefined && agent.sessionId === saved.sessionId && agent.occurrenceId === saved.occurrenceId;
+  const onClear = !same || agent.sessionId === null ? undefined : clearLineForAgent(agent,
     fleet?.feeds.find(feed => feed.machine === machine), store.get({ nodeId: machine, sessionId: agent.sessionId }), sendTransport);
-  // Other rows may be a later conversation's, so they are never cleared from this ask; Retry delivery looks again.
-  return <InputLineNotice inputLine={inputLine} agentName={agentName} onClear={onClear} onChange={() => setInputLine(undefined)} />;
+  return <InputLineNotice inputLine={inputLine} agentName={agentName} onClear={onClear} onChange={setInputLine} />;
 }
 
 /** How an ask that is no longer open was answered and delivered. */

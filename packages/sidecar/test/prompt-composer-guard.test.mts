@@ -332,6 +332,16 @@ void test("an ask's answer to a slash list is refused for the text in the line, 
   assert.equal(payloads.length, 0);
 });
 
+void test("an ask's answer to an open menu over a grey suggestion is refused without any text in the line", hang, async () => {
+  const { remote, payloads } = remotePort({ outcome: "ok" });
+  const screen = readFileSync(new URL("../../connector/test/fixtures/claude-input/input-line-suggestion-ansi.txt", import.meta.url), "utf8");
+  const reply = await handlerOver(remote, undefined, MODEL_PICKER, undefined, undefined, undefined, { kind: "claude", status: "idle", screen, recent: MODEL_PICKER, clock: new SteppedClock() })
+    .handleClientMessage({ ...promptMessage("occurrence-a"), prompt: "/model" }, OWNER_ID, undefined, undefined, undefined, "operator", undefined, undefined, undefined, { sender: { kind: "operator", via: "ask" } });
+  assert.match(reply.type === "error" ? reply.message : "", /a menu is open on screen/u);
+  assert.equal(reply.type === "error" && reply.inputLine, undefined);
+  assert.equal(payloads.length, 0);
+});
+
 void test("an automation session.prompt with no named occurrence asks the machine to guard the composer; the operator's does not", hang, async () => {
   const automation = await sendAs("automation", { outcome: "ok" });
   assert.deepEqual(automation.payloads, [{ paneId: PANE_ID, text: "REPORT lane DONE", composerGuard: true }]);

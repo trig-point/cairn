@@ -770,6 +770,8 @@ export type OperatorAskResultMessage = {
       deliveryInputLine?: {
         rows?: Array<string> | undefined;
         tooLong?: true | undefined;
+        sessionId?: string | undefined;
+        occurrenceId?: string | undefined;
       } | undefined;
       directorDelivery?: {
         delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
@@ -781,6 +783,8 @@ export type OperatorAskResultMessage = {
         deliveryInputLine?: {
           rows?: Array<string> | undefined;
           tooLong?: true | undefined;
+          sessionId?: string | undefined;
+          occurrenceId?: string | undefined;
         } | undefined;
         machine?: string | undefined;
       } | undefined;
