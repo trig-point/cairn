@@ -1147,8 +1147,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     current?: () => boolean,
   ): Promise<ServerMessage> {
-    if (message.guardedStop === true && (origin !== "operator" || message.takeover === true
-      || takeover !== undefined || message.effort === true || message.data !== "\x1b")) {
+    if (message.guardedStop === true && (origin !== "operator" || message.effort === true || message.data !== "\x1b")) {
       return createError(message.requestId, "validation-failed", "Not sent");
     }
     if (message.effort === true) {

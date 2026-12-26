@@ -34,12 +34,8 @@ export function stopAgent(
 ): boolean {
   const { agent, leaseState } = target;
   const sent = agent !== null && leaseState !== undefined && (usesGuardedStop(agent.agentKind)
-    ? target.guardedStopAvailable === true && agent.feed === "live" && leaseState.kind === "yours"
-      && sendTransport.sendKeys(
-        { nodeId: agent.machine, sessionId: agent.sessionId,
-          ...(agent.occurrenceId === undefined ? {} : { targetOccurrenceId: agent.occurrenceId }) },
-        leaseState.epoch, "\u001b", undefined, "stop",
-      )
+    ? target.guardedStopAvailable === true
+      && sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, "\u001b", "user", undefined, "stop")
     : sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, "\u0003"));
   if (!sent && key !== null) {
     sendTransport.keyboardStore.markInputDropped(key, NOT_SENT_NOTICE);

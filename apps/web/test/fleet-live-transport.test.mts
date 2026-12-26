@@ -293,6 +293,23 @@ function acknowledgeFleetHello(harness: FleetHelloHarness, nodeId = "node-a", ve
   } as MessageEvent);
 }
 
+void test("guarded Stop takes control in the same session keys frame", () => {
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify({
+    type: "agent.feed.status", nodeId: "node-a", status: "feed-available", guardedStop: true,
+  }) }));
+  const target = { nodeId: "node-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" };
+  assert.equal(harness.bridge.sendKeys(target, 1, "\x1b", undefined, "stop"), true);
+  const frame = parseClientMessage(JSON.parse(harness.sentPayloads.at(-1) ?? "null"));
+  assert.equal(frame.type, "session.keys");
+  assert.deepEqual([frame.takeover, frame.guardedStop, frame.occurrenceId, frame.data], [true, true, "occurrence-a", "\x1b"]);
+  harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify({
+    type: "error", requestId: frame.requestId, code: "validation-failed", message: "A question is open",
+  }) }));
+});
+
 void test("fleet offers connection reporting and hands off delivery after subscription", () => {
   const harness = createFleetHelloHarness();
   const subscriptions: Array<[boolean, string | undefined]> = [];

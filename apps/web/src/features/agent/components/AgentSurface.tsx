@@ -99,6 +99,7 @@ import {
   noticeExpired,
   visibleKeyboardOutcome,
 } from "../stopControl.ts";
+import { usesGuardedStop } from "../useStopControl.ts";
 
 type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
 export type { KillEvidence } from "../surfaceState.js";
@@ -1395,7 +1396,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
   const stopIsVisible = stopsWithInterrupt(agent)
     && effectiveFeedState === "live"
-    && leaseState?.kind === "yours"
+    && (leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true))
     && keyboardDisabledReason === null
     && onStop !== undefined;
   const effectiveTerminal = {

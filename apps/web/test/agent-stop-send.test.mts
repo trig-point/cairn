@@ -57,6 +57,14 @@ void test("Claude and Codex Stop send one marked Escape per press", () => {
   }
 });
 
+void test("Stop can send while another tab holds the session", () => {
+  const { sendTransport, sent, purposes } = transport(true);
+  const leaseState: LeaseState = { ...held, kind: "held-by-someone-else", ownerId: "desktop" };
+  const target = { agent: { ...agent, agentKind: "claude" as const }, leaseState, guardedStopAvailable: true };
+  assert.equal(stopAgent(target, { ...sendTransport, takeoverAvailable: () => true }, key), true);
+  assert.deepEqual([sent, purposes], [["\x1b"], ["stop"]]);
+});
+
 void test("Claude and Codex Stop never use the ordinary key route", () => {
   for (const agentKind of ["claude", "codex"] as const) {
     const { sendTransport, sent } = transport(true);

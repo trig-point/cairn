@@ -1131,9 +1131,7 @@ export function createLiveFleetSocketBridge(
   const sendKeys: UseLiveFleetSourceResult["sendKeys"] = (key, epoch, data, onHeldDelivery, purpose) => {
     if (purpose === "stop") {
       const feed = source.snapshot().feeds.find((candidate) => candidate.machine === key.nodeId);
-      const lease = leaseStore.get(key);
-      if (feed?.guardedStop !== true || key.occurrenceId !== undefined || data !== "\x1b"
-        || lease.kind !== "yours" || lease.epoch !== epoch || lease.resumePending === true) return false;
+      if (feed?.guardedStop !== true || key.occurrenceId !== undefined || data !== "\x1b") return false;
       keyboardStore.clearRefusals(key);
       return !refusesOccurrenceTarget(key) && sendKeyFrame(key, epoch, data, undefined, true);
     }
@@ -1203,7 +1201,7 @@ export function createLiveFleetSocketBridge(
   };
 
   const sendKeyFrame = (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener, guardedStop = false): boolean => {
-    const takeover = !guardedStop && onHeldDelivery === undefined && inputTakesOver(key);
+    const takeover = onHeldDelivery === undefined && inputTakesOver(key);
     if (!inputPermitted(key, epoch, takeover)) {
       keyboardStore.markRefused(key, "keyboard lease was no longer current");
       return false;
