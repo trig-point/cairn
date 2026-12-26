@@ -85,7 +85,7 @@ export class PastConversationsStore {
 export function savedChoiceReading(state: PastConversationsState | undefined, listed: boolean,
   { kind, resumeSessionId, workingDirectory }: Readonly<{ kind: string; resumeSessionId?: string | undefined; workingDirectory: string }>): boolean {
   // With no folder there is no list to ask for, so there is nothing to wait on.
-  return listed && kind === "claude" && resumeSessionId !== undefined && workingDirectory.trim() !== ""
+  return listed && isSessionListKind(kind) && resumeSessionId !== undefined && workingDirectory.trim() !== ""
     && (state === undefined || state.kind === "pending");
 }
 

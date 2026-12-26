@@ -518,7 +518,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.40 and 7.44. The contract, the connector and the host. Before a pane is made, the host asks whether the key serves the model, of the new start or saved with the conversation. An agent that Cairn brings back asks before its launch and stays closed with the key's name where the key cannot serve it. The start form and the guide are 7.57.
 
-- [ ] 7.57 The start form and the guide offer a paid key for a Codex agent (CAI-7139)
+- [x] 7.57 The start form and the guide offer a paid key for a Codex agent (CAI-7139)
 
   Starts after 7.41.
 
