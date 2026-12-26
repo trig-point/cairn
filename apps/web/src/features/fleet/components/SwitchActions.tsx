@@ -12,7 +12,7 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, children }: {
   nodeId: string;
   saved: AgentSwitch;
   paneGone?: boolean;
-  /** Stands between the line and the buttons. */
+  /** Stands between the line and the buttons while no switch is under way. */
   children?: React.ReactNode;
 }): React.JSX.Element | null {
   const request = useContext(AgentRestartsContext);
@@ -42,6 +42,8 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, children }: {
     ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting" } : saved;
   const line = switchLine(shown, paneGone);
   if (line === undefined) return null;
+  // A start that has begun cannot be cancelled.
+  const starting = action.isPending && action.variables === "start";
   const button = (switchStep: SwitchAct["switchStep"], label: string) => (
     <button className={ROW_BUTTON_CLASS} type="button" disabled={action.isPending || request === undefined}
       onClick={() => action.mutate(switchStep)}>{label}</button>
@@ -49,9 +51,9 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, children }: {
   return (
     <>
       <span role="status" title={switchTooltip(shown)}>{line}</span>
-      {children}
+      {shown.state === "waiting" || shown.state === "starting" ? null : children}
       {shown.state === "stopped" && !paneGone && shown.reason !== "no-home-pane" && button("start", "Start")}
-      {shown.state !== "starting" && shown.state !== "switched" && button("cancel", shown.state === "closed" ? "Dismiss" : "Cancel")}
+      {!starting && shown.state !== "starting" && shown.state !== "switched" && button("cancel", shown.state === "closed" ? "Dismiss" : "Cancel")}
       {action.isError && (
         <span role="alert" className="ml-2" title={action.error.message}>{action.variables === "start" ? "Not started" : "Not cancelled"}</span>
       )}

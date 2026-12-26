@@ -178,6 +178,11 @@ function StuckLine({ card }: { readonly card: DashboardCard }): React.JSX.Elemen
     : null;
 }
 
+/** A card with a switch is framed with it on its own line, so the line cannot read as the next agent's. */
+function framed(row: AgentRow, card: React.JSX.Element): React.JSX.Element {
+  return row.agentSwitch === undefined ? card : <div className="fleet-dashboard__switched">{card}<SwitchNote row={row} /></div>;
+}
+
 function AgentCard({
   card,
   context,
@@ -207,8 +212,7 @@ function AgentCard({
       <LaunchLine card={card} context={context} />
     </button>
   );
-  // A card with a switch takes its own line, so the line and its buttons stay with it.
-  return row.agentSwitch === undefined ? button : <div className="fleet-dashboard__switched">{button}<SwitchNote row={row} /></div>;
+  return framed(row, button);
 }
 
 function HeadRow({
@@ -233,10 +237,9 @@ function HeadRow({
   const needs = head.needsYou !== null;
   const className = needsClass("fleet-dashboard__head", head);
   if (!opensAgent(row)) {
-    return <><div className={className} data-agent-name={row.name}>{content}</div><SwitchNote row={row} /></>;
+    return framed(row, <div className={className} data-agent-name={row.name}>{content}</div>);
   }
-  return (
-    <>
+  return framed(row,
     <button
       className={className}
       data-dashboard-head=""
@@ -247,9 +250,7 @@ function HeadRow({
       onClick={() => context.open(row)}
     >
       {content}
-    </button>
-    <SwitchNote row={row} />
-    </>
+    </button>,
   );
 }
 

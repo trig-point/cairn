@@ -405,6 +405,24 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   font-family: var(--font-sans);
 }
 
-.fleet-overview__card > .fleet-rail__switch {
+.fleet-overview__switched {
+  display: grid;
   grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.fleet-overview__switched > .fleet-overview__row:not([data-lane-status="question"], [data-lane-status="blocked"]) {
+  border-color: transparent;
+}
+
+.fleet-overview__switched > .fleet-rail__switch {
+  grid-column: 1 / -1;
+  padding-bottom: var(--spacing-1);
+}
+
+.fleet-overview__head-line > .fleet-overview__switched {
+  grid-column: 1 / -2;
 }

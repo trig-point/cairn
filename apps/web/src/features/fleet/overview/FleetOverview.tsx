@@ -159,14 +159,11 @@ function AgentRowView({
     "data-lane-status": status,
     ...(head === undefined ? { "data-overview-lane": row.name } : { "data-overview-head": row.name }),
   };
-  return (
-    <>
-      {opensAgent(row)
-        ? <button className={className} type="button" {...data} onClick={() => context.open(row)}>{cells}</button>
-        : <div className={className} {...data}>{cells}</div>}
-      <SwitchNote row={row} />
-    </>
-  );
+  const line = opensAgent(row)
+    ? <button className={className} type="button" {...data} onClick={() => context.open(row)}>{cells}</button>
+    : <div className={className} {...data}>{cells}</div>;
+  // The wrapper frames the row and its switch as one, so the line cannot read as the next agent's.
+  return row.agentSwitch === undefined ? line : <div className="fleet-overview__switched">{line}<SwitchNote row={row} /></div>;
 }
 
 function LabelRow({ card }: { readonly card: OverviewCard }): React.JSX.Element {

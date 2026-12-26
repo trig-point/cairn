@@ -261,6 +261,8 @@ void test("after Start the row reads as switching until the list says otherwise"
   await mountBlock(page, { member: [stopped, "hold"] });
   await page.getByRole("button", { name: "Start" }).click();
   await page.getByText("Switching to bypass").waitFor();
+  assert.doesNotMatch(await page.getByRole("listitem").textContent() ?? "", /since/u);
+  assert.equal(await page.getByRole("button", { name: "Cancel" }).count(), 0);
   await page.evaluate(() => { document.dispatchEvent(new Event("release")); });
   // The held answer is an "off" machine with nothing listed, so the block goes away.
   await page.getByRole("region").waitFor({ state: "detached" });

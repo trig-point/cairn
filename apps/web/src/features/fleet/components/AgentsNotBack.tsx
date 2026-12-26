@@ -127,7 +127,7 @@ function MachineNotBack({ nodeId, name, live, revision, request, onRows }: {
           const since = list?.since === undefined ? "" : ` · since ${sinceText(list.since)}`;
           return (
             <li key={entry.cairnAgentId} className="py-1">
-              {entry.name ?? entry.cairnAgentId} · {saved !== undefined && open
+              <span className="font-semibold">{entry.name ?? entry.cairnAgentId}</span> · {saved !== undefined && open
                 ? <SavedSwitch key={saved.id} nodeId={nodeId} saved={saved} paneGone={entry.paneId === undefined}>{since}</SavedSwitch>
                 : <>{line ?? entry.reason}{since}</>}
               {!open && <button className={ROW_BUTTON_CLASS} type="button" disabled={busy || request === undefined}
