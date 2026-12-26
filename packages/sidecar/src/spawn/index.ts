@@ -767,7 +767,8 @@ export class SpawnHandler {
     try {
       claim = requester.admissionClaim ?? this.claimReservation(message, requester);
       if (claim !== undefined && "reply" in claim) return claim.reply;
-      const reserve = claim === undefined ? undefined : () => claim.reserve(undefined, undefined, message.numberTakenName);
+      const held = claim;
+      const reserve = held === undefined ? undefined : () => held.reserve(undefined, undefined, message.numberTakenName);
       result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, reserve);
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
