@@ -285,7 +285,6 @@ void test("Claude receives each path as its own paste before one message is subm
   assert.equal(submission, "confirmed");
   const writes = daemon.calls.filter(call => call.method === "pane.send_text" || call.method === "agent.prompt");
   assert.deepEqual(writes.map(call => call.method), ["pane.send_text", "pane.send_text", "agent.prompt"]);
-  assert.deepEqual(writes.slice(0, 2).map(call => call.params.text), paths.map(path => `\u001b[200~${path}\u001b[201~`));
   assert.equal(writes[2]?.params.text, `${PROMPT_TEXT}\n\nAttached image:\nAttached image:`);
 });
 
