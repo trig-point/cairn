@@ -347,7 +347,7 @@ export function createTrackedWorkDispositions(
     const store = access?.store();
     if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
     try {
-      return meterFor(context)(() => store.withObservationRows(() => answer(store, decoded.value)));
+      return meterFor(context)(() => answer(store, decoded.value));
     } catch (error) {
       diagnostics(`Tracked work read failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Tracked work read failed");
@@ -472,7 +472,7 @@ export function createTrackedWorkDispositions(
 
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
-    return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => {
+    return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => store.withObservationRows(() => {
       const input = pageInput(store, request, context);
       const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
@@ -499,18 +499,20 @@ export function createTrackedWorkDispositions(
       if (encoded.failure === "too-large") return refuse(requestId, "reply-over-cap", "Tracked work reply too large");
       diagnostics(`Tracked work page failed its schema: ${encoded.detail}`);
       return refuse(requestId, "internal", "Tracked work read failed");
-    });
+    }));
   }
 
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
-      if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
       if (request.list === "board") return readBoard(requestId, store, request.project);
-      const item = store.item(request.project);
-      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
-        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-        prStatusOf: storedPrStatus(store) });
-      return fitSlice(requestId, draft, encodeTrackedWorkSlice);
+      return store.withObservationRows(() => {
+        if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
+        const item = store.item(request.project);
+        const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
+          reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+          prStatusOf: storedPrStatus(store) });
+        return fitSlice(requestId, draft, encodeTrackedWorkSlice);
+      });
     });
   }
 
