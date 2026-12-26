@@ -115,6 +115,20 @@ void test("Back follows a session replaced in the same pane to its new session",
   });
 });
 
+void test("Back keeps the remembered launch through an incomplete roster and follows its return", () => {
+  const storage = memoryStorage();
+  rememberAgent(sessionTarget, storage);
+  assert.deepEqual(settleRememberedAgent({
+    ...snapshotOf({}),
+    feeds: [{ machine: "mac", feed: "live", since: null, rosterComplete: false }],
+  }, storage), sessionTarget);
+  assert.deepEqual(settleRememberedAgent(snapshotOf({
+    agents: [{ ...agent, occurrenceId: "occurrence-b" }],
+  }), storage), {
+    kind: "session", selection: { sessionId: "session-a", machine: "mac", occurrenceId: "occurrence-b" },
+  });
+});
+
 void test("a departure clears the stored agent, so a later socket drop cannot bring it back", () => {
   const storage = memoryStorage();
   rememberAgent(sessionTarget, storage);

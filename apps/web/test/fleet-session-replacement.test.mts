@@ -127,6 +127,36 @@ void test("a page that never saw the departure follows the one successor naming 
   assert.equal(targetSummary(fleet([SUCCESSOR], []), { sessionId: "s-old", unreadable: true }), "not-found");
 });
 
+const RETURNED = row("s-old", "o-returned");
+
+void test("a missing launch follows its returning session on the same machine", () => {
+  assert.equal(targetSummary(fleet([
+    RETURNED, row("s-old", "o-remote", { machine: "remote" }),
+  ], [])), "followed o-returned");
+  assert.equal(targetSummary(fleet([row("s-old", "o-remote", { machine: "remote" })], [])), "not-found");
+});
+
+void test("a missing launch does not choose between two returning rows on the same machine", () => {
+  assert.equal(targetSummary(fleet([
+    RETURNED, row("s-old", "o-twin", { id: "term-twin" }),
+  ], [])), "not-found");
+});
+
+void test("a missing launch waits for the machine to finish listing returning rows", () => {
+  assert.equal(targetSummary({
+    ...fleet([RETURNED], []),
+    feeds: [{ machine: NODE, feed: "live", since: null, rosterComplete: false }],
+  }), "not-found");
+});
+
+void test("a known departure takes precedence over a returning session", () => {
+  assert.equal(targetSummary(fleet([RETURNED], [departure("s-old", "o-old")])), "departed o-old");
+});
+
+void test("an unreadable route does not follow a returning session", () => {
+  assert.equal(targetSummary(fleet([RETURNED], []), { ...OLD_ROUTE, unreadable: true }), "not-found");
+});
+
 function stateFrame(sessionId: string, occurrenceId: string, replaces?: AgentStateMessage["replaces"]): AgentStateMessage {
   return {
     type: "agent.state",

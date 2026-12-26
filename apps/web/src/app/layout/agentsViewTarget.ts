@@ -120,7 +120,7 @@ export function forgetRememberedAgent(storage = browserSessionStorage()): void {
 function rosterSettled(snapshot: FleetSnapshot, machine: string | undefined): boolean {
   return snapshot.transport.state === "live"
     && machine !== undefined
-    && snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live");
+    && snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live" && feed.rosterComplete !== false);
 }
 
 function notFound(target: AgentsViewTarget, snapshot: FleetSnapshot, machine: string | undefined): AgentsViewResolution {
