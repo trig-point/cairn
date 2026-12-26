@@ -8,7 +8,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { BACKUP_GITHUB_SSH_HOST, resolveRegistryReloadPaths, type CairnConfigInput } from "@cairn/contract/config";
+import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, resolveRegistryReloadPaths, type CairnConfigInput } from "@cairn/contract/config";
+import { gatewayCleanupPaths } from "@cairn/contract/fleet";
 import { nodeConfigWriteOperations, serializeConfig, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { machineSecretHash, type RegistrySnapshot } from "@cairn/sidecar/registry-install";
@@ -302,19 +303,27 @@ void test("a real unresolved admission, including a nonblocking phase, refuses w
   assert.deepEqual(await readFile(state.paths.configPath), before);
 }));
 
-async function configureGatewayCleanup(state: Fixture, refreshOutcome: ReloadReportOutcome = "applied", stale = false) {
+async function configureGatewayCleanup(state: Fixture, duringWait?: () => Promise<void>) {
   state.raw.modelRelay = { gatewayNodeId: "other", bindHost: "127.0.0.1", port: 9999 };
   await writeFile(state.paths.configPath, serializeConfig(state.raw, state.paths.configPath));
-  const refresh = state.context.hostAdmission.reload;
-  state.context.hostAdmission.reload = async () => {
-    const outcome = await refresh();
-    if (state.restarts() > 0) {
-      const statePath = (await import("@cairn/contract/config")).resolveFleetStatePath(undefined, state.service.environment);
-      const identity = { pid: state.service.pid, incarnation: "current-sidecar" };
-      await mkdir(dirname(statePath), { recursive: true, mode: 0o700 });
-      await publishGatewayCleanup(statePath, gatewayCleanupStatus({ ...identity, gatewayNodeId: "other", generation: state.snapshot().generation - (stale ? 1 : 0), admitted: ["host", "other"] }), identity);
-    }
-    return state.restarts() > 0 ? refreshOutcome : outcome;
+  const statePath = resolveFleetStatePath(undefined, state.service.environment);
+  await mkdir(dirname(statePath), { recursive: true, mode: 0o700 });
+  const publish = async (incarnation: string) => {
+    const identity = { pid: state.service.pid, incarnation };
+    await publishGatewayCleanup(statePath, gatewayCleanupStatus({ ...identity, gatewayNodeId: "other", generation: state.snapshot().generation, admitted: ["host", "other"] }), identity);
+  };
+  await publish("old-sidecar");
+  const restart = state.context.hostAdmission.command;
+  state.context.hostAdmission.command = async () => {
+    const result = await restart();
+    await writeFile(gatewayCleanupPaths(statePath).instance, JSON.stringify({ pid: state.service.pid, incarnation: "current-sidecar" }));
+    return result;
+  };
+  const wait = state.context.hostAdmission.clock.wait;
+  state.context.hostAdmission.clock.wait = async (milliseconds, signal) => {
+    await duringWait?.();
+    await publish("current-sidecar");
+    await wait(milliseconds, signal);
   };
 }
 void test("gateway cleanup completes only after a fresh sidecar pass confirms both balancers", async () => sandbox(async (state) => {
@@ -322,36 +331,25 @@ void test("gateway cleanup completes only after a fresh sidecar pass confirms bo
   const result = await cli(state);
   assert.equal(result.code, 0, result.text);
   assert.match(result.text, /Balancer cleanup confirmed/u);
-  const reloads = state.reloads(); const restarts = state.restarts();
+  assert.equal(state.reloads(), 1); assert.equal(state.restarts(), 1);
   const rerun = await cli(state);
   assert.equal(rerun.code, 1); assert.match(rerun.text, /Balancer cleanup confirmed/u);
   assert.match(rerun.text, /Live teardown unconfirmed/u);
-  assert.equal(state.reloads(), reloads); assert.equal(state.restarts(), restarts);
+  assert.equal(state.reloads(), 1); assert.equal(state.restarts(), 1);
   assert.equal((await cli(state, ["member", "--restart-sidecar"])).code, 0);
+  assert.equal(state.reloads(), 2); assert.equal(state.restarts(), 2);
 }));
 
-for (const outcome of ["indeterminate", "unavailable", "failed-effects"] as const) void test(`confirmed status cannot hide a ${outcome} gateway refresh`, async () => sandbox(async (state) => {
-  await configureGatewayCleanup(state, outcome);
-  const result = await cli(state);
-  assert.equal(result.code, 1, result.text);
-  assert.match(result.text, new RegExp(`Gateway refresh ${outcome}`, "u"));
-  assert.match(result.text, /Balancer cleanup unconfirmed/u);
-  assert.doesNotMatch(result.text, /Balancer cleanup confirmed/u);
-  assert.match(result.text, /cairn revoke member --restart-sidecar/u);
-}));
-
-for (const outcome of ["unavailable", "applied"] as const) void test(`a ${outcome} refresh cannot succeed silently when gateway config disappears`, async () => sandbox(async (state) => {
-  await configureGatewayCleanup(state);
-  const refresh = state.context.hostAdmission.reload;
-  state.context.hostAdmission.reload = async () => {
-    if (!state.restarts()) return refresh();
+void test("gateway removal during the wait leaves cleanup unconfirmed", async () => sandbox(async (state) => {
+  await configureGatewayCleanup(state, async () => {
     const config = await state.config(); delete config.modelRelay;
     await writeFile(state.paths.configPath, serializeConfig(config, state.paths.configPath));
-    return outcome;
-  };
+  });
   const result = await cli(state);
   assert.equal(result.code, 1); assert.match(result.text, /cairn revoke member --restart-sidecar/u);
-  assert.match(result.text, outcome === "applied" ? /Gateway configuration removed/u : /Gateway refresh unavailable/u);
+  assert.match(result.text, /Gateway configuration removed; restore it first/u);
+  assert.match(result.text, /Balancer cleanup unconfirmed/u);
+  assert.match(result.text, /wait a minute, then run plain cairn revoke member/u);
   assert.match(result.text, /Registry revoked/u); assert.match(result.text, /Live teardown confirmed/u);
 }));
 

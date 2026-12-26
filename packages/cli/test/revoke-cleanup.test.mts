@@ -27,7 +27,7 @@ class CleanupClock extends SteppedAdmissionClock {
 }
 function inputs(statePath: string) {
   const abort = new AbortController();
-  return { statePath, gatewayNodeId: "gateway", nodeId: "member", generation: 8, admittedCount: 3,
+  return { statePath, gatewayNodeId: "gateway", nodeId: "member", generation: 8, admittedCount: 3, balancers: [] as const,
     inspect: () => Promise.resolve({ loaded: true, running: true, pid: identity.pid } as OwnedSidecar), signal: abort.signal,
     clock: new CleanupClock(), abort,
   };
@@ -47,7 +47,10 @@ void test("stale, empty, malformed, missing and unsafe status cannot confirm cle
   await writeFile(gatewayCleanupPaths(statePath).status, "{");
   assert.equal((await waitForRevokeCleanup(inputs(statePath))).confirmed, false);
   await rm(gatewayCleanupPaths(statePath).status);
-  assert.equal((await waitForRevokeCleanup(inputs(statePath))).confirmed, false);
+  const missing = await waitForRevokeCleanup({ ...inputs(statePath), restartedPid: identity.pid });
+  assert.match(missing.reason!, /the restarted sidecar has recorded no key pass; check gateway machine gateway/u);
+  const mismatched = await waitForRevokeCleanup({ ...inputs(statePath), restartedPid: identity.pid + 1 });
+  assert.match(mismatched.reason!, /Sidecar service and instance disagree/u);
   await publish(statePath, valid);
   await context.test("POSIX mode", { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX mode bits" : false }, async () => {
     await chmod(gatewayCleanupPaths(statePath).status, 0o644);
@@ -101,13 +104,50 @@ void test("Gemini cleanup requires a matching observation for every known key", 
   assert.match(noRecord.reason!, /Gemini cleanup unconfirmed/u);
 
   await publish(statePath, { ...status(), result: { ...legacy, gemini } });
-  assert.match((await waitForRevokeCleanup(inputs(statePath))).reason!, /Gemini missing from expected balancers/u);
+  assert.match((await waitForRevokeCleanup(inputs(statePath))).reason!, /gemini missing from expected balancers/u);
 }));
 
-void test("wait = (running pass + admittedCount queued issues + requested pass) * 50s + 60s periodic retry", async () => sandbox(async (statePath) => {
+void test("budget lets the gateway reconnect, finish queued work and make a key pass", async (context) => sandbox(async (statePath) => {
   await publish(statePath, { ...status(), incarnation: "old" });
   const setup = inputs(statePath);
   setup.clock.onWait = async () => { await publish(statePath, status()); return 4 * 45_000; };
   assert.equal((await waitForRevokeCleanup(setup)).confirmed, true);
   assert.equal(setup.clock.waits, 1); assert.equal(setup.clock.budget, (setup.admittedCount + 2) * 50_000 + 60_000);
+
+  await context.test("cleanup stops only on terminal receipt failures", async () => {
+    const valid = status();
+    const gemini = { ...valid.result.claude! };
+    const complete = { ...valid.result, expected: ["claude", "codex", "gemini"], gemini };
+    for (const [result, terminal, diagnostic] of [
+      [valid.result, true, /gemini missing/u],
+      [{ ...complete, claude: { available: true, keys: [], cleanup: [{ nodeId: "member", fingerprint, reason: "raw-key-unavailable" }] } }, true, /claude: raw-key-unavailable/u],
+      [{ ...complete, claude: { ...gemini, cleanup: [] }, codex: { ...gemini, cleanup: [] }, gemini: { ...gemini, cleanup: [] } }, true, /No gateway key observed/u],
+      [{ ...complete, expected: undefined }, false, /Expected balancers missing/u],
+      [{ ...complete, gemini: { available: false, cleanup: [{ nodeId: "member", fingerprint, reason: "unavailable" }] } }, false, /gemini/u],
+      [{ ...complete, gemini: { ...gemini, cleanup: [{ nodeId: "member", fingerprint, reason: "fingerprint-reappeared" }] } }, false, /gemini/u],
+    ] as const) {
+      await publish(statePath, { ...valid, result });
+      const setup = inputs(statePath);
+      setup.clock.onWait = async () => { await publish(statePath, { ...valid, result: complete }); return 500; };
+      const outcome = await waitForRevokeCleanup({ ...setup, balancers: ["claude", "codex", "gemini"] });
+      assert.equal(outcome.confirmed, !terminal, String(diagnostic));
+      assert.equal(setup.clock.waits, terminal ? 0 : 1, String(diagnostic));
+      if (terminal) assert.match(outcome.reason!, diagnostic);
+    }
+  });
+
+  await context.test("a receipt read at the deadline cannot confirm cleanup", async () => {
+    await publish(statePath, status());
+    const setup = inputs(statePath);
+    let reads = 0;
+    const outcome = await waitForRevokeCleanup({ ...setup, inspect: async () => {
+      if (++reads === 2) setup.clock.step(setup.clock.budget);
+      return setup.inspect();
+    }, clock: { now: () => setup.clock.now(), wait: setup.clock.wait.bind(setup.clock),
+      schedule: (_callback, budget) => { setup.clock.budget = budget; return () => {}; },
+    } });
+    assert.equal(reads, 2);
+    assert.equal(outcome.confirmed, false);
+    assert.equal(setup.clock.waits, 0);
+  });
 }));

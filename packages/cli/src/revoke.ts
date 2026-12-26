@@ -33,6 +33,7 @@ type RevokeContext = AdmitContext & { revocation?: { health?: (config: CairnConf
 type Host = { config: CairnConfig; text: string; record: InstallRecord; paths: ReturnType<typeof resolveHostInstallPaths>; service: OwnedSidecar; inspect: () => Promise<OwnedSidecar>;
   release: { root: string; digest: string } | { problem: string } };
 type Selection = { state: Host; hash: string; baseline: number; rowless: boolean };
+type VerifiedRestart = { pid: number; generation: number };
 type Observe = (reason?: string, teardown?: boolean, cleanupConfirmed?: boolean) => Promise<RevokeOutcome>;
 class RevokeRefusal extends Error {}
 
@@ -52,6 +53,7 @@ export async function revokeMachine(nodeId: string, supplied: RevokeContext, opt
     try {
       await protectInstallLock(initial.paths.lockPath);
       const state = await readHost(nodeId, context);
+      cleanup = state.config.modelRelay === undefined ? "not-configured" : "unconfirmed";
       const before = await snapshotFor(context, state);
       const rowless = !state.config.sidecar.fleet!.machines.some((row) => row.nodeId === nodeId);
       const hash = await selectHash(nodeId, context, state, before, rowless);
@@ -84,10 +86,8 @@ function publicationFailure(nodeId: string, cleanup: RevokeOutcome["cleanup"], e
   return error.outcome === "unconfirmed" ? observation(nodeId, cleanup, "unconfirmed", reason) : { nodeId, registry: "refused", teardown: "unconfirmed", cleanup, complete: false, reason };
 }
 async function observeRowless(nodeId: string, context: RevokeContext, state: Host, hash: string, observed: Observe): Promise<RevokeOutcome> {
-  const advice = `Run cairn revoke ${nodeId} --restart-sidecar`;
-  if (state.config.modelRelay === undefined) return observed(advice);
-  const cleanup = await readCleanup(nodeId, context, state, hash, 0);
-  return observed(cleanup.reason ?? advice, false, cleanup.confirmed);
+  const cleanup = await readCleanup(nodeId, context, state, hash);
+  return observed(cleanup.reason, false, cleanup.confirmed);
 }
 function qualifyEnvironment(nodeId: string, context: RevokeContext, config: CairnConfig): void {
   if (config.daemon.nodeId === nodeId) throw new RevokeRefusal("The host cannot revoke itself");
@@ -113,53 +113,57 @@ async function finishRevoke(nodeId: string, context: RevokeContext, selected: Se
     const validation = validateMachineRegistry(await Promise.all(current.config.sidecar.fleet!.machines.map(async (row) => ({ nodeId: row.nodeId, credential: await readCredential(context, row.credentialPath) }))), committed);
     if (typeof validation === "string") return observed(`Fix registry validation: ${validation}; run cairn revoke ${nodeId} --restart-sidecar`);
   }
-  const failure = await restart(context, state, committed.generation, nodeId);
-  if (failure !== undefined) return observed(failure);
-  if (current.config.modelRelay === undefined) return observed(undefined, true);
-  const cleanup = await refreshCleanup(nodeId, context, state, hash);
+  const replacement = await restart(context, state, committed.generation, nodeId);
+  if (typeof replacement === "string") return observed(replacement);
+  if (state.config.modelRelay === undefined) return observed(undefined, true);
+  const cleanup = await readCleanup(nodeId, context, state, hash, replacement);
   const result = await observed(cleanup.reason, true, cleanup.confirmed);
   return { ...result, complete: result.complete && cleanup.confirmed };
 }
-async function refreshCleanup(nodeId: string, context: RevokeContext, state: Host, hash: string) {
-  const current = await readConfig(nodeId, context);
-  if (current.config.modelRelay === undefined) return { confirmed: false, reason: `Gateway configuration removed; run cairn revoke ${nodeId} --restart-sidecar` };
-  let gateway: string;
-  try { gateway = await reload(context, state, (await readConfig(nodeId, context)).text); }
-  catch (error) { gateway = `unconfirmed: ${errorMessage(error)}`; }
-  let cleanup: Awaited<ReturnType<typeof readCleanup>>;
-  try { cleanup = await readCleanup(nodeId, context, state, hash, gateway === "applied" ? undefined : 0); }
-  catch (error) { cleanup = { confirmed: false, reason: `${errorMessage(error)}; run cairn revoke ${nodeId} --restart-sidecar` }; }
-  return gateway === "applied" ? cleanup : { confirmed: false, reason: `Gateway refresh ${gateway}; ${cleanup.reason ?? `run cairn revoke ${nodeId} --restart-sidecar`}` };
+async function readCleanup(nodeId: string, context: RevokeContext, state: Host, hash: string, replacement?: VerifiedRestart) {
+  const gateway = state.config.modelRelay;
+  if (gateway === undefined) return { confirmed: false };
+  try {
+    const observed = await snapshotFor(context, state);
+    if (!revoked(observed, nodeId, hash)) return { confirmed: false, reason: "Registry revocation unconfirmed" };
+    return await waitForRevokeCleanup({ statePath: resolveFleetStatePath(state.config.sidecar.fleet?.statePath, state.service.environment),
+      gatewayNodeId: gateway.gatewayNodeId, balancers: gateway.balancers, nodeId,
+      generation: Math.max(observed.generation, replacement?.generation ?? observed.generation), admittedCount: observed.admitted.length,
+      ...(replacement === undefined ? { waitMilliseconds: 0 } : { restartedPid: replacement.pid }),
+      inspect: state.inspect, ...(context.hostAdmission?.clock === undefined ? {} : { clock: context.hostAdmission.clock }),
+      ...(context.hostAdmission?.signal === undefined ? {} : { signal: context.hostAdmission.signal }),
+    });
+  } catch (error) {
+    return { confirmed: false, reason: `Cleanup unconfirmed: ${errorMessage(error)}` };
+  }
 }
-async function readCleanup(nodeId: string, context: RevokeContext, state: Host, hash: string, waitMilliseconds?: number) {
-  const current = await readConfig(nodeId, context);
-  if (current.config.modelRelay === undefined) return { confirmed: false, reason: `Gateway configuration removed; run cairn revoke ${nodeId} --restart-sidecar` };
-  if (current.config.modelRelay.gatewayNodeId !== state.config.modelRelay?.gatewayNodeId) return { confirmed: false, reason: `Gateway changed; run cairn revoke ${nodeId} --restart-sidecar` };
-  // The post-refresh floor rejects status left by the sidecar before its restart.
-  const observed = await snapshotFor(context, state);
-  if (membershipChanged(current.config, observed, nodeId, hash) || !revoked(observed, nodeId, hash)) return { confirmed: false, reason: `Registry revocation unconfirmed; run cairn revoke ${nodeId} --restart-sidecar` };
-  const cleanup = await waitForRevokeCleanup({ statePath: resolveFleetStatePath(current.config.sidecar.fleet?.statePath, state.service.environment),
-    gatewayNodeId: current.config.modelRelay.gatewayNodeId, nodeId, generation: observed.generation, admittedCount: observed.admitted.length,
-    ...(waitMilliseconds === undefined ? {} : { waitMilliseconds }),
-    inspect: state.inspect, ...(context.hostAdmission?.clock === undefined ? {} : { clock: context.hostAdmission.clock }),
-    ...(context.hostAdmission?.signal === undefined ? {} : { signal: context.hostAdmission.signal }),
-  });
-  return cleanup;
+function gatewayChanged(before: CairnConfig["modelRelay"], after: CairnConfig["modelRelay"]): boolean {
+  if (before === undefined || after === undefined) return before !== after;
+  return before.gatewayNodeId !== after.gatewayNodeId || before.balancers.length !== after.balancers.length
+    || before.balancers.some((balancer) => !after.balancers.includes(balancer));
 }
 async function observeRevocation(nodeId: string, context: RevokeContext, selected: Selection, cleanup: RevokeOutcome["cleanup"], reason?: string, teardown = false, cleanupConfirmed = false): Promise<RevokeOutcome> {
   const { state, hash, baseline, rowless } = selected;
+  const restartAdvice = `run cairn revoke ${nodeId} --restart-sidecar`;
   try {
-    const current = await readConfig(nodeId, context);
-    const gatewayChanged = current.config.modelRelay !== undefined && current.config.modelRelay.gatewayNodeId !== state.config.modelRelay?.gatewayNodeId;
-    cleanup = cleanupConfirmed && !gatewayChanged ? "confirmed" : current.config.modelRelay === undefined ? "not-configured" : "unconfirmed";
-    if (cleanupConfirmed && gatewayChanged) reason = [reason, `Gateway changed; run cairn revoke ${nodeId} --restart-sidecar`].filter(Boolean).join("; ");
     const snapshot = await snapshotFor(context, state);
+    const current = await readConfig(nodeId, context);
+    const gatewayDiffers = gatewayChanged(state.config.modelRelay, current.config.modelRelay);
+    cleanup = gatewayDiffers ? "unconfirmed" : cleanupConfirmed ? "confirmed" : current.config.modelRelay === undefined ? "not-configured" : "unconfirmed";
     const changed = membershipChanged(current.config, snapshot, nodeId, hash);
     const unchanged = current.text === state.text && snapshot.admitted.some((entry) => entry.nodeId === nodeId && entry.secretHash === hash) && !snapshot.admitted.some((entry) => entry.nodeId === nodeId && entry.secretHash !== hash);
     const confirmed = snapshot.generation >= baseline && revoked(snapshot, nodeId, hash) && !changed;
-    return { ...observation(nodeId, cleanup, confirmed ? rowless ? "already-revoked" : "revoked" : "unconfirmed", changed && !unchanged && !reason?.startsWith("Membership changed;") ? `Membership changed; select it with cairn revoke ${nodeId}` : reason ?? (confirmed ? undefined : `Registry revocation unconfirmed; run cairn revoke ${nodeId} --restart-sidecar`)),
+    if (changed && !unchanged && !reason?.startsWith("Membership changed;")) reason = `Membership changed; select it with cairn revoke ${nodeId}`;
+    if (!confirmed && reason === undefined) reason = "Registry revocation unconfirmed";
+    if (gatewayDiffers) reason = [reason, current.config.modelRelay === undefined ? "Gateway configuration removed; restore it first" : "Gateway configuration changed"].filter(Boolean).join("; ");
+    if (cleanup === "unconfirmed" && (teardown || gatewayDiffers || reason !== undefined)) {
+      const retry = `fix the named cause, wait a minute, then run plain cairn revoke ${nodeId}; Balancer cleanup confirmed means done`;
+      reason = [reason, retry].filter(Boolean).join("; ");
+    }
+    if (!(confirmed && teardown && !gatewayDiffers) && !reason?.includes(restartAdvice)) reason = [reason, restartAdvice].filter(Boolean).join("; ");
+    return { ...observation(nodeId, cleanup, confirmed ? rowless ? "already-revoked" : "revoked" : "unconfirmed", reason),
       teardown: confirmed && teardown ? "confirmed" : "unconfirmed", complete: confirmed && teardown && cleanup !== "unconfirmed", generation: snapshot.generation };
-  } catch (error) { return observation(nodeId, cleanup, "unconfirmed", `${errorMessage(error)}; ${reason ?? `run cairn revoke ${nodeId} --restart-sidecar`}`); }
+  } catch (error) { return observation(nodeId, cleanup, "unconfirmed", [errorMessage(error), reason, reason?.includes(restartAdvice) ? undefined : restartAdvice].filter(Boolean).join("; ")); }
 }
 function observation(nodeId: string, cleanup: RevokeOutcome["cleanup"], registry: RevokeOutcome["registry"], reason?: string): RevokeOutcome {
   if (registry === "unconfirmed" && cleanup === "confirmed") cleanup = "unconfirmed";
@@ -236,7 +240,7 @@ async function reload(context: RevokeContext, state: Host, text: string) {
   return (context.hostAdmission?.reload ?? applyRegistryReload)({ ...context.hostAdmission, service: await state.inspect(), inspect: state.inspect, attemptId: randomUUID(), configDigest: digest(text), repositoryRoot: context.repositoryRoot,
     ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }) });
 }
-async function restart(context: RevokeContext, state: Host, generation: number, nodeId: string): Promise<string | undefined> {
+async function restart(context: RevokeContext, state: Host, generation: number, nodeId: string): Promise<string | VerifiedRestart> {
   // Process replacement closes resources a reload receipt cannot prove closed.
   const commands = ownedSidecarCommands(state.service.target);
   const advice = (running: boolean) => `${running ? commands.restart : commands.start(state.service.definitions[0]!.path)}; run cairn revoke ${nodeId} --restart-sidecar`;
@@ -266,7 +270,7 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
         const current = await state.inspect(); running = current.running;
         const snapshot = await snapshotFor(context, state);
         if (replacementMatches(previous, current, state.paths.configPath) && release === readSidecarRuntimeDigest(releaseRoot) && snapshot.generation > generation
-          && await (context.revocation?.health ?? sidecarReachable)(state.config, abort.signal)) return undefined;
+          && await (context.revocation?.health ?? sidecarReachable)(state.config, abort.signal)) return { pid: current.pid!, generation: snapshot.generation };
         lastError = "";
       } catch (error) { lastError = `${errorMessage(error)}; `; }
       await clock.wait(100, abort.signal);

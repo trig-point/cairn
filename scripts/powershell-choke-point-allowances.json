@@ -2948,15 +2948,15 @@
     },
     "packages/cli/src/revoke-cleanup.ts": {
       "count": 3,
-      "reason": "readEvidence in waitForRevokeCleanup (2); readProtectedText in readEvidence"
+      "reason": "readEvidence in poll; readProtectedText in poll; readProtectedText in readEvidence"
     },
     "packages/cli/src/revoke-command.ts": {
       "count": 4,
       "reason": "installedMember in revokeSelf; revokeMachine in runRevokeCommand; revokeSelf in runRevokeCommand; takePrivateRunLock in revokeSelf"
     },
     "packages/cli/src/revoke.ts": {
-      "count": 62,
-      "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless (2); observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in observeRowless; readCleanup in refreshCleanup; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readCleanup; readConfig in readHost; readConfig in refreshCleanup (2); readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; refreshCleanup in finishRevoke; reload in finishRevoke; reload in refreshCleanup; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
+      "count": 56,
+      "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless; observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in finishRevoke; readCleanup in observeRowless; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readHost; readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; reload in finishRevoke; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
     },
     "packages/cli/src/setup-adopt.ts": {
       "count": 3,

@@ -5,7 +5,7 @@ import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, dec
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, realpath, rm, writeFile, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,7 +14,8 @@ import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath } from "@cairn/contract/c
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { readRegistrySnapshot } from "@cairn/sidecar/registry-install";
-import { createLaunchdServiceManager } from "@cairn/host-service";
+import { createLaunchdServiceManager, createWindowsTaskServiceManager, serviceName } from "@cairn/host-service";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { admissionClock, probeAdmission } from "../src/admission-probe.ts";
 import { digest, writeInstallRecord } from "../src/host-install-record.ts";
 import { revokeMachine } from "../src/revoke.ts";
@@ -36,7 +37,8 @@ async function unusedPort(): Promise<number> {
 const started = process.hrtime.bigint();
 const gatewayMode = process.argv.includes("--gateway");
 let exitCode = 1;
-const root = await realpath(await mkdtemp(join(tmpdir(), "c2788-")));
+const windows = process.platform === "win32";
+const root = await realpath(await privateTempDirectory(join(tmpdir(), "c2788-")));
 const environment = { HOME: join(root, "h"), XDG_CONFIG_HOME: join(root, "c"), XDG_STATE_HOME: join(root, "s"), PATH: process.env.PATH };
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const paths = resolveHostInstallPaths(environment, "member");
@@ -56,9 +58,10 @@ for (const [nodeId, secret] of credentials) {
 await mkdir(dirname(paths.configPath), { recursive: true, mode: 0o700 });
 const text = serializeConfig(raw, paths.configPath);
 await writeFile(paths.configPath, text, { mode: 0o600 });
-const target = { kind: "launchd" as const, label: "cairn-smoke-2788.sidecar" };
+const target = windows ? { kind: "windows-task" as const, taskName: "cairn-smoke-2788.sidecar" }
+  : { kind: "launchd" as const, label: "cairn-smoke-2788.sidecar" };
 const definitions = [{ path: join(root, "owned.plist"), text: "scratch child, no supervisor registration" }];
-await writeInstallRecord(paths.recordPath, { version: 1, services: { [target.label]: { target, recorded: definitions, pending: null, adopted: false, appliedDigest: digest(text) } }, pendingRestarts: [], tunnelDigest: null });
+await writeInstallRecord(paths.recordPath, { version: 1, services: { [serviceName(target)]: { target, recorded: definitions, pending: null, adopted: false, appliedDigest: digest(text) } }, pendingRestarts: [], tunnelDigest: null });
 const entry = join(repositoryRoot, "packages/sidecar/dist/bin.js");
 let child = spawn(process.execPath, [entry], { env: environment, stdio: "ignore", windowsHide: true });
 let exited = once(child, "exit");
@@ -71,8 +74,8 @@ const fingerprint = "a".repeat(64);
 const abort = new AbortController();
 const cancel = admissionClock.schedule(() => { abort.abort(); child.kill("SIGKILL"); }, SMOKE_HANG_CEILING_MILLISECONDS);
 const inspect = () => { const running = child.exitCode === null && child.signalCode === null; return Promise.resolve({ target, definitions, environment, programArguments: [process.execPath, entry], loaded: running, running, processFree: !running, processIds: running && child.pid !== undefined ? [child.pid] : [], ...(child.pid === undefined ? {} : { pid: child.pid }) }); };
-const context = { environment, platform: "darwin" as const, repositoryRoot, runningNodeVersion: process.version,
-  hostAdmission: { manager: createLaunchdServiceManager(), inspectService: inspect,
+const context = { environment, platform: windows ? "win32" as const : "darwin" as const, repositoryRoot, runningNodeVersion: process.version,
+  hostAdmission: { manager: windows ? createWindowsTaskServiceManager({ launcherDirectory: join(root, "launchers") }) : createLaunchdServiceManager(), inspectService: inspect,
     clock: { ...admissionClock, now: () => admissionClock.now() + elapsed,
       schedule(callback: () => void, duration: number) { if (duration > 60_000) { cleanupBudget = duration; interruptedStatusObserved = false; } return admissionClock.schedule(callback, duration); },
       async wait(duration: number, signal: AbortSignal) {
@@ -88,9 +91,10 @@ const context = { environment, platform: "darwin" as const, repositoryRoot, runn
         await admissionClock.wait(duration, signal);
       },
     },
-    command: async (_program: string, args: readonly string[]) => {
+    command: async (program: string, args: readonly string[]) => {
     if (args[0] === "kill") return { code: child.kill("SIGHUP") ? 0 : 1, stdout: "" };
-    assert.equal(args[0], "kickstart");
+    if (windows) assert.equal(program, "powershell.exe");
+    else assert.equal(args[0], "kickstart");
     child.kill("SIGTERM"); await exited;
     child = spawn(process.execPath, [entry], { env: environment, stdio: "ignore", windowsHide: true });
     exited = once(child, "exit");
@@ -159,7 +163,6 @@ try {
   assert.equal((await probe(gatewayMode ? "host" : "other")).kind, "admitted");
   process.stdout.write(`registry=${outcome.registry} generation=${outcome.generation} teardown=${outcome.teardown} cleanup=${outcome.cleanup}\nformer-credential=revoked other-member=admitted\n`);
   assert.equal((await revokeMachine("member", context)).complete, false);
-  assert.equal((await revokeMachine("member", context, { restartSidecar: true })).complete, true);
   if (gatewayMode) {
     liveRejected = false;
     const lines: string[] = [];
@@ -167,10 +170,11 @@ try {
     assert.match(lines.join("\n"), /codex a{64}/u);
     liveRejected = true;
     lines.length = 0;
-    assert.equal(await runRevokeCommand(["member", "--restart-sidecar"], { ...context, print: (line) => lines.push(line) }), 0);
+    const retry = await runRevokeCommand(["member", "--restart-sidecar"], { ...context, print: (line) => lines.push(line) });
+    assert.equal(retry, 0, lines.join("\n"));
     assert.ok(lines.includes("Balancer cleanup confirmed"));
     process.stdout.write("gateway-dispatch=stub status-file=protected cli-success=0 interrupted-verification=1 retry=0\n");
-  }
+  } else assert.equal((await revokeMachine("member", context, { restartSidecar: true })).complete, true);
   process.stdout.write("restart=verified revoked-leg=closed rowless-restart=verified\n");
   exitCode = 0;
 } finally {
