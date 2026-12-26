@@ -440,23 +440,6 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   useLayoutEffect(() => { inputPausedRef.current = inputPaused; }, [inputPaused]);
   const wireRef = useRef(options.wire);
   wireRef.current = options.wire;
-  useEffect(() => {
-    const preventFileNavigation = (event: DragEvent): void => {
-      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-    };
-    const rejectFileDragOutsideTargets = (event: DragEvent): void => {
-      if (!event.defaultPrevented && event.dataTransfer?.types.includes("Files")) {
-        event.dataTransfer.dropEffect = "none";
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("dragover", rejectFileDragOutsideTargets);
-    window.addEventListener("drop", preventFileNavigation);
-    return () => {
-      window.removeEventListener("dragover", rejectFileDragOutsideTargets);
-      window.removeEventListener("drop", preventFileNavigation);
-    };
-  }, []);
   const coarsePointer = useCoarsePointer();
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const stickyCtrlRef = useRef<StickyCtrl | undefined>(undefined);

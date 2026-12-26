@@ -87,6 +87,8 @@ and reports **Not delivered**.
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
 - The **Operator asks** page (`/operator-asks`) lists asks under **Open** and **Answered**. An ask
   lets you choose an option, type a reply, or both. Select **Send reply** to submit it.
+  Use **Attach image**, paste, or drop PNG or JPEG images into the reply. Include a note or choose an option.
+  You can open saved images from the answered ask.
   **Retry delivery** appears when a failed delivery can be retried. For **Delivery unconfirmed**, check the receiving pane for your reply.
 - **Operator answers** (`/operator-answers`) holds finished answers posted by agents.
 - The **Director** panel on the asks page picks one live agent as the director. It reads

@@ -173,10 +173,21 @@ export function useComposerImages(options: Readonly<{
     options.onRouteChosen();
     void addFiles(files).then(options.onNotice);
   };
-  const handlers: Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> = {
+  const handlers = imageInputHandlers(options.attachmentsAvailable, addImages);
+  useViewImageEvents(options.pageRef, handlers);
+  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
+}
+
+export function refusePhoto(): void {
+  toast.error("Photo not added");
+}
+
+export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void, onRejectedDrop?: () => void):
+  Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> {
+  return {
     onPaste: (clipboardEvent) => {
       const data = clipboardEvent.clipboardData;
-      if (!options.attachmentsAvailable || data === null) return;
+      if (!available || data === null) return;
       const files = Array.from(data.files);
       if (files.length > 0) {
         clipboardEvent.preventDefault();
@@ -184,19 +195,18 @@ export function useComposerImages(options: Readonly<{
       }
     },
     onDragOver: (dragEvent) => {
-      if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
+      if ((available || onRejectedDrop !== undefined) && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
       }
     },
     onDrop: (dragEvent) => {
-      if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
+      if ((available || onRejectedDrop !== undefined) && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
-        addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
+        if (available) addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
+        else onRejectedDrop?.();
       }
     },
   };
-  useViewImageEvents(options.pageRef, handlers);
-  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
 }
 
 export function AttachmentStrip({
@@ -277,7 +287,7 @@ export function AttachImageButton({
         return;
       }
       if (receiver.current === null) {
-        toast.error("Photo not added");
+        refusePhoto();
       } else {
         receiver.current(files);
       }
