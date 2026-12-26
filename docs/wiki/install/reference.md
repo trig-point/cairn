@@ -64,6 +64,11 @@ On a Mac without Cairn installed, run `sh install.sh --cli-only` to install the
 CLI without running setup. Put `--cli-only` first. It accepts only the download
 selectors `--ref` and `--downloads`.
 
+For an update, pass `--confirm-saved-answers` to the installer or `cairn setup` to
+confirm your saved choices. Keep the terminal open for any other setup prompts. If
+setup cannot use the saved file, or finds a newer unfinished choice, it asks again.
+To change a saved choice, omit this flag.
+
 ## Bootstrap commit selector
 
 To install another public build, give both the base and `--ref`:

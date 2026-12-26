@@ -118,7 +118,8 @@ export { AGENT_REPORT_UPLINK_VERSION, MAX_AGENT_REPORT_BYTES, type AgentReportFr
 export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
-  START_REFUSAL_CAUSES,
+  isStartRefusalCause,
+  paidConversationCause,
   GEMINI_GATEWAY_REFUSALS,
   type GeminiGatewayRefusalReason,
   GIT_IDENTITY_UNSET_CAUSE,
@@ -149,6 +150,7 @@ export {
   UPLINK_REFUSAL_CODES,
   SIGN_IN_START_REFUSALS,
   type AgentNotBack,
+  parseAgentSwitch,
   type AgentRestartsResult,
   type AgentSettingsReadActionPayload,
   type AgentSettingsReadResult,
@@ -385,3 +387,6 @@ export {
   type KnowledgeNameReceipt, type KnowledgeNameTopicInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
+export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
+export { managedRouteSchema } from "./fleet/spawn-relay.ts";

@@ -1,6 +1,7 @@
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
+import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
@@ -356,6 +357,8 @@ export type FleetConnectorOptions = Readonly<{
   parentLinks?: AgentParentLinks;
   /** When absent, every agent is forwarded without a model or effort read from its pane. */
   launchReadback?: LaunchReadback;
+  /** Marks each row whose conversation is recorded on a paid key, and tells its record what it runs on. */
+  paidPanes?: PaidPaneReader;
   livePermissionMode?: LivePermissionModeReader;
   slashCommands?: SlashCommandReader;
   /** Absent where this machine cannot read Claude Code's session files; the hello then says nothing. */
@@ -592,6 +595,7 @@ function refuseSubscriptionRequest(tagged: boolean, link: OwnedSocket | null): v
 
 export class FleetConnector {
   private readonly checkedTerminals = new Map<string, string>();
+  private readonly panesWithImageDrafts = new Set<string>();
   private readonly options: FleetConnectorOptions;
   private readonly socketFactory: UplinkSocketFactory | undefined;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
@@ -648,6 +652,7 @@ export class FleetConnector {
   private readonly herdrRun = new HerdrRun();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
+  private freshLists = 0;
   private readonly unroutedGemini: UnroutedGemini | undefined;
   private readonly geminiSessions: GeminiSessionSync | undefined;
   private slashCommandsUnsubscribe: FeedUnsubscribe | undefined;
@@ -795,6 +800,7 @@ export class FleetConnector {
           githubLaneReady: options.githubLaneReady,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
+          panesWithImageDrafts: this.panesWithImageDrafts,
           nodeId: options.credential.nodeId,
           agentProfileStateRoot: options.agentProfileStateRoot,
           ...starts,
@@ -842,6 +848,7 @@ export class FleetConnector {
           ...(options.sessionLister === undefined ? {} : { sessionLister: options.sessionLister }),
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
+          cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
@@ -1102,6 +1109,7 @@ export class FleetConnector {
       read: async () => await identities.port.read(),
       write: (decision) => identities.hintWriter.write([decision]),
       idle: async () => await identities.hintWriter.idle(),
+      closeSwitch: async (switchId, assertWanted) => await identities.port.cancelSwitch?.(switchId, assertWanted, true) ?? { kind: "not-found" },
       ready: () => this.resumeReady(),
       resume: async (target) => await this.resumeInPane(target),
       processInfo: async (paneId) =>
@@ -2301,8 +2309,7 @@ export class FleetConnector {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
       identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
-      // The gateway route marks its own rows, in the feed tap it wraps around this one.
-      paidPanes: undefined,
+      paidPanes: this.options.paidPanes === undefined ? undefined : { apply: (list) => this.stampPaid(list) },
       laneTickets: tickets === undefined ? undefined
         : { apply: (list) => stampLaneTickets(list, ids => tickets.read(ids), this.onDiagnostic) },
       dispatchRoster: this.dispatchRoster,
@@ -2313,6 +2320,15 @@ export class FleetConnector {
       slashCommands: this.options.slashCommands,
       activeRuns: this.options.activeRuns,
     });
+  }
+
+  private stampPaid(event: RawFeedEvent): RawFeedEvent {
+    const reader = this.options.paidPanes;
+    if (reader === undefined) return event;
+    const stamped = reader.apply(event);
+    const seen = stamped.event === "agent.list" ? reader.seen(stamped.agents) : [];
+    if (seen.length > 0) this.options.agentIdentities?.hintWriter.write(seen);
+    return stamped;
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
@@ -2342,7 +2358,10 @@ export class FleetConnector {
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
     const early = this.restartSweep !== undefined && generation !== undefined && !this.herdrRun.decided(generation);
-    const queue = !early && (identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0);
+    const queue = !early && (identities.hintWriter.busy || stamped.changes.length > 0);
+    const writers = [identities.hintWriter, ...(processes === undefined ? [] : [processes.rotations])];
+    const failed = () => writers.reduce((sum, writer) => sum + writer.failures, 0);
+    const failedBefore = failed();
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.
@@ -2353,6 +2372,12 @@ export class FleetConnector {
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
         heldNow: () => this.geminiSessions?.lastHeld(rotation.launchTerminalId) })));
+    }
+    // A process is called gone only on a fresh list whose own changes are in the store.
+    if (event.event === "agent.list" && panes !== undefined && !early && store.kind === "ok") {
+      const list = ++this.freshLists;
+      void Promise.all(writers.map(async (writer) => await writer.idle()))
+        .then(async () => { if (failed() === failedBefore) await this.actionExecutor?.settleSwitches(list, () => this.freshLists); });
     }
     return stamped.event;
   }
@@ -2368,7 +2393,10 @@ export class FleetConnector {
     let checkedGeneration: number | undefined;
     this.feedUnsubscribe = this.options.feedSource.subscribe(
       (event: RawFeedEvent) => {
-        if (event.event === "pane.closed" || event.event === "pane.exited") this.checkedTerminals.delete(event.data.pane_id);
+        if (event.event === "pane.closed" || event.event === "pane.exited") {
+          this.checkedTerminals.delete(event.data.pane_id);
+          this.panesWithImageDrafts.delete(event.data.pane_id);
+        }
         if (this.controlLink === link) {
           if (event.event === "agent.list") {
             this.latestAgentList = event;

@@ -688,6 +688,7 @@ export const operatorAskResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("detail"),
     "link": zod.string().min(1).nullable(),
+    "folderUnchecked": zod.boolean().optional(),
     "ask": zod.object({
       "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
       "crew": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")),
@@ -1038,7 +1039,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "machine": zod.string().min(1),
       "agent": zod.string().min(1),
       "paidKey": zod.string().min(1).optional(),
-      "paidRecord": zod.enum(["unreadable"]).optional(),
+      "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("board-setting"),
@@ -1467,6 +1468,7 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
   }).strict(), zod.object({
     "mode": zod.literal("explicit"),
@@ -1481,9 +1483,11 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
     "nodeId": zod.string().min(1),
   }).strict()]),
+  "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
 }).strip();
 export const agentSpawnReleaseSchema = zod.object({
   "type": zod.literal("agent.spawn.release"),
@@ -1564,6 +1568,7 @@ export const agentSpawnPlacementSchema = zod.object({
       "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
       "native": zod.enum(["muse", "gemini"]).optional(),
     }).strip(),
+    "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
@@ -1962,7 +1967,7 @@ export const agentFeedStatusSchema = zod.object({
       "build": zod.string().min(1),
     }).strip(),
   }).strip().optional(),
-  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys"])).optional(),
+  "actionCapabilities": zod.array(zod.enum(["workspace.create", "agent.start", "pane.occupancy", "pane.readiness", "pane.input", "agent.prompt", "pane.keys", "pane.close", "directory.list", "directory.resolve", "cancel", "pane.read", "corpus.write", "pane.resize", "agent.forget", "corpus.inbox", "corpus.promote", "corpus.discard", "pane.processes", "process.status", "transcript.read", "transcript.item.read", "agent.rename", "agent.parent.set", "agent.ticket.set", "agent.sessions.list", "agent.sessions.tokens", "agent.restarts", "agent.switch", "agent.settings.read", "agent.paid-model.read", "agent.command.proof", "gateway.key.issue", "gateway.key.store", "gateway.keys.reconcile", "balancer.accounts", "balancer.gatewayEndpoints", "balancer.providerKeys"])).optional(),
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
@@ -2341,6 +2346,13 @@ export const agentFeedStatusSchema = zod.object({
 });
 export const agentStateSchema = zod.object({
   "type": zod.literal("agent.state"),
+  "agentSwitch": zod.object({
+    "id": zod.string().regex(new RegExp("^.+$", "u")),
+    "permissionMode": zod.enum(["default", "bypass"]),
+    "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
+    "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
+    "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+  }).strip().optional(),
   "slashCommands": zod.array(zod.object({
     "name": zod.string().regex(new RegExp("^/[A-Za-z0-9_.:-]{1,128}$", "u")),
     "description": zod.string().regex(new RegExp("^[^\\r\\n]{0,240}$", "u")),
@@ -2386,7 +2398,7 @@ export const agentStateSchema = zod.object({
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
   "paidKey": zod.string().min(1).optional(),
-  "paidRecord": zod.enum(["unreadable"]).optional(),
+  "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
@@ -2689,6 +2701,13 @@ export const agentRestartsResultSchema = zod.object({
       "reason": zod.string().min(1),
       "working": zod.boolean(),
       "command": zod.string().min(1).optional(),
+      "switch": zod.object({
+        "id": zod.string().regex(new RegExp("^.+$", "u")),
+        "permissionMode": zod.enum(["default", "bypass"]),
+        "state": zod.enum(["waiting", "starting", "stopped", "switched", "closed"]),
+        "reason": zod.enum(["not-stopped", "conversation-changed", "other-process", "other-mode", "mode-unread", "no-home-pane", "start-unconfirmed", "start-refused", "cancelled"]).optional(),
+        "detail": zod.string().regex(new RegExp("^.+$", "u")).optional(),
+      }).strip().optional(),
     }).strip()).optional(),
   }).strip()),
 }).strip();

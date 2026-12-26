@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -146,23 +146,27 @@ const TEAMCLAUDE_ACCOUNT_STATE_IN_CONTAINER = "/data/teamclaude.json";
 /** Docker waits longer before each restart, so a server that keeps ending is seen waiting well within this. */
 const RESTART_NOTICE_MILLISECONDS = 5_000;
 /** `held`: only Cairn's placeholder keeps the server running. `empty`: no row at all. `missing`: rows, but none that can sign in. */
-type ClaudeAccountState = "configured" | "held" | "empty" | "missing";
+type ClaudeAccountState = "configured" | "paid-only" | "held" | "empty" | "missing";
 /** `unread`: nobody could tell; only a run that asks nobody continues with it. */
 type ClaudeReading = ClaudeAccountState | "unread";
-const CLAUDE_ACCOUNT_STATES: readonly string[] = ["configured", "held", "empty", "missing"] satisfies readonly ClaudeAccountState[];
+const CLAUDE_ACCOUNT_STATES: readonly string[] = ["configured", "paid-only", "held", "empty", "missing"] satisfies readonly ClaudeAccountState[];
+function hasServerCredential(state: ClaudeReading | undefined): boolean {
+  return state === "configured" || state === "paid-only";
+}
+
 // TeamClaude 1.1.21 resolves only OAuth entries with accessToken or API-key entries with apiKey.
-const TEAMCLAUDE_ACCOUNT_STATE_FUNCTION = String.raw`
+const TEAMCLAUDE_ACCOUNT_STATE_FUNCTION = TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT + String.raw`
 function accountState(accounts) {
   if (accounts.some((account) => account === null || typeof account !== "object" || Array.isArray(account)
     || !["oauth", "apikey"].includes(account.type))) return "unverifiable";
-  const holds = (account) => account.name === "${TEAMCLAUDE_PLACEHOLDER_ACCOUNT}" && account.type === "apikey" && account.disabled === true;
-  const configured = accounts.some((account) => {
+  const credentials = accounts.filter((account) => {
     const credential = account.type === "oauth" ? account.accessToken : account.apiKey;
-    return typeof credential === "string" && credential.trim().length > 0 && !account.importFrom && !holds(account);
+    return typeof credential === "string" && credential.trim().length > 0 && !account.importFrom && !isPlaceholderAccount(account);
   });
-  if (configured) return "configured";
+  if (credentials.some((account) => !isPaidKeyAccount(account))) return "configured";
+  if (credentials.length > 0) return "paid-only";
   if (accounts.some((account) => account.importFrom)) return "unverifiable";
-  return accounts.length === 0 ? "empty" : accounts.some(holds) ? "held" : "missing";
+  return accounts.length === 0 ? "empty" : accounts.some(isPlaceholderAccount) ? "held" : "missing";
 }
 `;
 const TEAMCLAUDE_ACCOUNT_STATE_SCRIPT = TEAMCLAUDE_ACCOUNT_STATE_FUNCTION + String.raw`
@@ -966,6 +970,7 @@ async function provisionTeamClaude(inputs: ModelGatewayResourceInputs, preflight
 /** A run that asks nobody only sees the saved accounts, not whether Claude still accepts them. */
 function teamClaudeLine({ askForSignIn }: Pick<ModelGatewayResourceInputs, "askForSignIn">, state: ClaudeReading): string {
   if (state === "unread") return "TeamClaude is running. Its accounts could not be checked.";
+  if (state === "paid-only") return "TeamClaude is running with paid keys.";
   if (state !== "configured") return "TeamClaude is running without a Claude account.";
   return askForSignIn ? "TeamClaude is serving." : "TeamClaude is running.";
 }
@@ -990,7 +995,7 @@ async function startTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGa
 /** If Cairn did not make the server and no account could be read, a run that asks nobody changes neither the server nor its volume. */
 function leavesTeamClaude({ askForSignIn, record }: Pick<ModelGatewayResourceInputs, "askForSignIn" | "record">, plan: ModelGatewayPlan,
   server: ExistingContainer | undefined, state: ClaudeAccountState | undefined): boolean {
-  return !askForSignIn && server?.exists === true && state !== "configured" && !containerWasCreatedByCairn(record, plan.teamClaude.name, server.id);
+  return !askForSignIn && server?.exists === true && !hasServerCredential(state) && !containerWasCreatedByCairn(record, plan.teamClaude.name, server.id);
 }
 
 /**
@@ -1016,7 +1021,7 @@ async function prepareTeamClaudeVolume(inputs: ModelGatewayResourceInputs, plan:
     inputs.print("Idle Claude accounts won't refresh their usage.");
     return { state: known, serves: known !== "missing" || willing };
   }
-  return { state, serves: state === "configured" || state === "held" || willing };
+  return { state, serves: hasServerCredential(state) || state === "held" || willing };
 }
 
 async function runTeamClaudePrepare(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
@@ -1046,7 +1051,9 @@ async function runTeamClaudePrepare(inputs: ModelGatewayResourceInputs, plan: Mo
 /** Asks for the accounts. With `serverId` the server runs without one; otherwise it cannot start before one is saved. */
 async function signInToTeamClaude(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, account: ClaudeReading, serverId: string | undefined): Promise<string | undefined> {
   const addCompany = await confirmCompanySetup(inputs);
-  const personal = account !== "configured" && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
+  const ownerSignsIn = account === "paid-only" && serverId !== undefined && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, serverId);
+  if (ownerSignsIn) inputs.print("Sign in to Claude inside your TeamClaude server.");
+  const personal = !ownerSignsIn && account !== "configured" && (!addCompany || await confirmLogin("Also sign in to Claude? [Y/n] ", inputs.loginPrompt, inputs.signal));
   const problem = personal ? await signInPersonally(inputs, plan, serverId, addCompany) : undefined;
   if (problem !== undefined || !addCompany) return problem;
   return serverId === undefined ? withLoginHelper(inputs, plan, helperId => configureTeamClaudeCompanyWithRetry(inputs, helperId, false))
@@ -1234,11 +1241,11 @@ async function prepareTeamClaudeBeforeProvisioning(inputs: GatewayPreflightInput
     : accountPreflight;
   if ("reason" in resolvedPreflight) return resolvedPreflight;
   const server = existingContainers.get(plan.teamClaude.name);
-  if (inputs.askForSignIn && resolvedPreflight.accountState !== undefined && resolvedPreflight.accountState !== "configured" && server?.exists
+  if (inputs.askForSignIn && resolvedPreflight.accountState !== undefined && !hasServerCredential(resolvedPreflight.accountState) && server?.exists
     && !containerWasCreatedByCairn(inputs.record, plan.teamClaude.name, server.id)) {
     return { reason: `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.` };
   }
-  if (server?.exists && server.restarting && resolvedPreflight.accountState === "configured") {
+  if (server?.exists && server.restarting && hasServerCredential(resolvedPreflight.accountState)) {
     return { reason: `TeamClaude server ${plan.teamClaude.name} is restarting; wait for it to stop, then rerun install.` };
   }
   return resolvedPreflight;
@@ -1293,7 +1300,7 @@ async function prepareTeamClaudeFromContainer(inputs: GatewayPreflightInputs, co
   healthPolling: ModelGatewayHealthPolling | undefined): Promise<TeamClaudeAccountPreflightResult> {
   const accountState = await inspectTeamClaudeAccountState(inputs.adapter, containerId, inputs.clock);
   if (typeof accountState === "object") return accountState;
-  if (accountState !== "configured") return { accountState };
+  if (!hasServerCredential(accountState)) return { accountState };
   const caStatus = await inspectTeamClaudeCa(inputs.adapter, containerId);
   if (caStatus.kind === "missing" && caStatus.reason.endsWith("Docker exit code 1")) {
     return { accountState, initializeCaInContainerId: containerId };
@@ -1337,7 +1344,7 @@ async function inspectTeamClaudeVolumeProbe(inputs: GatewayPreflightInputs, prob
 async function readTeamClaudeStateFromProbe({ adapter, askForSignIn }: GatewayPreflightInputs, probeId: string): Promise<TeamClaudeAccountPreflightResult> {
   const accountState = await inspectTeamClaudeAccountState(adapter, probeId);
   if (typeof accountState === "object") return askForSignIn ? accountState : { accountState: undefined };
-  if (accountState !== "configured") return { accountState };
+  if (!hasServerCredential(accountState)) return { accountState };
   const caStatus = await inspectTeamClaudeCa(adapter, probeId);
   // A run that ended between the sign-in and the first start left no certificate; the server makes it.
   if (caStatus.kind === "missing" && caStatus.reason.endsWith("Docker exit code 1")) return { accountState };
@@ -1817,7 +1824,7 @@ async function earlierPinSignIns(inputs: GatewayPreflightInputs, plan: ModelGate
     else if ((claude.restarting || account === "unread" && await noticeRestarts(inputs, plan.teamClaude, existingContainers)) && !check) {
       // A server without an account restarts over and over, so only its volume can be read.
       const read = await prepareTeamClaudeFromVolume(inputs, plan);
-      if (!("reason" in read) && read.accountState !== "configured") kinds.push("claude");
+      if (!("reason" in read) && !hasServerCredential(read.accountState)) kinds.push("claude");
     }
   }
   return kinds;
@@ -1844,7 +1851,7 @@ async function noticeRestarts(inputs: GatewayPreflightInputs, container: Contain
   }
 }
 
-/** Usable is an account of any type that a running server does not reject; missing is none such. */
+/** Checks whether personal sign-in is still needed before stopping a server. */
 async function readClaudeAccount(inputs: Pick<ModelGatewayResourceInputs, "adapter" | "clock">, containerId: string, serving: boolean): Promise<"usable" | "missing" | "unread"> {
   const state = await inspectTeamClaudeAccountState(inputs.adapter, containerId, inputs.clock);
   if (typeof state === "object") return "unread";

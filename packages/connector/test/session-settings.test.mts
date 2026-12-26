@@ -143,7 +143,7 @@ void test("a record that moves to a new session takes the old session's changes 
       timer: { setTimeout: run => { scheduled.resolve(run); return 0; }, clearTimeout: () => undefined }, processReader: {} as never,
       onDiagnostic: message => diagnostics.push(message) });
     const rotations = identities.processes!.rotations;
-    rotations.write([{ cairnAgentId, fromTuple: tuple, tuple: next, launchProcess, launchTerminalId: "term-1", launchId: "launch-1" }]);
+    rotations.write([{ cairnAgentId, fromTuple: tuple, tuple: next, launchProcess, launchTerminalId: "term-1", launchId: "launch-1", judgedSwitch: null }]);
     const cutOff = row.sessionSettings !== reader;
     if (cutOff) (await scheduled.promise)();
     await rotations.idle();

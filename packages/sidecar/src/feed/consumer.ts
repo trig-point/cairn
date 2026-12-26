@@ -38,6 +38,7 @@ import {
   agentKindForSnapshot,
   classifyRawAgent,
   mapRawAgentSnapshot,
+  waitingFromHerdr,
   withoutSessionStatus,
   usableSessionId,
   type SnapshotMappingContext,
@@ -104,6 +105,7 @@ export type FeedConsumerOptions = Readonly<{
   onAvailabilityChange?: (nodeId: string) => void;
   fleetDefaultsSourceFor?: (nodeId: string) => ContractAgentFeedStatusMessage["fleetDefaultsSource"];
   onDiagnostic?: (event: FeedDiagnostic) => void;
+  isKnownStartupScreen?: (text: string) => boolean;
   /** Absent leaves every questionId null: the feed cannot derive one without a tracker to ask. */
   question?: QuestionStateOptions;
   /** Absent leaves every agent reporting an unrecorded launch, which is the honest reading. */
@@ -114,6 +116,7 @@ export type FeedConsumerOptions = Readonly<{
 }>;
 
 export type FeedDiagnostic =
+  | Readonly<{ kind: "waiting-from-herdr"; nodeId: string; agentId: string; agentKind: SupportedAgentKind }>
   | Readonly<{ kind: "lane-reservation-observation-failed"; nodeId: string; error: unknown }>
   | Readonly<{ kind: "lane-close-record-failed"; nodeId: string; agentId: string; paneId: string; error: unknown }>
   | Readonly<{
@@ -144,6 +147,7 @@ type InternalAgentRecord = {
   generation: number | undefined;
   state: InternalAgentState;
   message: AgentStateMessage | undefined;
+  screenMessage: AgentStateMessage | undefined;
   // False after a status change: its stamp belonged to the previous list, so refreshes map without it until the next list.
   mappedWithSessionStatus: boolean;
   paneId: string;
@@ -253,6 +257,7 @@ type PaneQuestionState = {
   // What the latest fenced read of this waiting run saw. The tracker keeps its record through an
   // unparsed read so a repaint keeps its id, but only this outcome decides what the wire shows.
   readOutcome: ScreenReadOutcome;
+  knownStartupScreen: boolean;
 };
 
 const NOT_OBSERVED: ScreenReadOutcome = { kind: "not-observed" };
@@ -328,7 +333,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly questionState: QuestionStateOptions | undefined;
   private readonly machines: Map<string, MachineState>;
   private readonly slashRevisions = new Map<number, Map<string, string | null>>();
-  private readonly listeners = new Map<number, FeedMessageListener>();
+  private readonly listeners = new Map<number, { listener: FeedMessageListener; screenOnly: boolean }>();
   private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
   private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
   private readonly listListeners = new Map<number, AuthoritativeListListener>();
@@ -596,13 +601,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       : machine.lastCompletedRoster;
   }
 
-  public subscribe(listener: FeedMessageListener): FeedSubscription {
+  public subscribe(listener: FeedMessageListener, { screenOnly = false }: { screenOnly?: boolean } = {}): FeedSubscription {
     if (this.closed) {
       throw new Error("Cannot subscribe to a closed feed consumer");
     }
     const listenerId = this.nextListenerId;
     this.nextListenerId += 1;
-    this.listeners.set(listenerId, listener);
+    this.listeners.set(listenerId, { listener, screenOnly });
 
     for (const machine of this.machines.values()) {
       if (!machine.available) {
@@ -796,7 +801,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return { agents, panes: machine.inventoryPanes };
   }
 
-  public getRoster({ completedOnly = false }: { completedOnly?: boolean } = {}): readonly AttributedAgentStateMessage[] {
+  public getRoster({ completedOnly = false, screenOnly = false }: { completedOnly?: boolean; screenOnly?: boolean } = {}): readonly AttributedAgentStateMessage[] {
     const roster: AttributedAgentStateMessage[] = [];
     for (const machine of this.machines.values()) {
       if (!machine.available || (completedOnly && !machine.rosterComplete)) {
@@ -804,10 +809,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
       for (const record of machine.agents.values()) {
         if (completedOnly && record.absenceObserved) continue;
-        if (record.message !== undefined) {
+        const message = screenOnly ? record.screenMessage ?? record.message : record.message;
+        if (message !== undefined) {
           roster.push(this.attributed(
             machine.source.nodeId,
-            refreshAgentStateSidecarNow(record.message, this.now()),
+            refreshAgentStateSidecarNow(message, this.now()),
           ));
         }
       }
@@ -815,12 +821,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return roster;
   }
 
-  /** One machine's retained agents by ID, each with its row where its roster is complete. */
+  /** Startup asks read the screen-only rows of a complete roster. */
   public agentsOn(nodeId: string): ReadonlyMap<string, AgentStateMessage | undefined> {
     const machine = this.machines.get(nodeId);
     const complete = machine?.available === true && machine.rosterComplete;
     return new Map(Array.from(machine?.agents ?? [], ([agentId, record]) =>
-      [agentId, complete && !record.absenceObserved ? record.message : undefined]));
+      [agentId, complete && !record.absenceObserved ? record.screenMessage ?? record.message : undefined]));
   }
 
   private readonly managedOccupancy = new ManagedOccupancy();
@@ -915,8 +921,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       sessionId: record.sessionId,
       status: record.snapshot.agent_status,
       agentKind: agentKindForSnapshot(record.snapshot),
-      // What the browser was last shown, which is what an automatic write must not contradict.
-      inputState: record.message?.state,
+      inputState: (record.screenMessage ?? record.message)?.state,
     };
   }
 
@@ -932,7 +937,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (record?.snapshot.agent_status === "blocked" && (kind === "muse" || kind === "gemini")) {
       return "unknown";
     }
-    return record?.message?.state;
+    return (record?.screenMessage ?? record?.message)?.state;
   }
 
   /** The input state used for admission when the caller only knows the session. */
@@ -1612,10 +1617,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   ): void {
     for (const [agentId, record] of machine.agents) {
       if (record.snapshot.pane_id === paneId) {
-        this.applyAgentSnapshot(machine, agentId, {
-          ...withoutSessionStamp(record.snapshot),
-          agent_status: agentStatus,
-        }, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)));
+        const snapshot = { ...withoutSessionStamp(record.snapshot), agent_status: agentStatus };
+        if (record.sessionId !== undefined) delete snapshot.interactive_ready;
+        this.applyAgentSnapshot(machine, agentId, snapshot, receivedAt, withoutSessionStatus(this.mappingContextFor(machine)));
         return;
       }
     }
@@ -1669,9 +1673,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const hasWorked = (sameOccupant && previousRecord.hasWorked)
       || snapshot.agent_status === WORKED_STATUS;
     const readOutcome = this.updateQuestionState(machine, agentId, snapshot, occurrenceId, previousRecord);
-    const message = mapAgentStateFrame(
+    const previousReading = startsLaunch ? undefined : previousRecord;
+    const { message, screenMessage } = mapAgentStateFrame(
       snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
-      startsLaunch ? undefined : previousRecord?.message, receivedAt,
+      previousReading, receivedAt, this.knownStartupScreen(machine, snapshot.pane_id),
     );
     const publishesState = message !== undefined
       && !sameAgentState(previousRecord?.message, message);
@@ -1681,6 +1686,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       generation: machine.generation,
       state,
       message,
+      screenMessage,
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
       paneId: snapshot.pane_id,
       // Never carried forward from the previous record, so the retained session and the
@@ -1695,8 +1701,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         ? frameSeat(machine, message)
         : unchangedSeat(previousRecord, startsLaunch),
     });
-    if (publishesState && message !== undefined) {
-      this.publish(this.attributed(machine.source.nodeId, message));
+    if (message !== undefined) {
+      this.publishReading(machine.source.nodeId, message, screenMessage, previousReading, publishesState);
     }
     if (
       snapshot.native_columns !== undefined
@@ -1913,6 +1919,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       scheduleIndex: 0,
       stateChangeSeq: snapshot.state_change_seq,
       readOutcome: NOT_READ,
+      knownStartupScreen: false,
     };
     machine.questionPanes.set(snapshot.pane_id, state);
     return state;
@@ -2084,6 +2091,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state.readOutcome = !canRecognizePrompt ? PROMPT_UNRECOGNIZED
         : recognizeEmptyPrompt(paneText, state.agentKind) ? EMPTY_PROMPT
           : recognizeTurnInProgress(paneText, state.agentKind) ? TURN_RUNNING : PROMPT_UNRECOGNIZED;
+      state.knownStartupScreen = this.matchesStartupScreen(state.readOutcome, machine.agents.get(state.agentId), paneText);
     } else {
       const observation = question.observer.observation(machine.source.nodeId, state.paneId);
       state.readOutcome = {
@@ -2115,6 +2123,17 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return state.waiting ? state.readOutcome : NOT_READ;
   }
 
+  private matchesStartupScreen(outcome: ScreenReadOutcome, record: InternalAgentRecord | undefined, paneText: string): boolean {
+    const idStatus = record?.snapshot.cairn_agent_id_status;
+    return outcome.kind === "unrecognized" && record?.hasWorked === false && (idStatus === "bound" || idStatus === "unproven")
+      && this.options.isKnownStartupScreen?.(paneText) === true;
+  }
+
+  private knownStartupScreen(machine: MachineState, paneId: string): boolean {
+    const pane = machine.questionPanes.get(paneId);
+    return pane?.waiting === true && pane.readOutcome.kind === "unrecognized" && pane.knownStartupScreen === true;
+  }
+
   private refreshQuestionFrame(machine: MachineState, state: PaneQuestionState): void {
     const record = machine.agents.get(state.agentId);
     if (record === undefined) {
@@ -2124,21 +2143,24 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const mappingContext = record.mappedWithSessionStatus
       ? this.mappingContextFor(machine)
       : withoutSessionStatus(this.mappingContextFor(machine));
-    const message = mapAgentStateFrame(
+    const { message, screenMessage } = mapAgentStateFrame(
       record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
-      record.replaces, mappingContext, record.message, refreshedAt,
+      record.replaces, mappingContext, record, refreshedAt, this.knownStartupScreen(machine, state.paneId),
     );
-    if (message === undefined
-      || sameAgentState(record.message, message)) {
+    if (message === undefined) {
       return;
     }
+    const publishesState = !sameAgentState(record.message, message);
+    if (!publishesState && sameAgentState(record.screenMessage ?? record.message, screenMessage ?? message)
+      && (screenMessage === undefined) === (record.screenMessage === undefined)) return;
     machine.agents.set(state.agentId, {
       ...record,
       message,
+      screenMessage,
       announced: true,
-      publishedSeat: frameSeat(machine, message),
+      publishedSeat: publishesState ? frameSeat(machine, message) : record.publishedSeat,
     });
-    this.publish(this.attributed(machine.source.nodeId, message));
+    this.publishReading(machine.source.nodeId, message, screenMessage, record, publishesState);
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2334,16 +2356,34 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return { nodeId: machine.source.nodeId, message: parsedMessage };
   }
 
-  private publish(message: AgentFeedMessage): void {
-    for (const [listenerId] of this.listeners) {
-      this.deliverToListener(listenerId, message);
+  private publishReading(
+    nodeId: string, message: AgentStateMessage, screenMessage: AgentStateMessage | undefined,
+    previous: InternalAgentRecord | undefined, fleetChanged: boolean,
+  ): void {
+    if (screenMessage !== undefined && previous?.screenMessage === undefined && message.agentKind !== undefined) {
+      this.reportDiagnostic({ kind: "waiting-from-herdr", nodeId, agentId: message.agentId, agentKind: message.agentKind });
+    }
+    const screenChanged = screenMessage === undefined && previous?.screenMessage === undefined ? fleetChanged
+      : !sameAgentState(previous?.screenMessage ?? previous?.message, screenMessage ?? message);
+    if (fleetChanged || screenChanged) this.publish(this.attributed(nodeId, message), { fleetChanged, screenChanged });
+  }
+
+  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean }): void {
+    for (const [listenerId, { screenOnly }] of this.listeners) {
+      if (changes === undefined || (screenOnly ? changes.screenChanged : changes.fleetChanged)) {
+        this.deliverToListener(listenerId, message);
+      }
     }
   }
 
   private deliverToListener(listenerId: number, message: AgentFeedMessage): void {
-    const listener = this.listeners.get(listenerId);
-    if (listener !== undefined) {
-      if (message.message.type !== "agent.feed.status") { listener(message); return; }
+    const subscription = this.listeners.get(listenerId);
+    if (subscription !== undefined) {
+      const { listener, screenOnly } = subscription;
+      if (message.message.type !== "agent.feed.status") {
+        listener(screenOnly ? this.withScreenReading(message) : message);
+        return;
+      }
       const report = message.message.slashCommands;
       const revision = report?.revision ?? null;
       let revisions = this.slashRevisions.get(listenerId);
@@ -2358,6 +2398,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         revisions.set(message.nodeId, revision);
       }
     }
+  }
+
+  private withScreenReading(message: AgentFeedMessage): AgentFeedMessage {
+    if (message.message.type !== "agent.state") return message;
+    const current = this.machines.get(message.nodeId)?.agents.get(message.message.agentId);
+    return current?.screenMessage !== undefined && current.occurrenceId === message.message.occurrenceId
+      ? this.attributed(message.nodeId, refreshAgentStateSidecarNow(current.screenMessage, this.now())) : message;
   }
 
   private armHeartbeatTimer(machine: MachineState): void {
@@ -2497,17 +2544,22 @@ function mapAgentStateFrame(
   hasWorked: boolean,
   replaces: ReplacedLaunch | undefined,
   mappingContext: SnapshotMappingContext,
-  previousMessage: AgentStateMessage | undefined,
+  previous: Pick<InternalAgentRecord, "message" | "screenMessage"> | undefined,
   observedAt: string,
-): AgentStateMessage | undefined {
+  knownStartupScreen: boolean,
+): Pick<InternalAgentRecord, "message" | "screenMessage"> {
   const candidate = withReplacedLaunch(withWorkedMark(
     mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, undefined, observedAt, mappingContext), hasWorked,
   ), replaces);
-  if (candidate === undefined) return undefined;
-  const changedAt = previousMessage?.state === candidate.state
-    ? previousMessage.changedAt ?? observedAt
-    : observedAt;
-  return { ...candidate, changedAt };
+  if (candidate === undefined) return { message: undefined, screenMessage: undefined };
+  const waiting = knownStartupScreen ? undefined : waitingFromHerdr(candidate, snapshot, mappingContext);
+  const message = dateAgentState(waiting ?? candidate, previous?.message, observedAt);
+  const screenMessage = waiting === undefined ? undefined : dateAgentState(candidate, previous?.screenMessage ?? previous?.message, observedAt);
+  return { message, screenMessage };
+}
+
+function dateAgentState(message: AgentStateMessage, previous: AgentStateMessage | undefined, observedAt: string): AgentStateMessage {
+  return { ...message, changedAt: previous?.state === message.state ? previous.changedAt ?? observedAt : observedAt };
 }
 
 export function sameAgentState(
@@ -2548,6 +2600,7 @@ export function sameAgentState(
     && previousMessage.permissionMode === currentMessage.permissionMode
     && previousMessage.livePermissionMode === currentMessage.livePermissionMode
     && previousMessage.geminiRoute === currentMessage.geminiRoute
+    && JSON.stringify(previousMessage.agentSwitch) === JSON.stringify(currentMessage.agentSwitch)
     && previousMessage.paidKey === currentMessage.paidKey
     && previousMessage.paidRecord === currentMessage.paidRecord
     && ticketReading(previousMessage) === ticketReading(currentMessage)

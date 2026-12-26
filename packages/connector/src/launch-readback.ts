@@ -41,6 +41,12 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
   return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
 }
 
+export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
+  const bypass = argv.includes("--permission-mode=bypassPermissions")
+    || argv.some((token, at) => token === "--permission-mode" && argv[at + 1] === "bypassPermissions");
+  return bypass ? "bypass" : "default";
+}
+
 export type ObservedLaunchValues = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
 
 type ReadLaunch = ObservedLaunchValues & Readonly<{ otherFlags?: readonly string[]; profilePinned?: true; homeFolder?: true }>;
@@ -116,7 +122,7 @@ function groupLeader(processInfo: unknown): Record<string, unknown> | undefined 
 }
 
 /** The value after `flag`, whether spelled `flag value` or `flag=value`. */
-function flagValues(argv: readonly string[], flags: readonly string[]): string[] {
+export function flagValues(argv: readonly string[], flags: readonly string[]): string[] {
   const values: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
@@ -157,7 +163,7 @@ function inlineSettings(argv: readonly string[]): unknown {
   }
 }
 
-function settingsFilePath(argv: readonly string[]): string | undefined {
+export function settingsFilePath(argv: readonly string[]): string | undefined {
   const raw = flagValues(argv, ["--settings"]).at(-1);
   return raw === undefined || raw.length === 0 || isInlineSettings(raw) ? undefined : raw;
 }
