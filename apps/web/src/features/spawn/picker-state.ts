@@ -46,7 +46,7 @@ export function folderFilterView({ draft, listing, unavailable }: {
   const typed = draft.trim();
   if (typed.length === 0 || unavailable || listing === undefined) return null;
   // Elsewhere a backslash or a colon can be part of a folder's name.
-  const onWindows = /^(?:[A-Za-z]:|\\\\)/u.test(listing.absolutePath);
+  const onWindows = !("absolutePath" in listing) || /^(?:[A-Za-z]:|\\\\)/u.test(listing.absolutePath);
   if (typed.includes("/") || (onWindows && /\\|^[A-Za-z]:/u.test(typed))) return null;
   const prefix = typed.toLowerCase();
   const matches = listing.directories.filter((entry) => entry.name.toLowerCase().startsWith(prefix));

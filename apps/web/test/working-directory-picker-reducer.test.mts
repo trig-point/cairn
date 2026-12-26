@@ -49,7 +49,7 @@ const listingOf = (absolutePath: string, ...names: string[]) => ({
   directories: names.map((name) => ({ name, relativePath: name })),
   truncated: false,
 });
-const home = listingOf("/home/op", ".docker", "Developer", "Desktop", "Documents", "Downloads", "Music");
+const home = listingOf("/srv/op", ".docker", "Developer", "Desktop", "Documents", "Downloads", "Music");
 const viewOf = (draft: string, listing = home, unavailable = false) => folderFilterView({ draft, listing, unavailable });
 const namesOf = (draft: string) => viewOf(draft)?.matches.map((match) => match.name);
 
@@ -76,6 +76,8 @@ void test("a backslash or a drive is a path on a Windows machine only", () => {
   assert.equal(viewOf("c:", windows), null);
   assert.notEqual(viewOf("Developer\\cairn"), null);
   assert.notEqual(viewOf("c:"), null);
+  const { absolutePath: _unsaid, ...named } = windows;
+  assert.equal(folderFilterView({ draft: "c:", listing: { ...named, displayName: "op" }, unavailable: false }), null);
 });
 
 void test("a folder still loading or unread keeps today's list", () => {
