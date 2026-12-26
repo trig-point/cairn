@@ -329,6 +329,23 @@ void test("CAI-7072: the operator can close the terminal of a run whose reply wa
   assert.deepEqual([(await sidecar.state(posted.id))!.state, sidecar.delays()], ["ended", []]);
 });
 
+void test("CAI-7072: a terminal closed while a read is out never shows as running", async (context) => {
+  const state = await clicked(context, lost);
+  const { sidecar, posted, recordId } = state;
+  const read = Promise.withResolvers<Reply>();
+  state.answer("terminal.run.read", read.promise);
+  await sidecar.tick();
+  state.answer("terminal.close", closedOk);
+  state.answer("terminal.list", gone);
+  assert.equal((await sidecar.close(recordId())).type, "terminal.closed");
+  read.resolve(started);
+  await settle();
+  assert.equal((await sidecar.state(posted.id))!.state, "sending");
+  await sidecar.tick();
+  assert.deepEqual([(await sidecar.state(posted.id))!.state, sidecar.delays()], ["ended", []]);
+  assert.doesNotMatch(state.logs.join("\n"), /is running/u);
+});
+
 void test("CAI-6526: nothing types into a run's terminal before its line is out", async (context) => {
   const line = Promise.withResolvers<Reply>();
   const state = await clicked(context, line.promise);
