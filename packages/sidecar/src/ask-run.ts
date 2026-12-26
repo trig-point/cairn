@@ -14,7 +14,7 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
 type Command = NonNullable<ReturnType<typeof askSchema.parse>["command"]>;
 
-export type CommandRunOptions = Readonly<{
+type CommandRunOptions = Readonly<{
   database: () => DatabaseSync | undefined;
   record: Pick<TerminalRecord, "rows">;
   protection: Pick<TerminalProtection, "reconcile">;
@@ -95,7 +95,7 @@ function beginRun(db: DatabaseSync, { askId, runId, updatedAt, endedRunId }: Cli
  * Runs a command once in a terminal of its own, watches it and closes the terminal.
  * Opening and typing need the operator who clicked; from then on the run's row is the permission.
  */
-function createCommandRuns<Run extends CommandRun>(options: CommandRunOptions, kind: RunKind<Run>) {
+export function createCommandRuns<Run extends CommandRun>(options: CommandRunOptions, kind: RunKind<Run>) {
   const { record, protection, authority, terminal, diagnostics, timer = unrefTimer, monotonicNow = monotonicNowMs } = options;
   const timers = new Map<string, () => void>();
   const watchedSince = new Map<string, number>();
@@ -243,11 +243,13 @@ function createCommandRuns<Run extends CommandRun>(options: CommandRunOptions, k
     const { paneId, terminalId } = opened;
     if (paneId === undefined || terminalId === undefined) return notStarted(run, "Terminal open not confirmed");
     const nonce = randomUUID().replaceAll("-", "");
+    // "." is the machine's root folder: the line names the folder the terminal was opened in.
+    const folder = command.folder === "." ? opened.folder : command.folder;
     // Written before the text goes out, so that no restart can type it a second time.
     const sending = change(run, { state: "sending", nonce });
     if (sending === undefined) return;
     const outcome = authority.dispatch(run.nodeId, callerOf(run.nodeId, context), "terminal.run",
-      { paneId, expectedTerminalId: terminalId, folder: command.folder, command: command.text, nonce },
+      { paneId, expectedTerminalId: terminalId, folder, command: command.text, nonce },
       { deadline: deadline(), mutation: true, operatorGrant: () => {
         const current = rowOf(run.terminalId);
         return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
