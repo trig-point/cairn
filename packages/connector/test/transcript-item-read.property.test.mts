@@ -3,6 +3,8 @@ import test from "node:test";
 import fc from "fast-check";
 import { parseConnectorFrame, type ConnectorActionReplyFrame } from "@cairn/contract/fleet";
 import { ActionExecutor } from "../src/actions/executor.ts";
+import { outputSliceOf } from "../src/transcript/indexed-paging.ts";
+import type { MaskedText } from "../src/transcript/mask.ts";
 import {
   TranscriptReaderRegistry,
   type TranscriptItemOutput,
@@ -29,7 +31,7 @@ async function readInChunks(body: string, replyFrameBytes: number): Promise<Chun
   const reader = {
     read: (): Promise<TranscriptReaderPage> => Promise.resolve({ entries: [], cursor: "end", reachedEnd: true }),
     readItem: (request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> =>
-      Promise.resolve({ bytes: full.subarray(request.offset, request.offset + request.maxBytes), totalBytes: full.length }),
+      Promise.resolve(outputSliceOf(body as MaskedText, request.offset, request.maxBytes)),
   };
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
