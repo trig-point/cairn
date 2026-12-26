@@ -46,12 +46,13 @@ import {
   type CairnConfig,
 } from "@cairn/contract/config";
 import { decodeMachineSubprotocol, LANE_MESSAGE_TYPES, MACHINE_TOKEN_SUBPROTOCOL_PREFIX, RELEASE_BUILD_UNKNOWN } from "@cairn/contract/fleet";
-import { SIDECAR_OPERATOR_EMAIL_MISSING } from "@cairn/contract/protocol";
+import { SIDECAR_OPERATOR_EMAIL_MISSING, TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { authorizeUpgrade, type UpgradeAuthDecision } from "./auth.ts";
 import type { AgentProfileRoutes } from "./agent-profile.ts";
 import {
   createAccessAssertionVerifier,
+  canReportTransportDrop,
   isLiveOperator,
   type AccessAssertionVerifier,
   type VerifiedOperatorAccess,
@@ -131,6 +132,7 @@ export type StartSidecarOptions = Readonly<{
   /** The real release this sidecar runs from; defaults to the folder above its own built module. */
   releaseRoot?: string;
   railGroupsHosted?: boolean;
+  transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   githubAccess?: GitHubAccessRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
@@ -237,6 +239,7 @@ export async function startSidecar(
       accessRequired: accessVerifier !== undefined,
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
+      transportDropsHosted: options.transportDropsHosted === true,
       browserSocket: accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket",
       inputOrigin: setupHostCurrent === undefined
         ? inputOriginForConnection({ accessConfigured: accessVerifier !== undefined, operator: operatorAccess !== undefined })
@@ -318,6 +321,7 @@ export type BrowserSocketOptions = Readonly<{
   inputOrigin: InputOrigin;
   browserSocket?: boolean;
   railGroupsHosted?: boolean;
+  transportDropsHosted?: boolean;
   operatorAuthenticated?: boolean;
   setupHostCurrent?: () => boolean;
   laneNodeId?: string;
@@ -355,6 +359,8 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.laneNodeId === undefined && options.setupHostCurrent === undefined
         && (options.accessRequired !== true || isLiveOperator(options))
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
+      if (options.transportDropsHosted === true && canReportTransportDrop(options)
+        && hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY)) supported.push(TRANSPORT_DROP_CAPABILITY);
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);
       if (options.laneNodeId === undefined || LANE_READS_SLICES) supported.push(TRACKED_WORK_SLICES_CAPABILITY);
       if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);

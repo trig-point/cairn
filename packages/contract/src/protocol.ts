@@ -64,6 +64,15 @@ export const DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN = 59;
 // Version 60 adds director inbox requests and results (CAI-6095).
 export const DIRECTOR_INBOX_PROTOCOL_VERSION_MIN = 60;
 export const PROTOCOL_VERSION_MAX = 60;
+export const TRANSPORT_DROP_CAPABILITY = "transport.drop";
+export const TRANSPORT_DROP_CLOSE_CODES = [
+  1000, 1001, 1002, 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015,
+] as const;
+export const TRANSPORT_DROP_CLOSE_REASONS = [
+  "", "redacted", "router-closed", "access-assertion-invalid", "connection-handler-failed",
+  "hello-failed", "hello-ack-send-failed", "hello-error-send-failed",
+  "validation-failed", "version-mismatch",
+] as const;
 export const LEASE_RENEW_CAPABILITY = "lease.renew";
 export const GEMINI_KIND_CAPABILITY = "agent.kind.gemini";
 /** A lane that offers this gets a report.status frame with holdMs, how long the plane may wait for the pane's lease or the machine's link; a busy pane is never waited on. */

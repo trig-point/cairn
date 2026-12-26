@@ -53,8 +53,16 @@ void test("loopback binds require literal loopback IP addresses", () => {
   );
 });
 
+void test("transport reports accept only allowlisted close codes", () => {
+  const report = { type: "transport.drop", requestId: "close-code-test", source: "fleet",
+    hop: "unknown hop", cause: "socket-closed", startedAtMs: 100, durationMs: 250 };
+  assert.equal(parseClientMessage({ ...report, closeCode: 1006 }).type, "transport.drop");
+  assert.throws(() => parseClientMessage({ ...report, closeCode: 4999 }), ZodError);
+});
+
 const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "hello",
+  "transport.drop",
   "agent.feed.subscribe",
   "agent.feed.unsubscribe",
   // Answered by the one sidecar the canonical connector reports to, whichever node asks (CAI-2069).
@@ -105,7 +113,7 @@ function validValueForField(fieldDefinition: FieldDefinition): unknown {
       return "AQ==";
     case "number":
     case "integer":
-      return fieldDefinition.min ?? 1;
+      return fieldDefinition.values?.[0] ?? fieldDefinition.min ?? 1;
     case "boolean":
       return true;
     case "literal":

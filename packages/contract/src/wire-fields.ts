@@ -15,6 +15,7 @@ type NumberFieldDefinition = FieldOptions & {
   readonly kind: "number" | "integer";
   readonly min?: number;
   readonly max?: number;
+  readonly values?: readonly [number, ...number[]];
 };
 
 type BooleanFieldDefinition = FieldOptions & {

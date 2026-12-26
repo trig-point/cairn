@@ -93,7 +93,7 @@ function renderType(fieldDefinition: FieldDefinition, indentLevel: number): stri
       break;
     case "number":
     case "integer":
-      typeExpression = "number";
+      typeExpression = fieldDefinition.values?.join(" | ") ?? "number";
       break;
     case "boolean":
       typeExpression = "boolean";
@@ -187,6 +187,10 @@ function renderZodField(fieldDefinition: FieldDefinition, indentLevel: number): 
       break;
     case "number":
     case "integer":
+      if (fieldDefinition.values !== undefined) {
+        schemaExpression = `zod.literal([${fieldDefinition.values.join(", ")}])`;
+        break;
+      }
       schemaExpression = "zod.number()";
       if (fieldDefinition.kind === "integer") {
         schemaExpression += ".int()";

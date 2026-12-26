@@ -32,6 +32,14 @@ export function isLiveAutomation(connection: OperatorConnection): boolean {
   return connection.automationExpiresAt !== undefined && Date.now() < connection.automationExpiresAt;
 }
 
+export function canReportTransportDrop(connection: OperatorConnection): boolean {
+  return connection.laneNodeId === undefined && connection.setupHostCurrent === undefined
+    && connection.automationExpiresAt === undefined && connection.revoked?.aborted !== true
+    && connection.inputOrigin !== "automation"
+    && (connection.operatorAccess !== undefined || connection.accessRequired === true
+      ? isLiveOperator(connection) : true);
+}
+
 export type AccessVerificationOutcome =
   /** No assertion on the request: the caller is not coming through Access. */
   | Readonly<{ kind: "absent" }>
