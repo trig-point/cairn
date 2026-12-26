@@ -1966,13 +1966,13 @@ void test("a Git Bash at rest counts as can't tell for a person's Start, and as 
   ] as const) assert.equal(gitBashAtRest({ kind: "ok", rows } as unknown as ProcessTableRead, 10), expected);
 });
 
-void test("a Windows PowerShell is at its prompt only at the measured console mode", async () => {
+void test("a Windows PowerShell's measured console modes say prompt or busy, and anything else can't tell", async () => {
   const info = (name: string) => ({ shell_pid: 10, foreground_processes: [{ pid: 10, name }] });
   for (const [shell, read, expected] of [
     ["powershell.exe", () => Promise.resolve(0x1e4), "prompt"],
-    ["powershell.exe", () => Promise.resolve(0x1f7), "unknown"],
-    ["powershell.exe", () => Promise.resolve(0x1e7), "unknown"],
-    ["powershell.exe", () => Promise.resolve(0x208), "unknown"],
+    ["powershell.exe", () => Promise.resolve(0x1f7), "busy"],
+    ["powershell.exe", () => Promise.resolve(0x1e7), "busy"],
+    ["powershell.exe", () => Promise.resolve(0x208), "busy"],
     ["powershell.exe", () => Promise.resolve(0x999), "unknown"],
     ["powershell.exe", () => Promise.resolve(undefined), "unknown"],
     ["powershell.exe", () => Promise.reject(new Error("no helper")), "unknown"],

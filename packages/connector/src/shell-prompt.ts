@@ -10,17 +10,21 @@ type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const execute = promisify(execFile);
 const readConsoleMode = consoleModeReader();
-/** Measured on Windows PowerShell 5.1 with PSReadLine: only at its prompt. cmd and Git Bash show one mode always. */
+// Measured on Windows PowerShell 5.1 with PSReadLine. cmd and Git Bash show one mode in every state, so say nothing.
 const POWERSHELL_PROMPT_MODE = 0x1e4;
+/** A running command or startup file, Read-Host, and Claude. */
+const POWERSHELL_BUSY_MODES: readonly number[] = [0x1f7, 0x1e7, 0x208];
 const run: Run = async (file, args) => (await execute(file, [...args], { timeout: 2_000, windowsHide: true })).stdout;
 
-/** Every other shell, number or failure says nothing about the prompt. */
+/** Another shell, a number nobody measured or a failure says nothing about the prompt. */
 async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleMode,
   onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
   const shell = foregroundShellName(processInfo)?.toLowerCase().replace(/\.exe$/u, "");
   if (shell !== "powershell") return "unknown";
   try {
-    return await readMode((processInfo as { shell_pid: number }).shell_pid) === POWERSHELL_PROMPT_MODE ? "prompt" : "unknown";
+    const mode = await readMode((processInfo as { shell_pid: number }).shell_pid);
+    if (mode === POWERSHELL_PROMPT_MODE) return "prompt";
+    return mode !== undefined && POWERSHELL_BUSY_MODES.includes(mode) ? "busy" : "unknown";
   } catch (error) {
     onDiagnostic?.("a pane shell's console mode could not be read", error);
     return "unknown";
