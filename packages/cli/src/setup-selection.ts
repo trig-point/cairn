@@ -24,12 +24,23 @@ export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
   return join(root, "cairn", "setup-selection.json");
 }
 
-type RelayConfig = { modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string } };
+type InstalledConfig = { modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string }; fleet?: { reviewResearchHostNodeId?: unknown } } & { tunnel?: { webhookHostname?: unknown } };
+async function readInstalledConfig(environment: NodeJS.ProcessEnv): Promise<InstalledConfig | undefined> {
+  const config = await readFile(join(dirname(setupSelectionPath(environment)), "config.json"), "utf8")
+    .then((content) => JSON.parse(content) as InstalledConfig | null).catch((error: unknown) => ({ unreadable: error }));
+  return config === null || "unreadable" in config ? undefined : config;
+}
+/** What an install fixes that setup never asks: with no usable saved answers, new ones take it from here. */
+export type InstalledValues = Readonly<{ reviewResearchHost?: string; webhookHostname?: string }>;
+export async function readInstalledValues(environment: NodeJS.ProcessEnv): Promise<InstalledValues> {
+  const config = await readInstalledConfig(environment);
+  const review = config?.fleet?.reviewResearchHostNodeId, webhook = config?.tunnel?.webhookHostname;
+  return { ...(typeof review === "string" ? { reviewResearchHost: review } : {}), ...(typeof webhook === "string" ? { webhookHostname: webhook } : {}) };
+}
 /** A missing or unreadable config reads as none; setup's answers step reports an unreadable one. */
 export async function readInstalledGateways(environment: NodeJS.ProcessEnv): Promise<InstalledGateways | undefined> {
-  const config = await readFile(join(dirname(setupSelectionPath(environment)), "config.json"), "utf8")
-    .then((content) => JSON.parse(content) as RelayConfig | null).catch((error: unknown) => ({ unreadable: error }));
-  if (config === null || "unreadable" in config || config.modelRelay === undefined) return undefined;
+  const config = await readInstalledConfig(environment);
+  if (config?.modelRelay === undefined) return undefined;
   const { balancers = ["claude", "codex"], gatewayNodeId } = config.modelRelay;
   if (typeof gatewayNodeId !== "string" || !Array.isArray(balancers) || balancers.length === 0 || !balancers.every(isGatewayKind)) return undefined;
   return { kinds: balancers, machine: gatewayNodeId, relayHostname: config.tunnel?.relayHostname };
@@ -63,19 +74,57 @@ function completeAnswersSelection(raw: unknown): unknown {
     ...(answers?.role === "member" ? { join: setupJoinPayload(destination) } : {}) };
 }
 
-export async function readSavedSetupSelection(environment: NodeJS.ProcessEnv, print: (line: string) => void): Promise<SetupSelection | undefined> {
+function savedAnswersPath(environment: NodeJS.ProcessEnv): string {
+  return join(dirname(setupSelectionPath(environment)), "setup-answers.json");
+}
+
+/** Setup removes the selection once it saves complete answers, so one still there is newer, readable or not. */
+export async function hasUnfinishedSelection(environment: NodeJS.ProcessEnv): Promise<boolean> {
+  const found = await lstat(setupSelectionPath(environment))
+    .catch((error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : { unreadable: error });
+  return found !== undefined;
+}
+export const NEWER_SELECTION = "An unfinished setup choice is newer.";
+
+/** Whether setup may write new answers over what is at the path: its owner's single plain file. */
+export function replaceableAnswers(found: Readonly<{ isFile(): boolean; nlink: number; uid: number }>): boolean {
+  return found.isFile() && found.nlink === 1 && (process.getuid === undefined || found.uid === process.getuid());
+}
+
+/** The saved answers as a selection that needs no question, refusing before any question a path setup could not replace. */
+export async function readConfirmedSelection(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform,
+  print: (line: string) => void): Promise<SetupSelection | undefined> {
+  const path = savedAnswersPath(environment);
+  const refused = `Cannot replace saved answers: ${path}`;
+  const found = await lstat(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(refused, { cause: error });
+  });
+  if (found === undefined) return undefined;
+  if (!replaceableAnswers(found)) throw new Error(refused);
+  // Windows cannot replace a file it may not read.
+  if (platform === "win32" && found.size === 0) throw new Error(refused);
+  if (platform === "win32") await readFile(path).catch((error: unknown) => { throw new Error(refused, { cause: error }); });
+  if (!await hasUnfinishedSelection(environment)) return readSavedSetupSelection(environment, print);
+  print(NEWER_SELECTION);
+  return undefined;
+}
+
+export async function readSavedSetupSelection(environment: NodeJS.ProcessEnv, print: (line: string) => void, source?: "pending"): Promise<SetupSelection | undefined> {
+  let path = "";
   try {
-    const path = setupSelectionPath(environment);
+    path = setupSelectionPath(environment);
     // Setup removes the selection once it saves complete answers, so a later stop leaves only those.
     const raw = await readPrivateJson(path).catch(async (error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      return completeAnswersSelection(await readPrivateJson(join(dirname(path), "setup-answers.json")));
+      if (source === "pending" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      path = savedAnswersPath(environment);
+      return completeAnswersSelection(await readPrivateJson(path));
     });
     const selection = readSetupSelection(raw);
     if (selection.role === "member") selectionJoinDestination(selection.join!);
     return selection;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") print("Cannot read saved answers.");
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") print(`Cannot read saved answers: ${path}`);
     return undefined;
   }
 }

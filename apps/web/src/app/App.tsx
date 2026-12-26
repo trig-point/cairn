@@ -96,6 +96,7 @@ import {
   storeAuthToken,
 } from "./auth.ts";
 import { router } from "./router.tsx";
+import { Toaster } from "../shared/ui/index.ts";
 import { resetAppSessionState } from "./session.js";
 import type { AuthContext } from "./auth.ts";
 
@@ -593,6 +594,8 @@ function AppContent({
                           <CorpusInboxProvider value={inboxTransport ?? fallbackInboxTransport}>
                             <FleetSourceProvider source={fleetSource}>
                               <ComposerDraftReleaser />
+                              {/* At the top, where a phone's toast leaves the message box and Send free. */}
+                              <Toaster position="top-center" />
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
                                 <TerminalProvider value={terminals}>

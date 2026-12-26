@@ -69,6 +69,7 @@ class ScriptedFrameSource implements PaneFrameSource {
   private readonly snapshotFailures: Error[] = [];
   private readonly oversizedSnapshots: number[] = [];
   private staleSnapshotEpoch = false;
+  private nextSnapshotGeometry: Readonly<{ width: number; height: number }> | undefined;
 
   public constructor(screenByteLength = 12) {
     this.screenByteLength = screenByteLength;
@@ -124,6 +125,8 @@ class ScriptedFrameSource implements PaneFrameSource {
     }
     const oversizedByteLength = this.oversizedSnapshots.shift();
     const gate = this.snapshotGates.shift();
+    const resized = this.nextSnapshotGeometry;
+    this.nextSnapshotGeometry = undefined;
     this.observationEpoch = this.staleSnapshotEpoch
       ? this.observationEpoch
       : this.observationEpoch + 1;
@@ -132,7 +135,7 @@ class ScriptedFrameSource implements PaneFrameSource {
       observationEpoch,
       sequence: this.sequence,
       full: true,
-      geometry: { ...(geometry ?? TEST_GEOMETRY) },
+      geometry: { ...(resized ?? geometry ?? TEST_GEOMETRY) },
       bytes: bytesFromText(
         oversizedByteLength === undefined ? this.screenText : "x".repeat(oversizedByteLength),
       ),
@@ -148,6 +151,10 @@ class ScriptedFrameSource implements PaneFrameSource {
 
   public failNextSnapshot(error: Error): void {
     this.snapshotFailures.push(error);
+  }
+
+  public resizeNextSnapshot(geometry: Readonly<{ width: number; height: number }>): void {
+    this.nextSnapshotGeometry = geometry;
   }
 
   public oversizeNextSnapshot(byteLength: number): void {
@@ -328,32 +335,107 @@ void test("attach serves the chain as its snapshot and then streams frames in or
   handle.detach();
 });
 
-void test("overflow re-baselines through a fresh full frame in a new epoch with the overflow reason", async () => {
+/** Position of each output in its client's stream, which is what decides reset or no reset. */
+function outputPlaces(client: RecordingClient): readonly (readonly [number, number, boolean])[] {
+  return client.outputs.map((message) => message.type === "pane.output"
+    ? [message.epoch, message.sequence, message.full] as const
+    : [0, 0, false] as const);
+}
+
+/** A 24 byte ring holds three of these; the fourth overflows it and the host re-observes. */
+function overflowHistory(source: ScriptedFrameSource): void {
+  for (const text of ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"]) {
+    source.emitDiff(text);
+  }
+}
+
+void test("a history overflow gives an in-step page the new full frame as its next output", async () => {
   const source = new ScriptedFrameSource();
   const ring = new PaneFrameRing(24);
   const client = new RecordingClient();
 
   const handle = await attachPane(source, ring, client, attachOptions());
-  const snapshotEpoch = client.messages[0]?.epoch;
-  source.emitDiff("aaaaaaaa");
-  source.emitDiff("bbbbbbbb");
-  source.emitDiff("cccccccc");
-  source.emitDiff("dddddddd");
+  const snapshotEpoch = client.messages[0]!.epoch;
+  overflowHistory(source);
+  await flushMicrotasks();
+  const redraw = client.outputs.at(-1)!;
+  assert.equal(decodeMessageText(redraw), source.screen);
+  source.emitDiff("eeee");
   await flushMicrotasks();
 
-  const overflowOutput = client.outputs.at(-1);
-  if (overflowOutput?.type !== "pane.output") {
-    throw new Error("the overflow recovery must deliver a pane output frame");
-  }
-  assert.equal(overflowOutput.full, true);
-  assert.equal(overflowOutput.epochReason, "overflow");
-  assert.notEqual(overflowOutput.epoch, snapshotEpoch);
-  assert.equal(decodeMessageText(overflowOutput), source.screen);
+  assert.deepEqual(outputPlaces(client), [1, 2, 3, 4, 5].map((sequence) => [snapshotEpoch, sequence, false]));
   assert.equal(source.readCount, 2);
-  assert.equal(
-    client.messages.some((message) => message.type === "pane.resync-required"),
-    false,
-  );
+
+  const later = new RecordingClient();
+  const laterHandle = await attachPane(source, ring, later, attachOptions({ requestId: "attach-2" }));
+  const snapshot = later.messages[0]!;
+  assert.equal(snapshot.type === "pane.snapshot" && snapshot.full, true);
+  assert.equal(decodeMessageText(snapshot), `${decodeMessageText(redraw)}eeee`);
+  assert.equal(source.readCount, 2);
+  handle.detach();
+  laterHandle.detach();
+});
+
+void test("at a history overflow a page one frame behind starts a new epoch and an in-step page does not", async () => {
+  const source = new ScriptedFrameSource();
+  const ring = new PaneFrameRing(24);
+  const current = new RecordingClient();
+  const behind = new RecordingClient();
+
+  const currentHandle = await attachPane(source, ring, current, attachOptions());
+  const behindHandle = await attachPane(source, ring, behind, attachOptions({ requestId: "attach-2" }));
+  const behindEpoch = behind.messages[0]!.epoch;
+  // The first diff stays in flight, so the two after it wait in this page's queue.
+  const gate = behind.holdNextSend();
+  overflowHistory(source);
+  await flushMicrotasks();
+  gate.resolve();
+  await flushMicrotasks();
+
+  assert.equal(current.outputs.at(-1)!.epoch, current.messages[0]!.epoch);
+  assert.deepEqual(outputPlaces(current).map(([, , full]) => full), [false, false, false, false]);
+  const redraw = behind.outputs.at(-1)!;
+  assert.equal(redraw.type === "pane.output" && redraw.full, true);
+  assert.ok(redraw.epoch > behindEpoch);
+  assert.equal(decodeMessageText(redraw), source.screen);
+  currentHandle.detach();
+  behindHandle.detach();
+});
+
+void test("a history overflow that comes back at another size starts a new epoch", async () => {
+  const source = new ScriptedFrameSource();
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, new PaneFrameRing(24), client, attachOptions());
+  source.resizeNextSnapshot({ width: 100, height: 30 });
+  overflowHistory(source);
+  await flushMicrotasks();
+
+  const redraw = client.outputs.at(-1)!;
+  assert.equal(redraw.type === "pane.output" && redraw.full, true);
+  assert.ok(redraw.epoch > client.messages[0]!.epoch);
+  handle.detach();
+});
+
+void test("a full frame of another size inside one observation still reaches the page as full", async () => {
+  const source = new ScriptedFrameSource();
+  const client = new RecordingClient();
+
+  const handle = await attachPane(source, new PaneFrameRing(1_024), client, attachOptions());
+  source.emitDiff("aaaaaaaa");
+  source.emit({
+    observationEpoch: 1,
+    sequence: 2,
+    full: true,
+    geometry: { width: 100, height: 30 },
+    bytes: bytesFromText("resized screen"),
+  });
+  await flushMicrotasks();
+
+  const resized = client.outputs.at(-1)!;
+  assert.equal(resized.type === "pane.output" && resized.full, true);
+  assert.deepEqual(resized.type === "pane.output" && resized.geometry, { width: 100, height: 30 });
+  assert.equal(resized.epoch, client.messages[0]!.epoch);
   handle.detach();
 });
 
