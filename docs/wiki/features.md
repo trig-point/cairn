@@ -47,6 +47,12 @@ shows the departure page.
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+If the machine refuses a message before typing any of it, the message comes back into the empty box
+with its images and a short reason, or `Not sent`. If you have typed or attached something else, the
+page shows `Not sent:` with the message's text, and the message comes back once the box is empty.
+Several refused messages come back one at a time, the first sent first. A message that may have arrived
+does not come back, and neither does a slash command or an answer to a question.
+
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
 the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
 and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets

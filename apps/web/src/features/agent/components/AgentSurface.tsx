@@ -29,6 +29,7 @@ import {
   AttachmentStrip,
   imageSubmitRefusal,
   useComposerImages,
+  type HeldSendStore,
 } from "./PromptAttachments.tsx";
 import { formatAsOf, machineUnavailablePredicate } from "../../../shared/chromeFormat.js";
 import { beginLayoutMove } from "../../../shared/layoutSettling.ts";
@@ -197,7 +198,6 @@ interface SurfaceTopBarProps {
   takeoverAvailable?: boolean | undefined;
 }
 
-const NO_SENDS: readonly RecentSend[] = [];
 
 interface PromptInputProps {
   pageRef: RefObject<HTMLDivElement | null>;
@@ -217,8 +217,8 @@ interface PromptInputProps {
   sendRoute: string;
   /** Offered only on the ordinary prompt route to a machine and sidecar that both take images. */
   attachmentsAvailable?: boolean | undefined;
-  /** Tracks this agent's sends to check whether an image send was refused before anything was typed. */
-  sends?: readonly RecentSend[] | undefined;
+  /** Looks up a held message, to check whether it was refused before anything was typed. */
+  sendStore?: HeldSendStore | undefined;
   placeholder?: string | undefined;
   /** Replaces the send button's label while the lease is yours. */
   submitLabel?: string | undefined;
@@ -468,6 +468,8 @@ interface AgentSurfaceBaseProps {
   terminal: SurfaceTerminal;
   question?: AgentQuestion | null;
   sends?: readonly RecentSend[];
+  /** The page's send store; without one a refused message is not brought back. */
+  sendStore?: HeldSendStore;
   answerRecord?: AnswerRecord | undefined;
   /** freeText types the answer into the question's own text field instead of matching an option. */
   onAnswer?: (questionId: string, answer: string, freeText?: boolean, open?: boolean) => string | null | void;
@@ -956,7 +958,7 @@ function PromptInput({
   stopIsVisible,
   onStop,
   attachmentsAvailable = false,
-  sends = NO_SENDS,
+  sendStore,
   phone,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -997,7 +999,7 @@ function PromptInput({
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
-    sends,
+    sendStore,
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
@@ -1036,7 +1038,7 @@ function PromptInput({
     onDraftEdit();
     draft.route = null;
     replacePrompt("");
-    images.holdForSend(prompt.trim(), sends);
+    images.holdForSend(prompt.trim(), sendRoute, typeof submissionResult === "object" ? submissionResult.requestId : undefined);
   };
 
 
@@ -1156,7 +1158,15 @@ function PromptInput({
       ) : null}
       {actionButton}
       {noticeTarget === null ? null : createPortal(
-        <>{statusNotice}{stopNotice(keyboardOutcome, stopIsPending, stopIsVisible)}</>,
+        <>
+          {statusNotice}
+          {images.refused.map((refused) => (
+            <span className="min-w-0 max-w-1/5! truncate text-step--1 text-caution" data-outcome="" data-refused-send="" key={refused.requestId} role="status" title={`${refused.notice}: ${refused.text}`}>
+              Not sent: {refused.text || "images"}
+            </span>
+          ))}
+          {stopNotice(keyboardOutcome, stopIsPending, stopIsVisible)}
+        </>,
         noticeTarget,
       )}
     </form>
@@ -1457,7 +1467,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       stopIsPending={keyboardPendingCount > 0}
       stopIsVisible={stopIsVisible}
       onStop={onStop}
-      sends={sends}
+      sendStore={props.sendStore}
       phone={phone}
     />
   ) : promptSlot ?? null;
