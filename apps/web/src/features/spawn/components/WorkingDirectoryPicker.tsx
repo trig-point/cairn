@@ -314,7 +314,7 @@ function DirectoryTreePanel({
               key={match.relativePath}
               type="button"
               disabled={disabled}
-              className={`flex items-center gap-1 text-left text-ink-2 ${matchIndex === pickerState.highlighted ? "bg-surface text-ink" : ""}`}
+              className={`flex items-center gap-1 text-left text-ink-2 ${matchIndex === pickerState.highlighted ? "border-accent! text-ink" : ""}`}
               style={{ paddingInlineStart: "4px" }}
               onClick={() => dispatchPicker({ type: "navigate", path: match.relativePath })}
             >
