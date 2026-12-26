@@ -6719,7 +6719,8 @@ for (const scenario of clearLineCases) {
       client.enqueue("pane.read", scenario.unread === true ? { result: { read: { text: "no box here" } } } : screenRead(before));
       client.enqueue("pane.send_keys", { result: { type: "ok" } });
       for (const rows of after) client.enqueue("pane.read", screenRead(rows));
-      if (after.length > 0) client.enqueue("agent.get", claudeHolder(afterSession));
+      // A failed read leaves this unasked; it is there so that a swallowed failure would reach an answer.
+      if (after.length > 0 || scenario.failedRead !== undefined) client.enqueue("agent.get", claudeHolder(afterSession));
     }
     if (scenario.failedRead !== undefined) client.enqueue("pane.read", { error: scenario.failedRead });
     const clock = new FakeClock();
