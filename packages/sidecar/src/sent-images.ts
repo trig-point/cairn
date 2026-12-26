@@ -1,10 +1,11 @@
 import { mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MAX_PROMPT_ATTACHMENTS, promptImageTypeOf, sentImageId, type EncodedPromptAttachment, type PromptImageType, type PromptSender, type SentImage } from "@cairn/contract";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
+import { existingDatabaseUri } from "./sqlite-uri.ts";
 
 /** One image of a delivery, numbered from 1 in the order it was sent. */
 export type SentImageRow = Readonly<{ number: number }> & Omit<SentImage, "id">;
@@ -33,10 +34,7 @@ export function reconcileAskImages(path: string): void {
   const directory = askImageDirectory(path);
   if (!existsSync(directory)) return;
   // Recover a hot journal without creating a missing database.
-  const absolute = resolve(path);
-  const slashed = process.platform === "win32" ? absolute.replaceAll("\\", "/") : absolute;
-  const encoded = slashed.split("/").map(encodeURIComponent).join("/");
-  const db = new DatabaseSync(`file://${encoded.startsWith("/") ? "" : "/"}${encoded}?mode=rw`);
+  const db = new DatabaseSync(existingDatabaseUri(path, "rw"));
   try {
     if (db.prepare("SELECT id FROM asks WHERE NOT json_valid(record) LIMIT 1").get() !== undefined) {
       throw new Error("Stored asks could not be read");
