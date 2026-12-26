@@ -1,58 +1,14 @@
-import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 
-import { resolveCommandLaunch } from "../packages/movement/src/command-launch.mts";
-import {
-  PRE_PUSH_WORKLOAD_HANG_CEILING_MILLISECONDS,
-  runLedgerWorkload,
-  signalExitCode,
-} from "../packages/movement/src/ledger-workload.mts";
+import { runLedgerWorkload } from "../packages/movement/src/ledger-workload.mts";
+import { runWindowsGate } from "../packages/movement/src/windows-gate.mts";
 import {
   preparePrePushTurboPlan,
   resolvePrePushAffectedBase,
 } from "../scripts/pre-push-affected-base.mts";
 import { decidePushGate, readPushRefUpdates } from "../scripts/push-ref-updates.mts";
 import { ensureCacheDir, gateEnvironment, resolveCacheDir } from "../scripts/turbo-cache-dir.mts";
-
-const WINDOWS_STDOUT_DRAIN_MILLISECONDS = 1_000;
-
-async function runWindowsGate(
-  argumentsList: string[],
-  environment: NodeJS.ProcessEnv,
-  observeStdout: (output: Readable) => void,
-): Promise<number> {
-  // The ledger supervisor relies on POSIX process groups, which native Windows lacks.
-  const launch = resolveCommandLaunch("pnpm", argumentsList, process.platform, environment);
-  const child = spawn(launch.command, launch.args, {
-    env: environment,
-    shell: launch.shell,
-    stdio: ["ignore", "pipe", "inherit"],
-    windowsHide: true,
-  });
-  observeStdout(child.stdout);
-  let deadline: NodeJS.Timeout | undefined;
-  let drain: NodeJS.Timeout | undefined;
-  const exitCode = await new Promise<number>((resolve, reject) => {
-    deadline = setTimeout(() => {
-      reject(new Error("Turbo exceeded the pre-push hang ceiling"));
-      child.kill();
-    }, PRE_PUSH_WORKLOAD_HANG_CEILING_MILLISECONDS);
-    child.once("error", reject);
-    child.once("exit", () => {
-      // A descendant can keep the pipe open after the child exits.
-      drain = setTimeout(() => reject(new Error("Turbo stdout stayed open after exit")), WINDOWS_STDOUT_DRAIN_MILLISECONDS);
-    });
-    child.once("close", (status, signal) => resolve(signal === null ? status ?? 1 : signalExitCode(signal)));
-  }).finally(() => {
-    clearTimeout(deadline);
-    clearTimeout(drain);
-    child.stdout.destroy();
-    child.unref();
-  });
-  if (exitCode !== 0) process.stderr.write("pre-push gate failed\n");
-  return exitCode;
-}
 
 function readTurboResult() {
   let counts: RegExpExecArray | null = null;
