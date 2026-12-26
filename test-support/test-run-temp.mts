@@ -44,7 +44,7 @@ export function createRunDirectory(): string {
   removeStaleDirectories(parent);
   const directory = mkdtempSync(join(parent, guardPrefix));
   try {
-    mkdirSync(join(directory, tempSubdirectory));
+    mkdirSync(join(directory, tempSubdirectory), { mode: 0o700 });
     return directory;
   } catch (error) {
     removeRunDirectory(directory);

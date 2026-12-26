@@ -1,3 +1,4 @@
+import {fileURLToPath} from "node:url";
 import {defineConfig} from "vitest/config";
 import {readTestConcurrency, readTestTimeout, vitestCoverage, vitestShard} from "../../../scripts/run-package-tests.mts";
 import {vitestFileReport} from "../../../scripts/test-file-telemetry.mts";
@@ -13,7 +14,7 @@ export default defineConfig({
 		maxWorkers: readTestConcurrency(),
 		...vitestShard(["eval/**/*.test.ts"]),
 		setupFiles: ["./vitest.setup.ts"],
-		globalSetup: "../../test-support/test-run-temp.mts",
+		globalSetup: fileURLToPath(new URL("../../../test-support/test-run-temp.mts", import.meta.url)),
 		hookTimeout: CORPUS_CORE_TEST_HANG_CEILING_MS,
 		testTimeout: readTestTimeout(),
 		coverage: vitestCoverage("eval", ["src", "eval"]),
