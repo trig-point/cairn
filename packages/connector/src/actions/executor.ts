@@ -559,6 +559,8 @@ export type ProcessTablePort = Readonly<{
 }>;
 
 type PendingAction = {
+  /** The single input-line check for a marked prompt, shared by both runs of a write hook. */
+  inputLineCheck?: Promise<string | undefined>;
   /** A Codex resume with no paid record, until its file has been looked at. */
   codexSession?: { sessionId: string; named?: string };
   /** A resume replaces it once, to add the saved model and effort. */
@@ -704,6 +706,8 @@ const TEXT_PROMPT_WRITE_RESERVE_MS = 750;
 const TEXT_PROMPT_VERIFY_LIMIT_MS = 850;
 // Claude redraws its composer within a few hundred ms of a resize, so a guarded prompt re-reads at this pace.
 const COMPOSER_REREAD_INTERVAL_MS = 100;
+/** Maximum time the input-line check may delay an operator's message. */
+const INPUT_LINE_CHECK_MS = 750;
 const CLEAR_LINE_MAX_REREADS = 10;
 const COMMAND_PROOF_POLL_MILLISECONDS = 250;
 /** Past Claude's own start limit, for it to write the two entries. */
@@ -768,6 +772,15 @@ const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
 const GATEWAY_CONFIGURATION_CAUSE = GEMINI_GATEWAY_REFUSALS["route-missing"];
 const GATEWAY_UNAVAILABLE_CAUSE = "Model gateway unreachable.";
+
+class InputLineRefusalError extends ActionRefusalError {
+  public readonly reason: Extract<UplinkRefusalReason, { code: "prompt-draft-present" }>;
+
+  public constructor(rows: readonly string[]) {
+    super("prompt-draft-present", "Input line has text");
+    this.reason = { code: "prompt-draft-present", inputLine: inputLineRows(rows) };
+  }
+}
 
 class NodeVersionRefusalError extends ActionRefusalError {
   public readonly reason: Extract<UplinkRefusalReason, { code: "node-version-unavailable" }>;
@@ -3060,12 +3073,54 @@ export class ActionExecutor {
   private writeAgentPrompt(entry: PendingAction, paneId: string, text: string) {
     const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
-    const hooks = checkGemini || checkImages ? { beforeWrite: async () => {
+    const checkLine = entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true;
+    const hooks = checkGemini || checkImages || checkLine ? { beforeWrite: async () => {
+      // Ahead of the held image draft, so text that stands there is shown with its rows.
+      if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
       if (checkImages && classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true })) === "other") this.panesWithImageDrafts.delete(paneId);
       if (checkImages && this.panesWithImageDrafts.has(paneId)) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
     } } : undefined;
     return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
+  }
+
+  /**
+   * Refuses, with nothing typed, when a Claude pane's input line holds text. A read that is late, fails or stays
+   * unclear lets the message go. Returns the screen it read, undefined without one.
+   */
+  private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
+    return entry.inputLineCheck;
+  }
+
+  private async readInputLineBeforeTyping(entry: PendingAction, paneId: string): Promise<string | undefined> {
+    const startedAt = this.clock();
+    const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    let screen: string | undefined;
+    let line: InputLineReading = { state: "unclear" };
+    let outcome: string = "failed";
+    try {
+      if (deadline.expired() || classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true }, deadline)) !== "claude") return undefined;
+      for (;;) {
+        screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+        entry.composerReads += 1;
+        line = readInputLine(screen);
+        // A redraw reads unclear for a moment.
+        if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      }
+      outcome = line.state;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read the input line before typing", safeErrorName(error));
+    }
+    this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
+    if (line.state !== "text") return screen;
+    entry.composerReading = "draft";
+    throw new InputLineRefusalError(line.rows);
+  }
+
+  private logInputLineCheck(requestId: string, outcome: string, elapsedMs: number): void {
+    this.onDiagnostic(`${this.wallClock().toISOString()} agent.prompt input-line request=${loggableId(requestId)} outcome=${outcome} elapsedMs=${String(Math.max(0, Math.round(elapsedMs)))}`);
   }
 
   private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
@@ -3080,7 +3135,8 @@ export class ActionExecutor {
     occupant: ClaudeOccupant | undefined): Promise<PromptActionResult> {
     const { paneId } = payload;
     await this.resizesSettled(entry, paneId);
-    const baseline = await this.promptBaselineOf(entry, paneId);
+    const screen = payload.inputLineCheck === true ? await this.checkInputLine(entry, paneId) : undefined;
+    const baseline = screen === undefined ? await this.promptBaselineOf(entry, paneId) : promptBaseline(screen);
     this.refuseHeldImageDraft(paneId, baseline);
     if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError(baseline?.composerReading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", "Claude input line is unavailable");
     const imagePaths = result.attachmentPaths ?? [];
@@ -3206,8 +3262,17 @@ export class ActionExecutor {
     const mark = terminalId === undefined ? await this.commandProof!.mark(sessionId) : undefined;
     const screen = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
-    const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
+    const shown = requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read");
     entry.composerReads += 1;
+    if (entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true) {
+      // Asked before busy and menu: text in the box is what the operator can clear.
+      const line = readInputLine(shown);
+      if (line.state === "text") {
+        entry.composerReading = "draft";
+        throw new InputLineRefusalError(line.rows);
+      }
+    }
+    const reading = readIdleEmptyComposer(shown);
     if (reading !== "ready") {
       refuse(reading, `the composer reads ${reading}`, terminalId === undefined ? undefined : SESSION_COMMAND_SCREEN_REFUSALS.get(reading));
     }
@@ -7773,7 +7838,7 @@ export class ActionExecutor {
         entry.startFailureDetail = loggableId(`HerdrDaemonResponseError:${error.daemonError.code}`);
       } else entry.startInternalFailure ??= redactedStartFailure(error);
     }
-    if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError) && !entry.sent) {
+    if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError || error instanceof InputLineRefusalError) && !entry.sent) {
       this.settle(entry, {
         type: "connector.action.reply", requestId: entry.request.requestId, action: entry.request.action,
         outcome: "refused", reason: error.reason,

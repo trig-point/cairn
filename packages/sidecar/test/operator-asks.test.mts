@@ -722,6 +722,28 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     } finally { submitPrompt = recordWrite; }
   });
 
+  await context.test("an answer held back for text in the input line keeps its rows until a retry delivers it", async () => {
+    const inputLine = { rows: ["half a draft"] };
+    const refusing = recordingAuthority({ outcome: "refused", reason: { code: "prompt-draft-present", inputLine } });
+    const remote = new RemoteInputPort({ callDeadlineMs: ceiling, clock: () => 0, capabilitiesFor: () => ["agent.prompt"],
+      clearLineFor: () => true, authority: refusing.authority });
+    source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    submitPrompt = (...args) => remote.submitPrompt(...args);
+    try {
+      const { id } = await answerAsk("pane-poster", "Wait for CI");
+      await sends.at(-1);
+      const { ask } = await detail(operator, { action: "get", id });
+      assert.deepEqual([ask.delivery, ask.deliveryReason, ask.deliveryInputLine, ask.deliveryAgent, ask.answer],
+        ["not-delivered", "Input line has text", inputLine, "agent-poster", "Wait for CI"]);
+      submitPrompt = recordWrite;
+      await detail(operator, { action: "retry", id });
+      await sends.at(-1);
+      const retried = (await detail(operator, { action: "get", id })).ask;
+      assert.deepEqual([retried.delivery, retried.deliveryInputLine], ["delivered", undefined]);
+      assert.match(JSON.stringify(writes.at(-1)), /Wait for CI/u);
+    } finally { submitPrompt = recordWrite; }
+  });
+
   await context.test("a failed text answer retry keeps the usual error", async () => {
     imageConnector({ outcome: "refused", reason: { code: "prompt-pane-unread" } });
     const { id } = await answerAsk("pane-poster");

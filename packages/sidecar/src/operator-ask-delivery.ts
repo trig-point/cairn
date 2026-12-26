@@ -192,6 +192,10 @@ export function askAnswerDelivery(
       });
       const result = await pending;
       finished = true;
+      // The machine typed nothing: the answer stays saved for Retry delivery.
+      if (result.type === "error" && result.inputLine !== undefined) {
+        return { ...destination, delivery: "not-delivered", deliveryReason: "Input line has text", deliveryInputLine: result.inputLine } as const;
+      }
       if (result.type === "prompt.delivered" || (ask.attachments === undefined && result.type === "prompt.accepted")) {
         return { ...destination, delivery: "delivered" } as const;
       }

@@ -5,7 +5,7 @@ import type {
   FeedState,
   QuietSecondsUnavailableReason,
 } from "../../shared/fleet/model.js";
-import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment } from "@cairn/contract";
+import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment, type InputLineRows } from "@cairn/contract";
 import type { AnswerRecord } from "../answer/index.ts";
 import { ANSWER_ATTACHMENT_TEXT, FRAME_TOO_LARGE_TEXT } from "../send/index.ts";
 import type { LeaseState } from "../lease/index.ts";
@@ -32,6 +32,7 @@ export interface RecentSend {
   text: string;
   sentAt: string;
   status: "sent" | "delivered" | "started" | "pending" | "seen" | "not-received" | "not-seen" | "unconfirmed" | "failed" | "unknown";
+  inputLine?: InputLineRows;
   /** When the send became `seen`. */
   seenAt?: string;
   errorCode?: string;
@@ -129,6 +130,7 @@ const HOST_REFUSAL_LINES: ReadonlySet<string> = new Set([
   "a menu or question is open",
   "no ready Claude composer was recognised",
   "no ready composer was recognised",
+  "Input line has text",
   "the pane could not be read",
   "the agent is waiting for interactive input",
   ...(["count", "image-size", "total-size", "type"] as const).map(promptAttachmentProblemText),
@@ -137,7 +139,7 @@ const HOST_REFUSAL_LINES: ReadonlySet<string> = new Set([
 export type HeldSendOutcome =
   | Readonly<{ kind: "unlisted" }>
   | Readonly<{ kind: "waiting" }>
-  | Readonly<{ kind: "refused"; notice: string }>
+  | Readonly<{ kind: "refused"; notice: string; inputLine?: InputLineRows }>
   | Readonly<{ kind: "settled"; notice?: string }>;
 
 /**
@@ -157,7 +159,8 @@ export function heldSendOutcome(send: RecentSend | undefined): HeldSendOutcome {
       return { kind: "settled" };
     }
     const line = send.errorMessage?.split(": ").at(-1);
-    return { kind: "refused", notice: line !== undefined && HOST_REFUSAL_LINES.has(line) ? line : NOT_SENT_NOTICE };
+    return { kind: "refused", notice: line !== undefined && HOST_REFUSAL_LINES.has(line) ? line : NOT_SENT_NOTICE,
+      ...(send.inputLine === undefined ? {} : { inputLine: send.inputLine }) };
   }
   return send.status === "unconfirmed" && send.deliveryNote !== undefined
     ? { kind: "settled", notice: send.deliveryNote }

@@ -845,6 +845,13 @@ function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefin
     : undefined;
 }
 
+/** Carries the rows of a refusal made for text in the input line back to the page that sent the message. */
+function withInputLine(error: ErrorMessage, failure: unknown): ErrorMessage {
+  return typeof failure === "object" && failure !== null && "inputLine" in failure && failure.inputLine !== undefined
+    ? { ...error, inputLine: failure.inputLine as NonNullable<ErrorMessage["inputLine"]> }
+    : error;
+}
+
 function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
   if (failure instanceof PromptAttachmentRefusal) {
     return createError(requestId, failure.routerCode, failure.message);
@@ -1717,11 +1724,11 @@ export class SessionInputHandler {
           keyBatches.length,
         );
       }
-      return createError(
+      return withInputLine(createError(
         message.requestId,
         routerCodeFromFailure(failure) ?? "internal",
         `Failed to deliver occurrence keys to pane ${paneId}: ${describeFailure(failure)}`,
-      );
+      ), failure);
     }
   }
 
@@ -2237,7 +2244,7 @@ export class SessionInputHandler {
         );
       } catch (failure: unknown) {
         if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
-        return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
+        return withInputLine(sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true), failure);
       }
       confirmWrite();
       const deliveredAt = this.#now();

@@ -524,3 +524,33 @@ void test("a marked command never reaches a machine lacking command support and 
     expectedAgent: { terminalId: "terminal-a", sessionId: "claude-session" },
     requireIdleEmpty: { claudeSessionId: "claude-session", sessionCommand: true } }]);
 });
+
+for (const { title, origin, offered, command, marked } of [
+  { title: "the operator's prompt carries the input line check", origin: "operator", offered: true, marked: true },
+  { title: "the operator's session command carries the input line check", origin: "operator", offered: true, command: true, marked: true },
+  { title: "an agent's prompt carries no input line check", origin: "automation", offered: true, marked: false },
+  { title: "a machine without Clear line is asked for no check", origin: "operator", offered: false, marked: false },
+] as const) {
+  void test(title, async () => {
+    const sent: Record<string, unknown>[] = [];
+    const inputLine = { rows: ["half a draft"] };
+    const authority = { dispatch: (...args: unknown[]) => {
+      sent.push(args[3] as Record<string, unknown>);
+      return { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "refused", reason: { code: "prompt-draft-present", inputLine } } }) };
+    } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+    const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+      capabilitiesFor: () => ["agent.prompt", "agent.command.proof"], sessionCommandsFor: () => true, clearLineFor: () => offered });
+    const admission: InputAdmissionValidator = {
+      inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin },
+      admit: () => ({ kind: "ok" }),
+    };
+    const send = remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, command === true ? "/model" : "do it", admission, undefined, undefined,
+      command === true ? { requireIdleEmpty: { claudeSessionId: "session-a", sessionCommand: true } } : undefined);
+    await assert.rejects(send, (failure: Error & { inputLine?: unknown; nothingTyped?: boolean }) => {
+      assert.deepEqual([failure.inputLine, failure.nothingTyped], [inputLine, true]);
+      assert.match(failure.message, /Input line has text$/u);
+      return true;
+    });
+    assert.equal(sent[0]?.inputLineCheck, marked ? true : undefined);
+  });
+}

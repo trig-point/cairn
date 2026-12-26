@@ -33,6 +33,7 @@ import type {
   LeaseReleaseMessage,
   SessionInputMessage,
   SessionKeysMessage,
+  InputLineRows,
   TranscriptItemReadMessage,
   TranscriptReadMessage,
 } from "@cairn/contract";
@@ -108,6 +109,8 @@ import {
   clientFrameFits,
   type SendKey,
   type SendKind,
+  type ClearLineReply,
+  type SendTransportContextValue,
 } from "../send/index.ts";
 import {
   SpawnStateStore,
@@ -153,8 +156,10 @@ export interface LiveFleetAuth {
   signInExpiry?: AuthContext["signInExpiry"];
 }
 
+const UNCONFIRMED_CLEAR: ClearLineReply = { failed: "Clear unconfirmed" };
+
 type SessionCommandReply = Readonly<{ outcome: "delivered" }> |
-  Readonly<{ outcome: "refused" | "unknown" | "menu-open"; reason: string }>;
+  Readonly<{ outcome: "refused" | "unknown" | "menu-open"; reason: string; inputLine?: InputLineRows }>;
 const SESSION_COMMAND_REPLY_WAIT_MS = 30_000;
 const UNKNOWN_SESSION_COMMAND: SessionCommandReply = { outcome: "unknown", reason: "Command delivery unknown" };
 
@@ -202,6 +207,7 @@ export interface UseLiveFleetSourceResult {
   effortKeysAvailable: () => boolean;
   sessionCommandsAvailable: (nodeId: string) => boolean;
   sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
+  clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
   sendPrompt: (
     key: SendKey,
     epoch: number,
@@ -308,6 +314,7 @@ export interface LiveFleetSocketBridge {
   effortKeysAvailable: () => boolean;
   sessionCommandsAvailable: (nodeId: string) => boolean;
   sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
+  clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
   sendPrompt: (
     key: SendKey,
     epoch: number,
@@ -428,6 +435,7 @@ export function createLiveFleetSocketBridge(
   let sidecarOffersSessionCommands = false;
   const sessionCommandMachines = new Set<string>();
   const pendingSessionCommands = new Map<string, (reply: SessionCommandReply) => void>();
+  const pendingLineClears = new Map<string, (reply: ClearLineReply) => void>();
   let leaseControlsNegotiated = false;
   let joinRoleNegotiated = false;
   // The terminal's own input, so a refusal of it shows Not sent until the operator types again.
@@ -806,7 +814,7 @@ export function createLiveFleetSocketBridge(
     try {
       const message = readUnconsumedMessage(event.data, hostAnswered);
       if (message === undefined) return;
-      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveSessionCommand(message)) return;
+      if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message) || receiveSessionCommand(message) || receiveLineClear(message)) return;
       const listingTransportSettled = listingTransport.receive(message, true);
       let corpusMessageReceived = false;
       try {
@@ -887,6 +895,7 @@ export function createLiveFleetSocketBridge(
     }
     pendingOccurrenceKeys.clear();
     for (const settle of pendingSessionCommands.values()) settle(UNKNOWN_SESSION_COMMAND);
+    for (const settle of pendingLineClears.values()) settle(UNCONFIRMED_CLEAR);
   };
 
   const handleSocketClose: NonNullable<AgentSocketCallbacks["onClose"]> = (): void => {
@@ -1006,7 +1015,8 @@ export function createLiveFleetSocketBridge(
     if (settle === undefined) return false;
     if (message.type === "prompt.delivered") settle({ outcome: "delivered" });
     else if (message.code === "delivery-unconfirmed") settle(UNKNOWN_SESSION_COMMAND);
-    else settle({ outcome: message.code === "session-command-menu-open" ? "menu-open" : "refused", reason: message.message });
+    else settle({ outcome: message.code === "session-command-menu-open" ? "menu-open" : "refused", reason: message.message,
+      ...(message.inputLine === undefined ? {} : { inputLine: message.inputLine }) });
     return true;
   }
 
@@ -1036,6 +1046,38 @@ export function createLiveFleetSocketBridge(
         source.reportProtocolError(redactError(error));
       }
       settle(UNKNOWN_SESSION_COMMAND);
+    });
+  };
+
+  function receiveLineClear(message: ServerMessage): boolean {
+    if (message.type !== "error" && message.type !== "keys.accepted") return false;
+    const settle = message.requestId === undefined ? undefined : pendingLineClears.get(message.requestId);
+    if (settle === undefined) return false;
+    if (message.type === "error") settle({ failed: message.message });
+    else settle(message.inputLine ?? UNCONFIRMED_CLEAR);
+    return true;
+  }
+
+  const clearInputLine: UseLiveFleetSourceResult["clearInputLine"] = (key, epoch, rows) => {
+    const takeover = inputTakesOver(key);
+    if (!inputPermitted(key, epoch, takeover) || refusesOccurrenceTarget(key)) return Promise.resolve({ failed: "Not sent" });
+    const requestId = createClientRequestId("clear-line");
+    const frame = JSON.stringify({ type: "session.keys", requestId, nodeId: key.nodeId, sessionId: key.sessionId,
+      ...targetOccurrenceField(key.targetOccurrenceId), epoch, data: "\x15", clearLine: { rows }, ...(takeover ? { takeover: true } : {}) });
+    return new Promise((resolve) => {
+      const settle = (reply: ClearLineReply) => {
+        clearTimeout(timer);
+        pendingLineClears.delete(requestId);
+        resolve(reply);
+      };
+      const timer = setTimeout(() => settle(UNCONFIRMED_CLEAR), SESSION_COMMAND_REPLY_WAIT_MS);
+      pendingLineClears.set(requestId, settle);
+      try {
+        if (refs.sendRef.current(frame)) return;
+      } catch (error: unknown) {
+        source.reportProtocolError(redactError(error));
+      }
+      settle({ failed: "Not sent" });
     });
   };
 
@@ -1856,6 +1898,7 @@ export function createLiveFleetSocketBridge(
     effortKeysAvailable,
     sessionCommandsAvailable,
     sendSessionCommand,
+    clearInputLine,
     sendPrompt,
     attachmentsNegotiated: () => sidecarOffersAttachments,
     sendAnswer,
@@ -2066,6 +2109,7 @@ export function useLiveFleetSource(
     effortKeysAvailable: bridge.effortKeysAvailable,
     sessionCommandsAvailable: bridge.sessionCommandsAvailable,
     sendSessionCommand: bridge.sendSessionCommand,
+    clearInputLine: bridge.clearInputLine,
     sendPrompt: bridge.sendPrompt,
     attachmentsNegotiated: bridge.attachmentsNegotiated,
     answerStore,

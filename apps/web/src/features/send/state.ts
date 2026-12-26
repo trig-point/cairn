@@ -2,6 +2,7 @@ import type {
   EncodedPromptAttachment,
   ErrorMessage,
   InputAcceptedMessage,
+  InputLineRows,
   KeysAcceptedMessage,
   PromptAcceptedMessage,
   PromptDeliveredMessage,
@@ -48,6 +49,8 @@ export interface SendRecord {
   readonly errorCode?: ErrorMessage["code"];
   /** The host's whole line for a refused prompt; only its known short lines are shown as written. */
   readonly errorMessage?: string;
+  /** The rows in the agent's input line on a refused send. */
+  readonly inputLine?: InputLineRows;
   readonly unknownReason?: string;
   readonly deliveryNote?: string;
   readonly startedBy?: PromptAcceptedMessage["startedBy"];
@@ -247,6 +250,7 @@ export class SendStateStore {
           status: "failed",
           errorCode: message.code,
           ...(currentRecord.kind === "prompt" ? { errorMessage: message.message } : {}),
+          ...(message.inputLine === undefined ? {} : { inputLine: message.inputLine }),
         };
     this.records.set(currentRecord.requestId, nextRecord);
     this.publish();

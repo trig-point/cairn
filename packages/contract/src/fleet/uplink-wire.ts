@@ -628,6 +628,8 @@ export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
   | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
+  /** The rows in the input line, sent only to a sender that set inputLineCheck. */
+  | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
   | Readonly<{ code: "session-not-found"; cause?: StartRefusalCause; lastFolder: string }>;
 
@@ -1161,6 +1163,8 @@ export type PromptInputActionPayload = Readonly<{
   attachments?: readonly EncodedPromptAttachment[];
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
+  /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
+  inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
@@ -3242,6 +3246,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
       ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
+    ...offeredFlag(payload, "inputLineCheck"),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
   };
@@ -5190,6 +5195,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   if (reasonFields.some((fieldName) => fieldName !== "code"
     && !((action === "agent.start" || action === "agent.switch") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
+    && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
     && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
     && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {
     throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
@@ -5216,6 +5222,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
     }
     return { code, requiredVersion, found };
   }
+  if (code === "prompt-draft-present") return "inputLine" in reason ? { code, inputLine: parseInputLine(reason.inputLine) } : { code };
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
   const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
   if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");

@@ -2,7 +2,7 @@ import type { EncodedPromptAttachment } from "@cairn/contract";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
 import { occurrenceLeaseKey, type LeaseState } from "../../features/lease/state.ts";
-import type { SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
+import type { ClearLineReply, SendKey, SendTransportContextValue } from "../../features/send/hooks/useSendState.js";
 import type { KillRecord, KillTarget } from "../../features/kill/state.js";
 import { inputEpoch } from "../../features/agent/sendKeysForAgent.ts";
 import { isSlashPrompt } from "@cairn/contract";
@@ -73,6 +73,19 @@ export function sendKeysForStartingAgent(
     return sendTransport.sendTerminalReply?.(leaseKey, leaseState.epoch, data) === true;
   }
   return sendTransport.sendKeys(leaseKey, inputEpoch(leaseState), data);
+}
+
+/** Undefined while this agent's line cannot be cleared from the page. */
+export function clearLineForAgent(
+  agent: Readonly<{ machine: string; sessionId: string | null; occurrenceId?: string | undefined }>,
+  machineFeed: Readonly<{ clearLine?: boolean }> | undefined,
+  leaseState: LeaseState,
+  sendTransport: Pick<SendTransportContextValue, "clearInputLine">,
+): ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined {
+  const { clearInputLine } = sendTransport;
+  const { machine, sessionId, occurrenceId } = agent;
+  if (clearInputLine === undefined || machineFeed?.clearLine !== true || sessionId === null || occurrenceId === undefined) return undefined;
+  return (rows) => clearInputLine({ nodeId: machine, sessionId, targetOccurrenceId: occurrenceId }, inputEpoch(leaseState), rows);
 }
 
 export function sendPromptForAgent(

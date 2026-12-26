@@ -328,6 +328,7 @@ function actionWorld(
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
     records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
+    commandProof?: ActionExecutorOptions["commandProof"];
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -391,6 +392,7 @@ function actionWorld(
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
     ...options.githubLane,
+    ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
     ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
     ...(options.authorizeSpawnProfile === undefined ? {} : { authorizeSpawnProfile: options.authorizeSpawnProfile }),
     ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
@@ -6748,3 +6750,76 @@ for (const scenario of clearLineCases) {
     assert.doesNotMatch(inspect(diagnostics, { depth: 8 }), /SECRET/u);
   });
 }
+
+const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
+const UNCLEAR_SCREEN = "mid-redraw, no box";
+const lineCases: readonly Readonly<{
+  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true;
+}>[] = [
+  { title: "a marked prompt is refused over one row of text", screens: [boxScreen(["half a draft"])], rows: ["half a draft"] },
+  { title: "a marked prompt is refused over wrapped text", screens: [ansiFixture("input-line-wrapped-ansi")], rows: [
+    "[cairn-sender: your-operator id=0123456789abcdef0123456789abcdef]",
+    "Write the numbers one to three hundred in words, one per line, without", "tools."] },
+  { title: "a marked prompt is refused over a pasted text placeholder", screens: [ansiFixture("input-line-pasted-ansi")], rows: ["[Pasted text #9 +30 lines]"] },
+  { title: "a marked prompt is refused over an image marker", screens: [boxScreen(["[Image #1]"])], rows: ["[Image #1]"] },
+  { title: "a marked prompt is refused over text during a turn", rows: ["half a typed draft"],
+    screens: [ansiFixture("turn-running-ansi").replace(/❯\u00a0.*/u, "❯\u00a0half a typed draft")] },
+  { title: "a marked prompt is typed over the queued messages hint", screens: [ansiFixture("input-line-queued-ansi")] },
+  { title: "a marked prompt is typed over a grey suggestion", screens: [ansiFixture("input-line-suggestion-ansi")] },
+  { title: "a marked prompt reads an unclear screen again", screens: [UNCLEAR_SCREEN, boxScreen(["left over"])], rows: ["left over"], reads: 2 },
+  { title: "a marked prompt is typed after a late unclear read", screens: [UNCLEAR_SCREEN], lateMs: 800 },
+  { title: "a marked prompt is typed when the read fails", screens: [], failed: true },
+  { title: "a marked prompt to another kind is typed unread", screens: [], kind: "codex", reads: 0 },
+  { title: "an unmarked prompt is typed unread", screens: [], unmarked: true, reads: 0 },
+];
+
+for (const lineCase of lineCases) {
+  void test(lineCase.title, async () => {
+    const client = new FakeDaemonClient();
+    const clock = new FakeClock();
+    const diagnostics: string[] = [];
+    const kind = lineCase.kind ?? "claude";
+    client.enqueue("agent.get", { result: { agent: { agent: kind, agent_session: { agent: kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    for (const text of lineCase.screens) {
+      client.enqueue("pane.read", { result: { read: { text } }, afterAdmission: () => clock.advance(lineCase.lateMs ?? 0) });
+    }
+    if (lineCase.failed === true) client.enqueue("pane.read", { error: new Error("SECRET read failed") });
+    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
+    const world = actionWorld(client, { clock, diagnostics, timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    } });
+    world.executor.receive(actionRequest("agent.prompt",
+      { paneId: "pane-a", text: "do the thing", ...(lineCase.unmarked === true ? {} : { inputLineCheck: true }) }, "marked"), world.link);
+    await flushActionWork(400);
+
+    const typed = client.calls.filter((call) => call.method === "agent.prompt" && call.written);
+    assert.equal(typed.length, lineCase.rows === undefined ? 1 : 0);
+    assert.equal(client.calls.filter((call) => call.method === "pane.read").length,
+      lineCase.reads ?? Math.max(1, lineCase.screens.length));
+    if (lineCase.rows !== undefined) {
+      assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows } });
+    } else assert.equal(replies(world.link)[0]?.outcome, "ok");
+    const checks = diagnostics.filter((line) => line.includes("input-line request="));
+    assert.equal(checks.length, lineCase.unmarked === true || kind !== "claude" ? 0 : 1);
+    assert.doesNotMatch(checks.join(), /draft|left over|Pasted/u);
+  });
+}
+
+void test("a marked session command shows the rows ahead of a busy agent", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: { agent: "claude", agent_status: "working",
+    agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+  client.enqueue("pane.read", { result: { read: { text: boxScreen(["half a draft"]) } } });
+  client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
+  const world = actionWorld(client, { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } });
+
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "/model", inputLineCheck: true,
+    expectedAgent: { sessionId: "session-a", terminalId: "term-a" },
+    requireIdleEmpty: { claudeSessionId: "session-a", sessionCommand: true } }, "marked-command"), world.link);
+  await flushActionWork(100);
+
+  assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: ["half a draft"] } });
+  assert.equal(client.calls.filter((call) => call.method === "agent.prompt" && call.written).length, 0);
+});

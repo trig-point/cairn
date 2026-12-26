@@ -77,12 +77,16 @@ export type RemoteInputPortOptions = Readonly<{
   timer?: InputTimer;
 }>;
 
+const INPUT_LINE_HAS_TEXT = "Input line has text";
+
 class RemoteInputPortError extends Error {
   public readonly routerCode: ErrorMessage["code"];
   public readonly admissionVerdict: InputAdmissionRefusal | undefined;
   /** True when the machine proved the action never reached the pane. */
   public readonly nothingTyped: boolean;
   public readonly composerBusy: boolean;
+  /** The rows in the input line on a refusal. */
+  public inputLine?: InputLineRows;
 
   public constructor(
     message: string,
@@ -214,6 +218,7 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
           ...(verify ? { verifySubmission: true as const } : {}),
+          ...this.#inputLineCheck(nodeId, admission),
         },
         admission,
         onLateAccepted,
@@ -237,10 +242,16 @@ export class RemoteInputPort implements DaemonInputPort {
     }
   }
 
+  /** Only the operator's own messages, and only to a machine whose Clear line can then empty the box. */
+  #inputLineCheck(nodeId: string, admission: InputAdmissionValidator): { inputLineCheck?: true } {
+    return admission.inputAdmission.origin === "operator" && this.#clearLineFor(nodeId) ? { inputLineCheck: true } : {};
+  }
+
   async #submitSessionCommand(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,
     claudeSessionId: string, requestId: string | undefined): Promise<void> {
     const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
       paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty: { claudeSessionId, sessionCommand: true },
+      ...this.#inputLineCheck(nodeId, admission),
     }, admission, undefined, undefined, requestId) as PromptActionResult | undefined;
     if (receipt?.sessionCommand === "delivered") return;
     if (receipt?.sessionCommand === "menu-open") {
@@ -505,6 +516,13 @@ export class RemoteInputPort implements DaemonInputPort {
       const notice = CLEAR_LINE_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
       return new RemoteInputPortError(notice, routerCodeForRefusal(reasonText), admissionVerdictForRefusal(admission, reasonText), true);
     }
+    const inputLine = outcome === "refused" && typeof reason === "object" && reason !== null && "inputLine" in reason
+      ? reason.inputLine as InputLineRows : undefined;
+    if (inputLine !== undefined) {
+      const refused = sessionCommand ? sessionCommandError(outcome, reasonText)
+        : new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${INPUT_LINE_HAS_TEXT}`, "operator-session-required", undefined, true);
+      return Object.assign(refused, { inputLine });
+    }
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {
@@ -656,7 +674,7 @@ function sessionCommandError(outcome: "refused" | "unsupported" | "unknown", rea
 const SESSION_COMMAND_REFUSALS = new Map([
   ["prompt-menu-open", "A menu, approval, or question is open"],
   ["daemon-refused", "The agent is waiting for input"],
-  ["prompt-draft-present", "Input line has text"],
+  ["prompt-draft-present", INPUT_LINE_HAS_TEXT],
   ["prompt-messages-queued", "Messages are queued"],
   ["busy", "Agent is busy"],
   ["not-found", "Agent session changed"],
