@@ -365,6 +365,13 @@ function pressRowKey(
   });
 }
 
+function paneNotice(frameState: PaneMachineState["connectionState"], failure: TerminalConnectionFailure | null,
+  waitingForConnector: boolean, connectorWaitOverdue: boolean) {
+  if (failure === DISPLAY_FAILURE) return { frameState: "detached" as const, protocolError: failure };
+  const waiting = connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE;
+  return { frameState, protocolError: waitingForConnector ? waiting : failure };
+}
+
 function machineFailureForSocket(failure: SidecarSocketFailure): PaneMachineFailure {
   return failure.type === "server-error" ? "server-error" : failure.type;
 }
@@ -1241,11 +1248,11 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     }
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
-  const currentFrameState = protocolError === DISPLAY_FAILURE ? "detached" : machineState.connectionState;
+  const notice = paneNotice(machineState.connectionState, protocolError, waitingForConnector, connectorWaitOverdue);
   const keyRow = touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey);
   const paneContent = (
     <TerminalPaneContent
-      frameState={currentFrameState}
+      frameState={notice.frameState}
       epochReason={machineState.epochReason}
       terminalHostRef={attachTerminalHost}
       onTerminalKeyDown={handleTerminalFontSizeKeyDown}
@@ -1258,15 +1265,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
 
   return {
     connectionState: machineState.connectionState,
-    frameState: currentFrameState,
+    ...notice,
     droppedOutput: machineState.droppedOutput,
     epochReason: machineState.epochReason,
     scrollbackLabel,
     paneContent,
     keyRow,
-    protocolError: protocolError === DISPLAY_FAILURE ? DISPLAY_FAILURE : waitingForConnector
-      ? connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE
-      : protocolError,
     notConnected: !waitingForConnector && paneNotConnected(machineState, socketAttempts),
     retry,
   };
