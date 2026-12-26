@@ -1,6 +1,6 @@
 import type { AgentPermissionMode } from "@cairn/contract";
 import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
-import type { UplinkRefusalCode } from "@cairn/contract/fleet";
+import type { ManagedRoute, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { parseProcessIdentity, parseSavedLaunchSettings, type ProcessIdentity, type SavedLaunchSettings } from "./agent-identities.ts";
 import { isAbsolute } from "node:path";
 import { readLocalLine } from "./local-socket.ts";
@@ -27,6 +27,10 @@ export type LocalResume = Readonly<{
   stillFree?: () => Promise<boolean>;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
+  /** The route a saved switch was accepted on. Set in process only. */
+  expectedRoute?: ManagedRoute;
+  /** The paid key a saved switch names, null for none; absent, the last launch's own is used. Set in process only. */
+  paidKey?: string | null;
 }>;
 
 export type LocalResumeNotice = "launch-settings-unavailable" | "permission-defaulted" | "bypass-denied";

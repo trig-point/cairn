@@ -14,6 +14,10 @@ import {
   recordAgentIdentity,
   rewriteIdentityHints,
   cancelAgentSwitch,
+  completeAgentSwitch,
+  saveAgentSwitch,
+  updateAgentSwitch,
+  type SavedSwitch,
   type AgentIdentityRecord,
   type IdentityDecision,
 } from "../src/agent-identities.ts";
@@ -25,7 +29,7 @@ import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
-import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
+import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
@@ -109,6 +113,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     written: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
     wallClock: FIRST_SEEN,
+    /** What `pane.get` answers right before a switch's first key. */
+    fresh: (paneId: string): ListedPane | undefined => ({ paneId, terminalId: paneId.replace("w1:p", "new-"), cwd: FOLDER }),
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
@@ -144,6 +150,12 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     now: () => state.now,
     run,
     log: (message) => state.lines.push(message),
+    switches: {
+      update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
+      complete: async (switchId) => await completeAgentSwitch(path, switchId),
+      readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
+      readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
+    },
     ...changes,
   });
   // A start still in flight writes the record and holds the lock file; the folder outlives every one of them.
@@ -1391,8 +1403,8 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
     },
     "waiting, process gone": {
-      restart: "2 waiting marked", "ended by hand": "2 waiting unmarked", clear: "2 waiting marked",
-      "resume of another record": "3,2 waiting unmarked", "another agent": "2 waiting marked",
+      restart: "1,2 starting marked", "ended by hand": "1,2 starting unmarked", clear: "2 stopped:conversation-changed marked",
+      "resume of another record": "3,2 stopped:conversation-changed unmarked", "another agent": "2 stopped:conversation-changed marked",
       cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
     },
     stopped: {
@@ -1498,8 +1510,9 @@ void test("a mark dropped before the pass stops no agent listed after it", async
 void test("an agent resumed by hand in an open switch's shell between two Herdr restarts comes back, and no pane twice", async (context) => {
   const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }) }),
     record(3, { attached: undefined as never, lastBoundTerminalId: "gone-3", lastBoundPaneId: "w9:p9" })]);
+  made.state.ready = false;
   await made.list([pane(1)]);
-  assert.equal(made.state.started.length, 0);
+  made.state.ready = true;
   const resumed = { ...agent(3, "new-1", "w1:p1"), cwd: FOLDER };
   // The sweep is on, so the connector knows that the switched agent is missing.
   const second = connectorLists(made.path, {
@@ -1510,4 +1523,196 @@ void test("an agent resumed by hand in an open switch's shell between two Herdr 
   await second.connector.stop();
   await made.list([pane(1, { terminalId: "newer-1", session: tupleOf(3) })], [], 2);
   assert.deepEqual(made.state.started.map((target) => [target.sessionId, target.paneId]), [[sessionOf(3), "w1:p1"]]);
+});
+
+/** A switch to bypass whose checked process is proved gone, in the terminal the pane holds now. */
+const goneSwitch = (changes: Partial<SavedSwitch> = {}, index = 1): SavedSwitch => ({
+  id: `switch-${index}`, permissionMode: "bypass", state: "waiting", sessionId: sessionOf(index), process: { pid: 11, startedAtMs: 100 },
+  home: { paneId: `w1:p${index}`, terminalId: `new-${index}`, cwd: FOLDER }, deadlineAtMs: 1, goneAtMs: 2, ...changes,
+});
+/** A shell with no list's session behind it, so only the switch's own facts decide. */
+const shellPane = (changes: Partial<ListedPane> = {}): ListedPane => ({ paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER, ...changes });
+const inPane = (mode: "bypass" | "default", session = sessionOf(1)) => ({ shell_pid: 10, foreground_process_group_id: 20,
+  foreground_processes: [{ pid: 20, name: "claude", argv: ["claude", "--resume", session,
+    ...(mode === "bypass" ? ["--dangerously-skip-permissions"] : [])] }] });
+
+async function switchRig(context: TestContext, saved: SavedSwitch = goneSwitch(), changes: Partial<RestartSweepOptions> = {},
+  records: readonly AgentIdentityRecord[] = [record(1, { lastBoundTerminalId: "new-1" })]) {
+  const made = await rig(context, records, changes);
+  await saveAgentSwitch(made.path, { ...records[0]!, switch: saved });
+  const stored = async () => {
+    const read = await readAgentIdentities(made.path);
+    assert.ok(read.kind === "ok");
+    return read.records.find((entry) => entry.cairnAgentId === idOf(1))!;
+  };
+  const standing = async () => {
+    const { switch: now } = await stored();
+    return [now?.state, now?.reason, now?.detail];
+  };
+  return { ...made, stored, standing };
+}
+
+void test("a proved-gone switch is started once with its own mode and route, and marked before the call", async (context) => {
+  const route = { label: "Gemini gateway", revision: "e".repeat(64) } as const;
+  let atCall: unknown;
+  const made = await switchRig(context, goneSwitch({ expectedRoute: route, paidKey: "work" }));
+  made.state.answer = async () => { atCall = (await made.stored()).switch; };
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  const [first, ...more] = made.state.started as [LocalResume, ...LocalResume[]];
+  const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "stillFree"));
+  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, name: "lane-1", paneId: "w1:p1",
+    terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1), permissionMode: "bypass", paidKey: "work", expectedRoute: route }, 0]);
+  assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
+});
+
+void test("a machine that restarts nothing after Herdr still starts a saved switch, and no other agent", async (context) => {
+  const made = await switchRig(context, goneSwitch(), { gate: undefined },
+    [record(1, { lastBoundTerminalId: "new-1" }), record(2)]);
+  await made.list([shellPane(), pane(2)]);
+  assert.deepEqual(made.state.started.map((target) => target.sessionId), [sessionOf(1)]);
+});
+
+void test("the reading right before the first key decides, whatever the list showed", async (context) => {
+  for (const [fresh, detail] of [
+    [() => shellPane({ terminalId: "other" }), "Terminal changed"],
+    [() => shellPane({ agent: "codex" }), "Pane taken"],
+    [() => shellPane({ session: tupleOf(9) }), "Pane taken"],
+    [() => { throw new Error("no answer"); }, "Pane unread"],
+    [() => shellPane(), undefined],
+  ] as const) {
+    let free: boolean | undefined;
+    const made = await switchRig(context, goneSwitch(), { resume: async (target) => {
+      free = await target.stillFree!();
+      if (!free) throw new LocalResumeRefusal("refused", "source-held", true);
+    } });
+    made.state.fresh = fresh;
+    await made.list([shellPane()]);
+    assert.deepEqual([free, await made.standing()], detail === undefined
+      ? [true, ["starting", undefined, undefined]] : [false, ["waiting", undefined, detail]]);
+  }
+});
+
+void test("every way out of starting ends in waiting, stopped, closed or done", async (context) => {
+  const refuse = (code: LocalResumeRefusal["code"], unwritten: boolean, asks = false) =>
+    () => Promise.reject(new LocalResumeRefusal("refused", code, unwritten, false, false, asks));
+  for (const [answer, expected] of [
+    [refuse("busy", true), ["waiting", undefined, undefined]],
+    [refuse("session-live", true), ["waiting", undefined, undefined]],
+    [refuse("bypass-not-allowed", true), ["stopped", "start-refused", "bypass not allowed"]],
+    [refuse("busy", true, true), ["stopped", "start-refused", "waiting for you"]],
+    [refuse("busy", false), ["starting", undefined, undefined]],
+    [() => Promise.reject(new Error("unconfirmed")), ["starting", undefined, undefined]],
+  ] as const) {
+    const made = await switchRig(context);
+    made.state.answer = answer;
+    await made.list([shellPane()]);
+    assert.deepEqual(await made.standing(), expected);
+    if (expected[0] !== "starting") continue;
+    // Looked for only, for as long as a start may take.
+    await made.list([shellPane()]);
+    made.state.now += LOCAL_RESUME_BUDGET_MS;
+    await made.list([shellPane()]);
+    assert.deepEqual([await made.standing(), made.state.started.length], [["stopped", "start-unconfirmed", undefined], 1]);
+  }
+});
+
+void test("five passing refusals in a row stop the switch", async (context) => {
+  const made = await switchRig(context);
+  made.state.answer = refusal("busy");
+  for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, await made.standing()], [5, ["stopped", "start-refused", "start refused"]]);
+});
+
+void test("a switch left starting by a crash before the first key is only looked for", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true }));
+  await made.list([shellPane()]);
+  made.state.now += LOCAL_RESUME_BUDGET_MS - 1;
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started, await made.standing()], [[], ["starting", undefined, undefined]]);
+  made.state.now += 1;
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["stopped", "start-unconfirmed", undefined]);
+});
+
+void test("a process on the conversation ends the switch: done in the wanted mode, closed otherwise", async (context) => {
+  const listed = [agent(1, "new-1")];
+  for (const [state, info, at, expected] of [
+    ["waiting", inPane("bypass"), "w1:p1", undefined],
+    ["stopped", inPane("bypass"), "w1:p1", undefined],
+    ["starting", inPane("default"), "w1:p1", ["closed", "other-mode"]],
+    ["waiting", SHELL, "w1:p2", ["closed", "other-process"]],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch({ state }), { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+    made.state.processes.set("w1:p1", info);
+    await made.list([shellPane(), pane(2)], at === "w1:p1" ? listed : []);
+    const { switch: now, launchSettings, permissionMode } = await made.stored();
+    assert.deepEqual(now === undefined ? undefined : [now.state, now.reason], expected);
+    // Done removes the switch and records the new mode in the same write.
+    if (expected === undefined) assert.deepEqual([launchSettings?.permissionMode, permissionMode], ["bypass", "bypass"]);
+    assert.equal(made.state.started.length, 0);
+  }
+});
+
+void test("another conversation or agent in the home terminal stops the switch, and nothing is typed", async (context) => {
+  for (const [panes, agents, reason] of [
+    [[shellPane({ session: tupleOf(9) })], [], "conversation-changed"],
+    [[shellPane()], [agent(1, "new-1", "w1:p1", sessionOf(9))], "conversation-changed"],
+    [[shellPane({ agent: "codex" })], [], "other-process"],
+  ] as const) {
+    const made = await switchRig(context);
+    await made.list(panes, agents);
+    assert.deepEqual([await made.standing(), made.state.started], [["stopped", reason, undefined], []]);
+  }
+});
+
+void test("a marked switch whose terminal the binder sees leave the conversation stops with that reason", async (context) => {
+  const made = await switchRig(context);
+  await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), judgedSwitch: "switch-1", switchClosed: "conversation-changed" }]);
+  assert.deepEqual(await made.standing(), ["stopped", "conversation-changed", undefined]);
+});
+
+const handStarted = record(1);
+delete (handStarted as { attached?: unknown }).attached;
+
+void test("after a Herdr restart an unmarked agent's switch starts in the pane that holds its home", async (context) => {
+  const made = await switchRig(context, goneSwitch({ home: { paneId: "w1:p1", terminalId: "old-1", cwd: FOLDER } }), {},
+    [handStarted]);
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started.map((target) => target.terminalId), ["new-1"]);
+});
+
+void test("an open switch keeps its row when its agent is not on the missing list, and dismissing it closes it", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "stopped", reason: "conversation-changed" }));
+  await made.list([shellPane({ agent: "codex" })]);
+  const answer = await made.sweep.answer();
+  assert.ok(answer.state === "listed");
+  assert.deepEqual(answer.entries.map((entry) => [entry.reason, entry.paneId, entry.switch?.state]), [["switch open", "w1:p1", "stopped"]]);
+  await made.sweep.answer(idOf(1));
+  await made.list([shellPane()]);
+  assert.deepEqual([await made.standing(), made.state.started], [["closed", "cancelled", undefined], []]);
+});
+
+void test("a second switch in the same pane is started after the first is done, past older records of the terminal", async (context) => {
+  const live = new Set<string>();
+  const first = record(1, { lastBoundTerminalId: "new-1" });
+  const made = await switchRig(context, goneSwitch(), { liveClaudeSessions: () => Promise.resolve(live) },
+    [first, record(2, { lastBoundTerminalId: "new-1", lastBoundPaneId: "w1:p1" })]);
+  await made.list([shellPane()]);
+  live.add(sessionOf(1));
+  made.state.processes.set("w1:p1", inPane("bypass"));
+  await made.list([shellPane()], [agent(1, "new-1")]);
+  assert.equal((await made.stored()).switch, undefined);
+  live.clear();
+  made.state.processes.delete("w1:p1");
+  await saveAgentSwitch(made.path, { ...first, switch: goneSwitch({ id: "switch-2" }) });
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.stored()).switch?.id], [2, "switch-2"]);
+});
+
+void test("a dismissal that throws leaves the agent listed as not dismissed", async (context) => {
+  const made = await rig(context, [record(1)], { write: () => { throw new Error("disk"); } });
+  await made.list([pane(1)]);
+  await assert.rejects(made.sweep.answer(idOf(1)), /disk/u);
+  assert.equal(made.run.dismissed.has(idOf(1)), false);
 });

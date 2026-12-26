@@ -73,7 +73,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -849,6 +849,8 @@ export class FleetConnector {
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
           cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
+          ...(options.livePermissionMode === undefined ? {}
+            : { claudePermissionMode: async (sessionId: string) => await options.livePermissionMode!.claude(sessionId) }),
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
@@ -1100,10 +1102,21 @@ export class FleetConnector {
 
   private createRestartSweep(): RestartSweep | undefined {
     const { restartResume: binding, herdrUpgradeStateRoot: lockRoot, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
-    if (binding === undefined || lockRoot === undefined || identities === undefined || daemonClient === undefined) return undefined;
+    if (lockRoot === undefined || identities === undefined || daemonClient === undefined) return undefined;
     const nodeId = this.options.credential.nodeId;
+    const { updateSwitch, completeSwitch } = identities.port;
+    const processReader = identities.processes?.reader;
+    const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
+      update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
+      complete: async (switchId: string) => await completeSwitch(switchId),
+      readBirth: async (pid: number) => await processReader.readBirth(pid),
+      readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
+        (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+    };
+    if (binding === undefined && switches === undefined) return undefined;
     return new RestartSweep({
-      gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)),
+      ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),
+      ...(switches === undefined ? {} : { switches }),
       takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),

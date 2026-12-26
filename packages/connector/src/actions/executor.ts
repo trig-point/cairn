@@ -469,6 +469,8 @@ export type ActionExecutorOptions = Readonly<{
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
   cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+  /** The mode a Claude session runs in now, from its own file. */
+  claudePermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   commandProof?: CommandProofReader | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
@@ -500,6 +502,7 @@ export type AgentIdentityPort = Readonly<{
   cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
+  completeSwitch?: (switchId: string) => Promise<void>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
     context: CodexHookLaunchContext, args: readonly string[], signal: AbortSignal, budgetMs: number, clock: MonotonicClock,
@@ -1051,6 +1054,7 @@ export class ActionExecutor {
   private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
   private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
+  private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
@@ -1160,6 +1164,7 @@ export class ActionExecutor {
     this.sessionTokens = options.sessionTokens;
     this.agentRestarts = options.agentRestarts;
     this.cancelMissingSwitch = options.cancelMissingSwitch;
+    this.claudePermissionMode = options.claudePermissionMode;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
@@ -1297,7 +1302,8 @@ export class ActionExecutor {
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
           ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
-          ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }) },
+          ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }),
+          ...(target.expectedRoute === undefined ? {} : { expectedRoute: target.expectedRoute }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.
@@ -3929,6 +3935,7 @@ export class ActionExecutor {
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
+      readMode: async (sessionId) => await this.claudePermissionMode?.(sessionId),
       // The words go as the cause too, which is what reaches the caller.
       refuse: (code, words) => new ActionRefusalError(code, words, words),
       assertWanted: () => this.assertRunnable(entry),
@@ -4431,7 +4438,9 @@ export class ActionExecutor {
     }
     const local = this.localResumes.get(requestId);
     // A resume Cairn makes by itself has no person choosing: it names the key of this agent's own last launch.
-    const named = local === undefined ? paidKey : local.ranHere === true ? local.settings?.paidKey : undefined;
+    const saved = local?.target.paidKey;
+    const named = local === undefined ? paidKey : saved !== undefined ? saved ?? undefined
+      : local.ranHere === true ? local.settings?.paidKey : undefined;
     let account: LaunchAccount;
     try {
       account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named);

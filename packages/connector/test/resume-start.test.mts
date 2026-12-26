@@ -3388,3 +3388,23 @@ void test("the restart sweep and an upgrade restore keep a paid Codex session on
     assert.deepEqual(unrecorded.daemon.starts, []);
   }
 });
+
+void test("a saved switch's resume carries its own paid key and route, and asks before typing", async (context) => {
+  const route = { label: "Gemini gateway", revision: "e".repeat(64) } as const;
+  for (const [over, refused, starts] of [
+    [{ paidKey: null }, undefined, 1],
+    [{ paidKey: "work" }, /paid/iu, 0],
+    [{}, /./u, 0],
+    [{ paidKey: null, expectedRoute: route }, /./u, 0],
+    [{ paidKey: null, stillFree: () => Promise.resolve(false) }, /./u, 0],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordLaunch(harness.path, "claude", "work");
+    const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true, ...over } as const;
+    const resumed = harness.resume(target, 0);
+    if (refused === undefined) await resumed;
+    else await assert.rejects(resumed, refused);
+    assert.equal(harness.daemon.starts.length, starts, JSON.stringify(over));
+  }
+});

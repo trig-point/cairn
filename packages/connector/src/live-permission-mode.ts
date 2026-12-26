@@ -215,4 +215,9 @@ export class LivePermissionModeReader {
   }
 
   public async settled(): Promise<void> { await Promise.all(this.#inFlight); }
+
+  /** Read now, for a caller that cannot wait for a list. */
+  public async claude(sessionId: string): Promise<LivePermissionMode | undefined> {
+    return await this.#options.readClaude(sessionId);
+  }
 }

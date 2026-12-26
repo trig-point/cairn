@@ -1,0 +1,220 @@
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { ListedPane } from "@cairn/herdr-client";
+
+import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
+import { without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch } from "./agent-identities.ts";
+import { listedTuple } from "./agent-identity-binder.ts";
+import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
+import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
+
+export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
+
+export type SwitchStartOptions = Readonly<{
+  update(switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined): Promise<void>;
+  /** Removes the switch and records the new mode, in one write. */
+  complete(switchId: string): Promise<void>;
+  readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  /** One pane as Herdr holds it now; undefined where it has none. */
+  readPane(paneId: string): Promise<ListedPane | undefined>;
+}>;
+
+/** What the sweep does for a switch with the checks and limits it has for any start. */
+export type SwitchHost = Readonly<{
+  switches: SwitchStartOptions;
+  now(): number;
+  ready(): boolean;
+  /** The pane that holds the switch's terminal, and whether the restore gate has to pass for it. */
+  home(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists): Readonly<{ pane: ListedPane; restored: boolean }> | undefined;
+  restoreOff(generation: number): Promise<boolean>;
+  processInfo(paneId: string): Promise<unknown>;
+  /** Whether the pane's foreground process is on the conversation; undefined where that cannot be read. */
+  holds(record: AgentIdentityRecord, paneId: string): Promise<boolean | undefined>;
+  runningElsewhere(record: AgentIdentityRecord): Promise<boolean | undefined>;
+  /** Why the sweep would not start it: "waiting" passes by itself. */
+  refusal(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane, lists: RestartLists, saved: SavedSwitch):
+    Promise<Readonly<{ reason: string }> | Readonly<{ folder: string }>>;
+  shellState(paneId: string): Promise<"empty" | "not empty" | "not proved empty">;
+  /** False where no start may begin now. */
+  launch(cairnAgentId: string, work: () => Promise<void>): Promise<boolean>;
+  resume(target: LocalResume): Promise<unknown>;
+  current(epoch: number): boolean;
+  refusalWords(error: LocalResumeRefusal): string;
+  passes(error: LocalResumeRefusal): boolean;
+  log(message: string, error?: unknown): void;
+}>;
+
+const REFUSALS_BEFORE_STOPPING = 5;
+const FIRST_PAUSE_MS = 2_000;
+
+type Progress = { busy?: true; until?: number; failures?: number; lookingSince?: number };
+
+/** Starts the agent of a saved switch again, once its checked process is gone. */
+export class SwitchStarts {
+  private readonly host: SwitchHost;
+  private readonly progress = new Map<string, Progress>();
+
+  public constructor(host: SwitchHost) {
+    this.host = host;
+  }
+
+  public reset(): void {
+    this.progress.clear();
+  }
+
+  public async pass(records: readonly AgentIdentityRecord[], lists: RestartLists, epoch: number): Promise<void> {
+    for (const record of records) {
+      const saved = record.switch;
+      if (saved === undefined || saved.state === "closed" || saved.state === "switched") continue;
+      if (saved.state === "waiting" && saved.goneAtMs === undefined) continue;
+      // One switch's unreadable fact or failed write is its own.
+      try { await this.judge(record, saved, records, lists, epoch); }
+      catch (error: unknown) { this.host.log(`restart sweep: switch ${saved.id}: not judged`, error); }
+      if (!this.host.current(epoch)) return;
+    }
+  }
+
+  private async judge(record: AgentIdentityRecord, saved: SavedSwitch, records: readonly AgentIdentityRecord[], lists: RestartLists,
+    epoch: number): Promise<void> {
+    const progress = this.progress.get(saved.id) ?? {};
+    this.progress.set(saved.id, progress);
+    if (progress.busy) return;
+    const home = this.host.home(record, saved, lists);
+    const live = await this.host.runningElsewhere(record);
+    if (!this.host.current(epoch) || live === undefined) return;
+    if (live) return await this.found(record, saved, home?.pane, lists);
+    if (saved.state === "stopped") return;
+    const other = home === undefined ? undefined : otherInPane(home.pane, lists.agents, saved.sessionId);
+    if (other !== undefined) return await this.stop(saved, other);
+    if (saved.state === "starting") {
+      // A start may still be on its way, so nothing is typed again: it is only looked for.
+      progress.lookingSince ??= this.host.now();
+      if (this.host.now() - progress.lookingSince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, "start-unconfirmed");
+      return;
+    }
+    if (home === undefined) return await this.stop(saved, "no-home-pane");
+    const { pane, restored } = home;
+    const checked = await this.host.refusal(record, records, pane, lists, saved);
+    if (!this.host.current(epoch)) return;
+    if ("reason" in checked) {
+      if (checked.reason !== "waiting") await this.stop(saved, "start-refused", checked.reason);
+      return;
+    }
+    if (restored && !await this.host.restoreOff(lists.generation)) return;
+    if (this.host.now() < (progress.until ?? 0) || !this.host.ready()) return;
+    const shell = await this.host.shellState(pane.paneId);
+    if (shell === "not proved empty") this.pause(progress);
+    if (shell !== "empty" || !this.host.current(epoch)) return;
+    progress.busy = true;
+    const launched = await this.host.launch(record.cairnAgentId,
+      async () => await this.start(record, saved, pane, checked.folder, progress, epoch).finally(() => { delete progress.busy; }));
+    if (!launched) delete progress.busy;
+  }
+
+  /** A process is on the conversation: the switch is done, or it ends here. */
+  private async found(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane | undefined, lists: RestartLists): Promise<void> {
+    const here = pane === undefined ? false : await this.host.holds(record, pane.paneId);
+    if (here === undefined) return;
+    if (!here) return await this.close(saved, "other-process");
+    const info = await this.host.processInfo(pane!.paneId);
+    const pid = agentProcessId(info);
+    const birth = pid === undefined ? undefined : await this.host.switches.readBirth(pid);
+    // The process the switch was asked for is still ending.
+    if (birth === undefined || (birth.pid === saved.process.pid && birth.startedAtMs === saved.process.startedAtMs)) return;
+    const argv = harnessArgv(info);
+    if (argv === undefined) return await this.stop(saved, "mode-unread");
+    const bypassed = (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag));
+    if ((bypassed ? "bypass" : claudeArgvPermissionMode(argv)) !== saved.permissionMode) return await this.close(saved, "other-mode");
+    // Ready once Herdr lists it in the pane.
+    if (!lists.agents.some((agent) => agent.pane_id === pane!.paneId && listedTuple(agent)?.value === saved.sessionId)) return;
+    await this.host.switches.complete(saved.id);
+    this.host.log(`restart sweep: pane ${pane!.paneId}: switched`);
+  }
+
+  private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
+    epoch: number): Promise<void> {
+    const { paneId, terminalId } = pane;
+    if (!await this.mark(saved)) return this.pause(progress);
+    // Nothing is typed after a changed connection.
+    if (!this.host.current(epoch)) return await this.takeBack(saved);
+    delete progress.lookingSince;
+    let held: string | undefined;
+    try {
+      await this.host.resume({ type: "session.resume", kind: "claude", unasked: true, name: record.lastName!, paneId, terminalId,
+        cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
+        permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
+        ...(saved.expectedRoute === undefined ? {} : { expectedRoute: saved.expectedRoute }),
+        // No list proves what is in a terminal now; only this reading, right before the first key, does.
+        stillFree: async () => (held = await this.notFree(record, saved, pane)) === undefined });
+    } catch (error: unknown) {
+      this.host.log("restart sweep: switch start not confirmed", error);
+      // Anything that may have reached the pane is looked for, never typed again.
+      if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
+      progress.failures = (progress.failures ?? 0) + 1;
+      if (!this.host.passes(error) || progress.failures >= REFUSALS_BEFORE_STOPPING) {
+        return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.host.refusalWords(error));
+      }
+      this.pause(progress);
+      await this.takeBack(saved, held);
+    }
+  }
+
+  private async notFree(record: AgentIdentityRecord, saved: SavedSwitch, { paneId, terminalId }: ListedPane): Promise<string | undefined> {
+    try {
+      const now = await this.host.switches.readPane(paneId);
+      if (now?.terminalId !== terminalId) return "Terminal changed";
+      if (now.agent !== undefined || (now.session !== undefined && now.session.value !== saved.sessionId)) return "Pane taken";
+      if (await this.host.shellState(paneId) !== "empty") return "Pane busy";
+      return await this.host.runningElsewhere(record) === false ? undefined : "Conversation open elsewhere";
+    } catch (error: unknown) {
+      this.host.log(`restart sweep: pane ${paneId}: unread before the start`, error);
+      return "Pane unread";
+    }
+  }
+
+  /** True only once the store reads back the mark. */
+  private async mark(saved: SavedSwitch): Promise<boolean> {
+    let marked = false;
+    await this.host.switches.update(saved.id, (current) => {
+      if (current.state !== "waiting") return undefined;
+      marked = true;
+      return { ...without(current, "detail"), state: "starting", written: true };
+    });
+    return marked;
+  }
+
+  /** Only where it is proved that nothing was typed. */
+  private async takeBack(saved: SavedSwitch, detail?: string): Promise<void> {
+    await this.host.switches.update(saved.id, (current) => {
+      if (current.state !== "starting") return undefined;
+      return { ...without(current, "written", "detail"), state: "waiting", ...(detail === undefined ? {} : { detail }) };
+    });
+  }
+
+  private async stop(saved: SavedSwitch, reason: NonNullable<SavedSwitch["reason"]>, detail?: string): Promise<void> {
+    await this.end(saved, "stopped", reason, detail);
+  }
+
+  private async close(saved: SavedSwitch, reason: NonNullable<SavedSwitch["reason"]>): Promise<void> {
+    await this.end(saved, "closed", reason);
+  }
+
+  private async end(saved: SavedSwitch, state: "stopped" | "closed", reason: NonNullable<SavedSwitch["reason"]>, detail?: string): Promise<void> {
+    await this.host.switches.update(saved.id, (current) => {
+      // Cancelled or moved on since it was judged.
+      if (current.state !== saved.state) return undefined;
+      return { ...without(current, "detail"), state, reason, ...(detail === undefined ? {} : { detail }) };
+    });
+  }
+
+  private pause(progress: Progress): void {
+    progress.until = this.host.now() + FIRST_PAUSE_MS * 2 ** Math.min(progress.failures ?? 0, 5);
+  }
+}
+
+/** Why the pane is another agent's now, going by a list. */
+function otherInPane(pane: ListedPane, agents: readonly RawAgentSnapshot[], sessionId: string):
+  "conversation-changed" | "other-process" | undefined {
+  const listed = agents.filter((agent) => agent.terminal_id === pane.terminalId).map((agent) => listedTuple(agent)?.value);
+  if ([...listed, pane.session?.value].some((value) => value !== undefined && value !== sessionId)) return "conversation-changed";
+  return listed.includes(undefined) || (pane.agent !== undefined && pane.session === undefined) ? "other-process" : undefined;
+}

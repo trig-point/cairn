@@ -561,8 +561,11 @@ function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitc
 
 /** An open switch ends with the conversation it was asked for, until its process is proved gone. */
 function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
-  return record.switch === undefined || record.switch.state === "closed" || record.switch.goneAtMs !== undefined ? {}
-    : { switch: closedSwitch(record.switch, "conversation-changed") };
+  const saved = record.switch;
+  if (saved === undefined || saved.state === "closed") return {};
+  if (saved.goneAtMs === undefined) return { switch: closedSwitch(saved, "conversation-changed") };
+  // With its process gone it can still be started by hand from the row, so it only stops.
+  return saved.state === "waiting" ? { switch: { ...saved, state: "stopped", reason: "conversation-changed" } } : {};
 }
 
 /** What a row may show: nothing the machine needs for itself. */
@@ -577,6 +580,26 @@ export async function updateAgentSwitch(path: string, switchId: string, change: 
     const next = found?.[1].switch === undefined ? undefined : change(found[1].switch);
     if (found === undefined || next === undefined) return false;
     records.set(found[0], { ...found[1], switch: next });
+    return true;
+  });
+}
+
+/** A copy without these fields. */
+export function without<T extends object, K extends keyof T>(value: T, ...keys: readonly K[]): Omit<T, K> {
+  const copy = { ...value };
+  for (const key of keys) delete copy[key];
+  return copy;
+}
+
+/** The switch is done: it goes, and the record says the mode the agent now runs in, in one write. */
+export async function completeAgentSwitch(path: string, switchId: string): Promise<void> {
+  await mutateAgentIdentities(path, (records) => {
+    const found = [...records].find(([, record]) => record.switch?.id === switchId);
+    if (found?.[1].switch === undefined) return false;
+    const { permissionMode } = found[1].switch;
+    const record = without(found[1], "switch", "permissionMode");
+    records.set(found[0], { ...record, launchSettings: { ...record.launchSettings, permissionMode },
+      ...(permissionMode === "bypass" ? { permissionMode } : {}) });
     return true;
   });
 }

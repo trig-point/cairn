@@ -17,6 +17,8 @@ import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
+import { LivePermissionModeReader } from "../src/live-permission-mode.ts";
+import type { FleetConnectorOptions } from "../src/connector.ts";
 import { connectorLists } from "./support/connector-lists.mts";
 import { fakeSockets } from "./support/fake-socket.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -49,6 +51,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
     nowMs: () => 1_000,
     newAgentId: () => "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d",
     allowBypass: true,
+    readMode: () => Promise.resolve("default"),
     refuse: (code, words) => new Error(`${code}: ${words}`),
     ...over,
   };
@@ -84,9 +87,10 @@ void test("save is refused, and nothing is written, for an agent that is gone, u
   }
 });
 
-void test("end and start are refused as not built, and cancel of an unknown switch is not found", async (t) => {
+void test("end is refused as not built, and start or cancel of an unknown switch is not found", async (t) => {
   const { deps } = await scratch(t);
-  for (const step of ["end", "start"] as const) await assert.rejects(runAgentSwitch({ step, switchId: "switch-1" }, deps), /Not built yet/u);
+  await assert.rejects(runAgentSwitch({ step: "end", switchId: "switch-1" }, deps), /Not built yet/u);
+  await assert.rejects(runAgentSwitch({ step: "start", switchId: "switch-1" }, deps), /not-found/u);
   await assert.rejects(runAgentSwitch({ step: "cancel", switchId: "switch-1" }, deps), /not-found/u);
 });
 
@@ -120,17 +124,6 @@ void test("only a process proved alive past the deadline ends the switch, and on
     const again = await readAgentIdentities(path);
     assert.ok(again.kind === "ok");
     assert.equal(again.records[0]?.switch?.state, "waiting");
-  }
-});
-
-void test("a hand-started agent in bypass is saved as bypass under either spelling", async (t) => {
-  for (const argv of [["claude", "--dangerously-skip-permissions"], ["claude", "--permission-mode", "bypassPermissions"], ["claude", "--permission-mode=bypassPermissions"]]) {
-    const { path, deps } = await scratch(t, { processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
-      foreground_processes: [{ pid: 11, argv }] }) });
-    await runAgentSwitch({ ...save, permissionMode: "default" }, deps);
-    const read = await readAgentIdentities(path);
-    assert.ok(read.kind === "ok");
-    assert.equal(read.records[0]?.launchSettings?.permissionMode, "bypass");
   }
 });
 
@@ -396,4 +389,65 @@ void test("a failed write settles nothing, and one switch that cannot be read do
     updateSwitch: async (id, change) => await updateAgentSwitch(two.path, id, change) }, ...listsOf(), processExists: () => true, nowMs: () => 5, onError: (message) => errors.push(message),
     readBirth: (pid) => pid === 12 ? Promise.resolve({ pid, startedAtMs: 100 }) : Promise.reject(new Error("unreadable")) });
   assert.deepEqual([(await two.stored()).map((saved) => saved?.state), errors.length], [["waiting", "closed"], 1]);
+});
+
+void test("a hand-started agent is saved in the mode its session runs in, never the one its arguments name", async (t) => {
+  for (const [live, saved, detail] of [["bypass", "bypass", undefined], ["auto", "default", undefined],
+    [undefined, undefined, "Previous mode unread"]] as const) {
+    const { path, deps } = await scratch(t, { readMode: () => Promise.resolve(live), processInfo: () => Promise.resolve({ shell_pid: 10,
+      foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude", "--dangerously-skip-permissions"] }] }) });
+    await runAgentSwitch(save, deps);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    assert.deepEqual([read.records[0]?.launchSettings?.permissionMode, read.records[0]?.switch?.detail], [saved, detail]);
+  }
+});
+
+void test("start puts only a stopped switch back to waiting", async (t) => {
+  const { path, deps } = await scratch(t);
+  await runAgentSwitch(save, deps);
+  const step = { step: "start", switchId: "switch-1" } as const;
+  assert.equal((await runAgentSwitch(step, deps)).switch.state, "waiting");
+  await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, state: "stopped", reason: "start-unconfirmed", written: true }));
+  assert.deepEqual(await runAgentSwitch(step, deps), { switch: { id: "switch-1", permissionMode: "bypass", state: "waiting" } });
+  await updateAgentSwitch(path, "switch-1", (saved) => ({ ...saved, state: "closed", reason: "cancelled" }));
+  assert.equal((await runAgentSwitch(step, deps)).switch.state, "closed");
+});
+
+void test("a list through a connector that restarts nothing gives an open switch its row", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-switch-row-"));
+  const path = join(directory, "agent-identities.json");
+  await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude",
+    tuple: conversation("session-1"), lastName: "worker",
+    switch: { ...SAVED, sessionId: "session-1", state: "stopped", reason: "start-unconfirmed" } });
+  const made = connectorLists(path, { herdrUpgradeStateRoot: directory,
+    daemonClient: { request: () => Promise.reject(new Error("no daemon")) } });
+  t.after(async () => { await made.connector.stop(); await rm(directory, { recursive: true, force: true }); });
+  await made.list([], HOME);
+  let rows: unknown;
+  assert.equal(await waitUntil(() => {
+    void made.connector.agentRestarts().then((answer) => { rows = answer.state === "listed" && answer.entries.length > 0 ? answer.entries : rows; });
+    return rows !== undefined;
+  }, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  assert.deepEqual((rows as { reason: string; paneId: string }[]).map((row) => [row.reason, row.paneId]), [["switch open", "w1:p1"]]);
+});
+
+void test("a save through the connector takes a hand-started agent's mode from its session, not its arguments", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-switch-mode-"));
+  const path = join(directory, "agent-identities.json");
+  const argv = ["claude", "--dangerously-skip-permissions"];
+  const made = connectorLists(path, { allowBypass: true,
+    livePermissionMode: new LivePermissionModeReader({ readClaude: () => Promise.resolve("auto"), codex: undefined, onDiagnostic: () => undefined }),
+    daemonClient: { request: (_node: string, method: string) => Promise.resolve(method === "agent.list"
+      ? { type: "agent_list", agents: [{ ...listedOn("session-1"), pane_id: "w1:p1" }] }
+      : { type: "pane_process_info", process_info: { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv }] } }) } as unknown as NonNullable<FleetConnectorOptions["daemonClient"]> });
+  t.after(async () => { await made.connector.stop(); await rm(directory, { recursive: true, force: true }); });
+  made.sockets.latest().receive(serializeFrame({ type: "connector.action.request", requestId: "save", nodeId: "gateway",
+    action: "agent.switch", budgetMs: 10_000, fence: 0, daemonGeneration: 1, payload: save }));
+  assert.equal(await waitUntil(() => made.sockets.latest().sent.some((frame) => frame.includes("connector.action.reply")),
+    CONNECTOR_TEST_HANG_CEILING_MS), true);
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok", made.sockets.latest().sent.join("\n"));
+  assert.deepEqual(read.records.map((record) => record.launchSettings?.permissionMode), ["default"],
+    made.sockets.latest().sent.join("\n"));
 });

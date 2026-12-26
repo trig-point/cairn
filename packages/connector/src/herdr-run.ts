@@ -93,11 +93,14 @@ export class HerdrRun {
     if (records === undefined || this.missing !== undefined) return;
     this.missing = new Map();
     // Herdr 0.9.5 restores every pane before it answers, so a home can only come from this first list.
-    for (const { cairnAgentId, attached, lastBoundPaneId, lastBoundTerminalId } of records) {
-      if (attached === undefined || lastBoundTerminalId === undefined || panes.some((pane) => pane.terminalId === lastBoundTerminalId)) continue;
-      const pane = panes.find((candidate) => candidate.paneId === lastBoundPaneId);
+    for (const { cairnAgentId, attached, lastBoundPaneId, lastBoundTerminalId, switch: saved } of records) {
+      // An open switch holds its own home, for an agent that no mark names.
+      const open = saved !== undefined && saved.state !== "closed" ? saved.home : undefined;
+      const terminal = open?.terminalId ?? (attached === undefined ? undefined : lastBoundTerminalId);
+      if (terminal === undefined || panes.some((pane) => pane.terminalId === terminal)) continue;
+      const pane = panes.find((candidate) => candidate.paneId === (open?.paneId ?? lastBoundPaneId));
       if (pane !== undefined) this.homes.set(cairnAgentId, { terminalId: pane.terminalId, paneId: pane.paneId });
-      this.missing.set(cairnAgentId, {});
+      if (attached !== undefined) this.missing.set(cairnAgentId, {});
     }
   }
 }
