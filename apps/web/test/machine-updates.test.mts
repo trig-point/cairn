@@ -281,8 +281,13 @@ void test("on a phone with agents waiting, an open installer output leaves the p
     await receive(page, { type: "machine.update.result", requestId, result: { kind: "output", nodeId: NODE, runId: FIRST, output: "installer line\n".repeat(80) } });
     await row(page).getByText("Output (code 7)").click();
     await row(page).locator("pre").waitFor();
-    const main = (await page.locator("main").boundingBox())!;
-    assert.ok(main.height >= 120, `the page keeps ${String(main.height)} px`);
+    const updates = await page.getByRole("region", { name: "Machine updates" }).evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return { share: element.getBoundingClientRect().height / window.innerHeight, scrolled: element.scrollTop > 0 };
+    });
+    assert.ok(updates.share <= 0.25, `the row takes ${String(updates.share)} of the height`);
+    assert.equal(updates.scrolled, true);
+    assert.ok((await page.locator("main").boundingBox())!.height > 0, "the page below is not squeezed out");
   }, undefined, { width: 360, height: 640 }));
 
 void test("a refused click stays with its machine in the settings, and the row shows in the corpus pages too", () =>
