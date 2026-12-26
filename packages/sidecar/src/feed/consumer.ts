@@ -919,7 +919,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       sessionId: record.sessionId,
       status: record.snapshot.agent_status,
       agentKind: agentKindForSnapshot(record.snapshot),
-      // What the browser was last shown, which is what an automatic write must not contradict.
       inputState: (record.screenMessage ?? record.message)?.state,
     };
   }
