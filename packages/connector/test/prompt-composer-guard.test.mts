@@ -711,6 +711,20 @@ void test("a session command refuses a different terminal with the same pane and
   assert.equal(daemon.typed(), false);
 });
 
+void test("a command list that closes is delivered, and a dialog that stays is a menu", hang, async () => {
+  const listed = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  listed.status = "idle";
+  listed.afterPrompt = () => { listed.screens = [fixture("slash-autocomplete"), fixture("slash-autocomplete")]; };
+  const closed = await sendPrompt(listed, false, SESSION_COMMAND_OPTIONS);
+  assert.deepEqual(closed.outcome === "ok" ? closed.result : closed, { accepted: true, sessionCommand: "delivered" });
+  const asking = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  asking.status = "idle";
+  asking.afterPrompt = () => { asking.screen = QUESTION_SCREEN; };
+  const stayed = await sendPrompt(asking, false, SESSION_COMMAND_OPTIONS);
+  assert.deepEqual(stayed.outcome === "ok" ? stayed.result : stayed, { accepted: true, sessionCommand: "menu-open" });
+  assert.ok(asking.methods().filter((method) => method === "pane.read").length > 2, "read again before answering");
+});
+
 void test("a question appearing after a session command write replaces the delivered result", hang, async () => {
   const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
   daemon.status = "idle";
