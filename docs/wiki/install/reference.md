@@ -435,6 +435,9 @@ this machine:
 cairn model-gateway stop --yes; if ($LASTEXITCODE -eq 0) { wsl --shutdown }
 ```
 
+If the window closes during the stop, run `cairn model-gateway stop` again. It waits for a gateway
+that is still closing.
+
 When WSL is back, the gateways start with it. If one doesn't, run `cairn model-gateway start`. It
 starts every gateway that is down and names any that doesn't answer.
 

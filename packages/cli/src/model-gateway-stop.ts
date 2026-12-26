@@ -116,7 +116,7 @@ async function consent({ print, stdinIsTerminal, loginPrompt }: GatewayStopConte
 
 type Stopped = Readonly<{ ended: readonly StoppedServer[]; closing: readonly Server[] }>;
 
-/** One stop for all of them. Never a second: another SIGTERM can end TeamClaude at once, with code 0. */
+/** One stop for all of them. Never a second in one run: another SIGTERM can end TeamClaude at once, with code 0. codex-lb goes on closing. */
 async function stopAll(run: StopRun, up: readonly Server[]): Promise<Stopped> {
   const limit = Math.max(...up.map((server) => MODEL_GATEWAY_STOP_SECONDS[server.kind])) * 1000;
   return installWait(run, `closing ${names(up)}`, run.clock, async () => {
@@ -215,11 +215,21 @@ async function startAndWait(run: StopRun, down: readonly Server[], expected: rea
       run.context.print(`Docker could not start ${server.state.name}.`);
       return server;
     }));
-    const deadline = run.clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
     const answers = async (server: Server) => {
       if (refused.includes(server)) return false;
+      // A stop whose window was closed can still be ending a server that Docker calls running; it is started once it has ended.
+      let mayBeClosing = !down.includes(server);
+      let deadline = run.clock.now() + Math.max(TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, mayBeClosing ? MODEL_GATEWAY_STOP_SECONDS[server.kind] * 1000 : 0);
       while (true) {
         if (await (run.context.probe ?? answersOnPort)(server.kind, server.port, Math.max(1, deadline - run.clock.now())) && await isRunning(server)) return true;
+        if (mayBeClosing) {
+          const state = await readState(run.adapter, server.state.id, true);
+          if (typeof state === "object" && !isUp(state)) {
+            mayBeClosing = false;
+            await docker(run.adapter, ["container", "start", server.state.id], undefined);
+            deadline = run.clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
+          }
+        }
         if (run.clock.now() >= deadline) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
       }

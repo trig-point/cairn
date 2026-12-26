@@ -5804,6 +5804,11 @@ const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: 
   { label: "brings back a codex-lb whose owner named its image by ID", arrange: ({ save, gateway }) => save({ resources: namedImage(gateway.resources) }), code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
   { label: "names a server that Docker refused, although its port answers", arrange: ({ adapter, codex }) => { failDocker(adapter, (args) => args[1] === "start" && args.includes(codex.containerId)); answerFor(codex, adapter); },
     code: 1, says: ["Docker could not start codex-lb.", "No answer from: codex-lb."], up: ["teamclaude", "cliproxyapi", "other"] },
+  { label: "waits for a codex-lb that an interrupted stop still closes, then starts it", arrange: ({ codex, clock }) => {
+    const ports = codex.ports;
+    Object.assign(codex, { running: true, ports: {} });
+    clock.schedule(() => { Object.assign(codex, { running: false, ports }); }, 70_000);
+  }, code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
   { label: "names a server that keeps restarting, although its port answers", arrange: ({ adapter, codex }) => { codex.restarting = true; answerFor(codex, adapter); },
     code: 1, says: ["No answer from: codex-lb."], up: [...ALL_GATEWAYS, "other"] },
 ];
@@ -5825,6 +5830,16 @@ for (const { label, silent, arrange, code, says, up = ALL_GATEWAYS } of startCas
   assert.equal(await runModelGatewayStopCommand(["start"], { ...gateway.context, probe }), code);
   assert.deepEqual(gateway.output, says);
   assert.deepEqual(upNow(gateway), up);
+});
+
+void test("gateway stop run again waits for a codex-lb that is still closing", async (t) => {
+  const { context, output, stopTakes, adapter } = await stoppable(t);
+  stopTakes(MODEL_GATEWAY_STOP_SECONDS.codex * 1000);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], context), 1);
+  output.length = 0;
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], context), 0);
+  assert.deepEqual(output, CLEAN);
+  assert.deepEqual([...adapter.containers.values()].map((container) => [container.running, container.exitCode]), [[false, 0], [false, 0], [false, 0]]);
 });
 
 void test("gateway stop shows a step for every wait", async (t) => {
