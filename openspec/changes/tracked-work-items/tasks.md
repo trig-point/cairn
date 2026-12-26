@@ -322,9 +322,9 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.30. It compares the pull request's own last commit, never the squash commit, with the last review recorded before the merge. Tests: a review recorded after the merge; a merge stored without the commit; no review; a result that was not recorded.
 - [x] 9.34 The host keeps the evidence of what happened to a ticket after the board named its next step (CAI-7060)
   Split from 9.30, whose approach check found that most sources keep only their newest value. The board's setting stays empty until this is installed. Tests: each reason why an entry ends; a restart and a gap; a ticket that got a new key; a damaged row beside a good entry.
-- [ ] 9.35 A click on a project selects it at once, and its last content shows while the page reads again (CAI-7088)
+- [x] 9.35 A click on a project selects it at once, and its last content shows while the page reads again (CAI-7088)
   Today the old project stays on screen until the answer arrives, about three seconds. Tests: a second click before the first answer; a late answer of the first click; a failed read; a project opened before; the way back to a link's ticket.
-- [ ] 9.36 A box on the map says only what it waits for when that is known, without "Waiting" beside it (CAI-7089)
+- [x] 9.36 A box on the map says only what it waits for when that is known, without "Waiting" beside it (CAI-7089)
   The full text stays in the tooltip, and the colour that marks a waiting box stays. Tests: a known reason; no reason; the list below the map.
 - [ ] 9.37 The review store sends when a round started, so a round counts at its start and not only when it was recorded (CAI-7083)
   Split from 9.30, which accepts the field before anything sends it. Tests: a round with a start; an older round without one; a start after the end.
