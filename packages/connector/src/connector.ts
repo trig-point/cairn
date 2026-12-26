@@ -75,7 +75,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -122,6 +122,7 @@ import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
 import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
+import { shellPrompt } from "./shell-prompt.ts";
 import { geminiIsBack } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
@@ -519,6 +520,10 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
   };
 }
 
+function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId) };
+}
+
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass"> {
   return options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass };
 }
@@ -857,6 +862,7 @@ export class FleetConnector {
           agentRestarts: async (dismiss, assertWanted) => await this.restartSweep?.answer(dismiss, assertWanted)
             ?? { state: "off", ...(dismiss === undefined ? {} : { refused: "this machine restarts nothing" }) },
           cancelMissingSwitch: async (id, assertWanted) => await this.restartSweep?.cancelSwitch(id, assertWanted) ?? "not-missing",
+          ...livePermissionOptions(options),
           ...bypassOptions(options),
           ...(options.agentIdentities === undefined ? {} : { identities: options.agentIdentities.port }),
           sessionSettings: options.sessionSettings,
@@ -1109,10 +1115,29 @@ export class FleetConnector {
 
   private createRestartSweep(): RestartSweep | undefined {
     const { restartResume: binding, herdrUpgradeStateRoot: lockRoot, agentIdentities: identities, daemonClient, agentProfileStateRoot } = this.options;
-    if (binding === undefined || lockRoot === undefined || identities === undefined || daemonClient === undefined) return undefined;
+    if (lockRoot === undefined || identities === undefined || daemonClient === undefined) return undefined;
     const nodeId = this.options.credential.nodeId;
+    const { updateSwitch, completeSwitch } = identities.port;
+    const processReader = identities.processes?.reader;
+    const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
+      update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
+      complete: async (switchId: string) => await completeSwitch(switchId),
+      readBirth: async (pid: number) => await processReader.readBirth(pid),
+      read: async (switchId: string) => {
+        const store = await identities.port.read();
+        return store.kind === "ok" ? store.records.find((record) => record.switch?.id === switchId)?.switch : undefined;
+      },
+      readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
+        (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+      shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
+      readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
+      settingsBypass: async (argv: readonly string[], cwd: string) =>
+        await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
+    };
+    if (binding === undefined && switches === undefined) return undefined;
     return new RestartSweep({
-      gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)),
+      ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),
+      ...(switches === undefined ? {} : { switches }),
       takeUpgradeLock: async () => await takeHerdrUpgradeLock(lockRoot),
       herdrSession: identities.port.herdrSession,
       read: async () => await identities.port.read(),
@@ -2203,7 +2228,7 @@ export class FleetConnector {
       ...resume,
       ...launchModels,
       ...launchStatus,
-      ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const } : {}),
+      ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,

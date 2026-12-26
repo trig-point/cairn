@@ -33,6 +33,7 @@ export {
   parseHerdrAgentAndPaneListResponses,
   parseHerdrAgentListResponse,
   parseHerdrFeedEvent,
+  parseHerdrListedPanes,
   type ListedPane,
 } from "./events.ts";
 export {

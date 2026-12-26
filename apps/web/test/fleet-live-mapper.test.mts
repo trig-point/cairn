@@ -128,6 +128,13 @@ void test("recovery clears the previous unavailable state and reason", () => {
   assert.equal(propertyValue(machineFeed, "reason"), undefined);
 });
 
+void test("shows per machine whether it can clear an input line", () => {
+  const offered = reduceFleetMessage(emptySnapshot(), { ...feedStatus("machine-a", "feed-available"), clearLine: true }, firstObservedAt);
+  assert.equal(offered.feeds[0]?.clearLine, true);
+  const withdrawn = reduceFleetMessage(offered, feedStatus("machine-a", "feed-available"), secondObservedAt);
+  assert.equal(withdrawn.feeds[0]?.clearLine, undefined);
+});
+
 void test("keeps an unfinished agent list on the machine's feed until a status stops saying so", () => {
   const unfinished = reduceFleetMessage(
     emptySnapshot(),
