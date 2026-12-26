@@ -769,9 +769,9 @@ void test("through the connector, the list that shows an agy gone is judged with
   { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" }, async (context) => {
     const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-connector-"));
     const geminiHome = join(directory, "gemini");
-    await mkdir(join(geminiHome, "antigravity-cli", "presence"), { recursive: true });
+    await mkdir(join(geminiHome, "presence"), { recursive: true });
     // This process stands in for agy: it holds the lock of the conversation it moved to.
-    const lock = await open(join(geminiHome, "antigravity-cli", "presence", `${CLEARED}.lock`), "w");
+    const lock = await open(join(geminiHome, "presence", `${CLEARED}.lock`), "w");
     context.after(async () => { await lock.close(); await rm(directory, { recursive: true, force: true }); });
     const summaries = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
     summaries.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
@@ -782,9 +782,14 @@ void test("through the connector, the list that shows an agy gone is judged with
       lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
     await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
 
+    // Reading a process start time holds nothing open, so the test does while it waits for the sync.
+    const alive = setInterval(() => undefined, 1_000);
+    context.after(() => clearInterval(alive));
     let listener: FeedEventListener | undefined;
     let listedSession = MINE;
-    const held = Promise.withResolvers<void>();
+    // The sync asks for a list when it first reads the lock, and again when its pass has reported.
+    const reported = Promise.withResolvers<void>();
+    let asked = 0;
     const rotations: SessionRotation[] = [];
     const sockets = fakeSockets();
     const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), onDiagnostic: () => undefined,
@@ -796,13 +801,14 @@ void test("through the connector, the list that shows an agy gone is judged with
         return Promise.resolve({ process_info: { foreground_process_group_id: process.pid,
           foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } });
       }
+      if (method === "pane.report_agent_session") listedSession = CLEARED;
       return Promise.resolve(method === "agent.get" ? { agent: {} } : {});
     } };
     const connector = shutdownFixture({
       socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), transcript: { geminiHome },
       daemonClient: daemon as unknown as HerdrDaemonClient,
       feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; },
-        refresh: () => held.resolve() },
+        refresh: () => { asked += 1; if (asked === 2) reported.resolve(); } },
       agentIdentities: { ...identities, hintWriter, processes: {
         reader: { observe: () => undefined, resetFeed: () => undefined, readingFor: () => ({ process: LAUNCH_PROCESS, listedSession }) },
         rotations: { write: (updates: readonly SessionRotation[]) => { rotations.push(...updates); } },
@@ -826,12 +832,13 @@ void test("through the connector, the list that shows an agy gone is judged with
     };
 
     await list([agy(MINE)]);
-    await held.promise;
-    listedSession = CLEARED;
-    await list([agy(CLEARED)]);
-    // A rotation is written later, and asks then what the terminal's agy was last seen holding.
-    assert.equal(rotations.at(-1)?.heldNow?.(), CLEARED);
+    await reported.promise;
+    // One turn of the loop, so the pass has ended and the next list starts one of its own.
+    await new Promise((done) => setImmediate(done));
     await list([]);
     assert.equal(await mark(), true, "agy quit after the sync read its other conversation");
-    assert.equal(rotations.at(-1)?.heldNow?.(), CLEARED, "still answered after the quit");
+    // A rotation is written later, and asks then what the terminal's agy was last seen holding.
+    await list([agy(CLEARED)]);
+    await list([]);
+    assert.equal(rotations.at(-1)?.heldNow?.(), CLEARED);
   });
