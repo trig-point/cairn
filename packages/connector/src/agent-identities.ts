@@ -74,7 +74,7 @@ export type AgentIdentityRecord = Readonly<{
  * of a `waiting` agent not yet proved gone. Whoever stops waiting for a start moves it to `stopped`.
  */
 /** Where the agent is: it follows the list while the checked process lives there, and then stays. */
-export type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
+type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
 
 export type SavedSwitch = AgentSwitch & Readonly<{
   sessionId: string;
@@ -535,7 +535,7 @@ function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitc
 }
 
 /** Cancel and dismiss of a missing agent, as one write with the removal of its mark. */
-export function dismissedSwitch(saved: SavedSwitch): SavedSwitch | undefined {
+function dismissedSwitch(saved: SavedSwitch): SavedSwitch | undefined {
   return saved.state === "closed" ? undefined : closedSwitch(saved, "cancelled");
 }
 
