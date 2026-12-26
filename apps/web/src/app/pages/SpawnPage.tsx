@@ -60,6 +60,20 @@ export function paidKeyChoices(read: ProviderAccountsResult | undefined, failed:
   return { paidKeys, paidKeysUnread };
 }
 
+/** The list that Settings reads, which only a signed-in operator is given; read once Claude is chosen. */
+function usePaidKeys(operator: boolean) {
+  const [claudeChosen, setClaudeChosen] = useState(false);
+  const readPaidKeys = useCallback(() => setClaudeChosen(true), []);
+  const claudeAccounts = useQuery({
+    queryKey: ["spawn", "claude-accounts"],
+    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
+    enabled: claudeChosen && operator,
+    retry: false,
+    gcTime: 0,
+  });
+  return { ...paidKeyChoices(claudeAccounts.data, claudeAccounts.isError), readPaidKeys };
+}
+
 export function SpawnPage(): React.JSX.Element {
   const navigate = useNavigate();
   const search = useSearch({ from: "/_authenticated/agents/new" });
@@ -84,17 +98,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const [claudeChosen, setClaudeChosen] = useState(false);
-  const readPaidKeys = useCallback(() => setClaudeChosen(true), []);
-  // The list that Settings reads, which only a signed-in operator is given.
-  const claudeAccounts = useQuery({
-    queryKey: ["spawn", "claude-accounts"],
-    queryFn: ({ signal }) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal),
-    enabled: claudeChosen && auth?.accessSession === true,
-    retry: false,
-    gcTime: 0,
-  });
-  const { paidKeys, paidKeysUnread } = paidKeyChoices(claudeAccounts.data, claudeAccounts.isError);
+  const { paidKeys, paidKeysUnread, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),

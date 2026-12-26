@@ -633,9 +633,17 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   };
 }
 
-/** A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
-function paidFieldState(isHeld: boolean, saved: Readonly<{ paidRecord?: unknown }> | undefined) {
-  return { locked: isHeld || saved !== undefined, recordUnreadable: !isHeld && saved?.paidRecord !== undefined };
+/** Shown for Claude alone. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
+function AccountField({ kind, held, saved, paidKeys, unread, value, disabled, onChange }: Readonly<{
+  kind: string;
+  held: boolean;
+  saved: Readonly<{ paidRecord?: unknown }> | undefined;
+}> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
+  if (kind !== "claude") return null;
+  return (
+    <PaidKeyField paidKeys={paidKeys} unread={unread} value={value} disabled={disabled} onChange={onChange}
+      locked={held || saved !== undefined} recordUnreadable={!held && saved?.paidRecord !== undefined} />
+  );
 }
 
 /** A resume's record holds its row's key, which is not the person's choice and stays out of the draft. */
@@ -913,11 +921,8 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
-        {(held?.kind ?? selectedAgentKind) !== "claude" ? null : (
-          <PaidKeyField paidKeys={paidKeys} unread={paidKeysUnread} value={sends.paidKey}
-            {...paidFieldState(held !== undefined, draft.resumeSessionId === undefined ? undefined : savedSession)}
-            disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
-        )}
+        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread}
+          saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
 
         <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
           parent (optional)
