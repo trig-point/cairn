@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 
 import type { AgentRestartsClient, MachineRestarts } from "../../../shared/fleet/agent-restarts.ts";
 import { railClockTime } from "../rowReadings.ts";
-import { isOpenSwitch, switchLine } from "../switchWords.ts";
+import { isOpenSwitch, switchReading } from "../switchWords.ts";
 import type { AgentRow, MachineFeed } from "../types.js";
 import { AgentRestartsContext, askRestarts, notBackKey } from "./agentRestartsContext.ts";
 import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
@@ -121,8 +121,8 @@ function MachineNotBack({ nodeId, name, live, revision, request, onRows }: {
       {entries.length > 0 && <ul>
         {entries.map((entry) => {
           const saved = entry.switch;
-          const line = saved === undefined ? undefined : switchLine(saved, entry.paneId === undefined);
-          // The machine keeps the entry of an open switch, so it is cancelled first and dismissed after.
+          const line = saved === undefined ? undefined : switchReading(saved, { paneGone: entry.paneId === undefined })?.line;
+          // An open switch has its own Cancel, which for a missing agent also removes the entry.
           const open = isOpenSwitch(saved);
           const since = list?.since === undefined ? "" : <span className="whitespace-nowrap">{` · since ${sinceText(list.since)}`}</span>;
           return (

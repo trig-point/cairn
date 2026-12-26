@@ -244,7 +244,7 @@ void test("an open switch is shown with Start and Cancel by its ID, and no comma
   const page = await blankPage();
   await mountBlock(page, { member: [listed(switched("here", "stopped", "w1:p1"), switched("gone", "stopped"))] });
   const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
-  await row("here").getByText("Did not come back: start not confirmed").waitFor();
+  await row("here").getByText("Start not confirmed").waitFor();
   await row("gone").getByText("Did not come back: pane gone").waitFor();
   assert.equal(await row("gone").getByRole("button", { name: "Start" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: /^(Copy|Dismiss)$/u }).count(), 0);
@@ -347,5 +347,22 @@ void test("a switch that a running agent's row shows is not listed as not back",
   });
   await rows.nth(1).waitFor({ state: "detached" });
   assert.match(await rows.first().textContent() ?? "", /^away/u);
+  await page.close();
+});
+
+void test("Not started is said only on a refusal, with the list sent beside it, and goes when the switch changes", async () => {
+  const page = await blankPage();
+  await page.clock.install();
+  const stopped = listed(switched("here", "stopped", "w1:p1"));
+  const waiting = listed(switched("here", "waiting", "w1:p1"));
+  await mountBlock(page, { member: [stopped, { ...silent, unconfirmed: true }, stopped, { ...stopped, refused: "busy" }, waiting] });
+  const start = page.getByRole("button", { name: "Start" });
+  await start.click();
+  await page.getByRole("alert").getByText("Not confirmed").waitFor();
+  await start.click();
+  await page.getByRole("alert").getByText("Not started").waitFor();
+  await page.clock.runFor(10_000);
+  await page.getByText("Switching to bypass").waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
   await page.close();
 });

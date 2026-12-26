@@ -2545,6 +2545,7 @@ export type AgentRestartsResultMessage = {
     since?: string | undefined;
     reason?: string | undefined;
     refused?: string | undefined;
+    unconfirmed?: boolean | undefined;
     entries?: Array<{
       cairnAgentId: string;
       name?: string | undefined;

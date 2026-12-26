@@ -43,29 +43,40 @@ function reasonWords(reason: AgentSwitchReason | undefined, detail: string | und
   }
 }
 
-/** The row's one line about a saved switch, or nothing once it is done or cancelled. */
-export function switchLine({ state, permissionMode, reason, detail }: RowSwitch, paneGone = false): string | undefined {
+/**
+ * The line about a saved switch and whether Start goes with it, so that the two cannot differ.
+ * Nothing once it is done or cancelled. `running` is true where an agent is on the row.
+ */
+export function switchReading({ state, permissionMode, reason, detail }: RowSwitch,
+  { running = false, paneGone = false }: Readonly<{ running?: boolean; paneGone?: boolean }> = {}):
+  Readonly<{ line: string; start: boolean }> | undefined {
+  const still = (line: string) => ({ line, start: false });
   if (state === "switched") return undefined;
-  if (state === "waiting" || state === "starting") return `Switching to ${permissionMode}`;
+  if (state === "waiting" || state === "starting") return still(`Switching to ${permissionMode}`);
   const why = reasonWords(paneGone && state === "stopped" ? "no-home-pane" : reason, detail);
-  if (state === "stopped") return why === undefined ? "Did not come back" : `Did not come back: ${why}`;
-  if (why === undefined) return undefined;
-  return reason === "conversation-changed" ? "Conversation changed" : `Not switched: ${why}`;
+  if (state === "closed") {
+    if (why === undefined) return undefined;
+    return still(reason === "conversation-changed" ? "Conversation changed" : `Not switched: ${why}`);
+  }
+  // The machine gives mode-unread only after it found a process on the conversation.
+  if (reason === "mode-unread") return still("Running, mode unread");
+  if (running) return still("Running, not switched");
+  const gone = paneGone || reason === "no-home-pane";
+  // An unconfirmed start may have worked, so the words claim neither way.
+  if (reason === "start-unconfirmed" && !gone) return { line: "Start not confirmed", start: true };
+  return { line: why === undefined ? "Did not come back" : `Did not come back: ${why}`, start: !gone };
 }
 
 /** Whether a row has a switch line to show, and so anything to frame. */
 export const showsSwitch = ({ agentSwitch }: Pick<AgentRow, "agentSwitch">): boolean =>
-  agentSwitch !== undefined && switchLine(agentSwitch) !== undefined;
+  agentSwitch !== undefined && switchReading(agentSwitch) !== undefined;
 
 /** A switch that can still take effect, or still waits for the person. */
 export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
   saved !== undefined && saved.state !== "closed" && saved.state !== "switched";
 
 /** What a switch ends besides the turn, said before the click. */
-export function restartCosts({ agentKind, background, assignment }: Pick<AgentRow, "agentKind" | "background" | "assignment">): string[] {
+export function restartCosts({ agentKind, assignment }: Pick<AgentRow, "agentKind" | "assignment">): string[] {
   if (agentKind !== "claude") return [];
-  return [
-    ...(background === true ? ["Background commands will stop"] : []),
-    ...(assignment === "question" || assignment === "blocked" ? ["The open question will be declined"] : []),
-  ];
+  return assignment === "question" || assignment === "blocked" ? ["The open question will be declined"] : [];
 }

@@ -163,3 +163,23 @@ void test("Start from an automation session is refused, also with a signed-in op
     assert.deepEqual(actions, []);
   }
 });
+
+void test("an operator-origin caller who is not a live operator is refused Start", async () => {
+  const actions: unknown[] = [];
+  const caller = { accessRequired: true, inputOrigin: "operator", automationExpiresAt: later() };
+  const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), caller, WITH_SWITCH);
+  assert.equal(sent[0]?.type === "error" ? sent[0].code : sent[0]?.type, "operator-session-required");
+  assert.deepEqual(actions, []);
+});
+
+void test("an unknown step is not a refusal, and neither is lost with the list", async () => {
+  for (const [settlement, step] of [[{ outcome: "unknown", cause: "deadline" }, { unconfirmed: true }],
+    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }]] as const) {
+    const dispatch = ((_nodeId: string, _caller: unknown, action: UplinkActionName) => ({ kind: "dispatched",
+      settled: Promise.resolve({ settlement: action === "agent.switch" ? settlement : { outcome: "unknown", cause: "deadline" } }),
+    })) as unknown as MachineAuthorityRegistry["dispatch"];
+    const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "cancel" }, dispatch, operator(), WITH_SWITCH);
+    assert.deepEqual(sent, [{ type: "agent.restarts.result", requestId: "ask-1",
+      machines: [{ nodeId: "answers", state: "no-answer", reason: "deadline", ...step }] }]);
+  }
+});

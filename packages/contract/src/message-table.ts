@@ -3165,6 +3165,8 @@ export const wireMessageTable = {
             reason: { ...nonEmptyStringField, optional: true },
             /** Why a dismissal took nothing away. */
             refused: { ...nonEmptyStringField, optional: true },
+            /** Nobody knows whether the switch step was done. */
+            unconfirmed: { kind: "boolean", optional: true },
             entries: {
               kind: "array",
               optional: true,

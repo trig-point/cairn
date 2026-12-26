@@ -34,23 +34,28 @@ function restartsCaller(nodeId: string): AuthorityCaller {
 
 type SwitchAct = Readonly<{ step: "start" | "cancel"; switchId: string }>;
 
-/** Why the machine did not act on the switch, or nothing when it did. */
-async function actOnSwitch(options: AgentRestartsOptions, nodeId: string, act: SwitchAct): Promise<string | undefined> {
-  if (!options.capabilitiesFor(nodeId).includes("agent.switch")) return "its Cairn saves no switch";
+/** What came of a switch step: nothing where it was done. */
+type StepAnswer = Readonly<{ refused?: string; unconfirmed?: true }>;
+
+async function actOnSwitch(options: AgentRestartsOptions, nodeId: string, act: SwitchAct): Promise<StepAnswer> {
+  if (!options.capabilitiesFor(nodeId).includes("agent.switch")) return { refused: "its Cairn saves no switch" };
   const outcome = options.authority.dispatch(nodeId, restartsCaller(nodeId), "agent.switch", act,
     { deadline: Deadline.after(options.callDeadlineMs, options.clock ?? monotonicNowMs), mutation: true });
-  if (outcome.kind === "refused") return refusalWords(outcome.reason);
+  if (outcome.kind === "refused") return { refused: refusalWords(outcome.reason) };
   const { settlement } = await outcome.settled;
-  if (settlement.outcome === "ok") return undefined;
-  if (settlement.outcome === "unknown") return settlement.cause;
-  return settlement.outcome === "unsupported" ? "unsupported" : refusalWords(settlement.reason);
+  if (settlement.outcome === "ok") return {};
+  if (settlement.outcome === "unknown") return { unconfirmed: true };
+  return { refused: settlement.outcome === "unsupported" ? "unsupported" : refusalWords(settlement.reason) };
 }
 
 async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss: string | undefined, act?: SwitchAct): Promise<MachineRestarts> {
-  const silent = (reason: string): MachineRestarts => ({ nodeId, state: "no-answer", reason });
-  if (!options.isConnectedFor(nodeId)) return silent("not connected");
-  if (!options.capabilitiesFor(nodeId).includes("agent.restarts")) return silent("its Cairn does not list restarts");
-  const unchanged = act === undefined ? undefined : await actOnSwitch(options, nodeId, act);
+  // Nothing was sent, so the step was not done.
+  const unsent = (reason: string): MachineRestarts => ({ nodeId, state: "no-answer", reason, ...(act === undefined ? {} : { refused: reason }) });
+  if (!options.isConnectedFor(nodeId)) return unsent("not connected");
+  if (!options.capabilitiesFor(nodeId).includes("agent.restarts")) return unsent("its Cairn does not list restarts");
+  const step = act === undefined ? undefined : await actOnSwitch(options, nodeId, act);
+  // What came of the step is told also where the list after it is lost.
+  const silent = (reason: string): MachineRestarts => ({ nodeId, state: "no-answer", reason, ...step });
   const outcome = options.authority.dispatch(nodeId, restartsCaller(nodeId), "agent.restarts",
     dismiss === undefined ? {} : { dismiss },
     { deadline: Deadline.after(options.callDeadlineMs, options.clock ?? monotonicNowMs), mutation: false });
@@ -59,8 +64,7 @@ async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss
   if (settlement.outcome === "unknown") return silent(settlement.cause);
   if (settlement.outcome !== "ok") return silent(settlement.outcome === "unsupported" ? "unsupported" : refusalWords(settlement.reason));
   const { result } = settlement;
-  const refused = unchanged ?? result.refused;
-  const words = refused === undefined ? {} : { refused };
+  const words = { ...(result.refused === undefined ? {} : { refused: result.refused }), ...step };
   if (result.state === "waiting" || result.entries === undefined || result.since === undefined) return { nodeId, state: result.state, ...words };
   return { nodeId, state: result.state, since: result.since, entries: result.entries.map((entry) => ({ ...entry })), ...words };
 }

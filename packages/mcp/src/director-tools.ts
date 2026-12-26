@@ -389,9 +389,9 @@ function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolea
 	if (reply.type !== "agent.restarts.result") return failure(dismissing ? lost : "invalid-reply");
 	const listed = line(JSON.stringify(reply.machines));
 	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
-	const undone = dismissing && reply.machines.some(({state, refused}) => state === "no-answer" || refused !== undefined);
+	const undone = dismissing && reply.machines.some(({state, refused, unconfirmed}) => state === "no-answer" || refused !== undefined || unconfirmed === true);
 	if (!undone) return listed;
-	const unsure = reply.machines.some(machine => machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
+	const unsure = reply.machines.some(machine => machine.unconfirmed === true || machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
 	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
 }
 
@@ -595,7 +595,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Dismiss an agent that did not come back",
 		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
 			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId. " +
-			"switchId cancels that saved permission switch instead and keeps the entry; a closed switch is removed.",
+			"switchId cancels that saved permission switch instead. For an agent that is missing, the cancel also removes its entry, resume command included, " +
+			"and a dismissal by agentId alone also closes a stopped switch.",
 		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));

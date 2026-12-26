@@ -9,7 +9,7 @@ export function SwitchNote({ row }: Readonly<{ row: AgentRow }>): React.JSX.Elem
   if (saved === undefined || !showsSwitch(row)) return null;
   return (
     <div className="fleet-rail__switch" role="group" aria-label={`Permission switch of ${row.name}`}>
-      <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} />
+      <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} running />
     </div>
   );
 }
