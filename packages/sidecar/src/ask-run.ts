@@ -109,11 +109,17 @@ function createCommandRuns<Run extends CommandRun>(options: CommandRunOptions, k
   const caller = (nodeId: string) => callerOf(nodeId, { ownerId: RUNNER });
   const report = (error: unknown) => diagnostics(`${kind.label} failed: ${error instanceof Error ? error.message : String(error)}`);
 
-  /** Undefined once the sidecar is closing: the next one reads the row and goes on from there. */
+  /**
+   * Undefined once the sidecar is closing: the next one reads the row and goes on from there. Also undefined when the
+   * run moved on while `run` waited for its machine, because the change was decided for a state that is over.
+   */
   function change(run: Run, patch: Partial<CommandRun>): Run | undefined {
     const db = database();
-    if (db === undefined) return undefined;
-    const next: Run = { ...run, ...patch };
+    const current = db === undefined ? undefined : kind.terminalRun(db, run.terminalId);
+    if (db === undefined || current?.state !== run.state || current.nonce !== run.nonce) return undefined;
+    // Nothing runs in a terminal that was closed meanwhile; the next read ends the run.
+    if (patch.state === "running" && record.rows()?.every(row => row.id !== run.terminalId) === true) return undefined;
+    const next: Run = { ...current, ...patch };
     kind.saveRun(db, next);
     if (next.state !== run.state) {
       const exit = next.exitCode === undefined ? "" : `, exit code ${String(next.exitCode)}`;
