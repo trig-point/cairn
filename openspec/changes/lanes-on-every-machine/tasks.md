@@ -560,10 +560,14 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
 - [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
 - [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
-- [ ] 12.87 CAI-7062 A permission switch works for a Claude agent in a worktree, instead of hanging at Claude Code's question or losing the worktree (depends on: 12.73)
-  - Claude Code deletes an unchanged worktree at /exit and asks about a changed one; ended by a signal it does neither.
+- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93)
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
-- [ ] 12.89 CAI-7063 On Windows, a permission switch no longer deletes a Claude agent's worktree or hangs at Claude Code's question (depends on: 12.87)
+- [ ] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90)
+- [ ] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73)
+- [ ] 12.91 CAI-7067 The row shows an open permission switch, with Start and Cancel when the agent does not come back (depends on: 12.73)
+  - Built beside 12.90 against its pushed shape (director, Dec 25); merged after 12.93.
+- [ ] 12.92 CAI-7068 A Gemini agent's permission switch is saved first too, so it comes back when it ends late (depends on: 12.87, 12.66)
+- [ ] 12.93 CAI-7069 The agent's own machine starts an agent again from its saved permission switch, once and in the same pane, whatever ended it (depends on: 12.90)
 
 ## Keel
 
@@ -818,9 +822,13 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.84", "ticket": "CAI-7037", "noPr": null, "dependsOn": ["12.82"], "complexity": "standard", "gate": "none" },
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
     { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
-    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.73"], "complexity": "standard", "gate": "none" },
+    { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93"], "complexity": "judgment", "gate": "none" },
     { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" },
-    { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.87"], "complexity": "standard", "gate": "none" }
+    { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
+    { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.73"], "complexity": "standard", "gate": "none" },
+    { "task": "12.92", "ticket": "CAI-7068", "noPr": null, "dependsOn": ["12.87", "12.66"], "complexity": "standard", "gate": "none" },
+    { "task": "12.93", "ticket": "CAI-7069", "noPr": null, "dependsOn": ["12.90"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

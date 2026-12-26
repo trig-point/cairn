@@ -73,6 +73,8 @@ export type RawAgentSnapshot = Readonly<{
   // it works, and on older daemons.
   completion_seq?: number;
   cwd?: string | null;
+  /** The folder of the agent's own process; `cwd` is the pane shell's. Herdr gives none on Windows. */
+  foreground_cwd?: string | null;
   name?: string | null;
   restored_name?: string;
   parent_agent_id?: string | null;

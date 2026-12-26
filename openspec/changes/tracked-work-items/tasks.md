@@ -268,7 +268,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Round, result and the commit it judged, from the records reviews write today, for the host only and without review text. Tests: a corrected round 1 recorded after round 2 is not the last round; "could not be read" stays apart from "no review yet"; an existing store keeps its data.
 - [x] 9.7 One function names the next step or the stop for each ticket on the board (CAI-6969)
   One next step or one stop of a fixed type, from stored facts only. A judgment ticket with no recorded approach check gets that check as its next step; a check that did not approve is a stop. What the list does not cover is a stop of its own type. Approved with an approach check on Dec 24, which moved two of its inputs to 9.13 and 9.14; until they land, the function reads them as "not recorded". Tests: one for each rule, and a replay of twelve tickets of Dec 24.
-- [ ] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
+- [x] 9.8 The host records the board's next steps for the projects a live setting names (CAI-6970)
   The setting holds the project names, the highest number of them, and the review round from which the operator is always asked. A change counts without a restart. Tests: no project by default; one record per change, not per poll.
 - [ ] 9.9 The page shows the board's next steps, how often they matched, and the last two of the four numbers (CAI-6971)
   It shows what 9.28, 9.29 and 9.30 give, with the stops by type in three groups. Tests: a record that cannot be read; a project that the setting does not name; a week that was recorded only in part.
@@ -318,7 +318,7 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
 - [x] 9.32 The board's rules say when a stop is really cleared, for every kind of stop (CAI-7057)
   Split from 9.8, whose pass is the only caller. For each stop a table names the facts that can hide it. Tests, over the whole table: a stop hidden by each fact stays uncleared; a stop whose condition is gone is cleared; a stop without a line fails.
-- [ ] 9.33 The host counts how often a pull request was merged at a commit that nobody reviewed (CAI-7059)
+- [x] 9.33 The host counts how often a pull request was merged at a commit that nobody reviewed (CAI-7059)
   Split from 9.30. It compares the pull request's own last commit, never the squash commit, with the last review recorded before the merge. Tests: a review recorded after the merge; a merge stored without the commit; no review; a result that was not recorded.
 - [ ] 9.34 The host keeps the evidence of what happened to a ticket after the board named its next step (CAI-7060)
   Split from 9.30, whose approach check found that most sources keep only their newest value. The board's setting stays empty until this is installed. Tests: each reason why an entry ends; a restart and a gap; a ticket that got a new key; a damaged row beside a good entry.
