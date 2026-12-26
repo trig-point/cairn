@@ -2037,7 +2037,8 @@ void test("the operator's status of an out-of-date machine carries its update co
     assert.equal(statusFor(lane)?.updateCommand, undefined, `${state}, lane`);
   };
 
-  await dial({ protocolVersion: CONNECTOR_PROTOCOL_VERSION_MIN - 1, build: "b".repeat(40) });
+  // Without a build, only its protocol number can say that this machine is behind.
+  await dial({ protocolVersion: CONNECTOR_PROTOCOL_VERSION_MIN - 1 });
   await both((status) => status?.unavailable === "version-mismatch", "the refused machine");
   check(true, "refused");
   const older = await dial({ build: "b".repeat(40), harness: harness("b".repeat(40), 8) });
