@@ -373,8 +373,8 @@ interface AgentRouteResolution {
   readonly routeTarget: AgentRouteTarget | null;
   readonly paneAgent: SessionAgentRow | null;
   readonly actionSelection: AgentSelection | null;
-  readonly shownAgent: SessionAgentRow | null;
-  readonly waitingForMachine: MachineFeed | undefined;
+  readonly terminalAgent: SessionAgentRow | null;
+  readonly paused: AgentPageCenterInput["paused"];
 }
 
 function useAgentRouteTarget(
@@ -393,7 +393,19 @@ function useAgentRouteTarget(
   const actionSelection = paneAgent === null ? null : selectionForRow(paneAgent);
   const shownAgent = useLastShownRow(paneAgent);
   useFollowedRoute(navigate, routeTarget?.kind === "agent" && routeTarget.followed ? actionSelection : null, view, openFile);
-  return { routeTarget, paneAgent, actionSelection, shownAgent, waitingForMachine };
+  const retained = waitingForMachine !== undefined && shownAgent !== null && rowMatchesSelection(shownAgent, routeSelection)
+    ? shownAgent
+    : null;
+  // Keep the terminal target while input is paused so the last frame is not cleared.
+  const terminalAgent = paneAgent ?? retained;
+  const machineNotice = waitingForMachine === undefined ? null
+    : waitingForMachine.feed === "unreachable"
+      ? `${waitingForMachine.machineName ?? waitingForMachine.machine} is not connected`
+      : "Waiting for the machine's agent list.";
+  const paused: AgentPageCenterInput["paused"] = machineNotice === null
+    ? (snapshot === undefined ? null : changingView(routeTarget, shownAgent, snapshot))
+    : { shown: retained, machineFeed: waitingForMachine, reason: machineNotice, message: machineNotice, machineWaiting: true };
+  return { routeTarget, paneAgent, actionSelection, terminalAgent, paused };
 }
 
 /** The action row read from the unfiltered fleet, by the same selection the page resolved. */
@@ -1048,7 +1060,7 @@ export function AgentPage(): React.JSX.Element {
     : dropUnreachable(applyFeeds(fleetQuery.data));
   // The route is resolved once, following a session replacement in the same pane, and every hook
   // below reads this one row, so no action can address the old launch or a different one (CAI-2219).
-  const { routeTarget, paneAgent, actionSelection, shownAgent, waitingForMachine } = useAgentRouteTarget(
+  const { routeTarget, paneAgent, actionSelection, terminalAgent, paused } = useAgentRouteTarget(
     paneSnapshot,
     routeSelection,
     navigate,
@@ -1095,11 +1107,6 @@ export function AgentPage(): React.JSX.Element {
     }
     return sendInputForAgent(paneAgent, paneAgent.feed, paneLeaseState, sendTransport, pasteData);
   }, [paneAgent, paneLeaseState, sendTransport]);
-  const retained = waitingForMachine !== undefined && shownAgent !== null && rowMatchesSelection(shownAgent, routeSelection)
-    ? shownAgent
-    : null;
-  // Keep the terminal target while input is paused so the last frame is not cleared.
-  const terminalAgent = paneAgent ?? retained;
   const terminalPane = useTerminalPane({
     nodeId: terminalAgent?.machine ?? "",
     sessionId: terminalAgent?.sessionId ?? "",
@@ -1175,16 +1182,7 @@ export function AgentPage(): React.JSX.Element {
   }
   const selectedAgent = paneAgent;
   const selectedDeparture = routeTarget?.kind === "departed" ? routeTarget.departure : null;
-  const machineNotice = waitingForMachine === undefined ? null
-    : waitingForMachine.feed === "unreachable"
-      ? `${waitingForMachine.machineName ?? waitingForMachine.machine} is not connected`
-      : "Waiting for the machine's agent list.";
-  const paused: AgentPageCenterInput["paused"] = machineNotice === null ? changingView(routeTarget, shownAgent, snapshot)
-    : { shown: retained, machineFeed: waitingForMachine, reason: machineNotice, message: machineNotice, machineWaiting: true };
-  const selectedMachineFeed = selectedAgent === null
-    ? undefined
-    : snapshot.feeds.find((machineFeed) => machineFeed.machine === selectedAgent.machine);
-  const redirect = overviewRedirect(overviewViewRequested && waitingForMachine === undefined, selectedAgent, snapshot);
+  const redirect = overviewRedirect(overviewViewRequested && paused?.machineWaiting !== true, selectedAgent, snapshot);
   if (redirect !== null) {
     return redirect;
   }
@@ -1199,7 +1197,7 @@ export function AgentPage(): React.JSX.Element {
     selectedAgent,
     selectedDeparture,
     paused,
-    selectedMachineFeed,
+    selectedMachineFeed: paneMachineFeed,
     selectedLeaseState,
     leaseTransport,
     sendTransport,
