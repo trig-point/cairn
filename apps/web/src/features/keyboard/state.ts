@@ -1,4 +1,6 @@
 import type { ServerMessage } from "@cairn/contract";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
+import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 
 export interface KeyboardSessionKey {
   readonly nodeId: string;
@@ -63,8 +65,8 @@ export class KeyboardStateStore {
   private readonly outcomes = new Map<string, KeyboardOutcome>();
   // Kept apart from refusals so a socket closing never erases the only sign typed input went nowhere.
   private readonly droppedInput = new Map<string, KeyboardOutcome & { readonly kind: "refused" }>();
-  // Which occurrence a "Stop unconfirmed" notice is about, so a later occurrence can drop it.
-  private readonly unconfirmedStops = new Map<string, string>();
+  // The launch each "Stop unconfirmed" notice is about; the tag lives as long as the notice.
+  private readonly unconfirmedStops = new Map<string, KeyboardSessionKey>();
   private readonly pendingRequests = new Map<string, PendingKeyboardRequest>();
   private readonly listeners = new Set<KeyboardStateListener>();
   private readonly expiryListeners = new Set<(requestId: string) => void>();
@@ -229,25 +231,31 @@ export class KeyboardStateStore {
     }
   }
 
-  /** The agent is back as another occurrence: nothing about a Stop to an earlier one applies to it. */
-  public forgetEarlierStops(key: KeyboardSessionKey, occurrenceId: string): void {
-    const stateKey = keyboardStateKey(key);
-    let changed = false;
+  /**
+   * Forgets Stops aimed at a launch the machine's complete list no longer has, and returns their
+   * request ids. A list that is not complete says nothing about which launches ended.
+   */
+  public forgetDepartedStops(snapshot: FleetSnapshot, nodeId: string): readonly string[] {
+    if (!machineRosterComplete(snapshot, nodeId)) return [];
+    const listed = new Set(snapshot.agents.filter((agent) => agent.machine === nodeId).map((agent) => agent.occurrenceId));
+    const departed = (key: KeyboardSessionKey): boolean =>
+      key.nodeId === nodeId && key.targetOccurrenceId !== undefined && !listed.has(key.targetOccurrenceId);
+    const forgotten: string[] = [];
     for (const [requestId, request] of this.pendingRequests) {
-      const target = request.key.targetOccurrenceId;
-      if (request.isStop && keyboardStateKey(request.key) === stateKey && target !== undefined && target !== occurrenceId) {
+      if (request.isStop && departed(request.key)) {
         this.settlePendingRequest(requestId, request);
-        changed = true;
+        forgotten.push(requestId);
+        this.publish(request.key);
       }
     }
-    const noticed = this.unconfirmedStops.get(stateKey);
-    if (noticed !== undefined && noticed !== occurrenceId) {
-      this.unconfirmedStops.delete(stateKey);
-      changed = this.droppedInput.delete(stateKey) || changed;
+    for (const [stateKey, key] of this.unconfirmedStops) {
+      if (departed(key)) {
+        this.unconfirmedStops.delete(stateKey);
+        this.droppedInput.delete(stateKey);
+        this.publish(key);
+      }
     }
-    if (changed) {
-      this.publish(key);
-    }
+    return forgotten;
   }
 
   public markRefused(key: KeyboardSessionKey, reason: string): void {
@@ -280,7 +288,6 @@ export class KeyboardStateStore {
     this.refusals.clear();
     this.outcomes.clear();
     this.pendingCounts.clear();
-    this.unconfirmedStops.clear();
     for (const pendingRequest of this.pendingRequests.values()) {
       pendingRequest.cancelDeadline();
       pendingRequest.onDelivery?.("unknown");
@@ -294,7 +301,7 @@ export class KeyboardStateStore {
   private markStopUnconfirmed(key: KeyboardSessionKey): void {
     this.markInputDropped(key, STOP_UNCONFIRMED_NOTICE);
     if (key.targetOccurrenceId !== undefined) {
-      this.unconfirmedStops.set(keyboardStateKey(key), key.targetOccurrenceId);
+      this.unconfirmedStops.set(keyboardStateKey(key), key);
     }
   }
 
