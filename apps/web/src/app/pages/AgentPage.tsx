@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { machineNamesFromFeeds } from "../../shared/fleet/derive.ts";
 import { useTerminalView } from "../../shared/fleet/terminals.ts";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
@@ -573,6 +574,7 @@ function phoneBackFor(
 }
 
 interface AgentPageCenterInput {
+  machineNames: ReadonlyMap<string, string>;
   sessionId: string;
   selectedAgent: ReturnType<typeof selectAgent>;
   selectedDeparture: ReturnType<typeof selectDeparture>;
@@ -593,6 +595,7 @@ interface AgentPageCenterInput {
 }
 
 interface PreSessionAgentCenterInput {
+  machineNames: ReadonlyMap<string, string>;
   agent: AgentRow;
   kill: StartingKillState;
   onKill: () => void;
@@ -612,6 +615,7 @@ interface PreSessionAgentCenterInput {
 
 function renderPreSessionAgentCenter({
   agent,
+  machineNames,
   kill,
   onKill,
   normalKill,
@@ -634,6 +638,7 @@ function renderPreSessionAgentCenter({
       agent={agent}
       nameHeading={agentNameHeading(agent, machineFeed)}
       machineFeed={machineFeed}
+      machineNames={machineNames}
       currentUser={leaseTransport.store.ownerId ?? ""}
       leaseOwner={leaseState.ownerId}
       leaseState={leaseState}
@@ -734,6 +739,7 @@ function useLegacyInputClaim(
 }
 
 function renderAgentCenter({
+  machineNames,
   sessionId,
   selectedAgent,
   selectedDeparture,
@@ -755,6 +761,7 @@ function renderAgentCenter({
     return { fullScreen: false, element: (
       <AgentDeparted
         departure={selectedDeparture}
+        machineNames={machineNames}
         processPanel={<KillProcessReport occurrenceId={selectedDeparture.occurrenceId} variant="departure" />}
         onBackToBoard={onBackToBoard}
       />
@@ -765,6 +772,7 @@ function renderAgentCenter({
       ? { fullScreen: false, element: <QueryState message="Session changing. Waiting for the new session in this pane." /> }
       : { fullScreen: true, element: (
           <AgentSurface
+            machineNames={machineNames}
             {...pausedAgentSurfaceProps(changing.shown, changing.machineFeed, terminalPane, "Session changing.", true)}
             {...phoneBack}
           />
@@ -779,6 +787,7 @@ function renderAgentCenter({
   if (selectedLeaseState === undefined) {
     return { fullScreen: true, element: (
       <AgentSurface
+        machineNames={machineNames}
         {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false)}
         {...phoneBack}
       />
@@ -787,6 +796,7 @@ function renderAgentCenter({
   return { fullScreen: true, element: (
     <AgentSurface
       {...phoneBack}
+      machineNames={machineNames}
       {...createAgentSurfaceProps({
         agent: selectedAgent,
         machineFeed: selectedMachineFeed,
@@ -966,6 +976,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
         center={(
           <AgentDeparted
             departure={departure}
+            machineNames={machineNamesFromFeeds(liveSnapshot.feeds)}
             processPanel={<KillProcessReport occurrenceId={departure.occurrenceId} variant="departure" />}
             onBackToBoard={() => void navigate({ to: "/" })}
           />
@@ -982,6 +993,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     );
   }
   const preSessionCenter = renderPreSessionAgentCenter({
+    machineNames: machineNamesFromFeeds(liveSnapshot.feeds),
     agent,
     kill: startingKill,
     onKill: killStartingAgent,
@@ -1164,6 +1176,7 @@ export function AgentPage(): React.JSX.Element {
 
   const attentionItems = needsYouItems(fleetQuery.data);
   const center = renderAgentCenter({
+    machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,
     selectedAgent,
     selectedDeparture,
