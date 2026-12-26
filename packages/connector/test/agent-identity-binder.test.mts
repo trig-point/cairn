@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type FeedEventListener, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { PaidPaneReader } from "../src/model-gateway/paid-panes.ts";
+import { paidConversationsPath } from "../src/paid-conversations.ts";
 
 import {
   readAgentIdentities,
@@ -906,3 +908,57 @@ void test("through the connector, the list that shows an agy gone is judged with
     await list([]);
     assert.equal(rotations.at(-1)?.heldNow?.(), CLEARED);
   });
+
+void test("a session made inside a paid Codex pane is recorded and marked once its file proves the key of the agent's launch", async (context) => {
+  const proven = { paidKey: "work" };
+  const rows = [
+    ["after /new", [proven], true],
+    ["its file comes late", ["unreadable", "paid", proven], true],
+    ["its file names another key", [{ paidKey: "other" }], false],
+    ["after /new before the first turn, with the pane unbound", [proven], true, "01a0edd0-1c70-7811-96b6-2015f4e5bb86"],
+  ] as const;
+  for (const [name, answers, recorded, launchSession = CODEX_THREAD] of rows) {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-paid-pane-"));
+    context.after(async () => await rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "agent-identities.json");
+    const conversations = paidConversationsPath(directory);
+    const { cairnAgentId, ...stored } = record(CODEX_ID, "codex", launchSession, { launchTerminalId: "term-1", launchId: "launch-1",
+      launchSettings: { permissionMode: "default", paidKey: "work" } });
+    await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
+    const reader = new PaidPaneReader({ conversations, onDiagnostic: () => undefined, readProcessInfo: () => Promise.resolve({
+      shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20,
+        argv: ["codex", "-c", "model_provider='cairn-gateway-paid'", "-m", "paid-work/gpt-5.5"] }] }) });
+    let asked = 0;
+    const said: string[] = [];
+    let listener: FeedEventListener | undefined;
+    const sockets = fakeSockets();
+    const timer = new ManualTimer();
+    const connector = shutdownFixture({
+      socketFactory: sockets.factory, reconnectDelayTimer: timer, paidPanes: reader, paidConversationsPath: conversations,
+      onDiagnostic: (message) => said.push(message),
+      codexSessionRoute: (_sessionId, _signal, _home, note) => { note!("no Codex session file"); return Promise.resolve(answers[Math.min(asked++, answers.length - 1)]!); },
+      feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; } },
+      agentIdentities: createAgentIdentities({ path, herdrSession: "default", timer, onDiagnostic: () => undefined,
+        startCodexThreadServer: () => assert.fail("unexpected Codex process"), startMuseSessionServer: () => assert.fail("unexpected Muse process") }),
+    });
+    context.after(async () => await connector.stop());
+    connector.start();
+    sockets.latest().open();
+    sockets.latest().receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 }));
+    const list = { event: "agent.list", agents: [agent("term-1", "w1:p1", "codex", CODEX_THREAD)] } as const;
+    const giveUp = AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MS);
+    // One question more than the answers, so the last answer has been acted on.
+    while (!giveUp.aborted && asked <= answers.length - (recorded ? 1 : 0)) {
+      listener!(list);
+      await new Promise((done) => setImmediate(done));
+    }
+    assert.equal(await readFile(join(conversations, CODEX_THREAD), "utf8").catch(() => undefined), recorded ? "work" : undefined, name);
+    assert.deepEqual(said.filter(line => line === "no Codex session file"), ["no Codex session file"], name);
+    reader.apply(list);
+    await new Promise((done) => setImmediate(done));
+    const stamped = reader.apply(list);
+    assert.ok(stamped.event === "agent.list");
+    assert.equal(stamped.agents[0]?.paid_key, recorded ? "work" : undefined, name);
+    await connector.stop();
+  }
+});

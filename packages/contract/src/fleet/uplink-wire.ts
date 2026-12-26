@@ -488,6 +488,7 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
+  "prompt-image-proof-unavailable",
   "unrouted-agy",
   "agy-could-not-check",
   ...TRANSCRIPT_REFUSAL_CODES,
@@ -579,7 +580,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "A paid Codex agent cannot use a pinned profile.",
   "A paid Codex agent needs its launch route.",
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
-  "This Codex session ran on a paid key that has no record.",
+  "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -616,7 +617,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
 /** The one cause with a name in it: the paid key a resume has to be given. */
 export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause>;
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -634,8 +635,14 @@ export function isRefusalLastFolder(folder: string): boolean {
   return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
 }
 
+/** Why an agent that Cairn brings back stays closed: the reason has to name the key, as no person chose it just now. */
+export function paidModelCause(name: string, answer: "not-served" | "unreadable") {
+  return answer === "not-served" ? `Paid key ${name} does not serve that model.` as const : `Paid key ${name} could not be asked for its models.` as const;
+}
+
 export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause);
+  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
+    || /^Paid key [a-z0-9-]{1,32} (?:does not serve that model|could not be asked for its models)\.$/u.test(cause);
 }
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
@@ -1212,7 +1219,8 @@ type AgentRestartsActionPayload = Readonly<{ dismiss?: string }>;
 /** The values a resume would be sent with, which the session's own later changes may replace. */
 export type AgentSettingsReadActionPayload = Readonly<{ kind: "claude" | "codex"; sessionId: string; model?: string; effort?: AgentEffortLevel }>;
 export type AgentSettingsReadResult = Readonly<{ model?: string; effort?: AgentEffortLevel; effortAuto?: true }>;
-export type AgentPaidModelReadActionPayload = Readonly<{ name: string; model: string }>;
+/** Either the model of a new start, or the conversation whose saved model its machine reads. */
+export type AgentPaidModelReadActionPayload = Readonly<{ name: string } & ({ model: string; sessionId?: never } | { sessionId: string; model?: never })>;
 /** Whether a paid key serves a model. Only a served one comes with the route a start on that key must take. */
 export type AgentPaidModelReadResult = Readonly<{ answer: "served"; route: ManagedRoute } | { answer: "not-served" | "unreadable" }>;
 
@@ -3410,7 +3418,11 @@ function parseAgentSettingsReadResult(value: unknown): AgentSettingsReadResult {
 
 function parseAgentPaidModelReadPayload(value: unknown): AgentPaidModelReadActionPayload {
   const payload = asRecord(value, "Uplink agent.paid-model.read payload");
-  return { name: paidKeyName.parse(payload.name), model: requiredString(payload, "model") };
+  const name = paidKeyName.parse(payload.name);
+  if ((payload.model === undefined) === (payload.sessionId === undefined)) throw new UplinkWireError("A paid model read takes a model or a session");
+  if (payload.sessionId === undefined) return { name, model: requiredString(payload, "model") };
+  if (!isResumeSessionId(payload.sessionId)) throw new UplinkWireError("Uplink agent.paid-model.read payload field sessionId is not a lowercase UUID");
+  return { name, sessionId: payload.sessionId };
 }
 
 function parseAgentPaidModelReadResult(value: unknown): AgentPaidModelReadResult {

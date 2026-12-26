@@ -554,6 +554,7 @@ operator asks database into that folder, along with `operator-rulings` if presen
 store's version (the asks database has no version and shows `version 0`). If
 `backup` prints the usage list, the installed release predates it: use the steps below instead. To roll back,
 stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the older release.
+The backup holds no pictures, and restoring an older backup permanently removes pictures from later answers.
 Both commands refuse with `The stores are held by <command> (pid <number>). Stop it first.` while the sidecar runs.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the

@@ -187,7 +187,7 @@ export interface DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string;
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
       requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
@@ -861,6 +861,13 @@ function sessionPromptFailure(requestId: string, admission: InputAdmission, fail
 
 function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
   return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
+}
+
+function releaseRefusedPrompt(failure: unknown, askImages: boolean, onNotTyped: SessionPromptContext["onPromptNotTyped"]): boolean {
+  const refused = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
+  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true);
+  else if (refused && askImages) onNotTyped?.(false);
+  return provesNothingTyped(failure) || refused || admissionVerdictFromFailure(failure) !== undefined;
 }
 
 function admissionVerdictFromFailure(
@@ -2166,6 +2173,8 @@ export class SessionInputHandler {
       if (occupied !== undefined) return occupied;
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
+      const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
+      const options = screenCheck(admission, message.requestId, idleEmpty);
       try {
         onPromptWriteIssued?.();
         claimKept = true;
@@ -2188,17 +2197,10 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          screenCheck(admission, message.requestId, idleEmpty),
+          askImages ? { ...options, requireImageSubmission: true } : options,
         );
       } catch (failure: unknown) {
-        if (provesNothingTyped(failure)) {
-          onPromptNotTyped?.(failure.composerBusy === true);
-        }
-        // An image refusal is proven before typing unless it says the delivery is unconfirmed, which a held prompt does too.
-        const refusedBeforeTyping = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
-        if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
-          claimKept = false;
-        }
+        if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
         return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
       }
       confirmWrite();

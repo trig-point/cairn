@@ -206,6 +206,8 @@ const ROWS: readonly Row[] = [
   { name: "a Gemini on Windows", records: [gemini()], panes: [geminiPane()], options: { platform: "win32" }, reason: "not started on Windows" },
   { name: "a Claude refused for a missing route", records: [record(1)], panes: [pane(1)],
     options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, true, true, false, false, "Gateway route missing.")) }, reason: "no login route" },
+  { name: "a paid agent whose key is gone", records: [record(1, { launchSettings: { permissionMode: "default", paidKey: "work" } })], panes: [pane(1)],
+    options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, false, true)) }, reason: "paid key work" },
   { name: "a Gemini whose conversation is held", records: [gemini()], panes: [geminiPane()], options: { geminiHeld: () => Promise.resolve(true) }, reason: "running elsewhere" },
   { name: "an agent of a kind the sweep does not start", records: [record(1, { agentKind: "muse" })], reason: "not supported yet" },
   { name: "a pinned Codex", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], reason: "pinned profile" },
