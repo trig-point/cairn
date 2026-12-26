@@ -170,6 +170,15 @@ function renderTypes(messageTable: WireMessageTable): string {
   ].join("\n");
 }
 
+function renderZodNumber(fieldDefinition: Extract<FieldDefinition, { kind: "number" | "integer" }>): string {
+  if (fieldDefinition.values !== undefined) return `zod.literal([${fieldDefinition.values.join(", ")}])`;
+  let schemaExpression = "zod.number()";
+  if (fieldDefinition.kind === "integer") schemaExpression += ".int()";
+  if (fieldDefinition.min !== undefined) schemaExpression += `.min(${fieldDefinition.min})`;
+  if (fieldDefinition.max !== undefined) schemaExpression += `.max(${fieldDefinition.max})`;
+  return schemaExpression;
+}
+
 function renderZodField(fieldDefinition: FieldDefinition, indentLevel: number): string {
   let schemaExpression: string;
   switch (fieldDefinition.kind) {
@@ -187,20 +196,7 @@ function renderZodField(fieldDefinition: FieldDefinition, indentLevel: number): 
       break;
     case "number":
     case "integer":
-      if (fieldDefinition.values !== undefined) {
-        schemaExpression = `zod.literal([${fieldDefinition.values.join(", ")}])`;
-        break;
-      }
-      schemaExpression = "zod.number()";
-      if (fieldDefinition.kind === "integer") {
-        schemaExpression += ".int()";
-      }
-      if (fieldDefinition.min !== undefined) {
-        schemaExpression += `.min(${fieldDefinition.min})`;
-      }
-      if (fieldDefinition.max !== undefined) {
-        schemaExpression += `.max(${fieldDefinition.max})`;
-      }
+      schemaExpression = renderZodNumber(fieldDefinition);
       break;
     case "boolean":
       schemaExpression = "zod.boolean()";
