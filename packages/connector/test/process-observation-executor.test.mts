@@ -203,6 +203,14 @@ async function turns(count = 5): Promise<void> {
   }
 }
 
+/** What the pane shows, going by how many keys went into it. */
+function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed?: string; lostKeys?: boolean; after?: string }>) {
+  if (keys >= 2 && after === "read fails") return Promise.reject(new Error("no reply"));
+  if (keys >= 2 && after === "menu open") return Promise.resolve({ read: { text: "Select model\n❯ 1. Opus\n  2. Sonnet\nEsc to cancel" } });
+  const hint = keys === 1 && lostKeys !== true ? "\n  ctrl+c again to exit" : "";
+  return Promise.resolve({ read: { text: `──────────────\n❯${keys > 0 ? typed ?? "" : ""}\n──────────────${hint}` } });
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
@@ -247,11 +255,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       if (method === "pane.get") return Promise.resolve({ pane: listed });
       if (method === "pane.read") {
         clock.advance(2_000);
-        const typed = keys.length > 0 ? options.typed ?? "" : "";
-        const hint = keys.length === 1 && options.lostKeys !== true ? "\n  ctrl+c again to exit" : "";
-        if (keys.length >= 2 && options.after === "read fails") return Promise.reject(new Error("no reply"));
-        if (keys.length >= 2 && options.after === "menu open") return Promise.resolve({ read: { text: "Select model\n❯ 1. Opus\n  2. Sonnet\nEsc to cancel" } });
-        return Promise.resolve({ read: { text: `──────────────\n❯${typed}\n──────────────${hint}` } });
+        return switchScreen(keys.length, options);
       }
       if (method === "pane.send_keys") {
         keys.push("key");
@@ -285,7 +289,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     return Promise.resolve();
   });
   if (options.after === "fence up") {
-    executor.setFence({ admit: () => ({ kind: keys.length >= 2 ? "fenced" : "ok" }), outstandingChanged: () => undefined } as unknown as Parameters<typeof executor.setFence>[0]);
+    executor.setFence({ admit: () => ({ kind: keys.length >= 2 ? "fenced" : "ok" }), outstandingChanged: () => undefined });
   }
   const ask = (payload: unknown) => {
     reply = Promise.withResolvers();
