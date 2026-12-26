@@ -73,7 +73,8 @@ function world(context: TestContext) {
   const held: Promise<{ absolutePath: string }>[] = [];
   const operator = createTerminalOperator({ record, protection, authority, openDeadlineMs: 50, inputDeadlineMs: () => 20,
     fenceTimer: (expire, delayMs) => { delays.push(delayMs); timers.add(expire); return () => timers.delete(expire); }, nowMs: () => clock.now, monotonicNow: () => clock.now,
-    resolveFolder: (_node, path) => held.shift() ?? Promise.resolve(path === "missing" ? { reason: "not_found" } : { absolutePath: `/work/${path}` }) });
+    resolveFolder: (_node, path) => held.shift() ?? Promise.resolve(path === "missing" ? { reason: "not_found" }
+      : path === "unasked" ? { reason: "unasked" } : { absolutePath: `/work/${path}` }) });
   const page = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
     const frames: ServerMessage[] = [];
     const caller = { nodeIdDefault: "host", ownerId: "operator", ...access,
@@ -205,6 +206,8 @@ void test("CAI-6822: an ask post reads a folder as Run does and gives up on a ma
   const unanswered = check("repo");
   state.expireTimers();
   assert.deepEqual([await unanswered, state.delays.at(-1)], ["unchecked", 3_000]);
+  assert.equal(await check("unasked"), "unchecked");
+  assert.deepEqual(await state.page().open("unasked"), refusal("machine-not-connected", "Machine unavailable"));
   state.away();
   assert.equal(await check("missing"), "unchecked");
 });

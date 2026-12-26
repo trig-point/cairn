@@ -671,6 +671,20 @@ void test("CAI-6822: a composed sidecar asks the lane machine for a command fold
   const reply = findReply();
   assert.ok(reply?.type === "error", JSON.stringify(reply));
   assert.equal(reply.message, "Folder is invalid: /nowhere");
+
+  lane.socket.send(serializeFrame({ type: "operator.ask.request", requestId: "post-unanswered", operation: {
+    action: "post", id: randomUUID(), crew: "build", title: "Push?", body: "Run it.", options: [],
+    command: { nodeId: LANE_NODE_ID, folder: "/repo", text: "git push" },
+  } }));
+  const lookups = () => world.actionRequests.filter(request => request.action === "directory.resolve");
+  await waitFor(() => lookups().length === 2, "second folder lookup");
+  world.control.send(serializeFrame({ type: "connector.action.reply", requestId: lookups()[1]!.requestId, action: "directory.resolve",
+    outcome: "refused", reason: { code: "stale-daemon-generation" } }));
+  const findStored = () => lane.messages.find(message => "requestId" in message && message.requestId === "post-unanswered");
+  await waitFor(() => findStored() !== undefined, "unanswered post reply");
+  const stored = findStored();
+  assert.ok(stored?.type === "operator.ask.result" && stored.result.kind === "detail", JSON.stringify(stored));
+  assert.equal(stored.result.folderUnchecked, true);
 });
 
 void test("a composed sidecar pins a lane review post to the admitted checkpoint", async context => {

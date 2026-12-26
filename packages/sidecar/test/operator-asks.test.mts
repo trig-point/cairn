@@ -1401,6 +1401,20 @@ void test("CAI-6822: an ask post is refused for a folder its machine does not re
   assert.equal(await send(post(randomUUID(), {})), "stored", "an ask without a command");
   assert.deepEqual(checked, ["member-b C:/Program Files/Git/srv/repo", "member-b C:/Program Files/Git/srv/repo"]);
 
+  const asked = checked.length;
+  assert.equal(await send(post(randomUUID(), { command: { ...command, folder: "repo" } })), "Command folder must be an absolute path");
+  assert.equal(checked.length, asked, "a command refused anyway asks no machine");
+
+  const waited = Promise.withResolvers<"resolved">();
+  answer = waited.promise;
+  const revoked = post(randomUUID());
+  const late = send(revoked);
+  lane.revoked.aborted = true;
+  waited.resolve("resolved");
+  assert.equal(await late, "Ask access denied");
+  lane.revoked.aborted = false;
+  assert.equal(await send({ action: "get", id: revoked.id }), "Ask not found");
+
   // The same post can be stored while this one still waits for the machine.
   const held = Promise.withResolvers<"invalid">();
   const raced = post(randomUUID());

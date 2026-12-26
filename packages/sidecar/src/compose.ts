@@ -157,6 +157,7 @@ import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-
 import {
   createRemoteDirectoryListing,
   createRemoteDirectoryResolver,
+  type RemoteDirectoryResolver,
   type DirectoryListingPort,
   type DirectoryResolverPort,
 } from "./directory/index.ts";
@@ -570,7 +571,7 @@ type DirectoryListingCompositionOptions = Readonly<{
 
 function createDirectoryResolverPort(
   options: DirectoryListingCompositionOptions,
-): DirectoryResolverPort {
+): RemoteDirectoryResolver {
   return createRemoteDirectoryResolver({
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -1764,7 +1765,7 @@ async function composeStartedSidecar(
   };
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
-    resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
+    resolveFolder: (nodeId, path, requestId) => directoryResolverPort.lookUp({ type: "directory.resolve", requestId, nodeId, path }),
     openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
     inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),

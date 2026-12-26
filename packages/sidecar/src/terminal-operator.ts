@@ -6,6 +6,7 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { TerminalProtection, TerminalRecord, TerminalRow } from "./terminal-record.ts";
 import { createTerminalInput } from "./terminal-input.ts";
 import { realInputTimer } from "./input/index.ts";
+import { FOLDER_UNASKED } from "./directory/remote-port.ts";
 import { createOperatorList } from "./operator-list.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 
@@ -66,13 +67,13 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     deadline: (nodeId) => Deadline.after(options.inputDeadlineMs(nodeId), monotonicNow),
     callerOf, notSentText, unreadable: UNREADABLE, signIn: SIGN_IN, fenceTimer: options.fenceTimer });
 
-  /** The resolver also answers "invalid" for a machine it cannot ask. */
-  const unresolved = (nodeId: string) =>
-    authority.controlReadiness(nodeId).acknowledgedFence === undefined ? "unreachable" as const : "invalid" as const;
+  /** Whether a failed lookup says nothing about the folder, for Run and for a post alike. */
+  const unasked = (nodeId: string, reason: string) =>
+    reason === FOLDER_UNASKED || authority.controlReadiness(nodeId).acknowledgedFence === undefined;
   const checkFolder = (nodeId: string, path: string, requestId: string): Promise<FolderCheck> => new Promise((settle) => {
     const cancel = (options.fenceTimer ?? realInputTimer)(() => settle("unchecked"), POST_FOLDER_CHECK_MILLISECONDS);
     void options.resolveFolder(nodeId, path, requestId).then(
-      (folder) => settle(!("reason" in folder) ? "resolved" : unresolved(nodeId) === "invalid" ? "invalid" : "unchecked"),
+      (folder) => settle(!("reason" in folder) ? "resolved" : unasked(nodeId, folder.reason) ? "unchecked" : "invalid"),
       () => settle("unchecked")).finally(cancel);
   });
 
@@ -88,7 +89,7 @@ export function createTerminalOperator(options: TerminalOperatorOptions) {
     }
     const folder = await options.resolveFolder(nodeId, request.workingDirectory, request.requestId);
     if ("reason" in folder) {
-      return unresolved(nodeId) === "unreachable"
+      return unasked(nodeId, folder.reason)
         ? { code: "machine-not-connected", message: "Machine unavailable" }
         : { code: "validation-failed", message: "Folder is invalid" };
     }

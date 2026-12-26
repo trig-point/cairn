@@ -47,6 +47,11 @@ type DirectoryErrorCode = Extract<
 
 type DirectoryResolveReason = "outside_root" | "not_found" | "not_directory" | "invalid";
 
+/** No machine answered about the folder itself, so nothing is known about it. */
+export const FOLDER_UNASKED = "unasked";
+type FolderLookup = Readonly<{ relativePath: string; absolutePath: string }>
+  | Readonly<{ reason: DirectoryResolveReason | typeof FOLDER_UNASKED }>;
+
 function refusalCode(reason: unknown): string | undefined {
   if (typeof reason === "string") {
     return reason;
@@ -242,12 +247,13 @@ function resolveResponse(
   return { type: "directory.resolved", requestId: request.requestId, nodeId: request.nodeId, ...result };
 }
 
-function resolveRefusalReason(reason: unknown): DirectoryResolveReason {
+function resolveRefusalReason(reason: unknown): DirectoryResolveReason | typeof FOLDER_UNASKED {
   switch (refusalCode(reason)) {
     case "path-outside-root": return "outside_root";
     case "not-found": return "not_found";
     case "not-directory": return "not_directory";
-    default: return "invalid";
+    case "invalid-payload": return "invalid";
+    default: return FOLDER_UNASKED;
   }
 }
 
@@ -272,11 +278,18 @@ export class RemoteDirectoryResolver implements DirectoryResolverPort {
   }
 
   public async resolve(message: DirectoryResolveMessage): Promise<ServerMessage> {
+    const found = await this.lookUp(message);
+    return resolveResponse(message, "reason" in found && found.reason === FOLDER_UNASKED ? { reason: "invalid" }
+      : found as Exclude<FolderLookup, Readonly<{ reason: typeof FOLDER_UNASKED }>>);
+  }
+
+  /** Like `resolve`, keeping apart a machine that could not be asked. */
+  public async lookUp(message: DirectoryResolveMessage): Promise<FolderLookup> {
     if (this.#isConnectedFor?.(message.nodeId) === false) {
-      return resolveResponse(message, { reason: "invalid" });
+      return { reason: FOLDER_UNASKED };
     }
     if (!this.#capabilitiesFor(message.nodeId).includes("directory.resolve")) {
-      return resolveResponse(message, { reason: "invalid" });
+      return { reason: FOLDER_UNASKED };
     }
     const outcome = this.#authority.dispatch(
       message.nodeId,
@@ -286,16 +299,16 @@ export class RemoteDirectoryResolver implements DirectoryResolverPort {
       { deadline: Deadline.after(this.#callDeadlineMs, this.#clock), mutation: false },
     );
     if (outcome.kind === "refused") {
-      return resolveResponse(message, { reason: resolveRefusalReason(outcome.reason) });
+      return { reason: resolveRefusalReason(outcome.reason) };
     }
     const settled = await outcome.settled;
     if (settled.settlement.outcome === "ok") {
-      return resolveResponse(message, settled.settlement.result);
+      return settled.settlement.result;
     }
     if (settled.settlement.outcome === "refused") {
-      return resolveResponse(message, { reason: resolveRefusalReason(settled.settlement.reason) });
+      return { reason: resolveRefusalReason(settled.settlement.reason) };
     }
-    return resolveResponse(message, { reason: "invalid" });
+    return { reason: FOLDER_UNASKED };
   }
 }
 
