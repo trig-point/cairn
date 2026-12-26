@@ -225,3 +225,16 @@ export async function typingPage(): Promise<Page> {
   await page.locator(".xterm-helper-textarea").focus();
   return page;
 }
+
+/** The agent page's terminal at desktop size, with the pointer on its text. */
+export async function wheeledAgentTerminal(screenOnlyReads: number): Promise<Page> {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+    epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+  await page.getByText("ready").first().waitFor();
+  await page.evaluate((reads) => { window.terminalScreenOnlyReads = reads; }, screenOnlyReads);
+  await page.locator(".xterm-screen").hover({ position: { x: 100, y: 20 } });
+  return page;
+}
