@@ -74,10 +74,11 @@ class FakePort implements DaemonInputPort {
     return Promise.resolve();
   }
 
-  public sendKeys(nodeId: string, paneId: string, keys: readonly string[], _admission: InputAdmissionValidator): Promise<void> {
+  public sendKeys(nodeId: string, paneId: string, keys: readonly string[], admission: InputAdmissionValidator): Promise<void> {
     void nodeId;
     void paneId;
     void keys;
+    void admission;
     this.trace?.push("send");
     this.onSend?.();
     return Promise.resolve();
@@ -279,12 +280,12 @@ void test("Stop checks the pane after taking the session lease and returns its r
   const registry = createRegistry();
   const epoch = claimLease(registry, "desktop");
   const port = new FakePort();
-  port.sendKeys = async (_node, _pane, keys, admission) => {
+  port.sendKeys = (_node, _pane, keys, admission) => {
     assert.equal(admission.guardedStop, true);
     assert.equal(admission.inputAdmission.ownerId, "phone");
     assert.ok(admission.inputAdmission.epoch > epoch);
     assert.deepEqual(keys, ["escape"]);
-    throw new Error("A question is open");
+    return Promise.reject(new Error("A question is open"));
   };
   const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver());
   const response = await handler.deliverKeys({
