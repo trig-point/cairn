@@ -6,16 +6,17 @@ const PHOTO_NOTE_KEY = "cairn.photo-pending";
 export function writePhotoNote(note: PhotoNote): void {
   try {
     sessionStorage.setItem(PHOTO_NOTE_KEY, JSON.stringify(note));
-  } catch {
+  } catch (error) {
     // Storage can be blocked or full; the photo still arrives when the page survives.
+    console.warn("photo note not saved", error);
   }
 }
 
 export function clearPhotoNote(): void {
   try {
     sessionStorage.removeItem(PHOTO_NOTE_KEY);
-  } catch {
-    // As above.
+  } catch (error) {
+    console.warn("photo note not cleared", error);
   }
 }
 
@@ -24,7 +25,8 @@ export function takePhotoNote(): PhotoNote | null {
     const note = JSON.parse(sessionStorage.getItem(PHOTO_NOTE_KEY) ?? "null") as Partial<PhotoNote> | null;
     sessionStorage.removeItem(PHOTO_NOTE_KEY);
     return typeof note?.pane === "string" && typeof note.text === "string" ? note as PhotoNote : null;
-  } catch {
+  } catch (error) {
+    console.warn("photo note not read", error);
     return null;
   }
 }
