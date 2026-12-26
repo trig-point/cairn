@@ -1368,6 +1368,32 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
+void test("buildConnector reads agy's conversations from the configured Gemini folder", {
+  skip: process.platform === "win32",
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-home-"));
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "gemini-home", secret: "gemini-home-test-secret" }));
+  const { DatabaseSync } = await import("node:sqlite");
+  const database = new DatabaseSync(join(root, "conversation_summaries.db"));
+  database.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
+  database.exec("INSERT INTO conversation_summaries VALUES ('02c4728f-ed12-48d3-a594-12a7e4beaf48', 1)");
+  database.close();
+  const input = connectorConfigInput(0, credentialPath, 22, undefined, join(root, "state"));
+  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId: "gemini-home" },
+    connector: { ...input.connector, transcript: { geminiHome: root } } });
+  const connector = await buildConnector(config, () => undefined,
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, { ...process.env, PATH: LAUNCHD_SYSTEM_PATH.join(":"), CAIRN_INSTALLED_AGENT_KINDS: "codex" });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await rm(root, { recursive: true, force: true });
+  });
+  const { saved } = (connector as unknown as { geminiSessions: { options: { saved: () => ReadonlySet<string> | undefined } } }).geminiSessions.options;
+  assert.deepEqual([...saved() ?? []], ["02c4728f-ed12-48d3-a594-12a7e4beaf48"]);
+});
+
 async function startupProbeFixture(context: TestContext, port = 0, presenceError?: Error, admissionAsked?: string[]) {
   const root = await mkdtemp(join(tmpdir(), "cairn-startup-probes-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -1562,17 +1588,21 @@ void test("buildConnector starts and leaves Muse unreported when its CLI throws"
   }
 });
 
-for (const startupFailure of ["timeout", "permission"] as const) void test(`a non-canonical connector recovers CLI presence after ${startupFailure} in heartbeat and re-probes unreported Muse`, {
-  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
-}, async (context) => {
-  await nonCanonicalConnector(context, startupFailure);
-});
+// One connector carries the gateway too: another one passes this file's PowerShell start allowance.
+for (const [startupFailure, paidGateway, also] of [["timeout", false, ""], ["permission", true, ", and answers the paid model question over the uplink"]] as const) {
+  void test(`a non-canonical connector recovers CLI presence after ${startupFailure} in heartbeat and re-probes unreported Muse${also}`, {
+    timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+  }, async (context) => {
+    await nonCanonicalConnector(context, startupFailure, false, false, paidGateway);
+  });
+}
 
 void test("a Windows connector reports unavailable GitHub setup and keeps its uplink healthy", {
   skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
 }, async context => await nonCanonicalConnector(context, "permission", false, true));
 
-async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false): Promise<void> {
+async function nonCanonicalConnector(context: TestContext, startupFailure: "timeout" | "permission", refuseDial = false, missingGitHub = false,
+  paidGateway = false): Promise<void> {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-noncanonical-sync-"));
   const address = socketFixtureAddress(process.platform);
   const daemon = daemonServer([]);
@@ -1605,12 +1635,13 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const listening = listenWebSocketServer(server);
   const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   const reply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  const paidReply = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   let control: WebSocket | undefined;
   const heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     control = socket;
-    if (frame.type === "connector.action.reply") reply.resolve(frame);
+    if (frame.type === "connector.action.reply") (frame.requestId === "paid-model" ? paidReply : reply).resolve(frame);
     if (frame.type === "connector.hello") {
       socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
         nodeId, fence: 0 }));
@@ -1621,12 +1652,17 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const port = await listening;
   if (refuseDial) await closeWebSocketServer(server);
   const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
+  const modelGateway = { mode: "client" as const, relayUrl: "ws://127.0.0.1:18454", clientKeyPath: join(fixtureRoot, "key"), codex: { port: 18455 } };
   const config = configSchema.parse({
     ...input,
     corpus: { canonicalNodeId: "another-node" },
     daemon: { ...input.daemon, nodeId, stateFeedUrl: address.socketUrl },
+    ...(paidGateway ? { connector: { ...input.connector, modelGateway } } : {}),
   });
   assert.ok(config.connector);
+  const gateway = createModelGateway(config, "fixture-secret", nodeId);
+  const served = { answer: "served" as const, route: { label: "paid-work", revision: "a".repeat(64) } };
+  if (gateway !== undefined) context.mock.method(gateway, "readPaidModel", () => Promise.resolve(served));
   const claude = join(fixtureRoot, "claude");
   await writeFile(claude, "", { mode: 0o700 });
   const environment = { HOME: fixtureRoot, XDG_CONFIG_HOME: join(fixtureRoot, "config"),
@@ -1636,7 +1672,7 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
   const timer = new ManualTimer();
   const uplink = new UplinkTestGuard(context.signal);
   const connector = await buildConnector(config, () => undefined,
-    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }), undefined, undefined, environment, undefined, undefined, {
+    () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }), undefined, undefined, environment, gateway, undefined, {
       ...(missingGitHub ? { windowsGitHubReady: () => true } : {}),
       onDiagnostic: (message, error) => { diagnostics.push(message); uplink.onDiagnostic(message, error); },
       keepaliveTimer: timer,
@@ -1676,6 +1712,11 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
     payload: { paneId: "pane-a", name: "agent-a", kind: "muse", args: [] } }));
   assert.deepEqual((await uplink.waitFor(reply.promise)).reason, { code: missingGitHub ? "daemon-refused" : "muse-cli-missing" });
   assert.equal(commands.filter((command) => command === "muse").length, missingGitHub ? 1 : 2);
+  if (!paidGateway) return;
+  assert.ok((controlHello.capabilities as readonly string[]).includes("agent.paid-model.read"));
+  control!.send(serializeFrame({ type: "connector.action.request", requestId: "paid-model", nodeId, fence: 1, daemonGeneration: 1,
+    budgetMs: 5_000, action: "agent.paid-model.read", payload: { name: "work", model: "gpt-5.5" } }));
+  assert.deepEqual((await uplink.waitFor(paidReply.promise)).result, served);
 }
 
 /**

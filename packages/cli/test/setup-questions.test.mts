@@ -450,7 +450,7 @@ await test("answers save privately, reruns ask only confirmation and print-join 
   const input = await fixture(context);
   await input.document(host);
   assert.equal(await runSetupCommand(["--answers", input.input], input.options), 0);
-  assert.equal(input.lines.at(-1), `On each member, run the install script with --join ${["uplink", "example", "test"].join(".")}`);
+  assert.deepEqual(input.lines.slice(-2), [`On each member, run the install script with --join ${["uplink", "example", "test"].join(".")}`, "Gateways ready. Add accounts in Settings: https://browser.example.test/settings"]);
   assert.deepEqual(await readSavedSetupAnswers(input.environment, process.platform), host);
   if (process.platform !== "win32") assert.equal((await stat(input.path)).mode & 0o777, 0o600);
   for (const flags of [["--answers", input.input, "--print-admit-line"], ["--print-admit-line"], ["--print-join", "--print-admit-line"]]) {
@@ -486,7 +486,7 @@ await test("old host repository answers are ignored with a notice from explicit 
   input.lines.length = 0;
   assert.equal(await runSetupCommand([], { ...input.options, prompt: scripted(["yes"]).prompt }), 0);
   assert.ok(input.lines.includes("Ignored corpusRepository in host answers."));
-  assert.equal(input.lines.at(-1), `On each member, run the install script with --join ${["uplink", "example", "test"].join(".")}`);
+  assert.deepEqual(input.lines.slice(-2), [`On each member, run the install script with --join ${["uplink", "example", "test"].join(".")}`, "Gateways ready. Add accounts in Settings: https://browser.example.test/settings"]);
 });
 await test("print-join reads legacy host destinations without changing the install", testOptions, async (context) => {
   const input = await fixture(context);

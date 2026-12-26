@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { UPDATE_OUTPUTS_SCHEMA } from "./machine-update-store.ts";
 
 /** Output can hold secrets, so it has a file of its own that no backup copies. */
 export function openAskOutputs(path: string, asks: DatabaseSync): DatabaseSync {
@@ -9,7 +10,8 @@ export function openAskOutputs(path: string, asks: DatabaseSync): DatabaseSync {
   const db = new DatabaseSync(path);
   try {
     // Removed output must not linger in the file's free pages.
-    db.exec("PRAGMA secure_delete = ON; CREATE TABLE IF NOT EXISTS outputs (ask_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, output TEXT NOT NULL)");
+    db.exec("PRAGMA secure_delete = ON; CREATE TABLE IF NOT EXISTS outputs (ask_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, output TEXT NOT NULL);"
+      + UPDATE_OUTPUTS_SCHEMA);
     // A stop between the two files can leave the output of an ask that was settled.
     for (const row of db.prepare("SELECT ask_id AS askId FROM outputs").all()) {
       if (!askIsOpen(asks, String(row.askId))) removeOutput(db, String(row.askId));

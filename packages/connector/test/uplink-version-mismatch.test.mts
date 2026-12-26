@@ -72,6 +72,19 @@ void test("the hello carries the connector's release build", () => {
   }
 });
 
+void test("the hello carries the connector's own operating system beside its capabilities", () => {
+  const world = fakeSockets();
+  const connector = connectorOn(world, []);
+  try {
+    connector.start();
+    world.control().open();
+    const hello = JSON.parse(world.latest().sent[0] ?? "{}") as { os?: unknown };
+    assert.equal(hello.os, process.platform);
+  } finally {
+    void connector.stop();
+  }
+});
+
 void test("a member with Git start refusal causes is refused at hello by a protocol-57 host", async () => {
   const world = fakeSockets();
   const diagnostics: string[] = [];

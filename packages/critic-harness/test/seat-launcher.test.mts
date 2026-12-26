@@ -20,7 +20,9 @@ import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { checkoutGit, launchReviewSeat, launchSignedInReviewSeat, reviewSeatScratchRoot, OPERATOR_RULES_PATH, readReviewCredentials, recordReviewCredentials, removeEndedSeatScratch, resolveQualifiedMuse, reviewLauncherFingerprint, type SeatProviderRoute } from "../src/index.ts";
 import { approachFailure, approachLauncher, approachSeats, launchApproachSeat } from "../src/approach-seat.ts";
 import { createApproachView, setViewDirectories } from "../src/approach-view.ts";
+import { MessageChannel } from "node:worker_threads";
 import { runRepoTool } from "../src/seat-repo-tools.ts";
+import { createRepoReader } from "../src/seat-repo-reader.ts";
 import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, runSeatCli, type SeatDrainClock, type SeatProcessGate } from "../src/seat-cli-process.ts";
 import { startToolProcess } from "../src/seat-stdio.ts";
 import { createCredentialDirectory, credentialOwnerRoot, ownerFailure, ownerRoutes, prepareOwnerCredential, sweepOwnerCredentials, writeOwnerCredential } from "../src/credential-owner-files.ts";
@@ -300,7 +302,7 @@ void test("API approach seats read the repository view through the harness and n
   const neverDrain = () => assert.fail("Unexpected unverified drain");
   const ask = (route: SeatProviderRoute, withView: typeof view | undefined, askedSeat = seat, processGate = gate) =>
     launchApproachSeat({ seat: askedSeat, round: "R1", route, prompt: brief, signal: context.signal, processGate,
-      preparationGate: processGate, unverifiedDrain: neverDrain, launcher: null, cwd: scratch, view: withView });
+      preparationGate: processGate, unverifiedDrain: neverDrain, deadline: Date.now() + 60_000, launcher: null, cwd: scratch, view: withView });
 
   await context.test("a gateway seat with a view reads a view file through the harness, records the commit and keeps the follow-up turn", async () => {
     bodies.length = 0;
@@ -367,7 +369,7 @@ void test("API approach seats read the repository view through the harness and n
       bodies.length = 0;
       replies = [stream({ content: round === "R3" ? "CHOICE: A\nWHY: Same." : "APPROVE" }, "stop")];
       await launchApproachSeat({ seat, round, route: gatewayRoute, prompt: brief, signal: context.signal, processGate: gate,
-        preparationGate: gate, unverifiedDrain: neverDrain, launcher: null, cwd: scratch });
+        preparationGate: gate, unverifiedDrain: neverDrain, deadline: Date.now() + 60_000, launcher: null, cwd: scratch });
       assert.equal(/starts with `Requirement 1:`, `Requirement 2:`/u.test(bodies[0]!), asks, round);
     }
   });
@@ -1800,7 +1802,7 @@ else if (args[0] === "exec") {
     const gate: SeatProcessGate = start => Promise.resolve(start(() => undefined));
     const result = await launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain") });
+      unverifiedDrain: () => assert.fail("fixture did not drain"), deadline: Date.now() + 60_000 });
     assert.equal(result.exitCode, 0, result.reason);
     assert.equal(result.text, answer);
   }
@@ -1858,7 +1860,7 @@ else process.exitCode = 3;
       expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } }),
     approach: async () => launchApproachSeat({ seat, cwd: repo, round: "R1", prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain") }),
+      unverifiedDrain: () => assert.fail("fixture did not drain"), deadline: Date.now() + 60_000 }),
   };
   const failures: string[] = [];
   for (const [route, launch] of Object.entries(routes)) {
@@ -1910,7 +1912,7 @@ else process.exitCode = 3;
   for (const [round, asks] of [["R1", false], ["R2", true], ["R3", false]] as const) {
     const result = await launchApproachSeat({ seat, cwd: repo, round, prompt: "Review fixture", signal: context.signal,
       launcher: await approachLauncher(seat, repo, [], environment), processGate: gate, preparationGate: gate,
-      unverifiedDrain: () => assert.fail("fixture did not drain") });
+      unverifiedDrain: () => assert.fail("fixture did not drain"), deadline: Date.now() + 60_000 });
     // The fixture's bare APPROVE is no third-round verdict.
     assert.equal(result.exitCode, round === "R3" ? 4 : 0, result.reason);
     assert.equal(readFileSync(receipt, "utf8").includes("starts with `Requirement 1:`"), asks, round);
@@ -2335,7 +2337,7 @@ void test("launches a pinned seat and isolates credential and route failures", {
     const neverStart = () => assert.fail("Unexpected seat process");
     assert.deepEqual(await launchApproachSeat({
       seat: approachSeats.find(seat => seat.kind === "direct")!, round: "R1", route: untypedRoute, prompt: "Fixture",
-      signal, processGate: neverStart, preparationGate: neverStart, unverifiedDrain: neverStart, launcher: null, cwd: repo,
+      signal, processGate: neverStart, preparationGate: neverStart, unverifiedDrain: neverStart, deadline: Date.now() + 60_000, launcher: null, cwd: repo,
     }), { exitCode: 3, reason: "Seat credential handoff is unavailable" });
   });
   await context.test("refuses expired and cross-route handoffs before opening a connection", async () => {
@@ -3036,7 +3038,7 @@ void test("a local review seat's committed view is bounded by the seat's deadlin
     createApproachView({ path: repo, commit: head }, join(scratch, seat), signal, gate,
       () => assert.fail("Git drain unverified"), repo, undefined, { everyFile });
   assert.equal((await copy("local", true)).commit, head);
-  await assert.rejects(() => copy("approach", false));
+  assert.equal((await copy("approach", false)).commit, head);
   await assert.rejects(() => copy("stopped", true, AbortSignal.abort(new Error("seat deadline"))));
 });
 
@@ -3321,4 +3323,128 @@ void test("only a successful event stream's own [DONE] line ends a seat request"
   assert.deepEqual(seen(stream + 'data: {"text":"data: [DONE]"}\n'), [false]);
   assert.deepEqual(seen(head(500, "text/event-stream") + "data: [DONE]\n"), [false]);
   assert.deepEqual(seen(head(200, "application/json") + "data: [DONE]\n"), [false]);
+});
+
+function searchable(context: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-reader-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  for (let index = 0; index < 20; index++) writeFileSync(join(root, `file-${index}.txt`), "filler line\n".repeat(15_000));
+  writeFileSync(join(root, "needle.txt"), "needle\n");
+  return root;
+}
+
+function watchedReader(context: TestContext, signal: AbortSignal) {
+  const watched = { opened: [] as Worker[], exited: 0 };
+  const reader = createRepoReader(signal, () => {
+    const worker = new Worker(new URL("../src/seat-repo-worker.ts", import.meta.url));
+    worker.once("exit", () => { watched.exited += 1; });
+    watched.opened.push(worker);
+    return worker;
+  });
+  context.after(async () => { await reader.close(); });
+  return Object.assign(watched, { reader });
+}
+
+// Resolves once a message posted now has crossed the event loop.
+function roundTrip(): Promise<void> {
+  const { port1, port2 } = new MessageChannel();
+  return new Promise(resolve => {
+    port2.once("message", () => { port1.close(); resolve(); });
+    port1.postMessage("ping");
+  });
+}
+
+void test("the process keeps answering while two reviewers search", async context => {
+  const root = searchable(context);
+  const reviewers = [0, 1].map(() => {
+    const tools = seatToolDependencies(discoverSeatTools(root, undefined), root, new AbortController().signal);
+    context.after(tools.closeSemantic);
+    return tools.buildToolRuntime(root, false);
+  });
+  let finished = 0;
+  const searches = reviewers.flatMap(runtime => [0, 1].map(async () => {
+    const found = await runtime.run("grep", { pattern: "needle" });
+    finished++;
+    return found;
+  }));
+  await roundTrip();
+  assert.equal(finished, 0);
+  for (const found of await Promise.all(searches)) assert.equal(found, "needle.txt:1:needle");
+});
+
+void test("a stopped review ends its running search", async context => {
+  const root = searchable(context);
+  const stopped = new AbortController();
+  const tools = seatToolDependencies({ ...discoverSeatTools(root, undefined), pagedReads: true }, root, stopped.signal);
+  context.after(tools.closeSemantic);
+  const runtime = tools.buildToolRuntime(root, false);
+  const search = runtime.run("grep", { pattern: "needle" });
+  const page = assert.rejects(async () => runtime.run("read_file", { path: "needle.txt" }),
+    { name: "Error", message: "read_file failed", constructor: RepoReadFailure });
+  stopped.abort();
+  assert.equal(await search, "ERROR: grep failed");
+  await page;
+  assert.equal(await runtime.run("list_dir", { path: "." }), "ERROR: list_dir failed");
+
+  const ended = new AbortController();
+  const watched = watchedReader(context, ended.signal);
+  const running = watched.reader.run(root, "grep", { pattern: "needle" }, false);
+  ended.abort();
+  assert.equal(await running, "ERROR: grep failed");
+  await watched.reader.close();
+  assert.equal(watched.exited, 1);
+});
+
+void test("an error the tools throw reaches the caller as thrown and the read thread lives on", async context => {
+  const root = searchable(context);
+  const signal = new AbortController().signal;
+  let direct: unknown;
+  try { runRepoTool(root, "grep", null as never, signal); }
+  catch (error) { direct = error; }
+  assert.ok(direct instanceof TypeError);
+  const watched = watchedReader(context, signal);
+  const search = watched.reader.run(root, "grep", { pattern: "needle" }, false);
+  await assert.rejects(watched.reader.run(root, "grep", null as never, false), { name: "TypeError", message: direct.message });
+  assert.equal(await search, "needle.txt:1:needle");
+  assert.equal(watched.opened.length, 1);
+});
+
+void test("a closed reader answers like a failed read and starts no thread", async context => {
+  const root = searchable(context);
+  const watched = watchedReader(context, new AbortController().signal);
+  await watched.reader.close();
+  assert.equal(await watched.reader.run(root, "grep", { pattern: "needle" }, false), "ERROR: grep failed");
+  await assert.rejects(watched.reader.run(root, "read_file", { path: "needle.txt" }, true),
+    { message: "read_file failed", constructor: RepoReadFailure });
+  assert.equal(watched.opened.length, 0);
+});
+
+void test("a read thread that dies fails its call and the next call gets a new one", async context => {
+  const root = searchable(context);
+  const opened: Worker[] = [];
+  const reader = createRepoReader(new AbortController().signal, () => {
+    const worker = new Worker(new URL("../src/seat-repo-worker.ts", import.meta.url));
+    opened.push(worker);
+    return worker;
+  });
+  context.after(async () => { await reader.close(); });
+  const search = reader.run(root, "grep", { pattern: "needle" }, false);
+  await opened[0]!.terminate();
+  assert.equal(await search, "ERROR: grep failed");
+  assert.equal(await reader.run(root, "grep", { pattern: "needle" }, false), "needle.txt:1:needle");
+  assert.equal(opened.length, 2);
+  await assert.rejects(reader.run(root, "read_file", { path: "absent.txt" }, true),
+    { message: "no such file", constructor: RepoReadFailure });
+});
+
+void test("a seat whose request lost its job receipt is not tried again, though its stall timer fired", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let runs = 0;
+  const result = await retryIdleSeat(new AbortController().signal, (_signal, activity): Promise<ReviewSeatResult> => {
+    runs += 1;
+    activity("provider");
+    context.mock.timers.tick(24 * 60 * 60 * 1000);
+    return Promise.resolve({ exitCode: null, usage: null, providerFinishReason: null, status: "no_output", reason: "Seat stopped", receiptLost: true });
+  });
+  assert.deepEqual([runs, result.status], [1, "no_output"]);
 });

@@ -35,6 +35,9 @@ export {
   DROPPED_FLAG_PATTERN,
   DROPPED_FLAGS_MAX,
   OTHER_ARGUMENTS_ENTRY,
+  GATEWAY_UNREACHABLE_REASON,
+  GEMINI_WAITING_REASONS,
+  type GeminiWaitingReason,
   RESTART_UNFINISHED_REASONS,
   RESTARTING_REASON,
   WAITING_REASON,
@@ -173,6 +176,7 @@ export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
+export { machineUpdateOutcome, type MachineUpdateRun } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
 export { CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
@@ -185,6 +189,7 @@ export {
 } from "./agent-effort.ts";
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
+export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./launchd-missing.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
@@ -196,7 +201,7 @@ export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponse
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
-export { otherProvidersKey, PAID_KEY_PREFIX, paidKeyName, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
+export { otherProvidersKey, PAID_KEY_PREFIX, PAID_MODEL_PREFIX, paidKeyName, paidModel, unpaidModel, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { PROVIDER_SETTINGS_PATH, providerModeChangeSchema, providerModesConfigSchema, requestProviderModes, type ProviderModeChange, type ProviderModes } from "./provider-settings.ts";
 export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";
 export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";

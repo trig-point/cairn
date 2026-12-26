@@ -5,11 +5,11 @@ import {
 import type { GoogleAccount } from "@cairn/host-service/cliproxy-google";
 import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { sortByDisplayLabel } from "./usage-source.ts";
 
 type Open = (signal: AbortSignal, remaining: () => number) => Promise<CliproxyManagement | undefined>;
 export type GoogleAccountsPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderAccountsResult>;
+  usage(signal: AbortSignal): Promise<ProviderAccountsResult>;
   write(request: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult>;
   signIn(request: ClaudeAccountsSignIn, signal: AbortSignal): Promise<ProviderAccountsResult>;
 }>;
@@ -28,6 +28,7 @@ const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
 
 /** Loaded on first use: a connector without this gateway never loads the balancer's code. */
 const balancerCode = async () => ({
+  ...await import("@cairn/host-service/cliproxy-gemini-usage"),
   ...await import("@cairn/host-service/cliproxy-google"),
   ...await import("@cairn/host-service/cliproxy-gemini-pool"),
   ...await import("@cairn/host-service/cliproxy-management"),
@@ -103,8 +104,17 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
       handle: handleOf(name), accountState: state, displayLabel: "Google account",
       fiveHour: { status: "unavailable" as const }, weekly: { status: "unavailable" as const },
     }));
-    sortByDisplayLabel(rows);
     return { status: "available", observedAt: new Date(now()).toISOString(), accounts: rows };
+  }
+
+  async function usage({ manage }: Step): Promise<ProviderAccountsResult> {
+    const code = await balancerCode();
+    const reading = await code.readCliproxyGeminiUsage(manage, code.createCliproxyGeminiPool(manage).list, undefined, now());
+    const lists = code.geminiLists(reading);
+    for (const [half, list] of Object.entries(lists)) {
+      if (list.status === "not-read") onDiagnostic(`provider accounts: gemini usage ${half} not read: ${list.reason}`);
+    }
+    return { status: "usage", ...lists };
   }
 
   /** A failed cancel leaves the old link to expire, so it does not block the new one. */
@@ -221,10 +231,13 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
       const { cliproxyReadFailure } = await balancerCode();
       onDiagnostic(`provider accounts: gemini ${label} failed (${cliproxyReadFailure(error)})`);
       outcome = "read-failed";
-      return unavailable("read-failed");
+      if (label !== "usage") return unavailable("read-failed");
+      // The balancer could not be opened; the reason is the page's line.
+      const failed = { status: "not-read", reason: cliproxyReadFailure(error) } as const;
+      return { status: "usage", accounts: failed, keys: failed };
     } finally {
-      // The list is read every minute, so only its failures are logged.
-      if (label !== "list" || outcome !== "ok") onDiagnostic(`provider accounts: gemini ${label} ended: ${outcome}`);
+      // The reads repeat every minute, so only their failures are logged.
+      if ((label !== "list" || outcome !== "ok") && outcome !== "usage") onDiagnostic(`provider accounts: gemini ${label} ended: ${outcome}`);
     }
   }
 
@@ -240,6 +253,7 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
 
   return {
     list: (signal) => run("list", signal, list),
+    usage: (signal) => run("usage", signal, usage),
     write: (request, signal) => alone(() => run(request.op, signal,
       (current) => request.op === "remove" ? remove(current, request.handle) : Promise.resolve(unavailable("write-refused")))),
     signIn: (request, signal) => alone(async () => {

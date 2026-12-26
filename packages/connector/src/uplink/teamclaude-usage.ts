@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { PAID_KEY_PREFIX } from "@cairn/contract";
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
-  MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION, TEAMCLAUDE_PLACEHOLDER_ACCOUNT,
+  MAX_PROVIDER_USAGE_ACCOUNTS, PROVIDER_USAGE_VERSION, TEAMCLAUDE_PLACEHOLDER_ACCOUNT, isPaidKeyAccount, isPlaceholderAccount,
   type ProviderAccountState, type ProviderUsageAccount, type ProviderUsageUpdate, type ProviderUsageWindow,
 } from "@cairn/contract/fleet";
 import { readPrivateClientKey } from "../model-gateway/client-key.ts";
@@ -52,17 +51,6 @@ function timestamp(value: unknown): string | null | undefined {
   if (!Number.isFinite(date.getTime())) return undefined;
   const iso = date.toISOString();
   return iso.length === 24 ? iso : undefined;
-}
-
-export function isPlaceholderAccount(account: Record<string, unknown>): boolean {
-  return account.name === TEAMCLAUDE_PLACEHOLDER_ACCOUNT && account.type === "apikey" && account.disabled === true;
-}
-
-/** An API key billed per use: nothing that counts subscriptions reads its row, switched on or off. */
-export function isPaidKeyAccount(account: Record<string, unknown>): boolean {
-  return account.type === "apikey" && typeof account.name === "string" && account.name.startsWith(PAID_KEY_PREFIX)
-    // A company account has an upstream of its own, whatever its name.
-    && !account.upstream;
 }
 
 /** The row that keeps TeamClaude running with no account: it exits on a file with none. Its key is made up. */

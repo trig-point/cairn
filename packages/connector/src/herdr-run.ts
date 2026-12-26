@@ -1,14 +1,17 @@
-import type { RESTARTING_REASON, WAITING_REASON } from "@cairn/contract";
-import type { RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { GeminiWaitingReason, RESTARTING_REASON, WAITING_REASON } from "@cairn/contract";
+import type { GEMINI_GATEWAY_REFUSALS, RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
 import type { AgentIdentityRecord } from "./agent-identities.ts";
+
+export type GeminiSentence = (typeof GEMINI_GATEWAY_REFUSALS)[keyof typeof GEMINI_GATEWAY_REFUSALS];
 
 export type RestartReason =
   | typeof RESTARTING_REASON | typeof WAITING_REASON | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
   | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation for its folder"
-  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "paid key" | "start refused";
+  | "running elsewhere" | "waiting for you" | "not started on Windows" | "another Codex version" | "paid key" | "start refused"
+  | GeminiWaitingReason | GeminiSentence;
 
 /** No reason until a pass has looked at it. */
 export type MissingAgent = Readonly<{ reason?: RestartReason }>;

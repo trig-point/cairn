@@ -10,7 +10,8 @@ import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
 import {reportReadInput, reportReplyText, reportStoreError, storedReport} from "@cairn/contract/review-history-tools";
-import {decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
+import {BOARD_RECORD_LIMITS_TEXT, boardListRequestSchema, decodeBoardListTolerant, decodeReviewTokensListTolerant, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, NUMBERS_WINDOW_DAYS, railEntrySchema, READY_DOUBT_TEXT, readyWaitsLines, REVIEW_TOKENS_MAX_ROWS, reviewTokensListRequestSchema, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, type RailEntry, type SummaryDetail, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
@@ -67,6 +68,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"invalid-name": "That is not a valid agent name.",
 	"project-not-found": "No tracked project has that item ID.",
 	busy: "The host is busy and changed nothing; try again.",
+	"invalid-setting": BOARD_SETTING_REFUSED,
 	unavailable: "Tracked work is not available on the host.",
 };
 
@@ -86,12 +88,12 @@ function connectFailure(error: unknown): LocalCode {
 	return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
 }
 
-function answer(reply: ServerMessage) {
+function answer(reply: ServerMessage, lost: LocalCode) {
 	if (reply.type === "error") {
 		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
-		return failure(reply.code === "internal" ? "unconfirmed" : "refused");
+		return failure(reply.code === "internal" ? lost : "refused");
 	}
-	if (reply.type !== "tracked-work.director.result") return failure("unconfirmed");
+	if (reply.type !== "tracked-work.director.result") return failure(lost);
 	const {result} = reply;
 	switch (result.kind) {
 		case "added": return line(`Added as item ${result.itemId}; Linear is not read yet.`);
@@ -99,6 +101,8 @@ function answer(reply: ServerMessage) {
 		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
+		case "paid-agents": return line(JSON.stringify(result.agents));
+		case "board-setting": return line(JSON.stringify(result.setting));
 		case "error": return failure(result.code);
 	}
 }
@@ -144,8 +148,10 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 	} finally { link.connection.close("terminate"); }
 }
 
-export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) =>
-	askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answer, "unconfirmed", change, options);
+export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
+	const lost = operation.action === "board-setting" || operation.action === "directed-crews" ? "no-answer" : "unconfirmed";
+	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), reply => answer(reply, lost), lost, change, options);
+};
 
 const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
 
@@ -313,14 +319,19 @@ async function readyAnswer(first: ServerMessage, {connection, signal}: Link, nam
 const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
 	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
 
-function readReviewTokens(options: DirectorToolOptions) {
-	const request = encodeTrackedWorkSliceRequest({list: "review-tokens"});
+function readList(options: DirectorToolOptions, list: "review-tokens" | "board") {
+	const request = encodeTrackedWorkSliceRequest({list});
 	if (!request.ok) throw new Error("the list request does not fit the contract");
 	const message = {type: "tracked-work.slice.get", requestId: randomUUID(), version: "1", request: request.value} as const;
 	return readHost(options, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, REPLY_MILLISECONDS, message, reply => {
 		if (reply.type === "error") return failure(boardError(reply));
-		const list = reply.type === "tracked-work.slice.snapshot" ? decodeReviewTokensListTolerant(reply.slice) : undefined;
-		return list?.ok === true ? line(JSON.stringify(list.value)) : failure("invalid-reply");
+		if (reply.type !== "tracked-work.slice.snapshot") return failure("invalid-reply");
+		if (list === "review-tokens") {
+			const read = decodeReviewTokensListTolerant(reply.slice);
+			return read.ok ? line(JSON.stringify(read.value)) : failure("invalid-reply");
+		}
+		const read = decodeBoardListTolerant(reply.slice);
+		return read.ok ? line(JSON.stringify({...read.value, note: BOARD_RECORD_LIMITS_TEXT})) : failure("invalid-reply");
 	});
 }
 
@@ -468,7 +479,7 @@ async function readReviewReport({environment}: DirectorToolOptions, date: string
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
-	const [add, setOrchestrator] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("tracked_work_add_project", {
 		roles: ROLES,
 		title: "Add a project to the Tracked work board",
@@ -491,11 +502,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
 			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
 			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
-			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets. " +
-			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read.`,
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend(reviewTokensListRequestSchema.shape).partial(),
+			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets, " +
+			"directorWait how long questions waited for the director (its open questions go back 30 days). " +
+			`With list set to review-tokens, and no name, it returns those pull requests instead, newest merge first, at most ${String(REVIEW_TOKENS_MAX_ROWS)}, with their review counts and, under build, their build counts; a count that is not known is null, and mergesNotRead says that some merges could not be read. ` +
+			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
+			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({name, list}) => list === undefined ? readReady(options, name) : readReviewTokens(options));
+	}, ({name, list}) => list === undefined ? readReady(options, name) : readList(options, list));
 	registrar.registerTool("directed_crews_read", {
 		roles: ROLES,
 		title: "Read the directed crews",
@@ -503,11 +517,36 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"Only the operator changes the list, on the Operator asks page.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
+	registrar.registerTool("paid_agents_read", {
+		roles: ROLES,
+		title: "Read the agents on a paid key",
+		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. ${FOR_WHOM} ` +
+			"An agent on a machine that is not connected is left out.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
+	registrar.registerTool("tracked_work_board_setting_read", {
+		roles: ROLES,
+		title: "Read which projects the board works out next steps for",
+		description: `Returns the board setting as JSON. ${FOR_WHOM} projects are the item IDs in use, in order; listed is the list as written, before limit, ` +
+			"and skipped names the ones no longer tracked. From review round operatorFromRound on, every round goes to the operator. " +
+			"unreadable names the fields that could not be read. previous is the setting before. It is never permission to start, send or merge anything.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "board-setting"}, {undoable: true}, options));
+	registrar.registerTool("tracked_work_board_setting_change", {
+		roles: ROLES,
+		title: "Change which projects the board works out next steps for",
+		description: `Changes the board setting and returns the new one as JSON. ${FOR_WHOM} A field left out keeps its value. ` +
+			`projects is the whole list of item IDs in order, limit is ${String(BOARD_SETTING_LIMIT.min)} to ${String(BOARD_SETTING_LIMIT.max)}, ` +
+			`operatorFromRound is ${String(BOARD_SETTING_OPERATOR_FROM_ROUND.min)} to ${String(BOARD_SETTING_OPERATOR_FROM_ROUND.max)}. ` +
+			"To undo a change, send the values of previous. It is never permission to start, send or merge anything.",
+		inputSchema: setBoardSetting.omit({action: true}),
+	}, change => askHost({action: "set-board-setting", ...change}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
 		roles: ROLES,
 		title: "Read every account's usage",
 		description: "Returns the host's account usage snapshot as JSON, the same as cairn usage --json: " +
-			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read.",
+			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
+			"for Gemini, each Google account and key with its requests that worked and failed since the balancer last started, and its state.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {

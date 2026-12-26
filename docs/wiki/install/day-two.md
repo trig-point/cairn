@@ -93,8 +93,9 @@ A clean run ends with `Cairn uninstall completed.` It removes Cairn's config, st
 saved rollback copies, so [back up](backup.md) what you want to keep first.
 It leaves your corpus folder, Git checkouts, worktrees and agent logins.
 
-Read the output for things to delete yourself: Cloudflare resources it kept, supplied
-credentials files, shared folders and OS permissions. On Windows, it also names the
+Read the output for things to delete yourself. Lines such as `Cloudflare tunnel to delete:`, near
+the top, name what uninstall leaves in your Cloudflare account. The output also names supplied credentials
+files, shared folders and OS permissions. On Windows, it also names the
 agent MCP registrations to remove. [Uninstall details](reference.md#uninstall-details)
 covers shared tools, optional CLI removal and incomplete cleanup.
 
@@ -162,17 +163,17 @@ Setup asks which agents use the gateway, which machine runs it and the relay hos
 other answers stay as they are. It also needs a new [Cloudflare token](cloudflare.md#the-token),
 as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
 
-- If the host runs the gateway, Docker must be running on it. Setup starts the balancers and
-  asks for the [gateway sign-in](reference.md#gateway-sign-in).
+- If the host runs the gateway, Docker must be running on it. Setup starts the gateways
+  and ends with the address where you [add accounts](reference.md#gateway-sign-in).
 - If a member runs it, Docker must be running on that member. Setup prints the host's address
-  and waits. On that member, run `cairn setup --join <address>` and complete the gateway sign-in
-  there.
+  and waits at `Finish setup on <member>.` On that member, run `cairn setup --join <address>`. It
+  asks for no account and ends with the address where you [add accounts](reference.md#gateway-sign-in).
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
-agents on the host can't start until the gateway sign-in finishes. After that, run
+agents on the host can't start until the gateway has an account for their kind. After that, run
 `cairn setup` on each other member. Until a member does, its agents keep using that machine's
 own logins. A member's setup summary still shows `Gateway machine: none`; the host decides its
-route. Wait for the gateway sign-in before you run members: a member run earlier can stop,
+route. Add the accounts before you run members: a member run earlier can stop,
 or can switch to a gateway that isn't ready yet.
 
 If setup stops partway, run `cairn setup` again. The only way back to each machine's own logins

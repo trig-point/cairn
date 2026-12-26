@@ -1,4 +1,5 @@
 import {
+  GEMINI_STALE_MS,
   decodeUsageSnapshot,
   errorSchema,
   MAX_USAGE_REPLY_BYTES,
@@ -15,7 +16,7 @@ import { createClientRequestId } from "./hello.ts";
 type Providers = UsageSnapshot["providers"];
 export type UsageReading =
   | { readonly kind: "loading" | "disconnected" | "unavailable" | "denied" }
-  | { readonly kind: "ready"; readonly providers: Providers };
+  | { readonly kind: "ready"; readonly providers: Providers; readonly gemini?: UsageSnapshot["gemini"] };
 
 export interface UsageReader {
   read: () => UsageReading;
@@ -41,13 +42,16 @@ function frameFits(text: string): boolean {
   return text.length <= MAX_USAGE_REPLY_BYTES && encoder.encode(text).byteLength <= MAX_USAGE_REPLY_BYTES;
 }
 
-export function createUsageReader(send: (text: string) => boolean, now = () => performance.now()) {
+export function createUsageReader(send: (text: string) => boolean, now = () => Date.now()) {
   let active = false;
   let connection: "connecting" | "connected" | "disconnected" = "connecting";
   let reading: UsageReading = loading;
   let pending: { requestId: string; startedAt: number; timer: ReturnType<typeof setTimeout> } | undefined;
   let freshnessTimer: ReturnType<typeof setTimeout> | undefined;
   let cutoff: number | undefined;
+  let geminiTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The host's clock less this one, from the last snapshot. */
+  let hostAhead = 0;
   const listeners = new Set<() => void>();
 
   function publish(next: UsageReading): void {
@@ -62,11 +66,36 @@ export function createUsageReader(send: (text: string) => boolean, now = () => p
     cutoff = undefined;
   }
 
+  /** The same object unless a half has just become old. */
+  function aged(gemini: UsageSnapshot["gemini"]): UsageSnapshot["gemini"] {
+    if (gemini?.status !== "available") return gemini;
+    const age = <Half extends typeof gemini.accounts | typeof gemini.keys>(half: Half): Half =>
+      half.status === "read" && !half.stale && now() + hostAhead - Date.parse(half.readAt) >= GEMINI_STALE_MS
+        ? { ...half, stale: true } : half;
+    const [accounts, keys] = [age(gemini.accounts), age(gemini.keys)];
+    return accounts === gemini.accounts && keys === gemini.keys ? gemini : { ...gemini, accounts, keys };
+  }
+
+  function scheduleGemini(): void {
+    clearTimeout(geminiTimer);
+    if (reading.kind !== "ready" || reading.gemini?.status !== "available") return;
+    const due = [reading.gemini.accounts, reading.gemini.keys].flatMap((half) =>
+      half.status === "read" && !half.stale ? [Date.parse(half.readAt) + GEMINI_STALE_MS - hostAhead] : []);
+    if (due.length === 0) return;
+    geminiTimer = setTimeout(() => {
+      expire();
+      scheduleGemini();
+    }, Math.max(1, Math.ceil(Math.min(...due) - now())));
+  }
+
   function expire(): void {
-    if (cutoff === undefined || now() < cutoff || reading.kind !== "ready") return;
+    if (reading.kind !== "ready") return;
+    const gemini = aged(reading.gemini);
+    const due = cutoff !== undefined && now() >= cutoff;
+    if (!due && gemini === reading.gemini) return;
     const { claude, codex } = reading.providers;
-    clearFreshness();
-    publish({ kind: "ready", providers: { claude: expireProvider(claude), codex: expireProvider(codex) } });
+    if (due) clearFreshness();
+    publish(ready(due ? { claude: expireProvider(claude), codex: expireProvider(codex) } : reading.providers, gemini));
   }
 
   function scheduleFreshness(deadline: number): void {
@@ -126,19 +155,27 @@ export function createUsageReader(send: (text: string) => boolean, now = () => p
     failRead();
   }
 
+  /** A host without the Gemini part leaves no key behind. */
+  const ready = (providers: Providers, gemini: UsageSnapshot["gemini"]): UsageReading =>
+    ({ kind: "ready", providers, ...(gemini === undefined ? {} : { gemini }) });
+
   function accept(snapshot: UsageSnapshot, startedAt: number): void {
     const { providers, nextFreshnessInMs } = snapshot;
+    hostAhead = Date.parse(snapshot.evaluatedAt) - startedAt;
+    const gemini = aged(snapshot.gemini);
     const deadline = nextFreshnessInMs === null ? undefined : startedAt + nextFreshnessInMs;
     if (deadline !== undefined && now() >= deadline) {
       expire();
       if (reading.kind !== "ready") {
-        publish({ kind: "ready", providers: { claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) } });
+        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, gemini));
+        scheduleGemini();
       }
       return;
     }
     clearFreshness();
     cutoff = deadline;
-    publish({ kind: "ready", providers });
+    publish(ready(providers, gemini));
+    scheduleGemini();
     if (deadline !== undefined) scheduleFreshness(deadline);
   }
 
@@ -182,6 +219,7 @@ export function createUsageReader(send: (text: string) => boolean, now = () => p
       return () => {
         active = false;
         clearFreshness();
+        clearTimeout(geminiTimer);
         publish(loading);
       };
     },

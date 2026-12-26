@@ -167,6 +167,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 - A paid key lane runs your hooks even if you switched them off.
+- A Codex conversation on a paid key resumes on that key or is refused. Codex's memories do not
+  work on one.
 - An operator can add an Anthropic API key, billed per use and off until a request names it,
   [in Settings](../claude-accounts-in-settings.md#paid-keys).
 - An operator can add an OpenAI API key, billed per use, to a gateway that serves Gemini. Only the
@@ -308,11 +310,12 @@ day and holds nothing. From a terminal, `cairn lane starts list --machine <node>
 ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>` clears one that
 has not ended.
 
-After a reboot or a Herdr restart, Cairn starts the Claude and Codex agents it has been following again, in
-their own panes and with their sessions. An install turns Herdr's own agent restore off for this, keeps the
+After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
+again, in their own panes and with their sessions. Gemini agents start again on macOS and Linux; on Windows
+they are listed with the command that resumes them. An install turns Herdr's own agent restore off for this, keeps the
 earlier setting and puts it back on uninstall. An upgrade that restarts Herdr waits for each agent and exits
-non-zero with the names of those that are not back. Agents started outside Cairn, and Gemini agents for now,
-come back as a shell.
+non-zero with the names of those that are not back. Agents started outside Cairn come
+back as a shell.
 
 After a Herdr restart, the home page shows, for each machine, the agents that did not come back, each
 with its reason, **Dismiss**, and the command that resumes it where there is one. While a machine is
@@ -360,16 +363,17 @@ The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commi
 
 ## Releases and versions
 
-Every merge to `main` publishes a `build-<sha>` prerelease on GitHub
-(`.github/workflows/build-archive.yml`). A host deploy installs one of those builds. When the deploy
+Every merge to `main` adds a build to the **Builds** prerelease on GitHub
+(`.github/workflows/build-archive.yml`). The newest 180 builds and the builds of the newest 30
+versioned releases stay there. A host deploy installs one of those builds. When the deploy
 finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
 no release yet, it first tags the commit with the next patch version and publishes that release.
 Then it republishes the Pages site.
 
 Run `cairn --version` on a machine to see its build commit. The **Settings** footer reads
 `Cairn v<version> (<short SHA>)` when the host's version can be read. Hover over the label for the
-full SHA. Use that SHA to find the matching build or versioned release in the Cairn
-repository's **Releases** on GitHub.
+full SHA. Use that SHA to find the matching versioned release, or the file `cairn-<SHA>.tar.gz` in
+**Builds**, in the Cairn repository's **Releases** on GitHub.
 
 ## Usage and Fleet Health
 

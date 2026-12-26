@@ -26,7 +26,9 @@ export interface RequestPolicyConfig {
 
 export const REQUEST_LIMITS = {
   headerBytes: 16 * 1024, headerFields: 32, headerMilliseconds: 5_000, bodyMilliseconds: 30_000,
-  bodyBytes: 4 * 1024 * 1024, unauthenticated: 16, active: 8,
+  bodyBytes: 4 * 1024 * 1024,
+  // Five machines x five reviewers = 25; the rest is for model lists, second rounds and stopped reviewers yo still answers.
+  unauthenticated: 64, active: 64,
 } as const;
 
 const ALLOWED_HEADERS = new Set([

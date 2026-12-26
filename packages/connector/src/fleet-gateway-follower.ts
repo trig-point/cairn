@@ -97,12 +97,22 @@ export class FleetGatewayFollower {
         this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
         return geminiRefusal(reason);
       }
-      if (model && this.#gatewayRouteMissing(requireGateway)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
-      const problem = this.#spawnProblem(kind, requireGateway === true);
+      // A paid Codex key needs the Gemini balancer and nothing of Codex's own route.
+      const paidCodex = account !== null && kind === "codex";
+      if (model && this.#gatewayRouteMissing(requireGateway === true || paidCodex)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
+      const problem = paidCodex ? this.#paidCodexProblem() : this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
         ? inner(account, kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)
         : refusal(problem);
     };
+  }
+
+  #paidCodexProblem(): string | undefined {
+    const fleet = this.#acknowledgedGateway;
+    if (this.#options.route?.gemini === undefined || fleet?.mode === "gateway" && fleet.balancers !== undefined && !fleet.balancers.includes("gemini")) {
+      return missingGatewayBalancer("gemini");
+    }
+    return this.#spawnProblem("gemini", true);
   }
 
   #geminiRefusalReason(): GeminiGatewayRefusalReason | undefined {
