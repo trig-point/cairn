@@ -100,7 +100,7 @@ function testFileLines(webRoot: string): (testFile: string) => number {
 }
 
 // Browser files by shard: one to each per group, longest to the shortest shard. Length only stands in
-// for run time, which CI does not record per file. A short last group goes to the first shards.
+// for run time, of which the repository keeps no record. A short last group goes to the first shards.
 function dealBrowserFiles(browserFiles: readonly string[], lengthOf: (testFile: string) => number, count: number): Map<string, number> {
   const longestFirst = browserFiles
     .map((testFile) => ({ testFile, length: lengthOf(testFile) }))

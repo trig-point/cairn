@@ -51,12 +51,19 @@ void test("the shards together hold every planned file once, with browser files 
       const sizes = shards.map((shard) => shard.length);
       const browserSizes = shards.map((shard) => shard.filter(isBrowserFile).length);
       assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1, `${label}: sizes ${sizes.join(",")}`);
-      assert.ok(browserSizes[0] === Math.max(...browserSizes) && browserSizes[0]! - Math.min(...browserSizes) <= 1, `${label}: browser ${browserSizes.join(",")}`);
+      assert.ok(browserSizes[0] === Math.max(...browserSizes) && browserSizes[0] - Math.min(...browserSizes) <= 1, `${label}: browser ${browserSizes.join(",")}`);
       for (const shard of shards) assert.deepEqual(shard, testFiles.filter((testFile) => shard.includes(testFile)), "shard keeps plan order");
     }
   }
   const longPerShard = splitWebTestFiles(longInOneShard, isBrowserFile, lengthOf, 2).map((shard) => shard.filter((testFile) => testFile in lengths).length);
   assert.deepEqual(longPerShard, [1, 1], "the long files are spread over the shards");
+  // Dealt by name, or without looking at the shard loads, these pair up as 900 with 400.
+  const unequal: Record<string, number> = { "test/browser-a.test.mts": 900, "test/browser-b.test.mts": 500, "test/browser-c.test.mts": 400, "test/browser-d.test.mts": 100 };
+  assert.deepEqual(
+    splitWebTestFiles(Object.keys(unequal), isBrowserFile, (testFile) => unequal[testFile]!, 2),
+    [["test/browser-a.test.mts", "test/browser-d.test.mts"], ["test/browser-b.test.mts", "test/browser-c.test.mts"]],
+    "the longest of each group goes to the shortest shard",
+  );
 });
 
 void test("a shard setting picks its part of the plan, and a bad setting or a missing plan is refused", () => {
