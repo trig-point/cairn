@@ -7,7 +7,8 @@ import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal,
 import { useFleetSnapshot } from "../fleet/index.ts";
 import { PaneRecentProvider } from "../recent-history/index.ts";
 import { resolveSidecarWebSocketUrl } from "../transport/index.ts";
-import { useTerminalPane } from "./TerminalPane.tsx";
+import { formatSocketFailure, type TerminalConnectionFailure } from "./state-machine.ts";
+import { TerminalFailureNotice, useTerminalPane } from "./TerminalPane.tsx";
 import { createTerminalWire, TERMINAL_PANE } from "./wire.ts";
 
 /** What the caller's frame lays out. The row is the listed terminal, absent once it is gone. */
@@ -66,13 +67,16 @@ function attachBlocker(view: TerminalView, row: Terminal | undefined, feed: Mach
 }
 
 function TerminalNotice({ line, onRetry }: Readonly<{
-  line: string | undefined;
+  line: TerminalConnectionFailure | string | undefined;
   onRetry: (() => void) | undefined;
 }>): React.JSX.Element | null {
   if (line === undefined && onRetry === undefined) return null;
   return (
     <div className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 border-b border-border bg-surface px-2 py-0.5">
-      <p className="m-0 min-w-0 flex-1 text-step--1 text-caution" role={line === "Loading" ? "status" : "alert"}>{line}</p>
+      <div className="min-w-0 flex-1 text-step--1 text-caution">
+        {typeof line === "object" ? <TerminalFailureNotice failure={line} />
+          : <p className="m-0" role={line === "Loading" ? "status" : "alert"}>{line}</p>}
+      </div>
       {onRetry === undefined ? null
         : <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" onClick={onRetry}>Retry</button>}
     </div>
@@ -81,10 +85,10 @@ function TerminalNotice({ line, onRetry }: Readonly<{
 
 /** A stream that stopped with an error: the page holds its socket until the terminal can be attached again. */
 function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined, blocker: string | undefined) {
-  const [stop, setStop] = useState<Readonly<{ reason: string | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
+  const [stop, setStop] = useState<Readonly<{ reason: TerminalConnectionFailure | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
   const [inputProblem, setInputProblem] = useState<string | undefined>(undefined);
   const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
-    setStop({ reason, signedOut: code === "unauthorized", away: false });
+    setStop({ reason: formatSocketFailure({ type: "server-error", code, message: reason }), signedOut: code === "unauthorized", away: false });
   }, setInputProblem), [id]);
   // Only the list says that a terminal is gone, and it stays gone while the list is read again.
   const missing = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
@@ -103,10 +107,10 @@ function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined
 function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
   signedOut: boolean;
   gone: boolean;
-  reason: string | undefined;
+  reason: TerminalConnectionFailure | undefined;
   current: string | undefined;
-  paneError: string | null;
-}>): string | undefined {
+  paneError: TerminalConnectionFailure | string | null;
+}>): TerminalConnectionFailure | string | undefined {
   if (signedOut) return SIGN_IN_AGAIN;
   // A gone terminal keeps the reason of its end; while it is listed, what the machine is doing comes first.
   if (gone) return reason ?? "Terminal is gone";

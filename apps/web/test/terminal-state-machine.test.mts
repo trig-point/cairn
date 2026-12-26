@@ -10,6 +10,9 @@ import type {
 
 import {
   createPaneMachineState,
+  formatMachineFailure,
+  formatSocketFailure,
+  type PaneMachineFailure,
   paneNotConnected,
   reducePaneMachine,
   type PaneMachineCommand,
@@ -17,6 +20,35 @@ import {
   type PaneMachineState,
   type PaneMachineTransition,
 } from "../src/features/terminal/state-machine.ts";
+
+void test("each terminal failure has a plain line and only verified reload advice", () => {
+  const expected = {
+    "hello-send-failed": "Could not connect to the terminal.",
+    "parse-failed": "Could not read a terminal message.",
+    "ack-mismatch": "The terminal sent an unexpected reply.",
+    "version-mismatch": "This app and the terminal use different versions.",
+    "server-error": "The host reported a terminal error.",
+    "terminal-creation-failed": "Could not open the terminal display.",
+    "attach-send-failed": "Could not attach to the terminal.",
+    "detach-send-failed": "Could not disconnect from the terminal.",
+    "resize-send-failed": "Could not resize the terminal.",
+    "transport-failed": "Lost connection to the terminal.",
+    "reconnect-disabled": "The terminal cannot reconnect automatically.",
+    "reconnect-exhausted": "Could not reconnect to the terminal.",
+    "frame-too-large": "The terminal sent too much data at once. Reload to reconnect.",
+  } satisfies Record<PaneMachineFailure, string>;
+  for (const [failure, line] of Object.entries(expected)) {
+    assert.equal(formatMachineFailure(failure as PaneMachineFailure).line, line, failure);
+    assert.ok(line.split(/\s+/u).length <= 12, failure);
+  }
+});
+
+void test("a server error keeps its code and message in the details", () => {
+  assert.deepEqual(formatSocketFailure({ type: "server-error", code: "unauthorized", message: "Token expired" }), {
+    line: "The host reported a terminal error.",
+    details: "Server error (unauthorized): Token expired",
+  });
+});
 
 type TestPaneGeometry = Readonly<{
   width: number;

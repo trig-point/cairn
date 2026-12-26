@@ -16,6 +16,7 @@ import {
 import type { TerminalFrameApplication } from "../src/features/terminal/adapter.ts";
 import {
   createPaneMachineState,
+  visiblePaneSendFailure,
   type PaneConnectionConfig,
   type PaneMachineState,
 } from "../src/features/terminal/state-machine.ts";
@@ -276,6 +277,26 @@ void test("reconnects through a fake socket after an attach send failure", () =>
     }],
   );
   assert.equal(harness.controller.getState().connectionState, "connecting");
+  harness.socketController.dispose();
+});
+
+void test("a closed socket cannot leave a detach warning on the next pane", () => {
+  const harness = createSocketDrivenPaneHarness({ reconnect: false });
+  harness.socketController.start();
+  const socket = harness.sockets[0];
+  assert.ok(socket);
+  socket.emitOpen();
+  socket.emitClose();
+
+  const transition = harness.controller.handle({
+    type: "config-changed",
+    config: { ...paneConfig, paneId: "pane-2" },
+  });
+
+  assert.equal(transition.commands[0]?.type, "detach");
+  assert.equal(transition.state.paneId, "pane-2");
+  assert.equal(transition.state.note, "detach-send-failed");
+  assert.equal(visiblePaneSendFailure(transition.state), undefined);
   harness.socketController.dispose();
 });
 

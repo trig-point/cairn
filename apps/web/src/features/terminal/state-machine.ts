@@ -6,7 +6,7 @@ import type {
   PaneResizedMessage,
   ServerMessage,
 } from "@cairn/contract";
-import type { AgentSocketStatus } from "../transport/index.ts";
+import type { AgentSocketStatus, SidecarSocketFailure } from "../transport/index.ts";
 
 import {
   createPaneReducerState,
@@ -37,6 +37,36 @@ export type PaneMachineFailure =
   | "reconnect-disabled"
   | "reconnect-exhausted"
   | "frame-too-large";
+
+export type TerminalConnectionFailure = Readonly<{ line: string; details: string }>;
+
+const FAILURE_COPY = {
+  "hello-send-failed": ["Could not connect to the terminal.", "Hello send failed."],
+  "parse-failed": ["Could not read a terminal message.", "Parse failed."],
+  "ack-mismatch": ["The terminal sent an unexpected reply.", "Hello acknowledgement mismatch."],
+  "version-mismatch": ["This app and the terminal use different versions.", "Hello protocol version mismatch."],
+  "server-error": ["The host reported a terminal error.", "Server error."],
+  "terminal-creation-failed": ["Could not open the terminal display.", "Terminal creation failed."],
+  "attach-send-failed": ["Could not attach to the terminal.", "Attach send failed."],
+  "detach-send-failed": ["Could not disconnect from the terminal.", "Detach send failed."],
+  "resize-send-failed": ["Could not resize the terminal.", "Resize send failed."],
+  "transport-failed": ["Lost connection to the terminal.", "Socket connection failed."],
+  "reconnect-disabled": ["The terminal cannot reconnect automatically.", "Reconnect is disabled."],
+  "reconnect-exhausted": ["Could not reconnect to the terminal.", "Reconnect attempts exhausted."],
+  "frame-too-large": ["The terminal sent too much data at once. Reload to reconnect.", "A frame was too large to send."],
+} as const satisfies Record<PaneMachineFailure, readonly [string, string]>;
+
+export function formatMachineFailure(failure: PaneMachineFailure): TerminalConnectionFailure {
+  const [line, details] = FAILURE_COPY[failure];
+  return { line, details };
+}
+
+export function formatSocketFailure(failure: SidecarSocketFailure): TerminalConnectionFailure {
+  const notice = formatMachineFailure(failure.type);
+  return failure.type === "server-error"
+    ? { ...notice, details: `Server error (${failure.code}): ${failure.message}` }
+    : notice;
+}
 
 type PaneMachineDetachedReason =
   | "requested"
@@ -895,6 +925,17 @@ export const SEND_FAILURE_NOTES = {
   detach: "detach-send-failed",
   resize: "resize-send-failed",
 } as const satisfies Record<PaneMachineCommandType, PaneMachineFailure>;
+
+export function visiblePaneSendFailure(state: PaneMachineState): PaneMachineFailure | undefined {
+  // A pane switch clears the old request. Only recovery still needs its detach to succeed.
+  if (state.note === "detach-send-failed" && state.activeDetachRequestId !== undefined && state.reason !== "requested") {
+    return state.note;
+  }
+  if (state.note === "attach-send-failed" || state.note === "resize-send-failed") {
+    return state.note;
+  }
+  return undefined;
+}
 
 function reduceCommandSendFailure(
   state: PaneMachineState,

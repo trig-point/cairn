@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ClientMessage, ServerMessage } from "@cairn/contract";
 import { CLIENT_HELLO_TIMEOUT_MILLISECONDS } from "@cairn/contract/protocol";
 import { FitAddon } from "@xterm/addon-fit";
@@ -28,12 +28,16 @@ import {
   type PaneMachineEvent,
   type PaneMachineFailure,
   type PaneMachineState,
+  type TerminalConnectionFailure,
   type PaneLeaseReading,
+  formatMachineFailure,
+  formatSocketFailure,
   holderResizePending,
   paneLeaseChangedEvent,
   paneNotConnected,
   resizeRefusalShown,
   resizeReplyMatches,
+  visiblePaneSendFailure,
   watchdogDetachNotFound,
 } from "./state-machine.ts";
 import type { PaneFrameEpochReason } from "./reducer.ts";
@@ -81,7 +85,6 @@ import {
 
 const PANE_STREAM_STALL_WINDOW_MS = 60_000;
 const PANE_RESIZE_REPLY_TIMEOUT_MS = 5_000;
-const TERMINAL_CONNECTION_ERROR = "Terminal stream is unavailable.";
 const CONNECTOR_WAIT_NOTICE = "Waiting for this machine's connector to reconnect.";
 const CONNECTOR_WAIT_OVERDUE_NOTICE = `Connector not back after ${String(
   CLIENT_HELLO_TIMEOUT_MILLISECONDS / 1_000,
@@ -141,7 +144,7 @@ export interface UseTerminalPaneResult {
   readonly paneContent: React.JSX.Element;
   /** The touch key row for the page to place; null without a touch screen. */
   readonly keyRow: React.JSX.Element | null;
-  readonly protocolError: string | null;
+  readonly protocolError: TerminalConnectionFailure | string | null;
   /** The stream has failed long enough to show the failure; `retry` reopens it at once. */
   readonly notConnected: boolean;
   readonly retry: () => void;
@@ -346,51 +349,20 @@ function pressRowKey(
   });
 }
 
-function formatMachineFailure(failure: PaneMachineFailure): string {
-  if (failure === "hello-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Hello send failed.`;
-  }
-  if (failure === "parse-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Parse failed.`;
-  }
-  if (failure === "ack-mismatch") {
-    return `${TERMINAL_CONNECTION_ERROR} Hello acknowledgement mismatch.`;
-  }
-  if (failure === "version-mismatch") {
-    return `${TERMINAL_CONNECTION_ERROR} Hello protocol version mismatch.`;
-  }
-  if (failure === "server-error") {
-    return `${TERMINAL_CONNECTION_ERROR} Server error.`;
-  }
-  if (failure === "terminal-creation-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Terminal creation failed.`;
-  }
-  if (failure === "attach-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Attach send failed.`;
-  }
-  if (failure === "detach-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Detach send failed.`;
-  }
-  if (failure === "resize-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Resize send failed.`;
-  }
-  if (failure === "reconnect-disabled") {
-    return `${TERMINAL_CONNECTION_ERROR} Reconnect is disabled.`;
-  }
-  if (failure === "reconnect-exhausted") {
-    return `${TERMINAL_CONNECTION_ERROR} Reconnect attempts exhausted.`;
-  }
-  if (failure === "frame-too-large") {
-    return `${TERMINAL_CONNECTION_ERROR} A frame was too large to send.`;
-  }
-  return `${TERMINAL_CONNECTION_ERROR} Socket connection failed.`;
-}
-
-function formatSocketFailure(failure: SidecarSocketFailure): string {
-  if (failure.type === "server-error") {
-    return `${TERMINAL_CONNECTION_ERROR} Server error (${failure.code}): ${failure.message}`;
-  }
-  return formatMachineFailure(failure.type);
+export function TerminalFailureNotice({ failure }: Readonly<{ failure: TerminalConnectionFailure }>): React.JSX.Element {
+  const detailsId = useId();
+  return (
+    <span className="min-w-0 text-caution" role="alert">
+      <button type="button" popoverTarget={detailsId}
+        className="max-w-full cursor-pointer truncate underline decoration-dotted underline-offset-2">
+        {failure.line}
+      </button>
+      <span id={detailsId} popover="auto"
+        className="fixed m-auto max-h-[80dvh] max-w-[min(24rem,90vw)] overflow-auto whitespace-normal break-words rounded border border-border bg-surface px-3 py-2 text-ink shadow [position-area:block-end]">
+        {failure.details}
+      </span>
+    </span>
+  );
 }
 
 function machineFailureForSocket(failure: SidecarSocketFailure): PaneMachineFailure {
@@ -522,7 +494,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   useEffect(() => terminalFontSizeStore.subscribe(() => {
     terminalAdapterRef.current?.setFontSize(terminalFontSizeStore.getSize());
   }), [terminalFontSizeStore]);
-  const [protocolError, setProtocolError] = useState<string | null>(null);
+  const [protocolError, setProtocolError] = useState<TerminalConnectionFailure | null>(null);
 
   // Passive like the controller's retarget below, so both move in one flush and no keystroke falls between them.
   useEffect(() => {
@@ -711,13 +683,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       setProtocolError(null);
     }
 
-    if (
-      currentState.note === "attach-send-failed"
-      || currentState.note === "detach-send-failed"
-      || currentState.note === "resize-send-failed"
-    ) {
-      setProtocolError(formatMachineFailure(currentState.note));
-    }
+    const sendFailure = visiblePaneSendFailure(currentState);
+    if (sendFailure !== undefined) setProtocolError(formatMachineFailure(sendFailure));
 
     if (previousState !== currentState) {
       setMachineState(currentState);

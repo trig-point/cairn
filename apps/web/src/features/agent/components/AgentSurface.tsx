@@ -86,6 +86,7 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { TerminalFailureNotice, type useTerminalPane } from "../../terminal/index.ts";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
 import type { KeyboardStateStore } from "../../keyboard/index.ts";
@@ -105,7 +106,7 @@ export interface TerminalFrameProps {
   frameState: TerminalConnectionState;
   droppedOutput: boolean;
   paneContent: ReactNode;
-  protocolError: string | null;
+  protocolError: ReturnType<typeof useTerminalPane>["protocolError"];
   /** The stream has failed long enough for the page to show the failure; `onRetry` reopens it. */
   notConnected?: boolean;
   onRetry?: () => void;
@@ -1222,18 +1223,25 @@ function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.
   );
 }
 
-const NOT_CONNECTED_REASON = "The stream from this machine is not open.";
-
 function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   // Before the early return: a pane that flips to not connected and back must call the same hooks.
   const compact = useLayoutRange() !== "desktop";
+  const failure = terminal.protocolError;
   if (terminal.notConnected === true && terminal.onRetry !== undefined) {
     return (
-      <span data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex items-center text-caution" title={terminal.protocolError ?? NOT_CONNECTED_REASON}>
-        <span className="min-w-0 truncate">Terminal not connected</span>
+      <div data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex items-center text-caution">
+        <TerminalFailureNotice failure={typeof failure === "object" && failure !== null ? failure : {
+          line: "The terminal is disconnected.",
+          details: failure ?? "The stream from this machine is not open.",
+        }} />
         <Button className="ms-1 shrink-0" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
-      </span>
+      </div>
     );
+  }
+  if (terminal.frameState === "detached" && failure !== null) {
+    return typeof failure === "string"
+      ? <span role="alert" className="text-caution">{failure}</span>
+      : <TerminalFailureNotice failure={failure} />;
   }
   const reconnectDot = compact && (terminal.frameState === "resyncing" || terminal.frameState === "backing-off");
   const terminalState = terminalStateLine(reconnectDot ? "attached" : terminal.frameState, terminal.droppedOutput);
@@ -1291,9 +1299,6 @@ function SurfaceNotices(props: AgentSurfaceProps & {
       </span>
       <FeedNotice machineFeed={props.machineFeed} />
       {agent.feed === "live" ? null : <span role="status" className="text-caution" title="Controls unavailable">Controls unavailable</span>}
-      {terminal.frameState === "detached" && terminal.protocolError !== null && terminal.notConnected !== true ? (
-        <span role="alert" className="text-caution" title={terminal.protocolError}>Terminal stream unavailable</span>
-      ) : null}
       <KeyboardNotice terminal={terminal} />
       {killNotice === null ? null : <span className="text-caution" role="status" title={killNotice}>Kill unavailable</span>}
       {killStatus === null ? null : (

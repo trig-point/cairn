@@ -873,3 +873,21 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
     await page.close();
   }
 });
+
+void test("a terminal server error opens its details by touch and keyboard", async () => {
+  const page = await mountTerminalPage(undefined, { touch: true });
+  await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  const attach = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "error", requestId: attach.requestId, code: "not-found", message: "Shell session expired" });
+  const trigger = page.getByRole("button", { name: "The host reported a terminal error." });
+  const details = page.getByText("Server error (not-found): Shell session expired");
+  await trigger.waitFor();
+  assert.equal(await details.isVisible(), false);
+  await trigger.tap();
+  assert.equal(await details.isVisible(), true);
+  await trigger.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  await trigger.press("Enter");
+  assert.equal(await details.isVisible(), true);
+  await page.close();
+});

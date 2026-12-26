@@ -50,7 +50,7 @@ When output was dropped on the way, the strip adds `Some output was dropped`, fo
 On a phone or a narrow window, `resyncing` and `backing-off` show a small caution dot instead of
 the word `Reconnecting`; hover it, or use a screen reader, for the word.
 
-When the pane can't get a connection back, the strip shows `Terminal not connected` with a
+When the pane can't get a connection back, the strip shows a failure message with a
 **Retry** button instead of the state line. That happens after three failed attempts while
 `backing-off`, or when the pane is `detached` with `socket-closed`, `socket-failure`,
 `reconnect-disabled` or `reconnect-exhausted`. Hover the text for the reason.
@@ -59,31 +59,30 @@ When the pane can't get a connection back, the strip shows `Terminal not connect
 sidecar closed it, `socket-closed`, `missing-auth`, `disabled`, `socket-failure`,
 `reconnect-disabled`, `reconnect-exhausted`, `terminal-creation-failed`, or `frame-too-large`.
 
-## The thirteen failures
+## When the terminal connection fails
 
-A failure is a note on the state, not a state of its own. While the pane is `detached`, the
-strip shows `Terminal stream unavailable`. Hover it for the full sentence, which starts with
-`Terminal stream is unavailable.` An attached pane hides it, so an old error doesn't look like a
-current one. When the strip shows `Terminal not connected` instead, that replaces this notice.
+The terminal shows a short message when the connection fails. Select it to open
+the technical details, including any error code and message from the host.
 
-| Failure | Sentence after `Terminal stream is unavailable.` | In plain words |
-|---|---|---|
-| `hello-send-failed` | `Hello send failed.` | The opening message to the sidecar couldn't be sent. |
-| `parse-failed` | `Parse failed.` | A message came back that the app couldn't read. |
-| `ack-mismatch` | `Hello acknowledgement mismatch.` | The sidecar's answer to the opening message didn't match the request. |
-| `version-mismatch` | `Hello protocol version mismatch.` | The sidecar speaks a protocol version this app doesn't. |
-| `server-error` | `Server error.` | The sidecar reported an error. When the sidecar gives a code, the sentence reads `Server error (<code>): <message>` instead. |
-| `terminal-creation-failed` | `Terminal creation failed.` | The browser couldn't create the terminal widget to draw into. |
-| `attach-send-failed` | `Attach send failed.` | The request to attach to the pane couldn't be sent. |
-| `detach-send-failed` | `Detach send failed.` | The request to detach couldn't be sent. |
-| `resize-send-failed` | `Resize send failed.` | The request to resize the pane couldn't be sent. |
-| `transport-failed` | `Socket connection failed.` | The socket failed underneath everything else. |
-| `reconnect-disabled` | `Reconnect is disabled.` | The socket won't retry, by configuration. |
-| `reconnect-exhausted` | `Reconnect attempts exhausted.` | The socket or the attach retried and ran out of attempts. |
-| `frame-too-large` | `A frame was too large to send.` | A frame was too big to send, so the pane stopped rather than draw half a screen. |
+| What you see | What happened |
+|---|---|
+| Could not connect to the terminal. | The opening message could not be sent. |
+| Could not read a terminal message. | A message from the host could not be read. |
+| The terminal sent an unexpected reply. | The host's reply did not match the opening message. |
+| This app and the terminal use different versions. | The app and host could not agree on a protocol version. |
+| The host reported a terminal error. | The host rejected a terminal request or reported a stream error. |
+| Could not open the terminal display. | The browser could not create the display. |
+| Could not attach to the terminal. | The request to view the pane could not be sent. |
+| Could not disconnect from the terminal. | The terminal could not finish disconnecting before trying to recover. |
+| Could not resize the terminal. | The resize request could not be sent. |
+| Lost connection to the terminal. | The terminal connection failed or the agent's live feed dropped. |
+| The terminal is disconnected. | The terminal stream is closed. |
+| The terminal cannot reconnect automatically. | Automatic reconnection is disabled. |
+| Could not reconnect to the terminal. | The terminal ran out of reconnection attempts. |
+| The terminal sent too much data at once. Reload to reconnect. | A screen update exceeded the size limit. |
 
-When the agent's machine feed isn't live, the sentence names that instead:
-`Terminal stream is unavailable. Agent feed is <state>.`
+Changing panes or leaving the terminal can send a final disconnect request for the pane
+you left. A failed send in that case does not need your attention.
 
 ## Frames, epochs and sequences
 
@@ -157,9 +156,9 @@ refuses as a failure, or from a `pane.resync-required` that names it. Both move 
 `detached`, record `frame-too-large` as both the note and the exit reason, and send no attach.
 The other three resync reasons still reattach.
 
-What you see is the last picture, frozen, with `Disconnected`, `Screen reset` and
-`Terminal stream unavailable` in the strip. Hovering the last one shows
-`Terminal stream is unavailable. A frame was too large to send.` Nothing in the stream
+What you see is the last picture, frozen, with `Screen reset` and
+`The terminal sent too much data at once. Reload to reconnect.` in the strip. Select that message to see
+`A frame was too large to send.` Nothing in the stream
 starts the pane again, which is what keeps an oversized frame from driving a loop of attach and
 fail. The pane stays detached until the socket itself reconnects and authenticates, and then one
 more attach is tried, because `frame-too-large` isn't one of the three reasons that keep a pane
