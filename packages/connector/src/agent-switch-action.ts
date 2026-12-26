@@ -100,6 +100,8 @@ async function startAgain(switchId: string, owner: AgentIdentityRecord | undefin
   if (owner?.switch === undefined || identities.updateSwitch === undefined) throw refuse("not-found", WORDS.notFound);
   let started = owner.switch;
   await identities.updateSwitch(switchId, (saved) => {
+    // What the store holds now, so a second tap is not answered with the state it has left.
+    started = saved;
     // Only a switch whose process is proved gone may wait for a start; nothing here proves it.
     if (saved.state !== "stopped" || saved.goneAtMs === undefined) return undefined;
     deps.assertWanted?.();

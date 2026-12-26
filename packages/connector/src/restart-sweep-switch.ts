@@ -102,7 +102,11 @@ export class SwitchStarts {
     const live = await this.sweep.runningElsewhere(record);
     if (!this.sweep.current(epoch) || live === undefined) return;
     if (live) return await this.found(record, saved, home?.pane, lists, progress);
-    if (saved.state === "stopped") return;
+    if (saved.state === "stopped") {
+      // "mode-unread" says that it runs, which no longer holds once the process is gone.
+      if (saved.reason === "mode-unread") await this.stop(saved, "start-unconfirmed");
+      return;
+    }
     const other = home === undefined ? undefined : otherInPane(home.pane, lists.agents, saved.sessionId);
     if (other === "conversation-changed") return await this.stop(saved, other);
     // A start may still be on its way, so nothing is typed again.
