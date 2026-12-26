@@ -25,6 +25,13 @@ export function configuredGatewayClientKeyPath(environment: ConfigEnvironment): 
   return typeof path === "string" ? path : undefined;
 }
 
+/** The gateways this machine runs itself, as its connector reads them; undefined on any other machine. */
+export function configuredLocalGateway(environment: ConfigEnvironment) {
+  const text = readConfigText(environment, "the gateway ports");
+  const gateway = text === undefined ? undefined : configSchema.parse(JSON.parse(text)).connector?.modelGateway;
+  return gateway?.mode === "gateway" ? gateway : undefined;
+}
+
 export class GatewayImageUnreadable extends Error {}
 
 /** The codex-lb image this gateway's owner named (connector.codexGatewayImage). A config that does not parse throws, so it never counts as none named. */

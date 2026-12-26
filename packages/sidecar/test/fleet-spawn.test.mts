@@ -1643,7 +1643,7 @@ void test("a Gemini start on a host with no placement policy is reserved and con
 
 void test("a gateway machine's Gemini route refuses no caller that names none, and no resume", async () => {
   const gateway = { route: "configured", label: "Gemini gateway" } as const;
-  const unusable = { route: "unusable", reason: "Provider mode cannot be read." } as const;
+  const unusable = { route: "unusable", reason: "Gateway agent kinds are unreadable." } as const;
   for (const [name, route, resume, spawned] of [
     ["gateway", gateway, false, true],
     ["operator key route", { route: "configured", label: "gemini key" } as const, false, false],

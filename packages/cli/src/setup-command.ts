@@ -4,7 +4,7 @@ import { preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { requireNoMemberHandoff, setupAdmissionWaiting } from "./member-handoff-guard.ts";
 import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
 import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
-import { askAddedGateway, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type JoinDetailsReader } from "./setup-selection.ts";
+import { askAddedGateway, readInstalledGateways, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
 import { setupMcpSteps } from "./setup-mcp.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { readMachineName, readReleaseBuild, type ConfigEnvironment } from "@cairn/contract/config";
+import { readMachineName, readReleaseBuild, type ConfigEnvironment, type ModelBalancerId } from "@cairn/contract/config";
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
@@ -32,7 +32,7 @@ import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordI
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired } from "./setup-handoffs.ts";
 import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import { followInstalledGemini, hasInstalledGateway, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
+import { followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -50,6 +50,8 @@ import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-c
 import { runSetupCheck } from "./setup-check.ts";
 import { printBrowserAddress, type DashboardBrowser } from "./dashboard-browser.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
+import { selectedGatewayKinds } from "./setup-gateway-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { runHostInstall } from "./install-host.ts";
@@ -108,6 +110,18 @@ function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string
   }
   if (retryGateway) options.print(`${options.bootstrap ? "Rerun" : "Run"} ${setupCommandName(options.platform, options.bootstrap)} to continue.`);
 }
+/** Setup's last lines about the gateway. Settings is named only once the web address works. */
+function gatewayClosingLines(part: RunnablePart | undefined, answers: SetupAnswers, previous: SetupAnswers | undefined, environment: NodeJS.ProcessEnv): string[] {
+  const machine = answers.destination.modelGatewayMachine;
+  const onHost = answers.role === "host";
+  if (part === "agents" || !onHost && machine !== answers.nodeId) return [];
+  if (machine === null) return part === undefined && previous?.role === "host" ? ["No model gateway. To add one: cairn setup --add-gateway"] : [];
+  if (onHost && part === "install") return machine === answers.nodeId ? ["Gateways installed. Next: cairn setup connect"] : [];
+  const kinds = selectedGatewayKinds({ answers, environment });
+  const origin = onHost ? `https://${answers.cloudflare!.browserHostname}` : answers.destination.browserOrigin;
+  const accounts = kinds.join() === "gemini" ? "" : ` Add accounts in Settings${origin === undefined ? " on the host." : `: ${origin}/settings`}`;
+  return [`Gateways ready.${accounts}`, ...(kinds.includes("gemini") ? [`Add a Gemini key on ${machine}: ${GATEWAY_LOGIN_COMMAND} gemini`] : [])];
+}
 function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void): void {
   if (exitCode !== 0 || part === "connect") return;
   if (answers.role === "member") { if (part !== "agents") { print("To finish, run this on the host:"); print(`cairn setup check --machine ${answers.nodeId}`); } return; }
@@ -128,32 +142,41 @@ async function readAnswersFile<Value>(path: string, options: SetupCommandOptions
     throw error;
   }
 }
-async function selectAnswers(file: string | undefined, previous: SetupAnswers | undefined, joined: SetupDestination | undefined, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined): Promise<{ answers: SetupAnswers; confirmed: boolean } | undefined> {
+async function selectAnswers(file: string | undefined, previous: SetupAnswers | undefined, joined: SetupDestination | undefined, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined, installed: InstalledGateways | undefined): Promise<{ answers: SetupAnswers; confirmed: boolean } | undefined> {
   if (file !== undefined) {
     const document = setupObject(await readAnswersFile(file, options, () => readSetupDocument(file, options.platform)), ["answers", "confirmed"]);
     requireSetup(document.confirmed === undefined || typeof document.confirmed === "boolean", "Invalid answers confirmation.");
     const answers = parseSetupAnswers(document.answers, options.print);
     requireSetup(options.printAdmitLine !== true || answers.role === "member", "--print-admit-line requires a member.");
     requireSetup(options.hostOnly !== true || answers.role === "host", CONNECT_ON_MEMBER);
-    return { answers: retainGatewayClientPorts(answers, previous), confirmed: document.confirmed === true };
+    return { answers: followInstalledGateways(retainGatewayClientPorts(answers, previous), installed, true, options.print), confirmed: document.confirmed === true };
   }
   requireSetup(options.printAdmitLine !== true || joined !== undefined || previous?.role !== "host", "--print-admit-line requires a member.");
   requireSetup(options.hostOnly !== true || (joined === undefined && previous?.role !== "member"), CONNECT_ON_MEMBER);
   if (!(options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true))) throw new HumanStepRequired("setup-questions: Answer the setup questions in a terminal.");
   if (addingGateway(options, previous)) {
-    const answers = await askGatewayOnly(previous, options, prompt, signal, cloudflare);
+    const answers = await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed);
     return answers === undefined ? undefined : { answers, confirmed: false };
   }
   const initial = options.environment.CAIRN_SETUP_SELECTION === undefined ? undefined : readSetupSelection(JSON.parse(options.environment.CAIRN_SETUP_SELECTION));
-  return { answers: initial === undefined && previous !== undefined ? previous
-    : await askSetupQuestions(prompt, options.print, options.nodeId ?? hostname().split(".")[0]!, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true), confirmed: false };
+  return { answers: initial === undefined && previous !== undefined ? followInstalledGateways(previous, installed, false, options.print)
+    : await askSetupQuestions(prompt, options.print, options.nodeId ?? hostname().split(".")[0]!, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed), confirmed: false };
 }
-function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, gatewayInstalled: boolean): void {
+/** What a fleet's gateways leave out: no agent falls back to its own login, and an installed gateway keeps its data. */
+function gatewayLossLines(kinds: readonly ModelBalancerId[], installed: readonly ModelBalancerId[]): string[] {
+  if (kinds.length === 0) return [];
+  const agents = ([["claude", "Claude Code", "Claude"], ["codex", "Codex", "Codex"]] as const).filter(([kind]) => !kinds.includes(kind))
+    .map(([kind, agent, account]) => `${agent} agents will not start on any machine.${installed.includes(kind) ? ` ${account} accounts stay.` : ""}`);
+  return installed.includes("gemini") && !kinds.includes("gemini") ? [...agents, "New Gemini agents use each machine's own sign-in; small apps and the review judge lose Gemini. Its keys stay."] : agents;
+}
+function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, installed: InstalledGateways | undefined): void {
   for (const line of setupSummary(answers, machineName, options.skipScheduledReviews !== true)) options.print(line);
-  if (!gatewayInstalled && previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
+  for (const line of gatewayLossLines(answers.gatewayKinds, installed?.kinds ?? [])) options.print(line);
+  if (installed === undefined && previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
 }
 async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers | undefined, joined: SetupDestination | undefined, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined): Promise<{ answers: SetupAnswers; confirmed: boolean; machineName: string | undefined } | undefined> {
-  const selected = await selectAnswers(values.answers, previous, joined, options, prompt, signal, cloudflare);
+  const installed = await readInstalledGateways(options.environment);
+  const selected = await selectAnswers(values.answers, previous, joined, options, prompt, signal, cloudflare, installed);
   if (selected === undefined) { options.print("No changes made."); return undefined; }
   const { machineName: suppliedName, ...selectedAnswers } = selected.answers;
   let { confirmed } = selected;
@@ -161,7 +184,7 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
   const defaultNodeId = options.nodeId ?? hostname().split(".")[0]!;
   if (joined !== undefined && (answers.role !== "member" || !isDeepStrictEqual(answers.destination, joined))) {
     requireSetup(values.answers === undefined, `Answers do not match the join destination. Answers: ${values.answers ?? resolveSetupAnswersPath(options.environment)}`);
-    answers = await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true);
+    answers = await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed);
   }
   const askName = values["machine-name"] === undefined && values.answers === undefined && previous === undefined;
   let machineName = values["machine-name"] ?? suppliedName;
@@ -170,13 +193,13 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
   catch { options.print("Cannot read machine name."); }
   for (;;) {
     if (askName) machineName = await askMachineName(prompt, options.print, signal, answers.nodeId, machineName);
-    answers = applyGatewayPortFlags(await followInstalledGemini(answers, options.environment, values.answers !== undefined), values);
-    printSetupConfirmationSummary(answers, previous, savedName ?? machineName, options, await hasInstalledGateway(options.environment));
+    answers = applyGatewayPortFlags(answers, values);
+    printSetupConfirmationSummary(answers, previous, savedName ?? machineName, options, installed);
     if (values.answers !== undefined) break;
     confirmed = await askYesNo(prompt, `Continue with host ${answers.destination.hostNodeId}?`, false, signal);
     if (confirmed) break;
     const changed = !await askYesNo(prompt, "Change the answers?", true, signal) ? undefined : addingGateway(options, previous)
-      ? await askGatewayOnly(previous, options, prompt, signal, cloudflare, answers) : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true);
+      ? await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed, answers) : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed);
     if (changed === undefined) { options.print("No changes made."); return undefined; }
     answers = changed;
   }
@@ -216,10 +239,10 @@ function gatewayAlreadyChosen(selected: SetupPart | undefined, values: SetupValu
 function addingGateway(options: SetupCommandOptions, previous: SetupAnswers | undefined): previous is SetupAnswers {
   return options.addGateway === true && previous?.role === "host" && previous.destination.modelGatewayMachine === null;
 }
-/** `--add-gateway` asks only the gateway questions on top of the saved answers, offering `current` again; undefined when both agent kinds are declined. */
-async function askGatewayOnly(previous: SetupAnswers, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined, current?: SetupAnswers): Promise<SetupAnswers | undefined> {
-  const added = await askAddedGateway(prompt, signal, previous, current === undefined ? undefined : { gatewayKinds: current.gatewayKinds, modelGatewayMachine: current.destination.modelGatewayMachine });
-  return added === undefined ? undefined : await askAddedGatewayAnswers(prompt, options.print, signal, previous, added, cloudflare, current?.cloudflare?.relayHostname);
+/** `--add-gateway` asks only the gateway questions on top of the saved answers, offering `current` again; undefined when the answer is none. */
+async function askGatewayOnly(previous: SetupAnswers, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined, installed: InstalledGateways | undefined, current?: SetupAnswers): Promise<SetupAnswers | undefined> {
+  const added = await askAddedGateway(prompt, signal, previous, current === undefined ? undefined : { gatewayKinds: current.gatewayKinds, modelGatewayMachine: current.destination.modelGatewayMachine }, installed);
+  return added === undefined ? undefined : await askAddedGatewayAnswers(prompt, options.print, signal, previous, added, cloudflare, current?.cloudflare?.relayHostname ?? installed?.relayHostname);
 }
 // A question waits for the person until it is answered or setup is cancelled.
 function cancellablePrompt(prompt: SetupPrompt): SetupPrompt {
@@ -244,8 +267,9 @@ function hostPart(step: SetupStep<SetupAnswers>): PartStep<SetupAnswers> {
   return { part, step };
 }
 /** The plain list is every step in today's order; the install part runs the host install without Cloudflare values. */
-function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, flow: ReturnType<typeof cloudflareSetupFlow>, interactive: boolean, suspendQuestions: () => () => void, printJoin: (answers: SetupAnswers) => void, legacySetup: LegacySetup): PartStep<SetupAnswers>[] {
-  const tools = createSetupToolSteps<SetupAnswers>(selected => selected).map(tag("install"));
+function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, flow: ReturnType<typeof cloudflareSetupFlow>, printJoin: (answers: SetupAnswers) => void, legacySetup: LegacySetup): PartStep<SetupAnswers>[] {
+  const tools = createSetupToolSteps<SetupAnswers>(selected => selected, undefined, undefined,
+    { restartHerdr: options.restartHerdr === true, print: options.print }).map(tag("install"));
   const host = { print: options.print, printJoin, legacySetup, docker: options.docker, hostInstallArguments: options.hostInstallArguments ?? flow.hostInstallArguments, ...(flow.repair === undefined ? {} : { repairCloudflare: flow.repair }),
     deferLauncher: options.bootstrap === true, ...(invocation === "install" ? { withoutCloudflare: true as const } : {}), ...(setupTiming === undefined ? {} : { timing: setupTiming }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}) };
@@ -253,7 +277,7 @@ function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupA
     tag("install")(setupHostConfigStep(host)), ...setupHostCorpusSteps(options.print, legacySetup).map(tag("install")), ...setupHostSteps(host).map(hostPart),
     ...setupMcpSteps().map(tag("agents"))];
   // A member has no connect part; its Cloudflare steps never apply.
-  return [tag("install")(setupProbeDirectoryStep()), ...tools, ...setupMemberSteps({ print: options.print, docker: options.docker, interactive, suspendQuestions,
+  return [tag("install")(setupProbeDirectoryStep()), ...tools, ...setupMemberSteps({ print: options.print, docker: options.docker,
     bootstrap: options.bootstrap === true,
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}), ...(options.adopted === undefined ? {} : { adopted: true }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
@@ -505,7 +529,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const cloudQuestions = part === undefined || part === "connect" ? cloudflare.questions(options, handoffs) : undefined;
     let succeeded = false;
     let retryGateway = false;
-    let gatewayHint = false;
+    let gatewayLines: string[] = [];
     const herdrResume: HerdrResumeIssue[] = [];
     try {
     const selection = options.adopted !== undefined ? { answers: options.adopted, confirmed: true, machineName: undefined } : await withOutsideCommands(options,
@@ -528,7 +552,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const plannedWebhookRoute: PlannedWebhookRoute = (context) => planSetupWebhookRoute({ ...context, docker: options.docker }, setupWebhookRouteRequest(context.answers), legacySetup);
     const flow = cloudflareSetupFlow({ answers, environment: options.environment, platform: options.platform, readiness: cloudflare, beforeWrite, plannedWebhookRoute, ...(setupTiming === undefined ? {} : { timing: setupTiming }) });
     const printJoin = setupJoinPrinter(options.print);
-    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, interactive, suspendQuestions, printJoin, legacySetup), options, legacySetup);
+    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, printJoin, legacySetup), options, legacySetup);
     const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined), ...steps], {
       answers, herdrResume, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
@@ -540,11 +564,11 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
-    gatewayHint = succeeded && part === undefined && previous?.role === "host" && answers.role === "host" && answers.destination.modelGatewayMachine === null;
+    gatewayLines = succeeded ? gatewayClosingLines(part, answers, previous, options.environment) : [];
     return exitCode;
     } finally {
       printSetupCleanup(cloudflare.dispose(succeeded, setupCommandName(options.platform, options.bootstrap, "setup")), options, retryGateway);
-      if (gatewayHint) options.print("No model gateway. To add one: cairn setup --add-gateway");
+      for (const line of gatewayLines) options.print(line);
       printLeftOut(herdrResume, options.print);
     }
 }

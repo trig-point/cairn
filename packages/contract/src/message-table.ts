@@ -1,4 +1,5 @@
 import { AGENT_ROLES } from "./agent-role.ts";
+import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
@@ -79,6 +80,7 @@ const railGroupsField = {
 } as const;
 
 const requestIdField = { kind: "string", minLength: 1 } as const;
+const transportDropRequestIdPattern = "^[A-Za-z0-9._-]{1,64}$";
 const maxUsageRequestIdLength = 64;
 const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
@@ -187,6 +189,12 @@ const askRunFields = {
   exitCode: { kind: "integer", optional: true }, note: { ...nonEmptyStringField, optional: true },
   // For an operator only.
   terminalId: { ...askIdField, optional: true },
+} as const;
+/** A machine's latest update, for an operator only: the run of an ask, and the builds that settle it. */
+const machineUpdateRunFields = {
+  ...askRunFields, nodeId: requiredIdentifier, wantedBuild: nonEmptyStringField,
+  // What the machine said about itself after the click.
+  reportedBuild: { ...nonEmptyStringField, optional: true },
 } as const;
 const askOptionsField = { kind: "array", maxItems: 12, items: askLabelField } as const;
 /** The Linear key an ask is about, uppercased; the tracked work page joins it to its ticket. */
@@ -1357,6 +1365,43 @@ export const wireMessageTable = {
     direction: "client-to-server",
     fields: { type: { kind: "literal", value: "operator.ask.output" }, requestId: requestIdField, askId: askIdField },
   },
+  // The host makes the command itself, so a click names the machine only.
+  "machine.update.run": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "machine.update.run" },
+      requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // As for an ask: only a click that names the latest run can start another.
+      endedRunId: { ...askIdField, optional: true },
+    },
+  },
+  "machine.update.output": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.output" }, requestId: requestIdField, nodeId: nodeIdField },
+  },
+  "machine.update.subscribe": {
+    direction: "client-to-server",
+    fields: { type: { kind: "literal", value: "machine.update.subscribe" }, requestId: requestIdField },
+  },
+  "machine.update.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "machine.update.result" },
+      requestId: requestIdField,
+      result: { kind: "union", discriminator: "kind", variants: {
+        run: { run: { kind: "object", fields: machineUpdateRunFields } },
+        output: { nodeId: requiredIdentifier, runId: askIdField, output: { kind: "string" } },
+      } },
+    },
+  },
+  "machine.update.list": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "machine.update.list" },
+      requestId: requestIdField,
+      runs: { kind: "array", items: { kind: "object", fields: machineUpdateRunFields } },
+    },
+  },
   "operator.ask.result": {
     direction: "server-to-client",
     fields: {
@@ -1836,6 +1881,21 @@ export const wireMessageTable = {
       // Optional because a first connection has none, and a token the sidecar cannot place is
       // answered with a freshly minted identity rather than a refusal.
       resumeToken: { ...requiredIdentifier, optional: true },
+    },
+  },
+  "transport.drop": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "transport.drop" },
+      requestId: { kind: "string", pattern: transportDropRequestIdPattern },
+      source: { kind: "enum", values: ["fleet", "terminal"] },
+      hop: { kind: "enum", values: ["browser-to-cloudflare", "tunnel-to-origin", "origin-to-sidecar", "unknown hop"] },
+      cause: { kind: "enum", values: ["browser-offline", "cloudflare-tunnel", "sidecar-unreachable", "http-failure", "socket-closed", "socket-open-failed"] },
+      startedAtMs: { kind: "integer", min: 0 },
+      durationMs: { kind: "integer", min: 0 },
+      closeCode: { kind: "integer", values: TRANSPORT_DROP_CLOSE_CODES, optional: true },
+      closeReason: { kind: "enum", values: TRANSPORT_DROP_CLOSE_REASONS, optional: true },
+      httpStatus: { kind: "integer", min: 400, max: 599, optional: true },
     },
   },
   "agent.feed.subscribe": {
@@ -2621,6 +2681,13 @@ export const wireMessageTable = {
       },
     ],
   },
+  "transport.drop.ack": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "transport.drop.ack" },
+      requestId: { kind: "string", pattern: transportDropRequestIdPattern },
+    },
+  },
   "hello.ack": {
     direction: "server-to-client",
     fields: {
@@ -2681,6 +2748,8 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
+      updateCommand: { ...nonEmptyStringField, optional: true },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {

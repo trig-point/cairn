@@ -415,7 +415,7 @@ export type FleetConnectorOptions = Readonly<{
   readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
-  geminiMode?: ActionExecutorOptions["geminiMode"];
+  newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
@@ -428,7 +428,7 @@ export type FleetConnectorOptions = Readonly<{
   /** Read at every hello on the gateway machine: the TeamClaude public CA the host hands to clients. */
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
-  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"], geminiMode: ConnectorHelloAckFrame["geminiMode"]) => void;
+  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
   /** The ANTHROPIC_API_KEY baseline and its probe, started and stopped with the connector. */
   environmentProbe?: Readonly<{
@@ -558,10 +558,12 @@ function transcriptOptions(
 
 /** Named once: the type and the copy both come from this list, so a key can't be in one and not the other. */
 const LAUNCH_OPTION_KEYS = ["corpusMcpFlags", "launchRoute", "paidConversationsPath", "readPaidModel", "codexSessionRoute", "ownSignIn",
-  "geminiMode", "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
+  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
 
-function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> {
-  return Object.fromEntries(LAUNCH_OPTION_KEYS.flatMap((key) => options[key] === undefined ? [] : [[key, options[key]]]));
+// newGeminiStart stays outside the list, a required key here and in bin.ts: left out, a new start would silently use the own sign-in.
+function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> & { newGeminiStart: ActionExecutorOptions["newGeminiStart"] } {
+  const listed = Object.fromEntries(LAUNCH_OPTION_KEYS.flatMap((key) => options[key] === undefined ? [] : [[key, options[key]]]));
+  return { ...listed, newGeminiStart: options.newGeminiStart };
 }
 
 /** A paid round claims, checks its lease, and writes its completion or failure; it never skips or uses subscription writes. */
@@ -2460,8 +2462,8 @@ export class FleetConnector {
     }
   }
 
-  private applyFleetModelGateway({ modelGateway: fleet, geminiMode }: ConnectorHelloAckFrame, link: OwnedSocket): void {
-    try { this.options.onFleetModelGateway?.(fleet, geminiMode); }
+  private applyFleetModelGateway({ modelGateway: fleet }: ConnectorHelloAckFrame, link: OwnedSocket): void {
+    try { this.options.onFleetModelGateway?.(fleet); }
     catch (error: unknown) { this.onDiagnostic("the hello acknowledgement's gateway choice was not applied", error); }
     this.gatewayAck = this.receiptAdmittedLink === link && fleet?.mode === "gateway"
       ? { link, binding: gatewayHealthBinding(fleet), gemini: fleet.balancers?.includes("gemini") === true } : undefined;

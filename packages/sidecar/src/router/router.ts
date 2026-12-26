@@ -206,6 +206,7 @@ export class MessageRouter {
         : message,
       connection.operatorAccess !== undefined && isLiveOperator(connection),
       knowsGemini,
+      isLiveOperator(connection),
     );
     const context: RouterHandlerContext = {
       ownerId,

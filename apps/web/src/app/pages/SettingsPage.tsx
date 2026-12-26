@@ -278,7 +278,7 @@ export function SettingsPage(): React.JSX.Element {
       fleetSettings={fleetSettings}
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
       linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
-      providers={auth === null ? undefined : <ProviderSettingsSection accessToken={accessToken} accessSession={auth.accessSession === true} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
+      providers={auth === null ? undefined : <ProviderSettingsSection accessSession={auth.accessSession === true} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       versionFooter={<VersionFooter />}
       interval={interval}
       storageAvailable={storageAvailable}

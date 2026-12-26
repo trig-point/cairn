@@ -1,4 +1,3 @@
-import { providerModesConfigSchema } from "../src/provider-settings.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
@@ -252,20 +251,6 @@ function assertNotificationIdentityPath(configPath: string): void {
   assert.equal(reading?.kind, "invalid", `${configPath} must remain required by the worker`);
   if (reading?.kind === "invalid") assert.ok(reading.paths.includes(configPath.slice("notifications.".length)));
 }
-
-void test("missing provider modes read as CLI", () => {
-  const defaults = { claude: "cli", codex: "cli", muse: "cli", antigravity: "cli" };
-  assert.deepEqual(providerModesConfigSchema.parse(undefined), defaults);
-  assert.deepEqual(providerModesConfigSchema.parse({}), defaults);
-  assert.deepEqual(providerModesConfigSchema.parse({ muse: "api" }), { ...defaults, muse: "api" });
-});
-
-void test("provider settings reject invalid provider modes", () => {
-  for (const providerModes of [{ claude: "subscription" }, { gemini: "api" }, null]) {
-    const result = providerModesConfigSchema.safeParse(providerModes);
-    assert.equal(result.success, false);
-  }
-});
 
 void test("resolves the documented XDG config location", () => {
   assert.equal(

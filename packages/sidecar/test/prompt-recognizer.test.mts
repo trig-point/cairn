@@ -29,6 +29,9 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "claude-2.1.330-mac-exit-draft-plain.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-2.1.355-mac-exit-menu-ansi.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-2.1.357-windows-exit-menu-plain.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.358-windows-resume-picker-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.358-windows-named-idle-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.358-windows-named-draft-ansi.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-mac-idle.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-mac-idle-pr-footer.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-windows-idle.txt", agentKind: "claude", emptyPrompt: true },
@@ -137,6 +140,11 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "claude-2.1.296-auto-pr-idle-plain.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-2.1.296-auto-shell-idle-ansi.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-2.1.296-auto-shell-idle-plain.txt", agentKind: "claude", emptyPrompt: true },
+  { fileName: "claude-2.1.354-windows-trust-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.354-windows-trust-plain.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.354-windows-worktree-exit-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.354-windows-worktree-exit-plain.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-background-exit-plain.txt", agentKind: "claude", emptyPrompt: false },
 ];
 
 

@@ -98,6 +98,7 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   /** An Access session proves itself on the upgrade, so the pane socket dials with no token. */
   readonly credentialless?: boolean;
   readonly enabled?: boolean;
+  readonly inputPaused?: boolean;
   /**
    * False while the machine has no connector to stream from. The pane then holds its dial and says
    * it is waiting, and attaches once this turns true. Omitted reads as ready.
@@ -246,8 +247,23 @@ function createBrowserTerminalFactory(fontSize: number): BrowserTerminalFactory 
 }
 
 /** Reports both wheel directions so reversing a pending gesture cancels its distance. */
-function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lines: number) => void): () => void {
+function watchScrollIntent(
+  host: HTMLElement,
+  rows: () => number,
+  onNormalScreen: () => boolean,
+  onIntent: (lines: number) => void,
+): () => void {
   const handleWheel = (wheelEvent: WheelEvent): void => {
+    // xterm hears no turn from the strip of the box its rows leave empty, so the turn is passed on to it.
+    // Not on the other screen, where xterm would turn it into arrow keys, and not past a zoom gesture.
+    const scroller = wheelEvent.target === host && !wheelEvent.ctrlKey && onNormalScreen()
+      ? host.querySelector(".xterm:not(.enable-mouse-events) .xterm-scrollable-element")
+      : null;
+    if (scroller !== null) {
+      wheelEvent.preventDefault();
+      scroller.dispatchEvent(new WheelEvent(wheelEvent.type, wheelEvent));
+      return;
+    }
     if (wheelEvent.deltaY !== 0) {
       const rowCount = rows();
       const screenHeight = host.querySelector(".xterm-screen")?.getBoundingClientRect().height;
@@ -260,7 +276,7 @@ function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lin
     const lines = pageUpScrollRows(keyboardEvent.key, keyboardEvent.shiftKey, rows());
     if (lines > 0) onIntent(lines);
   };
-  host.addEventListener("wheel", handleWheel, { capture: true, passive: true });
+  host.addEventListener("wheel", handleWheel, { capture: true, passive: false });
   host.addEventListener("keydown", handleKeyDown, { capture: true });
   return () => {
     host.removeEventListener("wheel", handleWheel, { capture: true });
@@ -445,6 +461,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     token,
     credentialless,
     enabled,
+    inputPaused = false,
     machineReady,
     reconnect,
     reconnectDelayMs,
@@ -455,6 +472,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     nativeColumns,
     harness,
   } = options;
+  const inputPausedRef = useRef(inputPaused);
+  useLayoutEffect(() => { inputPausedRef.current = inputPaused; }, [inputPaused]);
   const wireRef = useRef(options.wire);
   wireRef.current = options.wire;
   const coarsePointer = useCoarsePointer();
@@ -465,10 +484,10 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const createdTerminalRef = useRef<xtermModule.Terminal | undefined>(undefined);
   const terminalHostElementRef = useRef<HTMLDivElement | null>(null);
   const composedInputRef = useRef<ComposedInput>(NO_COMPOSED_INPUT);
-  // A new target agent or pane, or the row hiding, lets Ctrl go.
+  // A control key held before a pause must not reach the resumed pane.
   useEffect(() => {
     stickyCtrl.release();
-  }, [coarsePointer, nodeId, occurrenceId, paneId, sessionId, stickyCtrl]);
+  }, [coarsePointer, inputPaused, nodeId, occurrenceId, paneId, sessionId, stickyCtrl]);
   useEffect(
     () => releaseCtrlOnLeavingPane(ctrlHeld, () => terminalHostElementRef.current?.parentElement, stickyCtrl.release),
     [ctrlHeld, stickyCtrl],
@@ -1042,7 +1061,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       });
       scrollbackRef.current = scrollback;
       const intent = (lines: number): void => scrollback.scrollIntent(lines);
-      const releaseIntent = watchScrollIntent(terminalHost, () => createdTerminal.rows, intent);
+      const releaseIntent = watchScrollIntent(terminalHost, () => createdTerminal.rows,
+        () => createdTerminal.buffer.active.type === "normal", intent);
       const releaseSwipe = watchSwipeScroll(terminalHost, {
         rows: () => createdTerminal.rows,
         lines: () => {
@@ -1061,6 +1081,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         host: terminalHost,
         terminal: createdTerminal,
         clipboard: browserClipboard,
+        canStartPaste: () => !inputPausedRef.current,
         // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; both
         // pages bracket every paste.
         bracketed: () => true,

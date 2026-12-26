@@ -21,6 +21,8 @@ import { probeAdmission, type AdmissionSocketFactory, type FleetModelGateway } f
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest } from "../src/setup-host.ts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
+import { checkSetupGateway } from "../src/setup-gateway-runtime.ts";
+import { prepareHostInstallConfig } from "../src/install.ts";
 import type { HostInstallContext, HostInstallRequest } from "../src/install-types.ts";
 import { applyHostFleetGateway, decideMemberGateway, gatewayAlreadyApplied, memberGatewayBlock, MODEL_RELAY_PORT, planHostFleetGateway } from "../src/fleet-model-gateway.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
@@ -136,6 +138,7 @@ void test("a host rerun with setup's saved answers keeps claude, codex and gemin
   assert.equal(await readFile(host.configPath, "utf8"), installed);
 }));
 
+const SETUP_RUNS_ELSEWHERE = process.platform === "win32" && "Each setup or install run starts PowerShell on Windows; the non-Windows jobs run this case";
 const ALL_KINDS = ["claude", "codex", "gemini"] as const;
 const TWO_KINDS = ["claude", "codex"] as const;
 /** The flags the person installs with; the names match what setup plans from its answers. */
@@ -224,10 +227,12 @@ void test("setup takes gemini from the installed config, and from an answers fil
   });
 }));
 
-/** A Docker that has exactly these kinds' containers. */
-const dockerHolding = (kinds: readonly ModelBalancerId[]) => dockerSpy((args) => args[1] === "ls"
+/** A Docker that has exactly these kinds' containers, one of them in another state if given. */
+const dockerHolding = (kinds: readonly ModelBalancerId[], status = "running", only?: ModelBalancerId) => dockerSpy((args) => args[1] === "ls"
   ? { exitCode: 0, stdout: kinds.map((kind) => MODEL_GATEWAY_CONTAINER_NAMES[kind]).find((name) => args.includes(`name=^/${name}$`)) ?? "" }
-  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}|null` });
+  : { exitCode: 0, stdout: `${"c".repeat(64)}|example/image:1|always|bridge|{}|[]|${dockerFlags(only === undefined || args.at(-1) === MODEL_GATEWAY_CONTAINER_NAMES[only] ? status : "running")}` });
+/** What Docker reports as running, restarting and status; a restarting container counts as running too. */
+const dockerFlags = (status: string) => `${status !== "exited"}|${status === "restarting"}|null|null|{}|sha256:${"b".repeat(64)}|null|${status}`;
 const realHostCheck = (host: HostSandbox, answers: object, docker = dockerHolding(ALL_KINDS), overrides: Partial<HostInstallContext> = {}) =>
   checkSetupHost(setupHostRequest(parseSetupAnswers(answers), undefined), { ...host.context, docker: docker.adapter, ...overrides, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal);
 const container = (kind: ModelBalancerId, ports: readonly number[]) => ({ kind: "container", name: `${MODEL_GATEWAY_CONTAINER_NAMES[kind]}${ports.length === 0 ? "-login" : ""}`,
@@ -269,6 +274,9 @@ void test("the host check asks Docker for every recorded gateway container", asy
     { name: "every container", docker: dockerHolding(ALL_KINDS), state: "done-and-ours" },
     { name: "no gemini container", docker: dockerHolding(TWO_KINDS), state: "absent" },
     { name: "no codex container", docker: dockerHolding(["claude", "gemini"]), state: "absent" },
+    { name: "codex stopped", docker: dockerHolding(ALL_KINDS, "exited", "codex"), state: "absent" },
+    { name: "claude restarting", docker: dockerHolding(ALL_KINDS, "restarting", "claude"), state: "absent" },
+    { name: "a container Docker is still removing (CAI-6731)", docker: dockerHolding(ALL_KINDS, "removing"), state: "unknown" },
     { name: "Docker fails", docker: dockerSpy(), state: "unknown" },
     { name: "Docker does not answer in time", docker: silent, state: "unknown", clock: expired },
   ];
@@ -293,7 +301,7 @@ void test("the host check makes no Docker call for a gateway on another machine 
   });
 });
 
-void test("the host check stops only where the install would delete a gemini gateway", async () => withSharedPowerShell(() => withHost(async (host) => {
+void test("CAI-6888 the host check runs the install for a stopped Gemini removal, and not for a Gemini that was left", async () => withSharedPowerShell(() => withHost(async (host) => {
   const toGemini = ["claude", "gemini"] as const;
   await stoppedInstall(host, toGemini);
   const state = async (kinds: readonly ModelBalancerId[]) => await realHostCheck(host, setupAnswers(kinds, "host-node"));
@@ -306,12 +314,53 @@ void test("the host check stops only where the install would delete a gemini gat
     assert.equal((await state(toGemini)).state, "absent", row.name);
   }
   await stoppedInstall(host, TWO_KINDS, true);
-  const stop = { state: "conflicting", reason: "Gateway agent kinds differ from setup answers. Rerun cairn install --role host with the kinds you want." };
-  const swapped = gatewayRecord(host, TWO_KINDS, ["claude", "gemini"]);
-  await recordGateway(host, swapped);
-  assert.deepEqual(await state(TWO_KINDS), stop, "gemini swapped for codex, stopped before the codex container");
-  await recordGateway(host, { ...swapped, resources: swapped.resources.filter((entry) => !("image" in entry) || entry.image !== MODEL_GATEWAY_IMAGES.gemini.repoDigest) });
-  assert.deepEqual(await state(TWO_KINDS), stop, "only the gemini volume is left");
+  const left = gatewayRecord(host, TWO_KINDS, ALL_KINDS);
+  await recordGateway(host, left);
+  assert.equal((await state(TWO_KINDS)).state, "done-and-ours", "left with its keys");
+  await recordGateway(host, { ...left, removingGemini: true });
+  assert.equal((await state(TWO_KINDS)).state, "absent", "removal stopped partway");
+})));
+
+void test("CAI-6888 a changed answer whose gateway step stopped runs that step again, and other kinds in the config are a conflict", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
+  const read = async (kinds: readonly ModelBalancerId[]) => {
+    const answers = parseSetupAnswers(setupAnswers(kinds, "host-node"));
+    return await checkSetupGateway({ ...host.context, answers, docker: dockerHolding(ALL_KINDS).adapter }, setupHostRequest(answers, undefined), new AbortController().signal);
+  };
+  await stoppedInstall(host, ALL_KINDS);
+  await recordGateway(host, gatewayRecord(host, ALL_KINDS, ALL_KINDS));
+  assert.deepEqual(await read(TWO_KINDS), { state: "conflicting", reason: "Gateway agent kinds differ from setup answers." });
+  await stoppedInstall(host, TWO_KINDS, true);
+  await recordGateway(host, gatewayRecord(host, ALL_KINDS, ALL_KINDS));
+  assert.deepEqual(await read(TWO_KINDS), { state: "absent" });
+})));
+
+void test("CAI-6888 saving a choice with Gemini ends an earlier order to delete it, before any gateway step", async () => withSharedPowerShell(() => withHost(async (host) => {
+  await stoppedInstall(host, TWO_KINDS);
+  const ordered = async () => (await json<{ modelGateway: { removingGemini?: true } }>(host.recordPath)).modelGateway.removingGemini;
+  const prepare = async (kinds: readonly ModelBalancerId[]) => {
+    const outcome = await prepareHostInstallConfig({ ...flagInstall(kinds, false, "host-node"), role: "host", nodeId: "host-node" }, onHostGateway(host));
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  };
+  await recordGateway(host, { ...gatewayRecord(host, TWO_KINDS, ALL_KINDS), removingGemini: true });
+  await prepare(TWO_KINDS);
+  assert.equal(await ordered(), true, "a choice without Gemini keeps the order");
+  await prepare(ALL_KINDS);
+  assert.equal(await ordered(), undefined);
+})));
+
+void test("CAI-6888 on the host only --overwrite with named kinds orders the removal of Gemini's keys", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
+  await stoppedInstall(host, TWO_KINDS);
+  const rows = [
+    { name: "--overwrite alone", named: {}, overwrite: true, ordered: undefined },
+    { name: "kinds without --overwrite", named: { modelGatewayKinds: TWO_KINDS }, overwrite: false, ordered: undefined },
+    { name: "both", named: { modelGatewayKinds: TWO_KINDS }, overwrite: true, ordered: true },
+  ] as const;
+  for (const row of rows) {
+    await recordGateway(host, gatewayRecord(host, TWO_KINDS, ALL_KINDS));
+    const outcome = await runInstall(hostRequest({ ...gatewayFlags, modelGatewayMachine: "host-node", tunnelName: "cairn-host-node", reviewResearchHost: "host-node", ...row.named, overwrite: row.overwrite }), onHostGateway(host));
+    assert.equal(outcome.status, "refused", row.name);
+    assert.equal((await json<{ modelGateway: { removingGemini?: true } }>(host.recordPath)).modelGateway.removingGemini, row.ordered, `${row.name}: ${outcome.status === "refused" ? outcome.reason : ""}`);
+  }
 })));
 
 void test("the host check does not rerun the install over a gateway record with a kind outside the plan", async () => withSharedPowerShell(() => withHost(async (host) => {
@@ -321,9 +370,12 @@ void test("the host check does not rerun the install over a gateway record with 
   assert.equal((await realHostCheck(host, setupAnswers(planned, "host-node"))).state, "done-and-ours");
 })));
 
-void test("setup install runs the host install again and fails while gemini is missing from the gateway", async () => withSharedPowerShell(() => withHost(async (host) => {
+for (const { fault, recorded, docker, skip } of [
+  { fault: "gemini is missing from the gateway", recorded: TWO_KINDS, docker: dockerHolding(ALL_KINDS), skip: false },
+  { fault: "codex-lb is stopped", recorded: ALL_KINDS, docker: dockerHolding(ALL_KINDS, "exited", "codex"), skip: SETUP_RUNS_ELSEWHERE },
+]) void test(`setup install runs the host install again and fails while ${fault}`, { skip }, async () => withSharedPowerShell(() => withHost(async (host) => {
   await stoppedInstall(host, ALL_KINDS);
-  await recordGateway(host, gatewayRecord(host, TWO_KINDS, TWO_KINDS));
+  await recordGateway(host, gatewayRecord(host, recorded, recorded));
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;
@@ -331,14 +383,14 @@ void test("setup install runs the host install again and fails while gemini is m
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
-      check: (step) => realHostCheck(host, step.answers),
+      check: (step) => realHostCheck(host, step.answers, docker),
       action: async (step) => { runs += 1; await runInstall(setupHostRequest(step.answers, undefined), onHostGateway(host)); } } }] });
   assert.equal(runs, 1, lines.join("\n"));
-  assert.doesNotMatch(lines.join("\n"), /--overwrite/u);
+  assert.doesNotMatch(lines.join("\n"), /--overwrite|Gateways installed/u);
   assert.notEqual(exit, 0, lines.join("\n"));
 })));
 
-void test("setup keeps a gateway with only gemini when both gateway questions are answered no", async () => withSharedPowerShell(async () => {
+void test("setup keeps a gateway with only gemini when nobody names another", async () => withSharedPowerShell(async () => {
   const rows = [
     { name: "no saved answers", saved: false, file: false },
     { name: "saved answers from own logins", saved: true, file: false },
@@ -351,35 +403,56 @@ void test("setup keeps a gateway with only gemini when both gateway questions ar
     const file = join(dirname(host.configPath), "answers-file.json");
     if (row.file) await writeConfigFileAtomically(file, JSON.stringify({ answers: ownLoginsAnswers(), confirmed: true }), { replaceExisting: false },
       process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
-    const output = await setupUpgrade(host, row.file ? ["--answers", file] : [], undefined, NO_GATEWAY_REPLIES);
-    assert.doesNotMatch(output, /Adding a gateway|\? Gateway machine|\? Gateway relay/u, row.name);
+    const output = await setupUpgrade(host, row.file ? ["--answers", file] : [], undefined, { "Gateway machine": "" });
+    assert.doesNotMatch(output, /Adding a gateway/u, row.name);
     assert.deepEqual(await installedKinds(host), ["gemini"], row.name);
     assert.equal(await readFile(host.configPath, "utf8"), installed, row.name);
   });
 }));
 
-const NO_GATEWAY_REPLIES = { "Gateway for": "n" };
-
 void test("setup applies a gemini port flag to the gateway it restores", async () => withSharedPowerShell(() => withHost(async (host) => {
   assert.equal((await runInstall(flagInstall(["gemini"]), host.context)).status, "written");
   await saveAnswers(host, [], undefined, ownLoginsAnswers());
-  await setupUpgrade(host, ["--gemini-gateway-port", "18318"], undefined, NO_GATEWAY_REPLIES);
+  await setupUpgrade(host, ["--gemini-gateway-port", "18318"]);
   assert.deepEqual((await json<CairnConfigInput>(host.configPath)).connector?.modelGateway?.gemini, { port: 18318 });
 })));
 
-void test("setup stops and keeps the saved answers when other kinds are installed beside gemini", async () => withSharedPowerShell(() => withHost(async (host) => {
+void test("CAI-6888 Enter on a rerun keeps the installed gateways and says so when the saved answers differ", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
   assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written");
-  const path = await saveAnswers(host, [], undefined, ownLoginsAnswers());
-  const saved = await readFile(path, "utf8");
-  const lines: string[] = [];
-  const exit = await runSetupCommand(["install"], { windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
-    platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
-    prompt: (question) => Promise.resolve(Object.entries({ ...typed, ...NO_GATEWAY_REPLIES }).find(([start]) => question.startsWith(start))?.[1] ?? ""),
-    partSteps: [] });
-  assert.notEqual(exit, 0, lines.join("\n"));
-  assert.match(lines.join("\n"), /Relay hostname cannot change after installation/u);
-  assert.equal(await readFile(path, "utf8"), saved);
+  const installed = await readFile(host.configPath, "utf8");
+  await saveAnswers(host, [], undefined, ownLoginsAnswers());
+  assert.match(await setupUpgrade(host), /^Installed gateways stay: claude, codex, gemini\.$/mu);
+  assert.doesNotMatch(await setupUpgrade(host), /Installed gateways stay|will not start|lose Gemini/u);
+  assert.equal(await readFile(host.configPath, "utf8"), installed);
 })));
+
+void test("CAI-6888 an answers file from before the question leaves an installed gemini in the fleet and says so", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(() => withHost(async (host) => {
+  assert.equal((await runInstall(flagInstall(ALL_KINDS), host.context)).status, "written");
+  const installed = await readFile(host.configPath, "utf8");
+  const file = join(dirname(host.configPath), "answers-file.json");
+  await writeConfigFileAtomically(file, JSON.stringify({ answers: setupAnswers(TWO_KINDS), confirmed: true }), { replaceExisting: false },
+    process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
+  assert.match(await setupUpgrade(host, ["--answers", file]), /^Gemini stays in the gateway\.$/mu);
+  assert.equal(await readFile(host.configPath, "utf8"), installed);
+})));
+
+void test("CAI-6888 a person's answer takes a gateway out, says what stops, and needs no --overwrite", { skip: SETUP_RUNS_ELSEWHERE }, async () => withSharedPowerShell(async () => {
+  const rows = [
+    { answer: "claude, codex", expected: TWO_KINDS, says: ["New Gemini agents use each machine's own sign-in; small apps and the review judge lose Gemini. Its keys stay."] },
+    { answer: "claude gemini", expected: ["claude", "gemini"], says: ["Codex agents will not start on any machine. Codex accounts stay."] },
+    { answer: "gemini, codex", expected: ["codex", "gemini"], says: ["Claude Code agents will not start on any machine. Claude accounts stay."] },
+    { answer: "gemini", first: true, expected: ["gemini"], says: ["Claude Code agents will not start on any machine.", "Codex agents will not start on any machine."] },
+  ];
+  for (const row of rows) await withHost(async (host) => {
+    const before = row.first === true ? hostRequest({ tunnelName: "cairn-host-node", reviewResearchHost: "host-node" }) : flagInstall(ALL_KINDS);
+    assert.equal((await runInstall(before, host.context)).status, "written", row.answer);
+    const lines = (await setupUpgrade(host, [], undefined, { "Which model gateways": row.answer })).split("\n");
+    const said = lines.flatMap((line, index) => /will not start|lose Gemini/u.test(line) ? [index] : []);
+    assert.deepEqual(said.map((index) => lines[index]), row.says);
+    assert.ok(said.at(-1)! < lines.findIndex((line) => line.startsWith("? Continue with host")), lines.join("\n"));
+    assert.deepEqual(await installedKinds(host), row.expected);
+  });
+}));
 
 void test("a gateway host records the fleet choice, writes the relay, and routes its own agents through the gateway", async () => withHost(async (host) => {
   const outcome = await runInstall(hostRequest(gatewayFlags), host.context);
@@ -433,7 +506,8 @@ void test("an own-logins host gains a gateway on a rerun without --overwrite, ch
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
   const gained = await json<CairnConfigInput>(host.configPath);
   assert.equal(gained.modelRelay?.gatewayNodeId, "gateway-node");
-  delete gained.modelRelay; delete gained.tunnel.relayHostname; delete gained.connector?.modelGateway;
+  assert.deepEqual(gained.sidecar.providerUsage, { codex: { mode: "managed" } });
+  delete gained.modelRelay; delete gained.tunnel.relayHostname; delete gained.connector?.modelGateway; delete gained.sidecar.providerUsage;
   assert.deepEqual(gained, ownLogins, "adding the gateway changed another config value");
 }));
 
@@ -446,7 +520,7 @@ void test(`an own-logins host adding its own gateway refuses on ${conflict} befo
   const docker = dockerSpy((args) => args[0] === "info" ? { exitCode: 0, stdout: "29.0.0" } : args[0] === "image"
     ? (!container && String(args.at(-1)).includes("codex-lb") ? { exitCode: 0, stdout: "[]" } : { exitCode: 1, stdout: "", stderr: "Error: No such image" })
     : args[1] === "ls" ? { exitCode: 0, stdout: container && args.includes("name=^/codex-lb$") ? "codex-lb" : "" }
-    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}|null` });
+    : { exitCode: 0, stdout: `${"c".repeat(64)}|example/other:1|no|bridge|{}|[]|true|false|null|null|{}|sha256:${"b".repeat(64)}|null|running` });
   const outcome = await runInstall(hostRequest({ modelGatewayMachine: "host-node", relayHostname: RELAY_HOSTNAME }), { ...host.context, docker: docker.adapter });
   assert.match(outcome.status === "refused" ? outcome.reason : "", refusal);
   assert.ok(!docker.calls.some((call) => call[0] === "pull"), "the check pulled an image");
@@ -533,7 +607,7 @@ void test("adding a kind refuses a stopped container whose port another program 
   const config = await readFile(host.configPath, "utf8");
   const bindings = JSON.stringify({ "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] });
   const stopped = [id, TEAMCLAUDE_IMAGE, "always", "bridge", "{}", JSON.stringify([{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }]),
-    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings, `sha256:${"a".repeat(64)}`, "null"].join("|");
+    "false", "false", JSON.stringify(["server", "--headless"]), JSON.stringify(["docker-entrypoint.sh", "teamclaude"]), bindings, `sha256:${"a".repeat(64)}`, "null", "exited"].join("|");
   const docker = dockerSpy((args) => {
     if (args[0] === "image" && args.includes("{{json .RepoDigests}}")) return { exitCode: 1, stdout: "", stderr: "Error: No such image" };
     if (args[0] === "image") return { exitCode: 0, stdout: `["docker-entrypoint.sh","teamclaude"]|["server","--headless"]|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` };

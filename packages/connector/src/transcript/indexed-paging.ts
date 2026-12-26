@@ -4,8 +4,9 @@
  */
 import { createHash } from "node:crypto";
 import type { findSentIds } from "@cairn/contract";
-import { isHarnessVersion, type TranscriptClip, type TranscriptItem } from "@cairn/contract/fleet";
+import { isHarnessVersion, type TranscriptClip } from "@cairn/contract/fleet";
 import { JsonlFileReaderError, type JsonlRawRecord } from "./jsonl-file-reader.ts";
+import { maskedJson, type MaskedBytes, type MaskedItem, type MaskedText, type TextMask } from "./mask.ts";
 import { TranscriptReadRefusal, type TranscriptItemOutput, type TranscriptReaderPage } from "./registry.ts";
 
 /**
@@ -27,7 +28,7 @@ const KIND_NAME_PATTERN = /^[A-Za-z0-9_-]{1,40}$/u;
 const CHECK_BYTES = CHECK_HEX_CHARACTERS / 2;
 const CHECKS_PER_SLAB = 4_096;
 
-export type ClippedText = Readonly<{ text: string; totalBytes: number }>;
+export type ClippedText = Readonly<{ text: MaskedText; totalBytes: number }>;
 
 export type Position = Readonly<{ offset: number; sub: number }>;
 
@@ -300,7 +301,7 @@ export function pageBefore<TItem extends PagedItem>(
   cursor: DecodedCursor | undefined,
   limit: number,
   codec: CursorCodec,
-  toItem: (item: TItem) => TranscriptItem,
+  toItem: (item: TItem) => MaskedItem,
 ): TranscriptReaderPage {
   const index = state.index;
   const from = cursor === undefined ? index.end : codec.startOf(state, cursor).from;
@@ -329,7 +330,7 @@ export function pageAfter<TItem extends PagedItem>(
   limit: number,
   room: number,
   codec: CursorCodec,
-  toItem: (item: TItem) => TranscriptItem,
+  toItem: (item: TItem) => MaskedItem,
 ): AfterPage {
   const index = state.index;
   if (cursor === undefined) {
@@ -365,7 +366,7 @@ function packRepeats<TItem extends PagedItem>(
   initialBytesLeft: number,
   passWatermark: number,
   codec: CursorCodec,
-  toItem: (item: TItem) => TranscriptItem,
+  toItem: (item: TItem) => MaskedItem,
 ): Readonly<{ taken: PageEntry[]; skipped: number; passNext: Position }> {
   let bytesLeft = initialBytesLeft;
   const taken: PageEntry[] = [];
@@ -400,7 +401,7 @@ function newItemsPage<TItem extends PagedItem>(
   limit: number,
   watermark: number,
   codec: CursorCodec,
-  toItem: (item: TItem) => TranscriptItem,
+  toItem: (item: TItem) => MaskedItem,
 ): TranscriptReaderPage {
   const index = state.index;
   const entries = [...leading];
@@ -419,7 +420,7 @@ function newItemsPage<TItem extends PagedItem>(
   };
 }
 
-function fittedTo(item: TranscriptItem, maxBytes: number): TranscriptItem {
+function fittedTo(item: MaskedItem, maxBytes: number): MaskedItem {
   if (item.kind === "divider" || item.text === null || jsonBytes(item) <= maxBytes) {
     return item;
   }
@@ -438,7 +439,7 @@ function fittedTo(item: TranscriptItem, maxBytes: number): TranscriptItem {
   return withShownText(item, utf8PrefixOf(full, low), totalBytes);
 }
 
-function withShownText(item: Exclude<TranscriptItem, { kind: "divider" }>, text: string, totalBytes: number): TranscriptItem {
+function withShownText(item: Exclude<MaskedItem, { kind: "divider" }>, text: MaskedText, totalBytes: number): MaskedItem {
   const shownBytes = Buffer.byteLength(text, "utf8");
   return { ...item, text, clip: shownBytes < totalBytes ? { clipped: true, shownBytes, totalBytes } : { clipped: false } };
 }
@@ -459,22 +460,22 @@ export function clipOf(text: ClippedText | null): TranscriptClip {
   return shownBytes < text.totalBytes ? { clipped: true, shownBytes, totalBytes: text.totalBytes } : { clipped: false };
 }
 
-export function clipText(value: string, maxBytes: number): ClippedText {
+export function clipText(value: MaskedText, maxBytes: number): ClippedText {
   const bytes = Buffer.from(value, "utf8");
   return { text: utf8PrefixOf(bytes, maxBytes), totalBytes: bytes.length };
 }
 
-/** The longest prefix of at most maxBytes that ends on a character boundary. */
-export function utf8PrefixOf(bytes: Buffer, maxBytes: number): string {
+/** The longest prefix of at most maxBytes of a masked text's bytes that ends on a character boundary. */
+function utf8PrefixOf(bytes: Buffer, maxBytes: number): MaskedText {
   if (bytes.length <= maxBytes) {
-    return bytes.toString("utf8");
+    return bytes.toString("utf8") as MaskedText;
   }
   let end = maxBytes;
   // Continuation bytes are 10xxxxxx; backing off past them lands on the cut character's lead byte.
   while (end > 0 && ((bytes[end] ?? 0) & 0b1100_0000) === 0b1000_0000) {
     end -= 1;
   }
-  return bytes.subarray(0, end).toString("utf8");
+  return bytes.subarray(0, end).toString("utf8") as MaskedText;
 }
 
 /** The reconnect row of one command entry: the chat reader builds it, and the host finds its sender by it. */
@@ -506,21 +507,19 @@ export function kindName(prefix: string, value: unknown): string {
   return typeof value === "string" && KIND_NAME_PATTERN.test(value) ? `${prefix}${value}` : `${prefix}malformed`;
 }
 
-export function boundedLine(text: string): string {
+export function boundedLine(text: MaskedText, maxCharacters = INPUT_SUMMARY_CHARACTERS): MaskedText {
   const oneLine = text.replace(/\s+/gu, " ").trim();
   const characters = Array.from(oneLine);
-  return characters.length <= INPUT_SUMMARY_CHARACTERS
-    ? oneLine
-    : `${characters.slice(0, INPUT_SUMMARY_CHARACTERS - 1).join("")}…`;
+  return (characters.length <= maxCharacters ? oneLine : `${characters.slice(0, maxCharacters - 1).join("")}…`) as MaskedText;
 }
 
 /** A tool row's one line of input: the first of the reader's fields that holds text, else the whole input. */
-export function inputSummaryOf(input: unknown, fields: readonly string[]): string {
+export function inputSummaryOf(input: unknown, fields: readonly string[], mask: TextMask): MaskedText {
   if (!isRecord(input)) {
-    return "";
+    return mask("");
   }
   const field = fields.find((name) => typeof input[name] === "string");
-  return boundedLine(field === undefined ? JSON.stringify(input) : (input[field] as string));
+  return boundedLine(field === undefined ? maskedJson(input, mask) : mask(input[field] as string));
 }
 
 /**
@@ -553,9 +552,9 @@ export async function rereadIndexedRecord(
   return record.raw;
 }
 
-export function outputSliceOf(text: string, offset: number, maxBytes: number): TranscriptItemOutput {
+export function outputSliceOf(text: MaskedText, offset: number, maxBytes: number): TranscriptItemOutput {
   const full = Buffer.from(text, "utf8");
-  return { bytes: full.subarray(offset, offset + maxBytes), totalBytes: full.length };
+  return { bytes: full.subarray(offset, offset + maxBytes) as MaskedBytes, totalBytes: full.length };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

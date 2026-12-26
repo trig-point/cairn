@@ -7,10 +7,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
+import { BOOTSTRAP_URL_FILE_NAME } from "../packages/contract/src/config-values.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/release-build.ts";
 import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
-import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloads, checksumLine, publicKeys } from "./archive-names.mts";
+import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloads, bootstrapUrl, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
@@ -20,7 +21,7 @@ const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-no
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
 /** Files required by bootstrap verification and the installed commands. */
 export const REQUIRED_FILES = [
-  ".nvmrc", "pnpm-lock.yaml", "pnpm-workspace.yaml", SOURCE_REVISION_INPUT_FILE_NAME, BUILD_CAPABILITIES_FILE, "node_modules/.modules.yaml", WEB_REVISION_PATH,
+  ".nvmrc", "pnpm-lock.yaml", "pnpm-workspace.yaml", SOURCE_REVISION_INPUT_FILE_NAME, BOOTSTRAP_URL_FILE_NAME, BUILD_CAPABILITIES_FILE, "node_modules/.modules.yaml", WEB_REVISION_PATH,
   ...HOST_INSTALL_BUILT_FILES, "packages/notify/dist/bin.js", "packages/critic-harness/dist/credential-owner.mjs",
   `${CORPUS_ONNX}/darwin/arm64/onnxruntime_binding.node`, `${CORPUS_ONNX}/win32/x64/onnxruntime_binding.node`,
   "node_modules/@anush008/tokenizers-darwin-universal/tokenizers.darwin-universal.node",
@@ -170,6 +171,12 @@ export function commitCount(checkout: string, commit: string, runGit = (args: re
   throw new Error(`Cannot count the commits of ${commit}: the clone is still shallow or the count is empty`);
 }
 
+/** The build and the address of its installer bundle, which a host puts into the update command of its machines. */
+export function stampRelease(stage: string, commit: string, downloads: string): void {
+  writeFileSync(join(stage, SOURCE_REVISION_INPUT_FILE_NAME), `${commit}\n`);
+  writeFileSync(join(stage, BOOTSTRAP_URL_FILE_NAME), `${bootstrapUrl(downloads, commit)}\n`);
+}
+
 export function stampBuildCapabilities(stage: string, commit: string, count: number | undefined): void {
   const manifest = run(process.execPath, ["--input-type=module", "-e", `
     import { supportsRevocationStateVersion } from "@cairn/contract/fleet-revocation";
@@ -192,7 +199,7 @@ export function stampBuildCapabilities(stage: string, commit: string, count: num
 }
 
 /** Stages `checkout` (already installed and built) as `out/cairn-<commit>/`, then writes the archive and its checksum. */
-export function buildArchive(checkout: string, commit: string, out: string): { archive: string; checksum: string } {
+export function buildArchive(checkout: string, commit: string, out: string, downloads: string): { archive: string; checksum: string } {
   const name = archiveName(commit);
   const root = name.replace(/\.tar\.gz$/u, "");
   const stage = join(out, root);
@@ -235,7 +242,7 @@ export function buildArchive(checkout: string, commit: string, out: string): { a
       }
     }
   }
-  writeFileSync(join(stage, SOURCE_REVISION_INPUT_FILE_NAME), `${commit}\n`);
+  stampRelease(stage, commit, downloads);
   const links = symlinksUnder(stage);
   if (links.length > 0) throw new Error(`Archive tree holds symlinks: ${links.slice(0, 5).join(", ")}`);
   // Verify the tree runs with only node on PATH (no pnpm, no checkout tools).
@@ -601,7 +608,7 @@ async function main(argumentList: readonly string[]): Promise<void> {
     const { url, source } = bootstrapDownloads(process.env);
     process.stdout.write(`Downloads source: ${source}\n`);
     const checkout = process.cwd(), commit = options.get("commit")!, out = options.get("out")!;
-    const built = command === "pack" ? buildArchive(checkout, commit, out) : undefined;
+    const built = command === "pack" ? buildArchive(checkout, commit, out, url) : undefined;
     const bootstrap = buildBootstrap(checkout, commit, out, url);
     const { archive, checksum } = built ?? bootstrap;
     process.stdout.write(`${archive}\n${checksum}\n`);

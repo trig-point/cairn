@@ -33,7 +33,8 @@ export type ConfigPlan = Readonly<{
   /** The webhook route decision over this config's final listeners; the tunnel routes the hostname only when accepted. */
   webhookRoute: WebhookRouteDecision;
   fleetModelGateway: FleetModelGatewayMode | undefined;
-  codexUsageAdded: boolean;
+  /** The Codex usage settings this plan adds. */
+  codexUsageAdded: string | undefined;
   /** The release folder this run installs from, saved on the record once the config is confirmed. */
   releaseRoot: string;
   /** Printed only after the committed config reads back as planned. */
@@ -312,7 +313,7 @@ function planAndApplyHostFleetGateway(request: HostInstallRequest, existing: Cai
   const balancers = request.modelGatewayKinds ?? previousBalancers ?? DEFAULT_MODEL_BALANCER_IDS;
   const fleet = planHostFleetGateway(request, existing, readFleetModelGatewayMode(paths.recordPath), problems,
     (asked) => existing !== undefined && gatewayAlreadyApplied(existing, asked, request, paths.cairnState, balancers));
-  if (previousBalancers !== undefined && request.modelGatewayKinds !== undefined && !request.overwrite
+  if (previousBalancers !== undefined && request.modelGatewayKinds !== undefined && !request.overwrite && request.dropGatewayKinds !== true
     && previousBalancers.some((kind) => !balancers.some((selected) => selected === kind))) problems.push("removing a gateway kind requires --overwrite");
   if (fleet !== undefined) applyHostFleetGateway(config, fleet, request, paths.cairnState, problems, balancers);
   return fleet?.mode;

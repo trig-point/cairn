@@ -1,0 +1,8 @@
+[0m[38;2;177;185;249m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[1m[38;2;177;185;249mExiting worktree session[0m
+  [0m[38;2;168;168;168mYou have 1 uncommitted file. These will be lost if you remove the worktree.[0m
+
+  [0m[38;2;177;185;249m❯ [0m[38;2;168;168;168m1. [0m[38;2;177;185;249mKeep worktree    [0m[38;2;168;168;168mStays at C:\fixture\operator\project\.claude\worktrees\fixture-tree[0m
+    [0m[38;2;168;168;168m2. [0mRemove worktree  [0m[38;2;168;168;168mAll changes and commits will be lost.[0m
+
+  [0m[38;2;168;168;168menter to confirm · esc to cancel[0m

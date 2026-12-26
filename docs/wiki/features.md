@@ -16,6 +16,10 @@ Related pages: [Agent states](agent-states.md) for the rail's words,
 The agent page has a **Terminal** and **Chat** switch. Chat shows the agent's conversation as
 messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
+If the machine reconnects and the original launch is missing, the page follows the only agent
+with that conversation on the machine and keeps the selected view. A recorded departure still
+shows the departure page.
+
 - Each prompt names its sender. Yours read `You`, or `You · ask answer` when it is your reply to an
   ask, on the right. Prompts from other agents sit on the left and read `Your director`,
   `Your orchestrator`, `Director`, `Orchestrator` or `Lane`, followed by the sender's name and,
@@ -154,16 +158,16 @@ Replies go to `--pane`, or to the pane in `HERDR_PANE_ID`; with neither, the ask
 
 By default every machine's agents use that machine's own Claude Code and Codex logins. With a model
 gateway, one machine signs in and every other machine reaches models through it via a relay on
-the host (port 8424 unless `--relay-port` changes it). Setup asks `Gateway for Claude Code?` and
-`Gateway for Codex?`, then which machine runs it. [Model routes](install/reference.md#member-model-routes)
+the host (port 8424 unless `--relay-port` changes it). Setup asks
+`Which model gateways (claude, codex, gemini or none)?`, then which machine runs them. [Model routes](install/reference.md#member-model-routes)
 and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 - `cairn setup --add-gateway` adds a gateway to a host that has none. It can't be undone.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
   puts the old one back if the new one fails. Run it again if it was stopped partway.
-- The gateway can also serve Gemini, for small apps and the review judge. Antigravity (`agy`)
-  lanes keep their machine's own login. Setup doesn't ask about it:
+- The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
+  New Gemini agents on connected machines then go through it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
 - A paid key lane runs your hooks even if you switched them off.
@@ -178,6 +182,12 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 
 `cairn tracked-work may-start <ticket key>` says whether a lane may start on a ticket, or which
 earlier task it waits for. See [Tracked work states](tracked-work-states.md#whether-a-lane-may-start).
+
+A click on a project in the list marks it at once. A project you already opened since you came to the
+page shows its last content at once, and `Read <time>` in the header says how old it is until the new
+read arrives. Any other project shows `Loading tracked work`. If the read fails, the line
+`Could not read tracked work` is about the marked project; click it again to try again
+(`apps/web/src/features/transport/tracked-work.ts`).
 
 A project on the Tracked work page has two views, **Issues** and **Map**. Map draws the project's
 keel tasks as a dependency diagram, one column per wave, with the critical path marked
@@ -292,6 +302,11 @@ including `--template` for saved spawn templates.
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
 
+- **browse** opens the folder picker. Type in its box to keep only the folders in the current one
+  whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
+  open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
+  folder left. Text with a slash or backslash, or starting with a drive such as `C:`, is a path:
+  press Enter to go there.
 - **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
   **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
   and `cairn lane start --template <id>` uses one.

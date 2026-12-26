@@ -7,6 +7,9 @@ Real `herdr agent read <pane> --source visible --lines 40` captures, taken read-
 | `claude-2.1.330-mac-exit-draft-plain.txt` | Claude Code 2.1.330 on Mac, plain Herdr read cropped to the box and footer | no match for empty prompt, exact `/exit` draft |
 | `claude-2.1.355-mac-exit-menu-ansi.txt` | Claude Code 2.1.355 on Mac with an empty config folder, `/exit` typed and not entered, ANSI Herdr read cropped to the box and the command menu under it | no match for empty prompt, exact `/exit` draft |
 | `claude-2.1.357-windows-exit-menu-plain.txt` | Rows transcribed from a Claude Code 2.1.357 Windows screen with the command menu under the box, entries after the second replaced by built-in commands and one MCP row with a neutral name, its shape (a tag one space after the name) from a real Windows screen | no match for empty prompt, exact `/exit` draft |
+| `claude-2.1.358-windows-resume-picker-ansi.txt` | Claude Code 2.1.358 on Windows in a throwaway Herdr session, the `/resume` list with no saved session; ANSI Herdr read, the rows above the command are blanked | no match |
+| `claude-2.1.358-windows-named-idle-ansi.txt` | Claude Code 2.1.358 on Windows started with `--name "sample session name"`, idle, the name in the upper rule; ANSI Herdr read, the rows above the box are blanked | no match for the feed's empty prompt, because a warning stands under the mode footer; the reader used before typing accepts it |
+| `claude-2.1.358-windows-named-draft-ansi.txt` | the same pane with half a line typed | no match |
 | `claude-mac-idle.txt` | Claude Code 2.1.286, Mac, idle; the user name in the status row reads `operator` | empty prompt |
 | `claude-mac-idle-pr-footer.txt` | Claude Code 2.1.286, Mac, idle with a PR in the footer; transcript rows above the box are blanked and the branch names are neutral | empty prompt |
 | `claude-windows-idle.txt` | Claude Code, Windows, manual mode footer | empty prompt |
@@ -229,3 +232,13 @@ Claude Code 2.1.355 on a Mac in a throwaway Herdr session, read with `herdr pane
 | `claude-2.1.355-mac-compact-next-idle-ansi.txt` | idle, `auto-compact next` | true |
 | `claude-2.1.355-mac-compact-percent-idle-ansi.txt` | idle, `12% until auto-compact` | true |
 | `claude-2.1.355-mac-compact-percent-turn-ansi.txt` | a turn running, `12% until auto-compact` | true, as a turn without the notice reads |
+
+## Claude dialogs that need no question mark (CAI-2538)
+
+The trust and worktree screens were captured on 2026-12-25 from Claude Code 2.1.354 on Windows, in a throwaway repository and Herdr tab, with `herdr pane read <pane> --source visible` as plain text and with `--format ansi`. Rows above each dialog are cut, and the folder and worktree names are replaced. No work was given to Claude.
+
+| File | Screen | Expected |
+| --- | --- | --- |
+| `claude-2.1.354-windows-trust-*` | The start-up dialog in a folder that is not yet trusted | a question with the choices `No, exit` and `Yes, I trust this folder` |
+| `claude-2.1.354-windows-worktree-exit-*` | `/exit` in a `claude --worktree` session holding one uncommitted file | a question with the choices to keep or remove the worktree |
+| `claude-background-exit-plain.txt` | `/exit` while scheduled tasks are running; a real screen as recorded in the ticket, with the task names replaced | a question with three choices |

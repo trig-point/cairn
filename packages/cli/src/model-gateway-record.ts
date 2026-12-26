@@ -7,9 +7,14 @@ export const GATEWAY_MOVE_LABEL = "cairn.move";
 /** The old container's name while the new one has its name. */
 export const previousGatewayName = (name: string) => `${name}-previous`;
 export const GATEWAY_MOVE_OPEN = "A TeamClaude update is not finished. Run: cairn model-gateway update";
-/** Setup reads these two lines from the install's output. */
+/** Signs in on the gateway machine, host or member. */
+export const GATEWAY_LOGIN_COMMAND = "cairn model-gateway login";
+
 export const GATEWAY_SIGN_IN_COMPLETE = "Gateway sign-in complete.";
 export const CODEX_SIGN_IN_OWED = "codex-lb sign-in is not confirmed.";
+
+/** In the last line of an install that asked nobody; setup leaves that line out, because it names its own next step. */
+export const ADD_ACCOUNTS_WITH = ". Add accounts with: ";
 
 const BALANCER_NAMES: Record<ModelBalancerId, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
 const NOT_CHECKED = ". Not checked: ";
@@ -20,19 +25,16 @@ export function gatewayPartlyCheckedLine(ready: readonly ModelBalancerId[], unch
   return `Ready: ${names(ready) || "none"}${NOT_CHECKED}${names(unchecked)}. Check with: ${command}`;
 }
 
-export function isGatewayPartlyCheckedLine(line: string): boolean {
-  return line.startsWith("Ready: ") && line.includes(NOT_CHECKED);
-}
-
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
+
+export const gatewayName = (kind: ModelBalancerId): string => kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
 
 /** The line for a balancer whose image is a pin an earlier release named; nothing for any other image. */
 export function earlierGatewayPinLine(kind: ModelBalancerId, image: unknown): string | undefined {
   const pin = findGatewayPin(kind, image);
   const current = MODEL_GATEWAY_IMAGES[kind].reference;
   if (pin === undefined || pin.reference === current) return undefined;
-  const name = kind === "claude" ? "TeamClaude" : MODEL_GATEWAY_CONTAINER_NAMES[kind];
-  const line = `${name} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
+  const line = `${gatewayName(kind)} runs ${version(pin.reference)}; this Cairn has ${version(current)}.`;
   return kind === "claude" ? `${line} Update with: cairn model-gateway update` : line;
 }
 
@@ -87,7 +89,18 @@ export type ModelGatewayInstallRecord = Readonly<{
   codexOnboarding?: Readonly<{ confirmed: true; containerId: string }>;
   /** The image each missing server container ran, so a new one is made on the same version. It says nothing about ownership. */
   missingImages?: Readonly<Partial<Record<ModelBalancerId, string>>>;
+  /** An install was ordered to delete Gemini's container and keys; any later install without Gemini finishes it. */
+  removingGemini?: true;
 }>;
+
+/** A choice with Gemini ends an earlier removal order; callers clear it with the first save of that choice. */
+export function cancelGeminiRemoval(record: { modelGateway?: ModelGatewayInstallRecord }): boolean {
+  if (record.modelGateway?.removingGemini === undefined) return false;
+  const gateway = { ...record.modelGateway };
+  delete gateway.removingGemini;
+  record.modelGateway = gateway;
+  return true;
+}
 
 export const resolveInstalledGemini: typeof import("@cairn/host-service/cliproxy-install").resolveInstalledGemini =
   async (...args) => (await import("@cairn/host-service/cliproxy-install")).resolveInstalledGemini(...args);
@@ -114,8 +127,8 @@ export function validModelGatewayRecord(value: unknown): value is ModelGatewayIn
   return value.codexOnboarding === undefined || validCodexOnboarding(value.codexOnboarding, value.resources);
 }
 
-function validOptionalFields({ move, missingImages }: Record<string, unknown>): boolean {
-  return (move === undefined || validGatewayMove(move)) && (missingImages === undefined || validMissingImages(missingImages));
+function validOptionalFields({ move, missingImages, removingGemini }: Record<string, unknown>): boolean {
+  return (removingGemini === undefined || removingGemini === true) && (move === undefined || validGatewayMove(move)) && (missingImages === undefined || validMissingImages(missingImages));
 }
 
 // No known-pin check: one unlisted version must not make the whole record unreadable.

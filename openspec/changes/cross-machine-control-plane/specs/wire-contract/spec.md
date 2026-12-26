@@ -102,6 +102,17 @@ wiring remains in the connector and web action tasks. The status carries `termin
 machine whose terminals can be listed. When the operator's sign-in ends, a subscribed terminal list
 gets one `unauthorized` error and no more lists.
 
+The status MAY carry `updateCommand`: the text that brings the machine named by `nodeId` to the host's
+own Cairn build, written for that machine's shell. The host alone builds it, and only for the
+operator's connections; a lane's status never has it. It is present only when the machine is behind the
+host, or has the host's build in its report while its last update failed and no hello has named that build,
+the machine is not the host, its reported system is `darwin` or
+`win32`, and the host's release names its own build and download address. The rule is the same for a live, a
+refused and an offline machine. A refused machine is behind when its connector's protocol version is
+lower than the host's. A machine whose order is unknown is never behind: an offline machine that has not
+connected since the host started gets no command, after a failed update either. A newer machine never gets one.
+When a run changes whether the last update failed, the host sends the status again. Absence means there is nothing to run, and no reason is sent.
+
 Sensitive keys `message`, `path`, `stack`, `absolutePath`, `workingDirectory`, and `cwd` are a
 deliberate exception to the known-frame unknown-field rule: a refusal reply is rejected when any of
 them appears at the reply root or inside `reason`, so sensitive details never cross the refusal
@@ -229,6 +240,24 @@ A run's output, at most 4 KB, is kept in a database file of its own (`<state>.op
 0600) that no backup copies. Only a live operator reads it, with `operator.ask.output` (`askId`); no
 ask detail and no lane reply carries it. It is removed when the ask is answered or withdrawn, and
 output that arrives after that is not stored. A start removes what a crash left behind.
+
+A live operator updates a machine with `machine.update.run` (`nodeId`, `runId`, optional `endedRunId`).
+The page sends no command: the host makes it, for the build it runs itself. The host refuses the click
+unless the machine is admitted, has an update and can run a command in a terminal now. The run is that
+of an ask, by the same rules, with its own tables: one transaction makes it, two clicks start one, and
+another starts only for a click that names the run it saw end. The terminal opens in the machine's root
+folder, and the line names that folder resolved. Only the latest run of a machine is kept.
+
+A run carries `wantedBuild`, saved at the click, and `reportedBuild`, the build in the newest hello
+after it, from a refused connector too. The two and the exit code may come in any order. The update is
+done with exit code 0 and both builds equal, and no later build changes that. It is also done when the
+run ended without an exit code, as after its terminal was closed, and the machine reports the wanted
+build. Exit code 0 without a report waits, with no time limit. Everything else that ended has failed,
+and an exit code other than 0 stays a failure when the machine reports the wanted build. `machine.update.subscribe` gets `machine.update.list`, the latest run of each machine,
+at once and at every change. `machine.update.output` reads the latest run's output from the file that
+no backup copies; it goes when the update is done, at the next click, or with the machine. A start also
+removes the runs and output of a machine that is no longer admitted, unless the fleet state cannot be read. No lane,
+automation or setup host may send or receive any of these.
 
 `pane.input`, `pane.keys`, `pane.read`, `pane.resize`, `pane.close` and `connector.observe.open`
 MAY carry `expectedTerminalId`. The connector SHALL NOT use a pane that holds another terminal and

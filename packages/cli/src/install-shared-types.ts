@@ -58,6 +58,10 @@ export type HostInstallRequest = Readonly<{
   /** The fleet machine that runs the balancers; with it, the whole fleet reaches models through the gateway. */
   modelGatewayMachine?: string;
   modelGatewayKinds?: readonly ModelBalancerId[];
+  /** Setup sets it: leaving a kind out of `modelGatewayKinds` takes it out of the fleet without `overwrite`; its container and data stay. */
+  dropGatewayKinds?: true;
+  /** The install sets it when `overwrite` comes with `modelGatewayKinds` that omit `gemini`: Gemini's container and keys are deleted. */
+  removeGemini?: boolean;
   gatewayClientPorts?: GatewayClientPorts;
   relayHostname?: string;
   /** Served by the loopback webhook listener, with no Access login. */
@@ -130,6 +134,8 @@ export type InstallRequest =
   | MemberInstallRequest;
 
 export interface InstallContext {
+  /** Reads the version of the Herdr program a recorded job runs. */
+  herdrVersion?: (program: string) => Promise<string>;
   readonly environment: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
   readonly architecture?: string;
@@ -178,7 +184,7 @@ export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
 
 export type InstallOutcome = (
   | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly ("claude" | "codex")[]; modelRegistry?: "installed" | "skipped" }>
-  | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending"; gatewayKind?: "sign-in-required";
+  | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending";
       reasonCode?: InstallReasonCode; publicationOutcome?: ConfigPublicationError["outcome"] }>
 ) & Readonly<{
   notificationRetry?: Readonly<{ operation: "application" | "retirement"; recordPath: string }>;
@@ -194,6 +200,8 @@ export type MemberInstallRequest = Readonly<{
   claudeExecutable?: string;
   allowBypass?: boolean;
   role: "member"; nodeId?: string; uplinkUrl?: string; reviewResearchHost?: string; modelGateway?: boolean;
+  /** The host decides the kinds. Naming them here, without `gemini` and with `overwrite`, orders the removal of Gemini's keys. */
+  modelGatewayKinds?: readonly ModelBalancerId[];
   overwrite: boolean; session?: string; herdr?: string;
   /** Consent to stop or replace Herdr, which ends its panes. It never changes what the install plans. */
   restartHerdr?: boolean;
@@ -231,7 +239,6 @@ export type MemberInstallOptions = Readonly<{
   recoveryTool?: ToolRunner;
   runHerdrPlist?: DarwinHerdrVerificationTools["runPlist"];
   signal?: AbortSignal;
-  loginPrompt?: (question: string, signal?: AbortSignal) => Promise<string>;
   manager?: ServiceManager; resolveCli?: AgentCliResolver; keyRunner?: KeyRunner;
   nodeProgram?: string; servicePrefix?: string; clock?: AdmissionClock; socket?: AdmissionSocketFactory;
   connectorDigest?: (repositoryRoot: string) => string;

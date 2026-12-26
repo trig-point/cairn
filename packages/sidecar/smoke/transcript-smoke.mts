@@ -74,7 +74,7 @@ const fixtureReader: NonNullable<NonNullable<NonNullable<FleetConnectorOptions["
         itemId,
         revision: 0,
         recordedAt: "2026-09-29T12:00:00.000Z",
-        text,
+        text: text as never, // Only the connector's mask makes its text type, and this fixture holds no key.
         clip: { clipped: false },
         abandoned: false,
       } as const,

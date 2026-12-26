@@ -16,14 +16,21 @@ accepts, and what it prints. The install pages link here for details.
 
 ## Gateway sign-in
 
-Setup asks for each selected kind's sign-in on the gateway machine, whether host or member. Docker must be running there, and the machine must stay awake.
+On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. With Gemini, the last line is `Add a Gemini key on <machine>: cairn model-gateway login gemini`; with Gemini alone, setup doesn't name Settings. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address.
 
-On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign-in when every selected kind's sign-in already works. Otherwise it stops with `Complete gateway sign-in in this terminal.`
+If setup stops with `The gateways have no key yet.`, the host's service hasn't made the key. What is installed stays. Rerun setup in a few minutes.
 
+A member that runs the gateway asks for no account either. Its setup starts the gateways, waits for the key the same way, and ends with the address of Settings on the host and, with Gemini, the same line about its key. The host's setup waits for it at `Finish setup on <member>.` and goes on once every gateway accepts the member's key.
+
+Without a browser for Settings, run `cairn model-gateway login` in a terminal on the gateway machine, host or member. It asks as described below. Docker must be running on the gateway machine, and the machine must stay awake.
+
+`cairn install` asks for no sign-in, on a host or a gateway member. It ends with `Gateways running. Add accounts with: cairn model-gateway login`, or `Gateways installed.` and the same command when it leaves a gateway alone. A stopped gateway is named with the command to start it. For Gemini alone, the command is `cairn model-gateway login gemini`. Run that command in a terminal on the gateway machine. A gateway that already has accounts keeps them.
+
+- For Claude, TeamClaude starts first and runs without an account. If you decline its sign-in, the command still goes on to Codex. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
-- For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
-- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
+- For personal Claude sign-in, press Enter at `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. The terminal shows `Sign in:` followed by the address. Open it, sign in, and copy the code. A file opens in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, paste it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
+- For Codex, the codex-lb dashboard opens in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
   1. Sign in with the user name and password in the file it names. Setup made this login.
   2. Open Accounts at the top.
   3. Click Add account and sign in with your ChatGPT account.
@@ -31,11 +38,11 @@ On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign
 
   For a codex-lb that has a password of yours, step 1 asks for that password. For one that Cairn did not create and that has no password yet, the terminal prints a `Bootstrap token:` line, and step 1 asks you to set a password with it. See [Codex accounts in Settings](../../codex-accounts-in-settings.md#what-the-installer-makes) for the files setup makes.
 
-  If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
+  If codex-lb has no ChatGPT account, the terminal says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
 
-You'll see `Gateway sign-in complete.` when it's done. If setup added a kind and left the others running, the last line names what it did not check instead.
+You'll see `Gateway sign-in complete.` when it's done.
 
-If sign-in does not finish, setup asks `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
+If sign-in does not finish, you see `Try again? [Y/n]`. Press Enter to retry, or `n` to stop. After three attempts, rerun the original command.
 
 ## Bootstrap downloads
 
@@ -102,7 +109,7 @@ and the gateway member repeats `--model-gateway`.
 | `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
 | `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
 | `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
-| `--model-gateway-kinds <kinds>` | host | A comma-separated list of `claude`, `codex` and `gemini`, only with `--model-gateway-machine`. Without it, an install in an interactive terminal asks. Any other run uses the saved kinds, or on a first install the kinds installed on the host. See [Gemini on the gateway](#gemini-on-the-gateway). |
+| `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or on a first install the kinds installed on the host. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
@@ -114,7 +121,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys, Google account, paid OpenAI keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys, Google account, paid OpenAI keys and endpoints; alone it never does. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -238,9 +245,10 @@ hostname flags. If the gateway is a member, rerun its install with `--model-gate
 balancers you already have keep their containers, account volumes and logins. Members don't pick
 up the new kind on their own, so rerun each member's install after that.
 
-Removing a kind needs `--overwrite`. For `claude` or `codex`, the installer leaves that kind's
-balancer container as it is and names each one it left. A running container keeps running, and keeps
-its account volume.
+To take a kind out, leave it out at setup's gateway question, or rerun the host install with
+`--overwrite` and the kinds that stay. The installer leaves that kind's balancer container as it is
+and names each one it left. A running container keeps running, and keeps its volume. For `gemini`,
+the install command deletes both: see [Gemini on the gateway](#gemini-on-the-gateway).
 
 If a member has an agent kind installed that the gateway doesn't run, agents of that kind refuse
 to start before anything launches on the member. The member install prints
@@ -255,19 +263,25 @@ reached, so spawn one agent of each kind to check.
 
 ### Gemini on the gateway
 
-Gemini on the gateway is for small apps and the review judge. Antigravity lanes keep their
-own login on each machine. No default includes it, and setup does not ask about it.
+Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
+the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
+refused with the reason if the gateway cannot take it. It is not available on Windows yet, where
+the start is refused. Without a Gemini gateway, each machine uses its own sign-in. A conversation
+keeps the route it began on. No default includes Gemini.
 
-To add it, rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you
-have, as described above. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are, and the install
-does not ask for their sign-ins again. Upgrades keep it.
+To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
+or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
+`cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
 
-To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
-without `gemini`. A gateway member then runs its own install again, after the host install.
+To stop using it, leave it out at setup's question. Its container, keys and Google account stay on the
+gateway machine, so naming it again brings it back.
 
-Removing `gemini` deletes its container, its volume, your Google keys, your Google account, your paid
-OpenAI keys, your endpoints with their keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
+To delete it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
+without `gemini`. If a member runs the gateway, then rerun its install with `--model-gateway`, `--overwrite` and
+the same list. `--overwrite` alone never deletes it.
+
+Deleting `gemini` removes its container, its volume, your Google keys, your Google account, your paid
+OpenAI keys, your endpoints with their keys and Gemini access for every machine. If this stops partway, run the install again to finish it. If it stopped before the gateway step, nothing was deleted and you need both flags again. If you choose Gemini again instead, what is left of it stays. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member
@@ -425,7 +439,7 @@ adds the gateway; moving it to another machine or relay hostname needs `--overwr
 gateway through setup, see [Add a model gateway](day-two.md#add-a-model-gateway). If you installed
 with `cairn setup`, add it that way rather than with these flags: the flags leave setup's saved
 answers without a relay hostname, and the next upgrade stops. On a member, rerun `cairn setup`
-rather than `cairn install` after the gateway sign-in finishes. With a Claude gateway, a member run
+rather than `cairn install` once the gateway has its accounts. With a Claude gateway, a member run
 earlier refuses and stops that member's new agents until a later rerun; with a Codex-only gateway,
 it switches to a gateway that isn't ready yet.
 
@@ -599,8 +613,6 @@ Cairn removes its services, config, setup answers, rollback copies, credentials,
 locks, caches and other state. On Windows, it disables and stops tasks before removing their launchers.
 It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
 
-It removes a recorded Cloudflare tunnel only when the receipt names its ID and an available
-cloudflared. If tunnel deletion fails, it stops before removing anything else.
 It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global
 Git credential helpers only if they haven't changed. It names protected files or edits it
 can't check and leaves them alone.
@@ -626,8 +638,9 @@ The output names each item it leaves and tells you how to remove it:
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
 - On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
-- Cloudflare DNS records, Access application, Zero Trust organization and One-time PIN login
-  stay. The tunnel stays unless uninstall says it deleted it.
+- Delete the Cloudflare tunnel, DNS records, and Access application in the Cloudflare dashboard.
+  Uninstall names them in the preview and again after it finishes. The Zero Trust organization
+  and One-time PIN login stay.
 
 ### Agent CLIs
 

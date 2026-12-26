@@ -3,7 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
-import { IncomingMessage } from "node:http";
+import { createServer, IncomingMessage } from "node:http";
+import { text } from "node:stream/consumers";
+import { inspect } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -11,8 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
-import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -141,7 +143,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
     unsupportedClose?: true;
-    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer">;
+    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer" | "drainTimer">;
     diagnostics?: string[];
     parentSet?: true;
     closesLanes?: true;
@@ -151,6 +153,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
+    release?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "releaseBuild" | "bootstrapUrl">;
   }): Promise<World> {
   const releases: Array<() => void | Promise<void>> = [];
   const register = (release: () => void | Promise<void>): void => {
@@ -195,6 +198,11 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  if (report?.release !== undefined) {
+    // The host is the machine with the live connector, and its operator signs in with the passphrase, which needs no PowerShell.
+    config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
+    config.sidecar = { ...config.sidecar, authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+  }
   const corpus = join(root, "profile-corpus");
   const keys = profile === undefined ? undefined : await generateKeyPair("RS256", { extractable: true });
   const profileConfig = join(root, "corpus.json");
@@ -212,7 +220,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
-  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing,
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
@@ -337,7 +345,7 @@ async function openLane(world: World, resumeToken?: string, secret = LANE_SECRET
   return { socket: dial.socket, messages, hello };
 }
 
-async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL]): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
+async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], extraCapabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
   const socket = accessAssertion === undefined ? await openWebSocket(world.sidecar, protocols)
     : new WebSocket(`ws://127.0.0.1:${world.sidecar.address.port}/ws`, [SIDECAR_AUTH_SUBPROTOCOL], {
       origin: ALLOWED_ORIGIN, headers: { "cf-access-jwt-assertion": accessAssertion },
@@ -348,7 +356,7 @@ async function openBrowser(world: World, accessAssertion?: string, protocols = [
   socket.on("message", (data: RawData) => messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage));
   const hello = await runClientHello(socket, {
     requestId: "browser-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-    capabilities: [LEASE_RENEW_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY], timeoutMilliseconds: 2_000,
+    capabilities: [LEASE_RENEW_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY, ...extraCapabilities], timeoutMilliseconds: 2_000,
   });
   return { socket, messages, hello };
 }
@@ -437,6 +445,255 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
   });
 }));
+
+const outageReport = { type: "transport.drop", requestId: "outage-retry-test", source: "fleet", hop: "origin-to-sidecar",
+  cause: "sidecar-unreachable", startedAtMs: 100, durationMs: 250 };
+
+async function transportCollector(context: TestContext, holdFirst = false, statuses: number[] = []) {
+  const batches: string[] = [];
+  const firstResponse = Promise.withResolvers<import("node:http").ServerResponse>();
+  const collector = createServer((request, response) => {
+    void text(request).then((batch) => {
+      batches.push(batch);
+      firstResponse.resolve(response);
+      if (!holdFirst || batches.length > 1) response.writeHead(statuses.shift() ?? 200).end();
+    }, () => { response.writeHead(400).end(); });
+  });
+  collector.listen(0, "127.0.0.1");
+  context.after(() => new Promise<void>((resolve) => {
+    collector.closeAllConnections();
+    collector.close(() => resolve());
+  }));
+  await once(collector, "listening");
+  const address = collector.address();
+  assert.ok(address && typeof address === "object");
+  const priorEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const priorHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${address.port}`;
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=synthetic";
+  context.after(() => {
+    if (priorEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = priorEndpoint;
+    if (priorHeaders === undefined) delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
+    else process.env.OTEL_EXPORTER_OTLP_HEADERS = priorHeaders;
+  });
+  return { batches, firstResponse: firstResponse.promise };
+}
+
+async function sendOutage(connection: Awaited<ReturnType<typeof openBrowser>>, requestId: string) {
+  connection.socket.send(JSON.stringify({ ...outageReport, requestId }));
+  const reply = () => connection.messages.find((message) => "requestId" in message && message.requestId === requestId);
+  await waitFor(() => reply() !== undefined, "transport report acknowledgement");
+  assert.deepEqual(reply(), { type: "transport.drop.ack", requestId });
+}
+
+const openReporter = (world: World) => openBrowser(world, undefined, undefined, ["transport.drop"]);
+
+async function waitForTransportQueue(world: World): Promise<void> {
+  await waitFor(() => {
+    const store = new DatabaseSync(`${world.config.sidecar.fleet?.statePath}.operator-asks`, { readOnly: true });
+    try { return store.prepare("SELECT 1 FROM transport_reports WHERE payload IS NOT NULL LIMIT 1").get() === undefined; }
+    finally { store.close(); }
+  }, "transport queue to settle");
+}
+
+void test("one transport report records one event, and a repeat of its outage ID records nothing", async (context) => {
+  const { batches } = await transportCollector(context);
+  const world = await startWorld(context);
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitFor(() => batches.length === 1, "the first export");
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitForTransportQueue(world);
+  assert.equal(batches.length, 1);
+  const exported = JSON.parse(batches[0]!) as { resourceLogs: { scopeLogs: { logRecords: { body: { stringValue: string }; attributes: { key: string }[] }[] }[] }[] };
+  const [record, ...others] = exported.resourceLogs[0]!.scopeLogs[0]!.logRecords;
+  assert.equal(others.length, 0);
+  assert.equal(record!.body.stringValue, "cairn.transport_drop");
+  assert.deepEqual(record!.attributes.map((attribute) => attribute.key),
+    ["event.name", "event.id", "source", "cause", "hop", "started_at_ms", "duration_ms"]);
+});
+
+void test("an outage ID repeated after a sidecar restart records nothing", async (context) => {
+  const { batches } = await transportCollector(context);
+  const world = await startWorld(context);
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitFor(() => batches.length === 1, "the first export");
+  // A close before the answer is read sends the report again, which is not what this case is about.
+  await waitForTransportQueue(world);
+  await world.sidecar.close();
+  const sidecar = await composeSidecar(world.config, { onDiagnostic: () => undefined });
+  world.register(() => sidecar.close());
+  const connection = await openReporter({ ...world, sidecar });
+  await sendOutage(connection, outageReport.requestId);
+  await sendOutage(connection, "next-outage");
+  await waitForTransportQueue(world);
+  assert.equal(batches.length, 2);
+});
+
+void test("an acknowledged report is exported after a restart when its first export fails", async (context) => {
+  const collector = await transportCollector(context, true);
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, { diagnostics });
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  const response = await withTestDeadline(collector.firstResponse, "collector holding the first attempt");
+  response.writeHead(503).end();
+  await waitFor(() => transportLines(diagnostics).length > 0, "the retry line");
+  await world.sidecar.close();
+  const sidecar = await composeSidecar(world.config, { onDiagnostic: () => undefined });
+  world.register(() => sidecar.close());
+  await waitFor(() => collector.batches.length >= 2, "startup replay of the acknowledged report");
+  assert.equal(collector.batches[0], collector.batches[1]);
+  await waitForTransportQueue(world);
+});
+
+const transportLines = (diagnostics: unknown[]) => diagnostics.map(String).filter((line) => line.includes("Transport outage"));
+
+async function restartSidecar(world: World, config = world.config) {
+  await world.sidecar.close();
+  const diagnostics: unknown[] = [];
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { diagnostics.push(message); } });
+  world.register(() => sidecar.close());
+  return { world: { ...world, sidecar }, diagnostics };
+}
+
+void test("unreadable exporter settings are reported without any value from them", async (context) => {
+  await transportCollector(context);
+  const started = await restartSidecar(await startWorld(context));
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization: Basic c2VjcmV0=";
+  await sendOutage(await openReporter(started.world), outageReport.requestId);
+  await waitFor(() => transportLines(started.diagnostics).length > 0, "the header diagnostic");
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=synthetic";
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://user:c2VjcmV0@[collector";
+  const restarted = await restartSidecar(started.world);
+  await waitFor(() => transportLines(restarted.diagnostics).length > 0, "the endpoint diagnostic");
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:1";
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=c2VjcmV0%ff";
+  const escaped = await restartSidecar(restarted.world);
+  await waitFor(() => transportLines(escaped.diagnostics).length > 0, "the escape diagnostic");
+  const everything = inspect([started.diagnostics, restarted.diagnostics, escaped.diagnostics], { depth: 6 });
+  assert.doesNotMatch(everything, /c2vjcmv0|URI malformed/iu);
+  assert.match(inspect(escaped.diagnostics, { depth: 6 }), /Telemetry export settings are invalid/u);
+});
+
+void test("a report the collector rejects for good is released with its status, and the next one is exported", async (context) => {
+  const { batches } = await transportCollector(context, false, [400]);
+  const started = await restartSidecar(await startWorld(context));
+  const connection = await openReporter(started.world);
+  await sendOutage(connection, outageReport.requestId);
+  await sendOutage(connection, "next-outage");
+  await waitForTransportQueue(started.world);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(transportLines(started.diagnostics), ["Error: Transport outage export rejected with status 400; report released."]);
+});
+
+void test("closing the sidecar ends an export under way, and the next start sends it again", async (context) => {
+  const collector = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
+  // The export deadline never fires on the stopped clock, so only cancellation lets the close finish.
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let closing: Promise<void>;
+  let dropped: Promise<unknown>;
+  try {
+    connection.socket.send(JSON.stringify(outageReport));
+    dropped = once(await held, "close");
+    closing = world.sidecar.close();
+  } finally {
+    context.mock.timers.reset();
+  }
+  await withTestDeadline(closing, "sidecar close while an export is held");
+  await withTestDeadline(dropped, "the held collector connection closing");
+  const restarted = await restartSidecar(world);
+  await waitFor(() => collector.batches.length >= 2, "the report sent again");
+  await waitForTransportQueue(restarted.world);
+});
+
+void test("a host without a configured uplink does not offer transport reporting", async (context) => {
+  const world = await startWorld(context);
+  const { sidecar } = world.config;
+  const config = { ...world.config, sidecar: { ...sidecar, fleet: { ...sidecar.fleet!, machines: [], uplink: undefined } } };
+  const restarted = await restartSidecar(world, config);
+  const connection = await openReporter(restarted.world);
+  assert.equal(connection.hello.peerCapabilities.includes("transport.drop"), false);
+});
+
+void test("a full transport queue replies with a retryable error", async (context) => {
+  const { firstResponse } = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  await sendOutage(connection, outageReport.requestId);
+  await withTestDeadline(firstResponse, "collector holding the first report");
+  for (let index = 0; index < 128; index += 1) {
+    connection.socket.send(JSON.stringify({ ...outageReport, requestId: `queued-${index}` }));
+  }
+  await waitFor(() => connection.messages.some((message) =>
+    message.type === "error" && message.code === "operation-capacity-exhausted"), "explicit transport retry reply");
+});
+
+void test("a host with no exporter configured releases each transport report", async (context) => {
+  const configHome = await mkdtemp(join(tmpdir(), "cairn-no-exporter-"));
+  const names = ["XDG_CONFIG_HOME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS"] as const;
+  const prior = names.map((name) => [name, process.env[name]] as const);
+  context.after(async () => {
+    for (const [name, value] of prior) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(configHome, { recursive: true, force: true });
+  });
+  const world = await startWorld(context);
+  for (const name of names) delete process.env[name];
+  process.env.XDG_CONFIG_HOME = configHome;
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitForTransportQueue(world);
+});
+
+void test("a stalled telemetry export does not block the next socket message", async (context) => {
+  const collector = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  // Created before the clock stops, so the hang ceiling still runs.
+  const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    connection.socket.send(JSON.stringify(outageReport));
+    const response = await held;
+    connection.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-report" }));
+    await waitFor(() => connection.messages.some((message) => message.type === "agent.feed.status"), "feed status while export is held");
+    assert.equal(response.writableEnded, false);
+    response.writeHead(200).end();
+  } finally {
+    context.mock.timers.tick(2_000);
+    context.mock.timers.reset();
+  }
+});
+
+void test("transport drop capability and reporting require a current operator on an Access host", async (context) => {
+  const { batches } = await transportCollector(context);
+  const world = await startWorld(context, {});
+  const credentials = ["transport.drop"];
+  const viewer = await openBrowser(world, await world.assertion("viewer@example.invalid"), undefined, credentials);
+  const operator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL), undefined, credentials);
+  const longerExpiry = Math.floor(Date.now() / 1_000) + 900;
+  const currentOperator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL, false, longerExpiry), undefined, credentials);
+  assert.equal(operator.hello.peerCapabilities.includes("transport.drop"), true);
+  assert.equal(viewer.hello.peerCapabilities.includes("transport.drop"), false);
+  viewer.socket.send(JSON.stringify(outageReport));
+  viewer.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-viewer-report" }));
+  await waitFor(() => viewer.messages.some((message) => message.type === "agent.feed.status"), "feed status after viewer report");
+  assert.ok(viewer.messages.some((message) => message.type === "error"
+    && message.requestId === outageReport.requestId && message.code === "unauthorized"));
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 301_000 });
+  operator.socket.send(JSON.stringify(outageReport));
+  operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-expiry" }));
+  await waitFor(() => operator.messages.some((message) => message.type === "agent.feed.status"), "feed status after credential expiry");
+  assert.ok(operator.messages.some((message) => message.type === "error"
+    && message.requestId === outageReport.requestId && message.code === "unauthorized"));
+  await sendOutage(currentOperator, "authorized-outage");
+  await waitForTransportQueue(world);
+  assert.equal(batches.length, 1);
+});
 
 void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });
@@ -1510,6 +1767,35 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, receipt.attemptId)).status, "written");
 });
 
+void test("a report to an idle agent whose screen holds a draft waits and is not typed", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
+  const world = await startWorld(context, undefined, { screenOf: () => draft });
+  const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  laneReport(lane, "00000021");
+  const typed = () => world.actionRequests.some(request => request.action === "agent.prompt");
+  await waitFor(() => typed() || lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held or typed");
+  assert.equal(typed(), false);
+  assert.partialDeepStrictEqual(await reportStatus(lane, "00000021"), { status: "queued", held: true });
+});
+
+void test("a held report is answered as not sent before the stopping host closes its sender's socket", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
+  let endDrain: (() => void) | undefined;
+  const world = await startWorld(context, undefined, { screenOf: () => draft, timing: { drainTimer: (callback) => { endDrain = callback; return () => undefined; } } });
+  const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  const answeredBeforeClose = new Promise<boolean>((resolve) => {
+    lane.socket.once("close", () => resolve(replyTo(lane.messages, reportRequest, "error") !== undefined));
+  });
+  laneReport(lane, "00000022");
+  await waitFor(() => lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held");
+  const closing = world.sidecar.close();
+  await waitFor(() => endDrain !== undefined, "the shutdown drain starts");
+  endDrain?.();
+  assert.equal(await withTestDeadline(answeredBeforeClose, "the lane socket closes"), true);
+  assert.partialDeepStrictEqual(replyTo(lane.messages, reportRequest, "error"), { code: "no-lease" });
+  await withTestDeadline(closing, "the sidecar closes");
+});
+
 void test("a fresh report claim and delivery reuse the acknowledged fence and settle once with no pending reply", async (context) => {
   const world = await startWorld(context);
   const lane = await openLane(world, undefined, OTHER_SECRET);
@@ -2005,3 +2291,121 @@ void test("profile replace refuses expired operator approval and a changed head 
   assert.equal((await profileReply(refused)).error, "Profile head changed");
   assert.deepEqual(await readFile(approvedPath), priorBytes);
 }));
+
+/** What a connector of that release reports; the higher generation is the newer one. */
+const harness = (release: string, generation: number): HarnessReport => ({
+  cairn: { status: "read", value: { version: "0.1.0", build: release, generation } },
+  claudeConfig: { status: "unknown", reason: "not-tracked" }, claudeCode: { status: "unknown", reason: "not-installed" },
+  codex: { status: "unknown", reason: "not-installed" }, codexConfig: { status: "unknown", reason: "not-tracked" },
+  routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
+});
+
+void test("the operator's status of an out-of-date machine carries its update command, and a lane's never does", async (context) => {
+  const build = "a".repeat(40);
+  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
+  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const lane = await openLane(world);
+  const statusFor = ({ messages }: { messages: ServerMessage[] }, node = OTHER_NODE_ID) => messages
+    .filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === node).at(-1);
+  for (const { socket } of [operator, lane]) socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  const dial = async (hello: object) => {
+    const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
+    member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32", ...hello }));
+    return member;
+  };
+  const both = (reached: (status: ReturnType<typeof statusFor>) => boolean, what: string) =>
+    waitFor(() => reached(statusFor(operator)) && reached(statusFor(lane)), what);
+  const check = (offered: boolean, state: string) => {
+    const command = statusFor(operator)?.updateCommand;
+    if (offered) assert.ok(command?.includes(`'${bootstrapUrl}'`) && command.includes("install.ps1"), `${state}: ${command}`);
+    else assert.equal(command, undefined, state);
+    assert.equal(statusFor(lane)?.updateCommand, undefined, `${state}, lane`);
+  };
+
+  // Without a build, only its protocol number can say that this machine is behind.
+  await dial({ protocolVersion: CONNECTOR_PROTOCOL_VERSION_MIN - 1 });
+  await both((status) => status?.unavailable === "version-mismatch", "the refused machine");
+  check(true, "refused");
+  const older = await dial({ build: "b".repeat(40), harness: harness("b".repeat(40), 8) });
+  older.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  await both((status) => status?.harness?.drift.cairn.state === "behind" && status.status === "feed-available", "the machine behind");
+  check(true, "behind");
+  assert.equal(statusFor(operator, LANE_NODE_ID)?.updateCommand, undefined, "the host");
+  older.terminate();
+  await both((status) => status?.unavailable === "offline", "the machine offline");
+  check(true, "offline");
+  const updated = await dial({ build, harness: harness(build, 9) });
+  updated.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+  await both((status) => status?.harness?.drift.cairn.state === "current" && status.status === "feed-available", "the updated machine");
+  check(false, "updated");
+});
+
+void test("CAI-7075: a click updates an out-of-date machine, a failed one is offered again, and the command goes with the new build", async (context) => {
+  const [build, oldBuild] = ["a".repeat(40), "b".repeat(40)];
+  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
+  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
+  const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
+  const sent: ConnectorActionRequestFrame[] = [];
+  let exitCode: number | undefined;
+  const dial = async (release: string, generation: number) => {
+    const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
+    member.on("message", (data: RawData) => {
+      const frame = frameOf(data);
+      if (frame.type === "connector.fence") member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
+      if (frame.type !== "connector.action.request") return;
+      const request = frame as unknown as ConnectorActionRequestFrame;
+      sent.push(request);
+      const closed = sent.findLast(({ action }) => action === "terminal.close" || action === "terminal.open")?.action === "terminal.close";
+      const results: Partial<Record<ConnectorActionRequestFrame["action"], object>> = {
+        "directory.resolve": { relativePath: ".", absolutePath: "/machine-root" },
+        "terminal.open": { workspaceId: "w1", paneId: "p1", terminalId: "t1" },
+        "terminal.list": closed ? { terminals: [], panes: [{ paneId: "p1", state: "gone" }] } : { terminals: [], panes: [] },
+        "terminal.run": { sent: true },
+        "terminal.run.read": exitCode === undefined ? { ended: false } : { ended: true, exitCode, output: "" },
+        "terminal.close": { alreadyGone: false },
+      };
+      member.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId, action: request.action, outcome: "ok", result: results[request.action] } as ConnectorActionReplyFrame));
+    });
+    member.send(JSON.stringify({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, os: "win32",
+      build: release, harness: harness(release, generation), capabilities: ["directory.resolve"], terminals: true, terminalRun: true, terminalClose: true }));
+    member.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+    return member;
+  };
+  operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  operator.socket.send(JSON.stringify({ type: "machine.update.subscribe", requestId: "updates" }));
+  const old = await dial(oldBuild, 8);
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true, "the command of the machine behind");
+  const { updateCommand } = status()!;
+  const click = async (runId: string, endedRunId?: string) => {
+    operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId }));
+    await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");
+  };
+  const heartbeat = (release: string, generation: number) =>
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "2", sentAtMilliseconds: 2, harness: harness(release, generation) }));
+  const failedRun = randomUUID();
+  await click(failedRun);
+  const typed = sent.filter((request) => request.action === "terminal.run").map(({ payload }) => payload);
+  assert.deepEqual(typed.map(({ folder, command }) => ({ folder, command })), [{ folder: "/machine-root", command: updateCommand }]);
+  // The installer put the new release in place and then failed: the old connector still runs.
+  heartbeat(build, 9);
+  await waitFor(() => status()?.updateCommand === undefined, "a machine that reads as current");
+  exitCode = 1;
+  await waitFor(() => run()?.state === "exited" && status()?.updateCommand === updateCommand, "the failed update offered again");
+  heartbeat(oldBuild, 8);
+  await waitFor(() => status()?.harness?.drift.cairn.state === "behind", "the machine behind again");
+  exitCode = undefined;
+  await click(randomUUID(), failedRun);
+  exitCode = 0;
+  await waitFor(() => run()?.state === "exited", "the update's exit code");
+  assert.equal(machineUpdateOutcome(run()!), "waiting");
+  assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
+  old.terminate();
+  await dial(build, 9);
+  await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
+  assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
+});

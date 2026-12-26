@@ -36,8 +36,8 @@ function addRequest(balancer: Balancer, name: string, key: string, reasons: Reco
   return balancer === "gemini" ? { balancer, op: "add", key } : { balancer, op: "add", name, key };
 }
 
-function Fingerprints({ fingerprints }: { readonly fingerprints: readonly string[] }): React.JSX.Element {
-  if (fingerprints.length === 0) return <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p>;
+function Fingerprints({ fingerprints, offerKey }: { readonly fingerprints: readonly string[]; readonly offerKey: boolean }): React.JSX.Element | null {
+  if (fingerprints.length === 0) return offerKey ? <p className="m-0 text-ink-2">No keys. Paste a Google API key to add one.</p> : null;
   return (
     <ul aria-label="Gemini key fingerprints" className="m-0 grid list-none gap-1 p-0">
       {fingerprints.map((fingerprint) => <li key={fingerprint}><code className="break-all">{fingerprint}</code></li>)}
@@ -73,10 +73,10 @@ function PaidNames({ names, onRemove }: {
 }
 
 /** What stands above the form: Gemini's fingerprints, or a paid key's spending limit and Codex's names. */
-function HeldKeys({ balancer, list, onRemove }: {
-  readonly balancer: Balancer; readonly list: ProviderKeysResult; readonly onRemove: (name: string) => Promise<void>;
+function HeldKeys({ balancer, list, offerKey, onRemove }: {
+  readonly balancer: Balancer; readonly list: ProviderKeysResult; readonly offerKey: boolean; readonly onRemove: (name: string) => Promise<void>;
 }): React.JSX.Element | null {
-  if (balancer === "gemini") return list.status === "available" ? <Fingerprints fingerprints={list.fingerprints} /> : null;
+  if (balancer === "gemini") return list.status === "available" ? <Fingerprints fingerprints={list.fingerprints} offerKey={offerKey} /> : null;
   return (
     <>
       <p className="m-0 text-step--1 text-ink-2">Set the spending limit at {balancer === "claude" ? "Anthropic" : "OpenAI"}</p>
@@ -85,13 +85,25 @@ function HeldKeys({ balancer, list, onRemove }: {
   );
 }
 
+function KeyForm({ balancer, onSubmit }: Readonly<{ balancer: Balancer; onSubmit: (event: FormEvent<HTMLFormElement>) => void }>): React.JSX.Element {
+  return (
+    <form className="flex flex-wrap gap-2" onSubmit={onSubmit}>
+      {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
+      <Input type="password" name="key" aria-label={views[balancer].field} autoComplete="new-password" required />
+      <Button type="submit" variant="outline">{views[balancer].add}</Button>
+    </form>
+  );
+}
+
 /**
  * A field that sends a key to one balancer, shown only once the host has said a key may be sent. The key lives only in
  * that field until then. Gemini's keys are listed here by fingerprint and Codex's paid
  * keys by name; Claude's paid keys are rows of the accounts list.
  */
-export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
+export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = true }: {
   readonly operator: boolean; readonly balancer?: Balancer; readonly onSent?: () => void;
+  /** False while a Google account may be there: no key is offered, and with no key the section is not shown. */
+  readonly offerKey?: boolean;
 }): React.JSX.Element | null {
   const view = views[balancer];
   const queryKey = ["settings", "provider-keys", balancer];
@@ -147,6 +159,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
   if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
   const available = (read?.status === "available" || read?.status === "paid") && pending === undefined ? read : undefined;
   const reason = read?.status === "unavailable" ? view.reasons[read.reason] : live.isError ? "request refused" : null;
+  if (!offerKey && told === null && reason === null && (available?.status !== "available" || available.fingerprints.length === 0)) return null;
   return (
     <section aria-labelledby={`${balancer}-keys-heading`} className="grid gap-2 border-t border-border py-3">
       <h3 id={`${balancer}-keys-heading`} className="m-0 text-step-0 font-semibold">{view.title}</h3>
@@ -155,12 +168,8 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent }: {
       {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{reason}</p>}
       {available === undefined ? null : (
         <>
-          <HeldKeys balancer={balancer} list={available} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
-          <form className="flex flex-wrap gap-2" onSubmit={submit}>
-            {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
-            <Input type="password" name="key" aria-label={view.field} autoComplete="new-password" required />
-            <Button type="submit" variant="outline">{view.add}</Button>
-          </form>
+          <HeldKeys balancer={balancer} list={available} offerKey={offerKey} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
+          {offerKey ? <KeyForm balancer={balancer} onSubmit={submit} /> : null}
         </>
       )}
     </section>
