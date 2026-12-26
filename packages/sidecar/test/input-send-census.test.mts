@@ -94,7 +94,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
     "operator session command into the named idle Claude with an empty input line",
-  "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
+  "packages/connector/src/actions/executor.ts :: executeKeys :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeGuardedStop :: this.requestDaemon :: pane.send_keys":
     "one Escape into the checked session after a working screen with no dialog",
