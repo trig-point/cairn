@@ -368,6 +368,31 @@ void test("the watchdog entry point runs the configured agent command", async (c
   assert.deepEqual(output.unsentAlerts, { phone: [alert] });
 });
 
+void test("a later save repairs a failed save and the cycle finishes", async (context) => {
+  const { machine, deps, world } = await setup(context, live);
+  const path = alertsPath(machine.folder);
+  await writeFile(path, JSON.stringify({ open: [], pending: ["first", "second"], pendingAgents: ["agent"] }));
+  const firstSaveFailed = Promise.withResolvers<void>();
+  deps.sendAgents = () => firstSaveFailed.promise;
+  deps.send = (text) => {
+    world.sent.push(text);
+    return Promise.resolve();
+  };
+  let queueWrites = 0;
+  const save = async (file: string, value: unknown) => {
+    if (file === path && ++queueWrites === 2) {
+      firstSaveFailed.resolve();
+      throw new Error("first acknowledgement could not be saved");
+    }
+    await writeFile(file, JSON.stringify(value));
+  };
+  assert.equal((await runCycle(machine, deps, save)).unsent, 0);
+  assert.deepEqual(world.sent, ["first", "second"]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { open: [], reported: [], pending: [], pendingAgents: [] });
+  assert.deepEqual(JSON.parse(await readFile(join(machine.folder, "last-cycle.json"), "utf8")),
+    { finishedAt: new Date(world.now).toISOString() });
+});
+
 void test("a machine file with a missing field is refused by name", () => {
   const whole = { sshHost: "host", origin: "https://[::1]", stateFile: "/state.json", folder: "/folder", alertCommand: ["send"] };
   assert.deepEqual(parseMachine(whole), whole);

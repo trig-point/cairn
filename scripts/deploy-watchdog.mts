@@ -188,7 +188,7 @@ function alertText(incidents: Incident[], now: number): string {
     `What to do (going back loses data written since the backup): ${WAY_BACK}`].join("\n");
 }
 
-export async function runCycle(machine: Machine, deps: Deps) {
+export async function runCycle(machine: Machine, deps: Deps, saveJson = writeJson) {
   await mkdir(machine.folder, { recursive: true, mode: 0o700 });
   const outboxFile = alertsPath(machine.folder);
   const outbox = { reported: [], ...(await readJson(outboxFile) ?? { open: [], pending: [] }) as Partial<Outbox> } as Outbox;
@@ -227,10 +227,11 @@ export async function runCycle(machine: Machine, deps: Deps) {
     }
   }
   // Saved before sending, so a cycle that dies while sending keeps the alert.
-  await writeJson(outboxFile, outbox);
+  const persist = () => saveJson(outboxFile, outbox);
+  await persist();
 
-  const sendFailure = await sendPending(outboxFile, outbox, pendingAgents, deps);
-  await writeJson(lastCyclePath(machine.folder), { finishedAt: new Date(deps.now()).toISOString() });
+  const sendFailure = await sendPending(persist, outbox.pending, pendingAgents, deps);
+  await saveJson(lastCyclePath(machine.folder), { finishedAt: new Date(deps.now()).toISOString() });
   const waitingForAgents = deps.sendAgents === undefined ? [] : pendingAgents;
   const unsent = outbox.pending.length + waitingForAgents.length;
   return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome,
@@ -241,9 +242,8 @@ export async function runCycle(machine: Machine, deps: Deps) {
     } }) };
 }
 
-async function sendPending(outboxFile: string, outbox: Outbox, pendingAgents: string[], deps: Deps): Promise<string | undefined> {
+async function sendPending(persist: () => Promise<void>, phoneQueue: string[], pendingAgents: string[], deps: Deps): Promise<string | undefined> {
   let saved = Promise.resolve();
-  const persist = () => writeJson(outboxFile, outbox);
   const drain = async (pending: string[], send: Deps["send"], count: number): Promise<string | undefined> => {
     for (const text of pending.slice(0, count)) {
       try { await send(text); }
@@ -251,17 +251,16 @@ async function sendPending(outboxFile: string, outbox: Outbox, pendingAgents: st
       pending.shift();
       // Each save includes both queues and can repair a failed write by the other route.
       saved = saved.then(persist, persist);
-      await saved;
+      await saved.catch((error: unknown) => { console.error(`alert queue save failed: ${message(error)}`); });
     }
     return undefined;
   };
-  const [phone, agents] = await Promise.allSettled([
-    drain(outbox.pending, deps.send, outbox.pending.length),
+  const [phoneFailure, agentFailure] = await Promise.all([
+    drain(phoneQueue, deps.send, phoneQueue.length),
     deps.sendAgents === undefined ? undefined : drain(pendingAgents, deps.sendAgents, 1),
   ]);
-  if (phone.status === "rejected") throw phone.reason;
-  if (agents.status === "rejected") throw agents.reason;
-  const failures = [phone.value, agents.value === undefined ? undefined : `agents: ${agents.value}`]
+  await saved;
+  const failures = [phoneFailure, agentFailure === undefined ? undefined : `agents: ${agentFailure}`]
     .filter((failure) => failure !== undefined);
   return failures.length === 0 ? undefined : failures.join("; ");
 }
