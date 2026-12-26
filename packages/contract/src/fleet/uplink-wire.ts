@@ -561,8 +561,8 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
-export const START_REFUSAL_CAUSES = Object.freeze([
-  "Resume it in Cairn Web", "Launch it in Cairn Web",
+const START_REFUSAL_CAUSES = Object.freeze([
+  "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
@@ -573,7 +573,6 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "A paid Codex agent needs its launch route.",
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
   "This Codex session ran on a paid key that has no record.",
-  "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -606,7 +605,10 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
+/** The one cause with a name in it: the paid key a resume has to be given. */
+export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -624,8 +626,8 @@ export function isRefusalLastFolder(folder: string): boolean {
   return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
 }
 
-function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause);
+export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
+  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause);
 }
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;

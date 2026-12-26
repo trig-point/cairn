@@ -1038,7 +1038,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "machine": zod.string().min(1),
       "agent": zod.string().min(1),
       "paidKey": zod.string().min(1).optional(),
-      "paidRecord": zod.enum(["unreadable"]).optional(),
+      "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("board-setting"),
@@ -1467,6 +1467,7 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
   }).strict(), zod.object({
     "mode": zod.literal("explicit"),
@@ -1481,9 +1482,11 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
     "nodeId": zod.string().min(1),
   }).strict()]),
+  "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
 }).strip();
 export const agentSpawnReleaseSchema = zod.object({
   "type": zod.literal("agent.spawn.release"),
@@ -1564,6 +1567,7 @@ export const agentSpawnPlacementSchema = zod.object({
       "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
       "native": zod.enum(["muse", "gemini"]).optional(),
     }).strip(),
+    "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
@@ -2386,7 +2390,7 @@ export const agentStateSchema = zod.object({
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
   "paidKey": zod.string().min(1).optional(),
-  "paidRecord": zod.enum(["unreadable"]).optional(),
+  "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),
