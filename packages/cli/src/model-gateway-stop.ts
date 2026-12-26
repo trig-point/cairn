@@ -129,13 +129,14 @@ async function finish(run: StopRun, ran: readonly Server[], { ended, closing }: 
     : state.outOfMemory ? [`${name} ran out of memory.`]
     : state.exitCode !== 0 || state.status !== "exited" ? [`${name} did not close cleanly (exit code ${state.exitCode}).`] : []);
   if (problems.length === 0 && closing.length === 0 && run.signals.count === 0) {
-    const synced = await installWait(run, "saving files", run.clock, async () => (await run.adapter.syncWsl?.())?.exitCode).catch(() => 1);
+    const synced = await installWait(run, "saving files", run.clock, async () => run.adapter.syncWsl?.())
+      .catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: String(error) }));
     if (synced === undefined) {
       print("Gateways stopped.");
       print(`Start them with: ${START}`);
       return 0;
     }
-    if (synced === 0) {
+    if (synced.exitCode === 0) {
       print("You can stop WSL now.");
       const staysDown = ran.filter((server) => server.state.restart !== "always");
       if (staysDown.length > 0) print(`${names(staysDown)}: run ${START} when WSL is back.`);
@@ -202,7 +203,7 @@ async function readServers(run: StopRun): Promise<Readonly<{ servers: readonly S
     if (entry.kind !== "container") continue;
     const helper = entry.created && entry.name.endsWith("-login");
     const byId = entry.created && entry.containerId !== undefined;
-    const state = await readState(adapter, byId ? entry.containerId! : entry.name, byId);
+    const state = await readState(adapter, byId ? entry.containerId : entry.name, byId);
     if (state === undefined) throw new MoveProblem(`Docker could not read ${entry.name}.`);
     if (state === "gone" || !state.volumes.includes(entry.volume)) {
       if (helper) continue;

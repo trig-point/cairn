@@ -330,7 +330,13 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
 
   private startContainer(argumentsList: readonly string[]): DockerCommandResult {
     const containers = argumentsList.slice(2).map((id) => this.findContainer(id));
-    for (const container of containers) if (container !== undefined) Object.assign(container, { running: true, exitCode: 0, outOfMemory: false, effectivePorts: structuredClone(container.ports) });
+    for (const container of containers) {
+      if (container === undefined) continue;
+      container.running = true;
+      container.effectivePorts = structuredClone(container.ports);
+      delete container.exitCode;
+      delete container.outOfMemory;
+    }
     return { exitCode: containers.includes(undefined) ? 1 : 0, stdout: "" };
   }
 
@@ -5629,7 +5635,8 @@ void test("a rerun on a gateway with only a paid key, or only the placeholder, l
 /** All three gateways running and recorded, as the stop and start commands find them. */
 async function stoppable(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-gateway-stop-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const releases: (() => void)[] = [];
+  t.after(() => { for (const release of releases) release(); return rm(directory, { recursive: true, force: true }); });
   const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
   const paths = resolveHostInstallPaths(environment, "");
   const adapter = new FakeDockerAdapter();
@@ -5650,10 +5657,13 @@ async function stoppable(t: TestContext) {
   /** The stop of the servers takes this long, and its Docker client ends early at the limit or at Ctrl+C. */
   const stopTakes = (milliseconds: number, interrupt = false) => {
     const run = adapter.run.bind(adapter);
+    let ends = false;
     adapter.run = async (argumentsList, mode, signal?: AbortSignal) => {
-      if (argumentsList[1] !== "stop" || !argumentsList.includes("-1")) return run(argumentsList, mode);
+      // Ctrl+C is pressed once, so a repeated stop goes through and is counted.
+      if (ends || argumentsList[1] !== "stop" || !argumentsList.includes("-1")) return run(argumentsList, mode);
       const before = [...adapter.containers.values()].map((container) => [container, container.running] as const);
       const result = await run(argumentsList, mode);
+      ends = true;
       if (interrupt) process.emit("SIGINT");
       else clock.step(milliseconds);
       if (signal?.aborted !== true && !interrupt) return result;
@@ -5661,7 +5671,7 @@ async function stoppable(t: TestContext) {
       return { exitCode: 1, stdout: "" };
     };
   };
-  return { adapter, claude, codex, gemini, entry, gateway, save, paths, output, clock, context, stopTakes };
+  return { adapter, claude, codex, gemini, entry, gateway, save, paths, output, clock, context, stopTakes, releases };
 }
 
 type Stoppable = Awaited<ReturnType<typeof stoppable>>;
@@ -5677,7 +5687,7 @@ const gatewayStops = ({ adapter }: Stoppable) => adapter.calls.map((call) => cal
 
 type StopCase = Readonly<{
   label: string;
-  arrange?: (gateway: Stoppable, t: TestContext) => Partial<GatewayStopContext> | void | Promise<Partial<GatewayStopContext> | void>;
+  arrange?: (gateway: Stoppable) => Partial<GatewayStopContext> | void | Promise<Partial<GatewayStopContext> | void>;
   args?: readonly string[];
   code: number;
   says: readonly string[];
@@ -5720,10 +5730,10 @@ const stopCases: readonly StopCase[] = [
     says: ["mine uses the gateway volume codex-lb-data. Stop it first.", NOTHING_STOPPED], up: [...ALL_GATEWAYS, "mine"] },
   { label: "refuses while a TeamClaude update is open", arrange: ({ save, claude }) => save({ move: { step: "stopping", oldId: claude.containerId, oldImage: "old:1", oldDigest: "old@sha256:1", newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } }),
     code: 1, says: ["A TeamClaude update is not finished. Run: cairn model-gateway update", NOTHING_STOPPED], up: ALL_GATEWAYS },
-  { label: "refuses while another run holds the lock", arrange: async ({ paths }, t) => {
+  { label: "refuses while another run holds the lock", arrange: async ({ paths, releases }) => {
     const attempt = await tryTakeRunLock(paths.lockPath, "another run");
     assert.equal(attempt.kind, "held");
-    t.after(() => { if (attempt.kind === "held") attempt.lock.release(); });
+    if (attempt.kind === "held") releases.push(() => attempt.lock.release());
   }, code: 1, says: ["Model gateway is busy.", NOTHING_STOPPED], up: ALL_GATEWAYS },
   { label: "ends a Docker check that never answers", arrange: ({ clock }) => ({ adapter: createModelGatewayDockerAdapter("win32", (_program, _args, _mode, signal) => new Promise((resolve) => {
       const end = () => resolve({ exitCode: 1, stdout: "" });
@@ -5751,7 +5761,7 @@ const stopCases: readonly StopCase[] = [
 for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped } of stopCases) {
   void test(`gateway stop ${label}`, async (t) => {
     const gateway = await stoppable(t);
-    const changes = await arrange?.(gateway, t);
+    const changes = await arrange?.(gateway);
     assert.equal(await runModelGatewayStopCommand(args, { ...gateway.context, ...changes }), code, gateway.output.join("\n"));
     assert.deepEqual(gateway.output, says);
     assert.deepEqual(upNow(gateway), up);

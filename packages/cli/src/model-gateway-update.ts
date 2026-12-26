@@ -101,8 +101,23 @@ async function updateUnderLock(argumentsList: readonly string[], context: Gatewa
     context.print(`Usage: ${COMMAND} [--yes]`);
     return 2;
   }
-  try { return await withGatewayRecord(context, COMMAND, (opened) => updateRecorded(context, opened, flag === "--yes")); }
-  catch (error) {
+  try {
+    return await withGatewayRecord(context, COMMAND, async ({ record, paths, clock, progress }) => {
+      const move = record.modelGateway?.move;
+      const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
+        && entry.created && entry.containerId !== undefined && (move === undefined
+          // A move left open may name a pin this release no longer lists, so its own IDs find the server.
+          ? findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login")
+          : entry.containerId === move.oldId || entry.containerId === move.newId));
+      if (server === undefined) {
+        context.print("No TeamClaude that Cairn made is installed here.");
+        return 1;
+      }
+      const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
+        recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
+      return move === undefined ? await startMove(run, flag === "--yes") : await continueMove(run, move);
+    });
+  } catch (error) {
     context.print(reason(error, "The TeamClaude update failed."));
     return 1;
   }
@@ -127,22 +142,6 @@ export async function withGatewayRecord<Result>(context: Pick<GatewayUpdateConte
   } finally {
     attempt.lock.release();
   }
-}
-
-async function updateRecorded(context: GatewayUpdateContext, { record, paths, clock, progress }: OpenedRecord, agreed: boolean): Promise<number> {
-  const move = record.modelGateway?.move;
-  const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
-    && entry.created && entry.containerId !== undefined && (move === undefined
-      // A move left open may name a pin this release no longer lists, so its own IDs find the server.
-      ? findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login")
-      : entry.containerId === move.oldId || entry.containerId === move.newId));
-  if (server === undefined) {
-    context.print("No TeamClaude that Cairn made is installed here.");
-    return 1;
-  }
-  const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
-    recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
-  return move === undefined ? await startMove(run, agreed) : await continueMove(run, move);
 }
 
 const version = (reference: string) => reference.slice(reference.lastIndexOf(":") + 1);
