@@ -13,6 +13,7 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.
 import { SteppedClock } from "./support/setup-clock.mts";
 import { createSetupHandoffs, type SetupHandoffs } from "../src/setup-handoffs.ts";
 import { runSetupSteps } from "../src/setup-runner.ts";
+import { SetupCancelled } from "../src/setup-types.ts";
 import { cloudflareSetup } from "../src/setup/cloudflare-steps.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { askSetupQuestions } from "../src/setup-questions.ts";
@@ -761,6 +762,16 @@ await test("rejected tokens request replacement while uncertain checks keep the 
       { human: assert.fail, terminal: assert.fail, secret: (_instruction, use) => use(Buffer.from(secret)) }, signal), { message: "Cloudflare rejected the token." });
     assert.equal(fresh.dispose(false)?.instruction, "Create a new cairn-setup token before rerunning setup.");
   } finally { fresh.dispose(); }
+});
+await test("Cloudflare token cancellation leaves no token cleanup advice", async () => {
+  const session = cloudflareSetup({ interactive: true, prompt: assert.fail, fetcher: assert.fail });
+  const context = {
+    answers: { role: "host" } as SetupAnswers, platform: "win32" as const, environment: {}, repositoryRoot: "/unused",
+  };
+  await assert.rejects(session.steps[0]!.action(context, {
+    human: assert.fail, terminal: assert.fail, secret: () => Promise.reject(new SetupCancelled()),
+  }, new AbortController().signal), SetupCancelled);
+  assert.equal(session.dispose(false), undefined);
 });
 await test("runner steps use the hidden handoff, select among accounts, adopt existing settings and dispose", testOptions, async () => {
   const other = { ...fixtures.account, id: "123e105f4ecef8ad9ca31a8372d0c353" };
