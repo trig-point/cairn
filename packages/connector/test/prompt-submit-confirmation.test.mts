@@ -207,6 +207,7 @@ function promptWorld(
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
+  const imagePaths = options.imagePaths;
   const link: ActionControlLink = { send: (text: string) => frames.push(text) };
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
@@ -216,7 +217,7 @@ function promptWorld(
     isCurrentLink: (candidate) => candidate === link,
     clock: clock.clock,
     timer: clock.timer,
-    promptAttachments: options.imagePaths === undefined ? attachmentStore : { ...attachmentStore, write: async () => options.imagePaths! },
+    promptAttachments: imagePaths === undefined ? attachmentStore : { ...attachmentStore, write: () => Promise.resolve(imagePaths) },
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
@@ -314,7 +315,7 @@ void test("another input cannot press Enter between the two image pastes", hang,
       budgetMs: BUDGET_MILLISECONDS, fence: 3, daemonGeneration: 7, action: "pane.keys", payload: { paneId: PANE_ID, keys: ["enter"] } }, world.link);
     await settle();
     assert.equal(enterPresses(daemon), 0);
-    assert(world.frames.some(frame => JSON.parse(frame).outcome === "refused"));
+    assert(world.frames.some(frame => (JSON.parse(frame) as ConnectorActionReplyFrame).outcome === "refused"));
   } finally { release.resolve(); await runUntilReply(world); }
 });
 
