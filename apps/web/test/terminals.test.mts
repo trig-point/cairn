@@ -842,6 +842,29 @@ void test("a page scrolled past the question's start says so where the person an
   await page.close();
 });
 
+void test("a change of height places the question again, and leaves a reader who swiped where they are", async () => {
+  const { page } = await askedPage(CHOICES);
+  /** A keyboard that changes height, such as for a notice or a suggestion bar, once the page has taken it. */
+  const resize = async (height: number) => {
+    const room = () => page.locator("[data-terminal-view]").evaluate((view) => view.clientHeight);
+    const before = await room();
+    await shrinkPage(page, "window", 390, height);
+    await page.waitForFunction((was) => document.querySelector("[data-terminal-view]")!.clientHeight !== was, before);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
+  await shrinkPage(page, "window", 390, 508);
+  await inSight(page, " ☐ Colour");
+  await resize(470);
+  await inSight(page, " ☐ Colour");
+  await assertSigns(page, false, true);
+  await swipe(page, -250);
+  await assertSigns(page, true, false);
+  const left = await scrolled(page);
+  await resize(440);
+  assert.deepEqual(await scrolled(page), left);
+  await page.close();
+});
+
 void test("typed answer text outlives its question going for a moment, and not another question", async () => {
   const { page, answer } = await askedPage(PERMISSION);
   await page.evaluate(() => window.terminalPage.ask(null));

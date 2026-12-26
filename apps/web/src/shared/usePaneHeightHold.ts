@@ -91,7 +91,13 @@ function questionView(pane: HTMLElement, outer: HTMLElement, page: HTMLElement, 
     : start.getBoundingClientRect().top - outerBox.top + scrolled - offset;
   const at = Math.max(0, Math.round(Math.min(end, from)));
   return {
+    // Another question, or a turn to typing, is placed afresh; the key also changes with the room.
+    subject: `${page.querySelector("[data-question-id]")?.getAttribute("data-question-id") ?? ""}:${String(typing)}`,
     key: `${String(at)}:${String(outer.clientHeight)}:${String(inner.clientHeight)}`,
+    scrolled,
+    // Where this placing leaves the boxes, or as near to it as they can scroll now.
+    atPlace: (placed: number): boolean => Math.abs(scrolled - Math.min(placed, outer.scrollHeight - outer.clientHeight
+      + (inner === outer ? 0 : inner.scrollHeight - inner.clientHeight))) <= 1,
     above: start === undefined ? scrolled > 0 || outerBox.top < pageTop - 1
       : start.getBoundingClientRect().top < Math.max(outerBox.top, innerBox.top, pageTop) - 1,
     // Rows only: the hidden input at the cursor is taller than a line, and hides nothing.
@@ -144,7 +150,7 @@ export function usePaneHeightHold(
     baselineRef.current ??= { width: window.innerWidth, height: window.innerHeight };
     const baseline = baselineRef.current;
     let shownLine: number | undefined;
-    let shownQuestion: string | undefined;
+    let shownQuestion: { subject: string; key: string; at: number } | undefined;
     let clearedBox: string | undefined;
     // A page too short for all its parts overflows, and its sticky key bar then lies over the terminal.
     const clearKeyBar = (): void => {
@@ -197,10 +203,11 @@ export function usePaneHeightHold(
       }
       const question = questionNow();
       if (question !== undefined) {
-        // Only a move of the question or the room scrolls, so a reader's own scroll is left alone.
-        if (question.key !== shownQuestion) {
-          shownQuestion = question.key;
+        // A move of the question or the room places the view again, unless a reader has moved it since.
+        const another = question.subject !== shownQuestion?.subject;
+        if (another || (question.key !== shownQuestion?.key && question.atPlace(shownQuestion!.at))) {
           question.scroll();
+          shownQuestion = { subject: question.subject, key: question.key, at: questionNow()!.scrolled };
         }
         markHidden(questionNow());
         return;

@@ -1488,7 +1488,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             </div>
           ) : null}
           {answer === null ? null : (
-            <div className={`relative ${classes.question}`}>
+            <div className={`relative ${classes.question}`} data-question-id={answer.question.id}>
               {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
               <SurfaceQuestion answer={answer} draft={answerDraft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
             </div>
