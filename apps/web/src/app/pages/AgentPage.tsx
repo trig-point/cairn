@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { machineNamesFromFeeds } from "../../shared/fleet/derive.ts";
 import { useTerminalView } from "../../shared/fleet/terminals.ts";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 
@@ -87,6 +88,7 @@ import type {
 import { resolveAgentRoute, type AgentRouteTarget } from "../../shared/fleet/replacement.js";
 import {
   agentRouteSearch,
+  rowMatchesSelection,
   selectionForRow,
   selectionFromRoute,
   type OpenFileSearch,
@@ -325,6 +327,7 @@ function pausedAgentSurfaceProps(
   terminalPane: ReturnType<typeof useTerminalPane>,
   reason: string,
   sessionChanging: boolean,
+  machineWaiting = false,
 ): AgentSurfaceProps {
   return {
     agent,
@@ -338,18 +341,17 @@ function pausedAgentSurfaceProps(
       resetReason: terminalPane.epochReason,
       scrollbackLabel: terminalPane.scrollbackLabel,
       paneContent: terminalPane.paneContent,
-      keyRow: terminalPane.keyRow,
+      keyRow: machineWaiting ? null : terminalPane.keyRow,
       protocolError: terminalProtocolError(machineFeed.feed, terminalPane.protocolError),
       notConnected: terminalPane.notConnected,
-      onRetry: terminalPane.retry,
+      ...(machineWaiting ? {} : { onRetry: terminalPane.retry }),
       keyboardRefusalReason: null,
       chat: chatForAgent(agent, machineFeed, [], sessionChanging),
     },
     question: null,
     sends: [],
     killAvailable: false,
-    controlsUnavailableReason: reason,
-    promptUnavailableReason: reason,
+    ...(machineWaiting ? {} : { controlsUnavailableReason: reason, promptUnavailableReason: reason }),
   };
 }
 
@@ -372,7 +374,8 @@ interface AgentRouteResolution {
   readonly routeTarget: AgentRouteTarget | null;
   readonly paneAgent: SessionAgentRow | null;
   readonly actionSelection: AgentSelection | null;
-  readonly shownAgent: SessionAgentRow | null;
+  readonly terminalAgent: SessionAgentRow | null;
+  readonly paused: AgentPageCenterInput["paused"];
 }
 
 function useAgentRouteTarget(
@@ -383,11 +386,27 @@ function useAgentRouteTarget(
   openFile: OpenFileSearch,
 ): AgentRouteResolution {
   const routeTarget = snapshot === undefined ? null : resolveAgentRoute(snapshot, routeSelection);
-  const paneAgent = routeTarget?.kind === "agent" ? routeTarget.agent : null;
+  const waitingForMachine = snapshot?.transport.state === "live" && routeTarget?.kind !== "departed"
+    ? snapshot.feeds.find((feed) => feed.machine === routeSelection.machine
+      && (feed.feed === "unreachable" || feed.rosterComplete === false))
+    : undefined;
+  const paneAgent = routeTarget?.kind === "agent" && waitingForMachine === undefined ? routeTarget.agent : null;
   const actionSelection = paneAgent === null ? null : selectionForRow(paneAgent);
   const shownAgent = useLastShownRow(paneAgent);
   useFollowedRoute(navigate, routeTarget?.kind === "agent" && routeTarget.followed ? actionSelection : null, view, openFile);
-  return { routeTarget, paneAgent, actionSelection, shownAgent };
+  const retained = waitingForMachine !== undefined && shownAgent !== null && rowMatchesSelection(shownAgent, routeSelection)
+    ? shownAgent
+    : null;
+  // Keep the terminal target while input is paused so the last frame is not cleared.
+  const terminalAgent = paneAgent ?? retained;
+  const machineNotice = waitingForMachine === undefined ? null
+    : waitingForMachine.feed === "unreachable"
+      ? `${waitingForMachine.machineName ?? waitingForMachine.machine} is not connected`
+      : "Waiting for the machine's agent list.";
+  const paused: AgentPageCenterInput["paused"] = machineNotice === null
+    ? (snapshot === undefined ? null : changingView(routeTarget, shownAgent, snapshot))
+    : { shown: retained, machineFeed: waitingForMachine, reason: machineNotice, message: machineNotice, machineWaiting: true };
+  return { routeTarget, paneAgent, actionSelection, terminalAgent, paused };
 }
 
 /** The action row read from the unfiltered fleet, by the same selection the page resolved. */
@@ -442,13 +461,15 @@ function changingView(
   routeTarget: AgentRouteTarget | null,
   shownAgent: SessionAgentRow | null,
   snapshot: FleetSnapshot,
-): AgentPageCenterInput["changing"] {
+): AgentPageCenterInput["paused"] {
   if (routeTarget?.kind !== "changing") {
     return null;
   }
   const shown = retainedPaneRow(shownAgent, routeTarget.departure);
   return {
     shown,
+    reason: "Session changing.",
+    message: "Session changing. Waiting for the new session in this pane.",
     machineFeed: shown === null ? undefined : snapshot.feeds.find((machineFeed) => machineFeed.machine === shown.machine),
   };
 }
@@ -571,11 +592,17 @@ function phoneBackFor(
 }
 
 interface AgentPageCenterInput {
+  machineNames: ReadonlyMap<string, string>;
   sessionId: string;
   selectedAgent: ReturnType<typeof selectAgent>;
   selectedDeparture: ReturnType<typeof selectDeparture>;
-  /** Set while the route's session is being replaced; the row is what the pane last showed. */
-  changing: { readonly shown: SessionAgentRow | null; readonly machineFeed: MachineFeed | undefined } | null;
+  paused: {
+    readonly shown: SessionAgentRow | null;
+    readonly machineFeed: MachineFeed | undefined;
+    readonly reason: string;
+    readonly message: string;
+    readonly machineWaiting?: true;
+  } | null;
   selectedMachineFeed: MachineFeed | undefined;
   selectedLeaseState: LeaseState | undefined;
   leaseTransport: LeaseTransportContextValue;
@@ -591,6 +618,7 @@ interface AgentPageCenterInput {
 }
 
 interface PreSessionAgentCenterInput {
+  machineNames: ReadonlyMap<string, string>;
   agent: AgentRow;
   kill: StartingKillState;
   onKill: () => void;
@@ -610,6 +638,7 @@ interface PreSessionAgentCenterInput {
 
 function renderPreSessionAgentCenter({
   agent,
+  machineNames,
   kill,
   onKill,
   normalKill,
@@ -632,6 +661,7 @@ function renderPreSessionAgentCenter({
       agent={agent}
       nameHeading={agentNameHeading(agent, machineFeed)}
       machineFeed={machineFeed}
+      machineNames={machineNames}
       currentUser={leaseTransport.store.ownerId ?? ""}
       leaseOwner={leaseState.ownerId}
       leaseState={leaseState}
@@ -731,11 +761,23 @@ function useLegacyInputClaim(
   }, [claimLease, feed, legacyProtocol, nodeId, occurrenceId, overview, resumeSettling, sessionId, store]);
 }
 
+function agentSurfaceCenter(surface: React.JSX.Element, notice?: string): AgentCenter {
+  return { fullScreen: true, element: (
+    <div className={notice === undefined ? "contents" : "grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3"}>
+      {notice === undefined ? null : (
+        <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">{notice}</p>
+      )}
+      {surface}
+    </div>
+  ) };
+}
+
 function renderAgentCenter({
+  machineNames,
   sessionId,
   selectedAgent,
   selectedDeparture,
-  changing,
+  paused,
   selectedMachineFeed,
   selectedLeaseState,
   leaseTransport,
@@ -753,20 +795,23 @@ function renderAgentCenter({
     return { fullScreen: false, element: (
       <AgentDeparted
         departure={selectedDeparture}
+        machineNames={machineNames}
         processPanel={<KillProcessReport occurrenceId={selectedDeparture.occurrenceId} variant="departure" />}
         onBackToBoard={onBackToBoard}
       />
     ) };
   }
-  if (changing !== null) {
-    return changing.shown === null || changing.machineFeed === undefined
-      ? { fullScreen: false, element: <QueryState message="Session changing. Waiting for the new session in this pane." /> }
-      : { fullScreen: true, element: (
+  if (paused !== null) {
+    return paused.shown === null || paused.machineFeed === undefined
+      ? { fullScreen: false, element: <QueryState message={paused.message} /> }
+      : agentSurfaceCenter(
           <AgentSurface
-            {...pausedAgentSurfaceProps(changing.shown, changing.machineFeed, terminalPane, "Session changing.", true)}
+            machineNames={machineNames}
+            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, paused.machineWaiting)}
             {...phoneBack}
-          />
-        ) };
+          />,
+          paused.machineWaiting === true ? paused.message : undefined,
+        );
   }
   if (selectedAgent === null) {
     return { fullScreen: false, element: <CenterNotFound sessionId={sessionId} /> };
@@ -775,16 +820,18 @@ function renderAgentCenter({
     return { fullScreen: false, element: <QueryState error message="The selected agent has no machine feed." /> };
   }
   if (selectedLeaseState === undefined) {
-    return { fullScreen: true, element: (
+    return agentSurfaceCenter(
       <AgentSurface
+        machineNames={machineNames}
         {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false)}
         {...phoneBack}
       />
-    ) };
+    );
   }
-  return { fullScreen: true, element: (
+  return agentSurfaceCenter(
     <AgentSurface
       {...phoneBack}
+      machineNames={machineNames}
       {...createAgentSurfaceProps({
         agent: selectedAgent,
         machineFeed: selectedMachineFeed,
@@ -799,7 +846,7 @@ function renderAgentCenter({
         sends,
       })}
     />
-  ) };
+  );
 }
 
 function preSessionPageTarget(
@@ -964,6 +1011,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
         center={(
           <AgentDeparted
             departure={departure}
+            machineNames={machineNamesFromFeeds(liveSnapshot.feeds)}
             processPanel={<KillProcessReport occurrenceId={departure.occurrenceId} variant="departure" />}
             onBackToBoard={() => void navigate({ to: "/" })}
           />
@@ -980,6 +1028,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     );
   }
   const preSessionCenter = renderPreSessionAgentCenter({
+    machineNames: machineNamesFromFeeds(liveSnapshot.feeds),
     agent,
     kill: startingKill,
     onKill: killStartingAgent,
@@ -1023,7 +1072,7 @@ export function AgentPage(): React.JSX.Element {
     : dropUnreachable(applyFeeds(fleetQuery.data));
   // The route is resolved once, following a session replacement in the same pane, and every hook
   // below reads this one row, so no action can address the old launch or a different one (CAI-2219).
-  const { routeTarget, paneAgent, actionSelection, shownAgent } = useAgentRouteTarget(
+  const { routeTarget, paneAgent, actionSelection, terminalAgent, paused } = useAgentRouteTarget(
     paneSnapshot,
     routeSelection,
     navigate,
@@ -1071,10 +1120,10 @@ export function AgentPage(): React.JSX.Element {
     return sendInputForAgent(paneAgent, paneAgent.feed, paneLeaseState, sendTransport, pasteData);
   }, [paneAgent, paneLeaseState, sendTransport]);
   const terminalPane = useTerminalPane({
-    nodeId: paneAgent?.machine ?? "",
-    sessionId: paneAgent?.sessionId ?? "",
-    paneId: paneAgent?.paneId ?? "",
-    ...nativePaneDimensions(paneAgent),
+    nodeId: terminalAgent?.machine ?? "",
+    sessionId: terminalAgent?.sessionId ?? "",
+    paneId: terminalAgent?.paneId ?? "",
+    ...nativePaneDimensions(terminalAgent),
     url: resolveSidecarWebSocketUrl(),
     ...(auth?.token === undefined ? {} : { token: auth.token }),
     ...(auth?.accessSession === true ? { credentialless: true } : {}),
@@ -1082,10 +1131,11 @@ export function AgentPage(): React.JSX.Element {
       && paneAgent.feed === "live"
       && transportUnauthenticated !== true,
     machineReady: machineCanStreamPanes(paneMachineFeed),
+    inputPaused: paused?.machineWaiting === true,
     onSendKeys: handleSendKeys,
     onPaste: handlePaste,
     ...(paneLeaseState === undefined ? {} : { leaseState: paneLeaseState }),
-    harness: paneAgent?.harness,
+    harness: terminalAgent?.harness,
     noticesApart: true,
   });
   const sendRecordAgent = actionRow(fleetQuery.data, actionSelection);
@@ -1145,11 +1195,7 @@ export function AgentPage(): React.JSX.Element {
   }
   const selectedAgent = paneAgent;
   const selectedDeparture = routeTarget?.kind === "departed" ? routeTarget.departure : null;
-  const changing = changingView(routeTarget, shownAgent, snapshot);
-  const selectedMachineFeed = selectedAgent === null
-    ? undefined
-    : snapshot.feeds.find((machineFeed) => machineFeed.machine === selectedAgent.machine);
-  const redirect = overviewRedirect(overviewViewRequested, selectedAgent, snapshot);
+  const redirect = overviewRedirect(overviewViewRequested && paused?.machineWaiting !== true, selectedAgent, snapshot);
   if (redirect !== null) {
     return redirect;
   }
@@ -1160,11 +1206,12 @@ export function AgentPage(): React.JSX.Element {
 
   const attentionItems = needsYouItems(fleetQuery.data);
   const center = renderAgentCenter({
+    machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,
     selectedAgent,
     selectedDeparture,
-    changing,
-    selectedMachineFeed,
+    paused,
+    selectedMachineFeed: paneMachineFeed,
     selectedLeaseState,
     leaseTransport,
     sendTransport,

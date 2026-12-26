@@ -10,6 +10,9 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { HERDR_VERSION, herdrAsset, SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupTool, type SetupToolCheck, type SetupToolContext, type SetupToolRuntime, type TakeBack } from "./setup-tool-spec.ts";
 import { readInstallRecord } from "./host-install-record.ts";
+import { createWindowsTaskServiceManager, type ServiceManager } from "@cairn/host-service";
+import { createCairnLaunchdManager } from "./install-launchd.ts";
+import { keptHerdrLine, recordedHerdr, type HerdrVersionReader } from "./recorded-herdr.ts";
 
 type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly ("claude" | "codex")[] }>;
 type ToolStepContext<Answers> = Readonly<{ answers: Answers; platform: NodeJS.Platform; environment: NodeJS.ProcessEnv }>;
@@ -20,7 +23,24 @@ export function selectedSetupTools(answers: ToolSelection): SetupTool[] {
   return ["herdr", ...(answers.role === "host" ? ["cloudflared" as const] : [])];
 }
 
-export function createSetupToolSteps<Answers>(select: (answers: Answers) => ToolSelection, architecture = process.arch, runtimeFactory = (context: SetupToolContext) => createSetupToolRuntime(context, setupCommandLog)) {
+export type SetupToolOptions = Readonly<{ restartHerdr?: boolean; print?: (line: string) => void; manager?: (context: SetupToolContext) => Pick<ServiceManager, "inspect">;
+  herdrVersion?: HerdrVersionReader }>;
+
+export function createSetupToolSteps<Answers>(select: (answers: Answers) => ToolSelection, architecture = process.arch, runtimeFactory = (context: SetupToolContext) => createSetupToolRuntime(context, setupCommandLog), options: SetupToolOptions = {}) {
+  const told = new WeakSet<ToolStepContext<Answers>>();
+  // A Herdr that Cairn manages is left as it runs, whatever PATH finds, unless a restart was allowed.
+  const managedHerdr = async (context: ToolStepContext<Answers>, signal: AbortSignal): Promise<SetupToolCheck | undefined> => {
+    if (options.restartHerdr === true) return undefined;
+    const toolContext = withSignal(context, signal);
+    const recorded = await recordedHerdr({ ...toolContext, herdrVersion: options.herdrVersion }, () => (options.manager ?? defaultToolManager)(toolContext));
+    if (recorded === undefined) return undefined;
+    if (recorded.state === "broken") return { state: "conflicting", reason: recorded.reason };
+    const line = keptHerdrLine(recorded.version);
+    if (line === undefined) return undefined;
+    if (!told.has(context)) options.print?.(line);
+    told.add(context);
+    return { state: "done-and-ours", reason: line, path: recorded.program };
+  };
   const failures = new WeakMap<ToolStepContext<Answers>, Map<SetupTool, ToolInstallCheck>>();
   const withSignal = (context: ToolStepContext<Answers>, signal: AbortSignal): SetupToolContext => ({ ...context, architecture, signal });
   return (["herdr", "cloudflared"] as const).map((tool) => ({
@@ -33,6 +53,10 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
         const external = await externalHerdrTool(context.environment);
         if (external !== undefined) return external;
       }
+      if (tool === "herdr") {
+        const managed = await managedHerdr(context, signal);
+        if (managed !== undefined) return managed;
+      }
       const toolContext = withSignal(context, signal);
       const result = await checkSetupTool(tool, toolContext, runtimeFactory(toolContext));
       return result.state === "done-and-ours" || result.state === "conflicting" ? result : failures.get(context)?.get(tool) ?? result;
@@ -42,6 +66,11 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
         const external = await externalHerdrTool(context.environment);
         if (external?.state === "done-and-ours") return;
         if (external !== undefined) throw new Error(external.reason);
+      }
+      if (tool === "herdr") {
+        const managed = await managedHerdr(context, signal);
+        if (managed?.state === "done-and-ours") return;
+        if (managed !== undefined) throw new Error(managed.reason);
       }
       const toolContext = withSignal(context, signal);
       const result = await installSetupTool(tool, toolContext, runtimeFactory(toolContext));
@@ -53,6 +82,12 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
       if (result.state !== "done-and-ours") throw new Error(result.reason);
     },
   })) satisfies SetupStep<Answers>[];
+}
+
+function defaultToolManager(context: SetupToolContext): Pick<ServiceManager, "inspect"> {
+  return context.platform === "win32"
+    ? createWindowsTaskServiceManager({ launcherDirectory: win32.join(resolveHostInstallPaths(context.environment, "").cairnState, "launchers") })
+    : createCairnLaunchdManager({});
 }
 
 async function externalHerdrTool(environment: NodeJS.ProcessEnv): Promise<SetupToolCheck | undefined> {

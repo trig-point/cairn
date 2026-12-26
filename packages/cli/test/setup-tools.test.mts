@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { appendFile, chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { recordedHerdr } from "../src/recorded-herdr.ts";
 import test, { type TestContext } from "node:test";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { exposeToolDirectory, toolDirectoryExposed } from "../src/setup-tool-platform.ts";
 import fc from "fast-check";
 import { CLOUDFLARED_ASSETS, cloudflaredAsset, HERDR_ASSETS, herdrAsset, SetupToolConflict, type SetupToolContext, type SetupToolRuntime } from "../src/setup-tool-spec.ts";
+import { HERDR_RELEASE, HERDR_VERSION } from "../src/setup-tool-spec.ts";
 import { checkSetupTool, installSetupTool, selectedSetupTools, createSetupToolSteps } from "../src/setup-tools.ts";
 
 const context: SetupToolContext = { platform: "darwin", architecture: "arm64", environment: { HOME: "/fixture/user" }, signal: new AbortController().signal };
@@ -287,4 +290,63 @@ void test("a receipt that cannot be rewritten does not ask for a PATH line that 
   assert.equal(await login.read(".zprofile"), "export KEPT=1\n");
   assert.equal((await login.recordedLines()).length, 1);
   assert.match(result.reason, /ahead of it on PATH\.$/u);
+});
+
+/** A home whose install record holds a launchd Herdr job running `program`, with a manager that answers its live definition. */
+async function managedHome(testContext: TestContext, live: "as recorded" | "changed", programName = "herdr") {
+  const home = await mkdtemp(join(tmpdir(), "setup-kept-"));
+  testContext.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home };
+  const program = join(home, programName);
+  const definition = { path: join(home, "job.plist"), text: `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>${program}</string><string>server</string></array></dict></plist>` };
+  const recordPath = resolveHostInstallPaths(environment, "").recordPath;
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeFile(recordPath, JSON.stringify({ version: 1, pendingRestarts: [], tunnelDigest: null, services: { "cairn.herdr": {
+    target: { kind: "launchd", label: "cairn.herdr" }, recorded: [definition], pending: null, adopted: false, appliedDigest: null } } }));
+  const manager = () => ({ inspect: () => Promise.resolve({ status: "present" as const, name: "cairn.herdr", loaded: true, running: true,
+    definitions: [live === "as recorded" ? definition : { ...definition, text: "changed" }] }) });
+  return { environment, program, manager };
+}
+
+const untouched: SetupToolRuntime = { resolve: () => assert.fail("no PATH lookup"), version: () => assert.fail("no version from PATH"), install: () => assert.fail("no install") };
+const onPath: SetupToolRuntime = { resolve: () => Promise.resolve("/on/path/herdr"), version: () => Promise.resolve(HERDR_VERSION), install: () => assert.fail("no install") };
+
+async function herdrStep(testContext: TestContext, options: Readonly<{ live?: "as recorded" | "changed"; restartHerdr?: boolean; version: string; runtime: SetupToolRuntime }>) {
+  const managed = await managedHome(testContext, options.live ?? "as recorded");
+  const lines: string[] = [];
+  const step = createSetupToolSteps(() => ({ role: "host" as const, agents: [] }), "arm64", () => options.runtime, { manager: managed.manager,
+    herdrVersion: () => Promise.resolve(options.version), print: (line) => { lines.push(line); }, ...(options.restartHerdr === true ? { restartHerdr: true } : {}) })[0]!;
+  const stepContext = { answers: {}, platform: "darwin" as const, environment: managed.environment };
+  return { ...managed, lines, check: () => step.check(stepContext, context.signal), action: () => step.action(stepContext, {}, context.signal) };
+}
+
+void test("setup passes a managed Herdr of another version without a PATH lookup or an install, and says so once", POSIX_PROFILES, async (testContext) => {
+  const step = await herdrStep(testContext, { version: "herdr 0.0.1", runtime: untouched });
+  assert.equal((await step.check()).state, "done-and-ours");
+  await step.action();
+  await step.check();
+  assert.deepEqual(step.lines, [`Keeping the running herdr 0.0.1; this update does not move it to ${HERDR_VERSION}.`]);
+});
+
+void test("setup looks on PATH as before with --restart-herdr, a changed live definition or the pinned version", POSIX_PROFILES, async (testContext) => {
+  for (const options of [{ version: "herdr 0.0.1", restartHerdr: true }, { version: "herdr 0.0.1", live: "changed" as const }, { version: HERDR_VERSION }]) {
+    const step = await herdrStep(testContext, { ...options, runtime: onPath });
+    assert.deepEqual(await step.check(), { state: "done-and-ours", reason: "herdr ready", path: "/on/path/herdr" }, JSON.stringify(options));
+    assert.deepEqual(step.lines, []);
+  }
+});
+
+void test("a recorded Herdr program that is gone or gives no version refuses with its path", POSIX_PROFILES, async (testContext) => {
+  for (const content of [undefined, "#!/bin/sh\nexit 0\n"]) {
+    const managed = await managedHome(testContext, "as recorded");
+    if (content !== undefined) await writeFile(managed.program, content, { mode: 0o700 });
+    const reading = await recordedHerdr({ platform: "darwin", environment: managed.environment }, managed.manager);
+    const cause = content === undefined ? " (ENOENT)" : "";
+    assert.deepEqual(reading, { state: "broken", reason: `The Herdr service runs ${managed.program}, and no version can be read from it${cause}. Put that file back, or run the same command again with --restart-herdr, which takes the herdr found on PATH.` }, String(content));
+  }
+});
+
+void test("a recorded copy of the pinned release that is gone is looked for as before, so setup can put it back", POSIX_PROFILES, async (testContext) => {
+  const managed = await managedHome(testContext, "as recorded", join(".local", "share", "cairn", "tools", `herdr-${HERDR_RELEASE}`, "herdr"));
+  assert.equal(await recordedHerdr({ platform: "darwin", environment: managed.environment }, managed.manager), undefined);
 });

@@ -1,5 +1,6 @@
 import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import { join, win32 } from "node:path";
+import { recordedHerdr } from "./recorded-herdr.ts";
 import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,11 +15,9 @@ import { readInstallRecord, planService, digest } from "./host-install-record.ts
 import { antigravityRecordMatches } from "./install-antigravity.ts";
 import { requiredHostServices } from "./host-install-services.ts";
 import { checkHostReadiness } from "./host-install-readiness.ts";
-import { inspectGatewayContainers, recordHoldsGemini } from "./model-gateway-install.ts";
-import type { ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+import { inspectGatewayContainers } from "./model-gateway-install.ts";
 import { checkLocalGatewayKey, checkSetupGateway, localSetupGateway, setupGatewayTools, type SetupDockerContext } from "./setup-gateway-runtime.ts";
 import { ADD_ACCOUNTS_WITH } from "./model-gateway-record.ts";
-import { GATEWAY_KINDS_DIFFER } from "./setup-gateway.ts";
 import { prepareHostInstallConfig, runInstall } from "./install.ts";
 import { herdrResumeLines } from "./install-herdr-lanes.ts";
 import type { HostInstallContext, HostInstallRequest } from "./install-types.ts";
@@ -89,22 +88,24 @@ export async function checkSetupHost(request: HostInstallRequest, context: HostI
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host install.") }; }
 }
 
-/** The install deletes only a Gemini gateway outside the plan, so that one stops setup: it removes nothing by itself. */
-function gatewayKindStop(request: HostInstallRequest, record: InstallRecord, stateDirectory: string, override?: ModelGatewayPlanOverride): SetupCheck | undefined {
-  if (request.modelGatewayMachine !== request.nodeId || request.modelGatewayKinds?.includes("gemini") === true) return undefined;
-  return recordHoldsGemini(record, stateDirectory, override) ? conflict(`${GATEWAY_KINDS_DIFFER} Rerun cairn install --role host with the kinds you want.`) : undefined;
-}
-
 async function checkGatewayContainers(request: HostInstallRequest, context: HostInstallContext, stateDirectory: string, record: InstallRecord, signal: AbortSignal): Promise<SetupCheck | undefined> {
   if (request.modelGatewayMachine !== request.nodeId) return undefined;
+  // The install finishes a removal begun with --overwrite.
+  if (record.modelGateway?.removingGemini === true) return { state: "absent" };
   const reading = await inspectGatewayContainers({ adapter: context.docker, stateDirectory, record, kinds: request.modelGatewayKinds ?? [], signal,
     planOverride: context.modelGatewayRuntime?.plan, clock: context.clock });
   return reading.state === "done-and-ours" ? undefined : reading;
 }
 
-function checkHostRecord(request: HostInstallRequest, record: InstallRecord, problems: readonly string[], stateDirectory: string, context: HostInstallContext): SetupCheck | undefined {
-  if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
-  return gatewayKindStop(request, record, stateDirectory, context.modelGatewayRuntime?.plan);
+async function checkedHerdr(request: HostInstallRequest, context: HostInstallContext, manager: ServiceManager) {
+  return request.herdr === undefined && request.restartHerdr !== true ? recordedHerdr(context, () => manager) : undefined;
+}
+
+function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallContext, recorded: Awaited<ReturnType<typeof checkedHerdr>>,
+  lookup: Readonly<{ found: false } | { found: true; directory: string }>): string | undefined {
+  if (request.herdr !== undefined || recorded?.state === "kept") return request.herdr ?? (recorded as { program: string }).program;
+  if (!lookup.found) return undefined;
+  return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
 }
 
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
@@ -115,13 +116,14 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
-    const stop = checkHostRecord(request, record, problems, paths.cairnState, context);
-    if (stop !== undefined) return stop;
+    if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
-    const herdrLookup = await resolver("herdr");
+    const recorded = await checkedHerdr(request, context, manager);
+    if (recorded?.state === "broken") return conflict(recorded.reason);
+    const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
     const tunnelLookup = await resolver("cloudflared");
     const pathsFor = context.platform === "win32" ? win32 : { join };
-    const herdr = request.herdr ?? (herdrLookup.found ? pathsFor.join(herdrLookup.directory, context.platform === "win32" ? "herdr.exe" : "herdr") : undefined);
+    const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
     const cloudflared = request.cloudflared ?? (tunnelLookup.found ? pathsFor.join(tunnelLookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") : undefined);
     if (herdr === undefined || cloudflared === undefined) return unknown();
     const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared, herdr, problems, record);

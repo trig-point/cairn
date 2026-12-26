@@ -68,7 +68,8 @@ function world(context: TestContext) {
       resolveFolder: (_node, path) => Promise.resolve(path === "." ? { absolutePath: "/machine-root" } : { reason: "invalid" }) });
     const asks = operatorAskDisposition(join(root, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined, () => true);
     const timers = new Set<() => void>();
-    const updates = createMachineUpdates({ database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
+    const told: boolean[] = [];
+    const updates = createMachineUpdates({ onFailedChange: () => { told.push(updates.lastUpdateFailed(NODE)); }, database: asks.openDatabase, outputs: asks.openOutputs, record, protection, authority, terminal,
       deadlineMs: 50, monotonicNow: () => 0, diagnostics: (message) => logs.push(message),
       updateFor: () => machine.update, admitted: () => new Set(machine.admitted ? [NODE] : []), opensTerminals: () => machine.terminals,
       timer: (expire) => {
@@ -107,7 +108,7 @@ function world(context: TestContext) {
       for (const fire of [...timers]) fire();
       await settle();
     };
-    return { updates, asks, operator, call, click, state, output, type, tick, stop, connect, away: () => authority.legGone(NODE, leg) };
+    return { updates, told, asks, operator, call, click, state, output, type, tick, stop, connect, away: () => authority.legGone(NODE, leg) };
   }
 
   const count = (action: string) => sent.filter((entry) => entry.action === action).length;
@@ -252,6 +253,24 @@ void test("CAI-7075: a terminal closed before the exit code was read fails nothi
   assert.deepEqual([(await sidecar.state())!.state, sidecar.updates.lastUpdateFailed(NODE)], ["ended", true]);
   sidecar.updates.reported(NODE, "new");
   assert.equal(sidecar.updates.lastUpdateFailed(NODE), false);
+});
+
+void test("CAI-7075: the host hears once each time a failed update begins or ends, also after a restart", async (context) => {
+  const state = await clicked(context);
+  const { sidecar, runId } = state;
+  state.ends(1);
+  await sidecar.tick();
+  sidecar.updates.reported(NODE, "old");
+  assert.deepEqual(sidecar.told, [true]);
+  sidecar.stop();
+  const next = state.start();
+  next.updates.resume();
+  state.opens(refused("busy"));
+  await next.click(randomUUID(), runId);
+  assert.deepEqual(next.told, [false], "a new run is no failure yet");
+  await settle();
+  next.updates.reported(NODE, "new");
+  assert.deepEqual(next.told, [false, true, false]);
 });
 
 void test("CAI-7075: every open page of a live operator hears each change, until it closes", async (context) => {

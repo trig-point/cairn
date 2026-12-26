@@ -32,7 +32,7 @@ import { putKeptBack } from "./herdr-restart-switch.ts";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { herdrSocketEntry, removeStaleHerdrSocket, type HerdrSocketState } from "./herdr-socket.ts";
 import { bootstrapRoot, CLI_ONLY_RECEIPT_WRITER } from "@cairn/contract/install-receipt";
-import { applyReplay, deleteRecordedTunnels, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
+import { applyReplay, loadReceipt, planReplay, previewReplay, removeReceipt, removeReceiptContainers, removeRecordedWindowsHolder, replayRoots, replayWork, type LoadedReceipt, type ReplayBase, type ReplayContext, type ReplayPlan } from "./uninstall-receipt.ts";
 import { createWslHolderManager, wslHolderSpec } from "./setup-readiness-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { createSetupCommandRunner, withLoggedServiceCommands } from "./setup-command-runner.ts";
@@ -147,6 +147,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
     if (keys.length === 0) print(line);
     for (const key of keys) print(`Would delete GitHub deploy key ${key.title} (id ${String(key.id)}) from ${key.repository}.`);
   }
+  plan.cloudflare.forEach(print);
   printKept(plan.state, context);
   previewHeld(plan.state, print);
   for (const { target } of plan.services) print(`Would remove service ${serviceName(target)}.`);
@@ -451,6 +452,7 @@ async function underInstallLock(initial: UninstallPlan, context: UninstallContex
 function printNothingLeft(plan: UninstallPlan, context: UninstallContext, confirmed: boolean): number {
   if (plan.nothingToRemove) context.print("Nothing to remove.");
   plan.left.forEach(context.print);
+  plan.cloudflare.forEach(context.print);
   for (const kept of plan.state.kept) if (confirmed || kept.volume === undefined) context.print(keptLine(kept, context.platform));
   if (!confirmed) previewHeld(plan.state, context.print);
   if (plan.namedOnly) context.print("Nothing else to remove; remove the items above by hand.");
@@ -470,7 +472,10 @@ async function onlyAfterExit(plan: UninstallPlan, confirmed: boolean, context: U
   plan.left.forEach(context.print);
   printKept(plan.state, context);
   if (confirmed) removal.plan = plan;
-  else previewHeld(plan.state, context.print);
+  else {
+    previewHeld(plan.state, context.print);
+    plan.cloudflare.forEach(context.print);
+  }
   // A rerun must still find the bootstrap's Node while an agent CLI's MCP entry is unaccounted for.
   if (!reportMcp(plan.mcp, context.print)) { printKept(plan.state, context, true); return 1; }
   if (!confirmed) {
@@ -500,7 +505,7 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };
 }
 
-function replayContext(context: UninstallContext, removeAgentClis: boolean, interactive: boolean, deletedTunnels: ReadonlySet<string>): ReplayContext {
+function replayContext(context: UninstallContext, removeAgentClis: boolean, interactive: boolean): ReplayContext {
   const launchd = context.platform !== "darwin" ? undefined
     : context.manager ?? createCairnLaunchdManager({ agentsDirectory: context.agentsDirectory ?? `${context.environment.HOME}/Library/LaunchAgents`, runTool: createSetupCommandRunner(uninstallCommandContext()) });
   return { environment: context.environment, platform: context.platform, print: context.print, launchd, docker: context.docker,
@@ -511,7 +516,7 @@ function replayContext(context: UninstallContext, removeAgentClis: boolean, inte
     reportedDockerLeftovers: new Set(),
     git: context.git, userPath: context.userPath, userEnvironment: context.userEnvironment, progress: context.progress, phases: context.phases, signal: context.signal,
     ...(context.clock === undefined ? {} : { clock: context.clock }),
-    github: context.github, deleteTunnel: context.deleteTunnel, removeAgentClis, ask: interactive ? context.ask : undefined, deletedTunnels };
+    github: context.github, removeAgentClis, ask: interactive ? context.ask : undefined };
 }
 
 /**
@@ -606,7 +611,7 @@ async function reviewPanelsRunning(home: string, platform: NodeJS.Platform): Pro
 
 async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, context: UninstallContext, loaded: LoadedReceipt,
   removeAgentClis: boolean, interactive: boolean, removal: Removal): Promise<ReplayContext | undefined> {
-  if (plan.receiptOnly) return replayContext(context, false, interactive, new Set());
+  if (plan.receiptOnly) return replayContext(context, false, interactive);
   if (keepOwnershipThroughReplay(plan.record.member)) {
     const current = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
     if (current.problems.length > 0 || current.receipt === undefined && !plan.record.retainedReplayComplete) {
@@ -634,9 +639,7 @@ async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, co
   await plan.verifyPublisher?.();
   removal.plan = plan;
   await stopUninstallMux(context.environment, context.platform, context.print, context.muxTools, context.muxNow);
-  const tunnels = await deleteRecordedTunnels(loaded, context.deleteTunnel, context.print);
-  if (tunnels === undefined) { context.print("Cairn uninstall stopped before removing anything else; rerun it once the tunnel can be deleted."); return undefined; }
-  const replay = replayContext(context, removeAgentClis, interactive, tunnels);
+  const replay = replayContext(context, removeAgentClis, interactive);
   await removeRecordedWindowsHolder(loaded, replay, plan.retained);
   return replay;
 }
@@ -653,7 +656,7 @@ async function idleWithoutReplay(initial: UninstallPlan, loaded: LoadedReceipt, 
     [...previewReplay(preview, removeAgentClis), ...loaded.problems].forEach(context.print);
     return loaded.problems.length > 0 ? 1 : code;
   }
-  return Math.max(code, (await finishReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false, new Set()))).code);
+  return Math.max(code, (await finishReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false))).code);
 }
 
 /** Only the receipt has work: replay it, report agent CLIs and signing, then start the after-exit removal unless the receipt was kept. */
@@ -680,6 +683,7 @@ async function askToUninstall(initial: UninstallPlan, preview: ReplayPlan, loade
 }
 
 export async function runUninstallCommand(argumentsList: readonly string[], context: UninstallContext): Promise<number> {
+  context = { ...context, removeAgentClis: argumentsList.includes("--remove-agent-clis") };
   const path = join(tmpdir(), `cairn-uninstall-${randomUUID()}.jsonl`);
   let attempted = false;
   try {
@@ -695,6 +699,7 @@ export async function runUninstallCommand(argumentsList: readonly string[], cont
 function allowedUninstall(plan: UninstallPlan, context: UninstallContext): boolean {
   if (plan.nothingToRemove || plan.namedOnly || plan.recordValid || plan.stateOnly) return true;
   plan.left.forEach(context.print);
+  plan.cloudflare.forEach(context.print);
   plan.problems.forEach(context.print);
   return false;
 }
@@ -740,13 +745,16 @@ async function settled(context: UninstallContext, run: (removal: Removal, locks:
   try {
     const code = await run(removal, locks);
     return await settleCodexLogins(removal, context) ? code : 1;
-  } finally { locks.release?.(); }
+  } finally {
+    try { removal.plan?.cloudflare.forEach(context.print); }
+    finally { locks.release?.(); }
+  }
 }
 
 async function uninstallWithCommands(argumentsList: readonly string[], context: UninstallContext, removal: Removal, locks: UninstallLocks): Promise<number> {
   if (!usageValid(argumentsList)) { context.print(UNINSTALL_USAGE); return 2; }
   const confirmed = argumentsList.includes("--yes");
-  const removeAgentClis = argumentsList.includes("--remove-agent-clis");
+  const removeAgentClis = context.removeAgentClis === true;
   if (!["darwin", "win32"].includes(context.platform)) {
     context.print("Linux uninstall refuses before changing anything; host installation is unqualified.");
     return 1;
@@ -777,10 +785,11 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
       const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);
       return { loaded, manager, receiptPaths, initial, recordPath: paths.recordPath };
     });
-    const receiptPlan = await planReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false, new Set()));
+    const receiptPlan = await planReceipt(loaded, initial, context, replayContext(context, removeAgentClis, false));
     const preview = receiptPlan.planned;
     const refused = await confirmUninstall({ initial, loaded, preview }, context, confirmed, removeAgentClis);
     if (refused !== undefined) return refused;
+    if (confirmed) initial.cloudflare.forEach(context.print);
     await removeMemberCodexDefault(recordPath, context.print);
     const lockedReplay = locks.release === undefined ? undefined : receiptPlan;
     const interactive = !confirmed;

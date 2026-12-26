@@ -10,6 +10,7 @@ import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
 import { agentRoleRefs } from "../../shared/fleet/agent-roles.ts";
 import { applyFeeds, dropUnreachable, useFleetSnapshot } from "../../features/fleet/index.ts";
+import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { FleetSnapshot } from "../../shared/fleet/model.ts";
 import { AskCommand } from "./AskCommand.tsx";
 import { listOrchestrators } from "../../features/parent/state.ts";
@@ -171,8 +172,8 @@ function directorCrew(fleet: FleetSnapshot | undefined, designation: DirectorSna
   const others = agents.filter(row => row.role !== "director" && !isNamed(row));
   return {
     names: orchestratorNames(listOrchestrators(others), others),
-    complete: fleet !== undefined && (agents.length > 0 || fleet.feeds.length > 0)
-      && fleet.feeds.every(feed => feed.feed === "live" && feed.rosterComplete !== false) && !agents.some(agent => agent.rosterPending === true),
+    complete: fleet !== undefined && fleet.feeds.length > 0
+      && fleet.feeds.every(feed => machineRosterComplete(fleet, feed.machine)),
     directorName: agents.find(isNamed)?.name,
   };
 }
