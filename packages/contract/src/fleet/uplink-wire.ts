@@ -1524,7 +1524,6 @@ export type AcceptedActionResult = Readonly<{
 const PROMPT_SUBMISSIONS = ["confirmed", "held", "unconfirmed"] as const;
 export type PromptSubmission = (typeof PROMPT_SUBMISSIONS)[number];
 
-/** Present only for a prompt that carried images: the absolute path of each, in batch order. */
 export const SESSION_COMMAND_CAPABILITY = "agent.session-command";
 
 export function isSessionCommandText(text: string): boolean {
@@ -1532,6 +1531,7 @@ export function isSessionCommandText(text: string): boolean {
 }
 
 export type PromptActionResult = AcceptedActionResult & Readonly<{
+  /** Present only for a prompt that carried images: the absolute path of each, in batch order. */
   attachmentPaths?: readonly string[];
   /** Submission evidence for a Claude Code image prompt or a requested text check. */
   submission?: PromptSubmission;
