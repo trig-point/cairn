@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 
 import type { AgentRestartsClient, MachineRestarts } from "../../../shared/fleet/agent-restarts.ts";
 import { railClockTime } from "../rowReadings.ts";
-import { isOpenSwitch, switchReading } from "../switchWords.ts";
+import { isOpenSwitch, showsSwitch, switchReading } from "../switchWords.ts";
 import type { AgentRow, MachineFeed } from "../types.js";
 import { AgentRestartsContext, askRestarts, notBackKey } from "./agentRestartsContext.ts";
 import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
@@ -38,7 +38,7 @@ export function AgentsNotBack({ machines, agents }: {
         agents.filter((agent) => agent.machine === feed.machine)
           .map((agent) => [agent.occurrenceId ?? agent.id, agent.agentSwitch?.id, agent.agentSwitch?.state].join(" ")).sort()])}
       request={request}
-      onRows={new Set(agents.flatMap((agent) => agent.machine === feed.machine && agent.agentSwitch !== undefined ? [agent.agentSwitch.id] : []))}
+      onRows={new Set(agents.flatMap((agent) => agent.machine === feed.machine && showsSwitch(agent) ? [agent.agentSwitch!.id] : []))}
     />
   ))}</>;
 }

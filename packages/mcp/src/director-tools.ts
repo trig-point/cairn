@@ -391,7 +391,7 @@ function notBackAnswer(reply: ServerMessage, lost: LocalCode, dismissing: boolea
 	// A silent machine is ordinary news for a read, and an unfinished dismissal otherwise.
 	const undone = dismissing && reply.machines.some(({state, refused, unconfirmed}) => state === "no-answer" || refused !== undefined || unconfirmed === true);
 	if (!undone) return listed;
-	const unsure = reply.machines.some(machine => machine.unconfirmed === true || machine.state === "no-answer" && !NOTHING_SENT.has(machine.reason ?? ""));
+	const unsure = reply.machines.some(machine => machine.unconfirmed === true || machine.state === "no-answer" && machine.refused === undefined && !NOTHING_SENT.has(machine.reason ?? ""));
 	return {content: [...(unsure ? failure(lost).content : []), ...listed.content], isError: true as const};
 }
 
@@ -596,7 +596,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
 			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId. " +
 			"switchId cancels that saved permission switch instead. For an agent that is missing, the cancel also removes its entry, resume command included, " +
-			"and a dismissal by agentId alone also closes a stopped switch.",
+			"and a dismissal by agentId alone also closes a switch that is not running: a stopped one, or a waiting one whose stop has not taken effect.",
 		inputSchema: noArguments.extend({machine: nodeId.unwrap(), agentId: dismiss.unwrap(), switchId: agentRestartsRequestSchema.shape.switchId}),
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));

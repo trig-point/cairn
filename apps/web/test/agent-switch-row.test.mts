@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentSwitch } from "@cairn/contract";
 
-import { isOpenSwitch, restartCosts, switchReading, switchTooltip } from "../src/features/fleet/switchWords.ts";
+import { isOpenSwitch, restartCosts, showsSwitch, switchReading, switchTooltip } from "../src/features/fleet/switchWords.ts";
 
 const saved = (rest: Partial<AgentSwitch>): AgentSwitch => ({ id: "switch-1", permissionMode: "bypass", state: "waiting", ...rest });
 
@@ -52,4 +52,6 @@ void test("a running agent never reads as not come back, and is offered no Start
   for (const [rest, running, line] of rows) {
     assert.deepEqual(switchReading(saved(rest), { running }), { line, start: false }, JSON.stringify(rest));
   }
+  const agentSwitch = saved({ state: "stopped", reason: "start-unconfirmed" });
+  assert.deepEqual(["s1", null].map((sessionId) => showsSwitch({ sessionId, agentSwitch })), [true, false]);
 });

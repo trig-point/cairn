@@ -339,14 +339,19 @@ void test("a phone's agent list shows a running agent's open switch and cancels 
 
 void test("a switch that a running agent's row shows is not listed as not back", async () => {
   const page = await blankPage();
-  await mountBlock(page, { member: [listed(switched("running", "waiting", "w1:p1"), switched("away", "stopped", "w1:p2"))] });
+  await mountBlock(page, { member: [listed(switched("running", "waiting", "w1:p1"), switched("ended", "stopped", "w1:p3"),
+    switched("away", "stopped", "w1:p2"))] });
   const rows = page.getByRole("listitem");
-  await rows.nth(1).waitFor();
+  await rows.nth(2).waitFor();
   await page.evaluate(() => {
-    document.dispatchEvent(new CustomEvent("agents", { detail: [{ id: "t1", machine: "member", agentSwitch: { id: "id-running", state: "waiting" } }] }));
+    document.dispatchEvent(new CustomEvent("agents", { detail: [
+      { id: "t1", machine: "member", sessionId: "s1", agentSwitch: { id: "id-running", state: "waiting" } },
+      // Its agent ended and it is still listed, with no session.
+      { id: "t3", machine: "member", sessionId: null, agentSwitch: { id: "id-ended", state: "stopped" } }] }));
   });
-  await rows.nth(1).waitFor({ state: "detached" });
-  assert.match(await rows.first().textContent() ?? "", /^away/u);
+  await rows.nth(2).waitFor({ state: "detached" });
+  assert.match(await rows.first().textContent() ?? "", /^ended/u);
+  assert.equal(await rows.first().getByRole("button", { name: "Start" }).count(), 1);
   await page.close();
 });
 

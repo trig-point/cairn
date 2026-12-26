@@ -476,8 +476,11 @@ void test("the dismiss tool cancels a named switch and dismisses no entry", asyn
 void test("a refused not-back dismissal is an error that says why", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const refused = {...LISTED, refused: "that agent is not listed"};
+	// The step was refused and only the list after it was lost.
+	const refusedSilent = {nodeId: "alpha", state: "no-answer", reason: "deadline", refused: "busy"};
 	for (const [reply, text] of [
 		[restarts(refused), [refused]],
+		[restarts(refusedSilent), [refusedSilent]],
 		[{type: "error", code: "not-found", message: "Unknown machine alpha"}, "[machine-not-found] No machine has that ID."],
 		[{type: "error", code: "unauthorized", message: "detail"}, "[refused] The host refused the request."],
 		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, "[host-too-old] Update Cairn on the host to use this tool."],

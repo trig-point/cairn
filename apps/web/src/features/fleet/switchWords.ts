@@ -67,9 +67,12 @@ export function switchReading({ state, permissionMode, reason, detail }: RowSwit
   return { line: why === undefined ? "Did not come back" : `Did not come back: ${why}`, start: !gone };
 }
 
-/** Whether a row has a switch line to show, and so anything to frame. */
-export const showsSwitch = ({ agentSwitch }: Pick<AgentRow, "agentSwitch">): boolean =>
-  agentSwitch !== undefined && switchReading(agentSwitch) !== undefined;
+/**
+ * Whether a row shows its switch itself. A row with no session has no running agent, so its switch is
+ * left to the not-back list, which offers Start.
+ */
+export const showsSwitch = ({ agentSwitch, sessionId }: Pick<AgentRow, "agentSwitch" | "sessionId">): boolean =>
+  sessionId !== null && agentSwitch !== undefined && switchReading(agentSwitch) !== undefined;
 
 /** A switch that can still take effect, or still waits for the person. */
 export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
