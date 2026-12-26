@@ -8,19 +8,39 @@ import { publicSetupFailureReason } from "./setup-types.ts";
 import { setupCommandLog } from "./outside-command.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
-import { HERDR_VERSION, herdrAsset, SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupTool, type SetupToolCheck, type SetupToolContext, type SetupToolRuntime } from "./setup-tool-spec.ts";
+import { HERDR_VERSION, herdrAsset, SetupToolAnnouncementFailure, SetupToolConflict, SetupToolUnrecorded, type SetupTool, type SetupToolCheck, type SetupToolContext, type SetupToolRuntime, type TakeBack } from "./setup-tool-spec.ts";
 import { readInstallRecord } from "./host-install-record.ts";
+import { createWindowsTaskServiceManager, type ServiceManager } from "@cairn/host-service";
+import { createCairnLaunchdManager } from "./install-launchd.ts";
+import { keptHerdrLine, recordedHerdr, type HerdrVersionReader } from "./recorded-herdr.ts";
 
 type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly ("claude" | "codex")[] }>;
 type ToolStepContext<Answers> = Readonly<{ answers: Answers; platform: NodeJS.Platform; environment: NodeJS.ProcessEnv }>;
-/** A failed announcement or an unrecorded write stays the step's answer: a later check would find a working tool and pass it. */
-type ToolInstallCheck = SetupToolCheck & Readonly<{ announcementFailed?: true; unrecorded?: true }>;
+/** A failed announcement, an unrecorded write or a line left behind stays the step's answer: a later check would find a working tool and pass it. */
+type ToolInstallCheck = SetupToolCheck & Readonly<{ announcementFailed?: true; unrecorded?: true; lineLeft?: true }>;
 
 export function selectedSetupTools(answers: ToolSelection): SetupTool[] {
   return ["herdr", ...(answers.role === "host" ? ["cloudflared" as const] : [])];
 }
 
-export function createSetupToolSteps<Answers>(select: (answers: Answers) => ToolSelection, architecture = process.arch, runtimeFactory = (context: SetupToolContext) => createSetupToolRuntime(context, setupCommandLog)) {
+export type SetupToolOptions = Readonly<{ restartHerdr?: boolean; print?: (line: string) => void; manager?: (context: SetupToolContext) => Pick<ServiceManager, "inspect">;
+  herdrVersion?: HerdrVersionReader }>;
+
+export function createSetupToolSteps<Answers>(select: (answers: Answers) => ToolSelection, architecture = process.arch, runtimeFactory = (context: SetupToolContext) => createSetupToolRuntime(context, setupCommandLog), options: SetupToolOptions = {}) {
+  const told = new WeakSet<ToolStepContext<Answers>>();
+  // A Herdr that Cairn manages is left as it runs, whatever PATH finds, unless a restart was allowed.
+  const managedHerdr = async (context: ToolStepContext<Answers>, signal: AbortSignal): Promise<SetupToolCheck | undefined> => {
+    if (options.restartHerdr === true) return undefined;
+    const toolContext = withSignal(context, signal);
+    const recorded = await recordedHerdr({ ...toolContext, herdrVersion: options.herdrVersion }, () => (options.manager ?? defaultToolManager)(toolContext));
+    if (recorded === undefined) return undefined;
+    if (recorded.state === "broken") return { state: "conflicting", reason: recorded.reason };
+    const line = keptHerdrLine(recorded.version);
+    if (line === undefined) return undefined;
+    if (!told.has(context)) options.print?.(line);
+    told.add(context);
+    return { state: "done-and-ours", reason: line, path: recorded.program };
+  };
   const failures = new WeakMap<ToolStepContext<Answers>, Map<SetupTool, ToolInstallCheck>>();
   const withSignal = (context: ToolStepContext<Answers>, signal: AbortSignal): SetupToolContext => ({ ...context, architecture, signal });
   return (["herdr", "cloudflared"] as const).map((tool) => ({
@@ -28,10 +48,14 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
     applies: (context: ToolStepContext<Answers>) => selectedSetupTools(select(context.answers)).includes(tool),
     check: async (context: ToolStepContext<Answers>, signal: AbortSignal) => {
       const failure = failures.get(context)?.get(tool);
-      if (failure?.announcementFailed || failure?.unrecorded) return failure;
+      if (failure?.announcementFailed || failure?.unrecorded || failure?.lineLeft) return failure;
       if (tool === "herdr" && select(context.answers).role === "member") {
         const external = await externalHerdrTool(context.environment);
         if (external !== undefined) return external;
+      }
+      if (tool === "herdr") {
+        const managed = await managedHerdr(context, signal);
+        if (managed !== undefined) return managed;
       }
       const toolContext = withSignal(context, signal);
       const result = await checkSetupTool(tool, toolContext, runtimeFactory(toolContext));
@@ -43,6 +67,11 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
         if (external?.state === "done-and-ours") return;
         if (external !== undefined) throw new Error(external.reason);
       }
+      if (tool === "herdr") {
+        const managed = await managedHerdr(context, signal);
+        if (managed?.state === "done-and-ours") return;
+        if (managed !== undefined) throw new Error(managed.reason);
+      }
       const toolContext = withSignal(context, signal);
       const result = await installSetupTool(tool, toolContext, runtimeFactory(toolContext));
       if (result.state !== "done-and-ours") {
@@ -53,6 +82,12 @@ export function createSetupToolSteps<Answers>(select: (answers: Answers) => Tool
       if (result.state !== "done-and-ours") throw new Error(result.reason);
     },
   })) satisfies SetupStep<Answers>[];
+}
+
+function defaultToolManager(context: SetupToolContext): Pick<ServiceManager, "inspect"> {
+  return context.platform === "win32"
+    ? createWindowsTaskServiceManager({ launcherDirectory: win32.join(resolveHostInstallPaths(context.environment, "").cairnState, "launchers") })
+    : createCairnLaunchdManager({});
 }
 
 async function externalHerdrTool(environment: NodeJS.ProcessEnv): Promise<SetupToolCheck | undefined> {
@@ -116,7 +151,8 @@ export async function installSetupTool(tool: SetupTool, context: SetupToolContex
   const before = await checkSetupTool(tool, context, runtime);
   if (before.state !== "absent" || tool === "claude" || tool === "codex") return before;
   let failure: SetupToolCheck | undefined;
-  try { context.signal.throwIfAborted(); await installWait({ progress: context.progress ?? bindInstallProgress(), signal: context.signal }, `installing ${tool}`, admissionClock, () => runtime.install(tool)); } catch (error) {
+  const added: { takeBack?: TakeBack | void } = {};
+  try { context.signal.throwIfAborted(); await installWait({ progress: context.progress ?? bindInstallProgress(), signal: context.signal }, `installing ${tool}`, admissionClock, async () => { added.takeBack = await runtime.install(tool); }); } catch (error) {
     if (error instanceof SetupToolAnnouncementFailure) {
       const diagnostic = publicSetupFailureReason(error.cause, "");
       return { state: "conflicting", reason: `${diagnostic}${diagnostic === "" ? "" : " "}${error.message}`, announcementFailed: true };
@@ -127,5 +163,10 @@ export async function installSetupTool(tool: SetupTool, context: SetupToolContex
   // An interrupted installer may have finished; read back before any retry.
   const after = await checkSetupTool(tool, context, runtime);
   if (after.state !== "done-and-ours" && after.state !== "conflicting" && failure !== undefined) return failure;
+  // Whether an older Herdr still wins is only known once the line is there, so a refused setup takes it back.
+  if (tool === "herdr" && after.state === "conflicting" && added.takeBack) {
+    try { await added.takeBack(); }
+    catch (error) { return { ...after, reason: `${after.reason} ${publicSetupFailureReason(error, "Setup could not take its PATH line back; remove it by hand")}.`, lineLeft: true }; }
+  }
   return after.state === "absent" ? { state: "unknown", reason: `${tool} setup did not take effect` } : after;
 }

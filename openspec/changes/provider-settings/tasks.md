@@ -182,7 +182,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.33 OPS (no PR): Claude and Codex started by hand on the M5 and the host Mac go through jetragon's gateway (CAI-2414)
 
-  Starts after 4.28 and 4.29, which change how a Claude or Codex started by hand reaches the gateway. jetragon, member-b and the M1 are shown. Credit Genie work on the host Mac keeps its own route.
+  Starts after 4.28 and 4.29, which change how a Claude or Codex started by hand reaches the gateway. jetragon, member-b and the M1 are shown.
 
 - [ ] 4.34 Later: a removal says so when it reaches another Docker engine than the one that holds the gateway's objects (CAI-6633)
 
@@ -550,6 +550,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Second half of 7.43, whose patch was over the review's size limit. A move carries the record and confirms it on the other machine, or refuses; the line that the move prints is no plain `claude --resume` for such a conversation. Comes before 7.40, which is the first way to choose a paid key.
 
+- [ ] 7.56 A new gateway lets one Codex account hold 16 connections at once, instead of codex-lb's own 8 (CAI-7099)
+
+  codex-lb counts a connection for as long as it is open and keeps one per account free, so three accounts stopped the fleet at 21 Codex connections and the account preference had no effect. The live gateway has 16 since Dec 25, 2026, 10:16 PM ET, as the dashboard value `proxyAccountStreamLimit`. A value that a person set there wins, and a container from before this change stays as it is. Tests: a new gateway, a person's value, an older container.
+
 - [x] 7.54 The host starts and restarts a Claude agent on a paid key only for the operator, and Cairn Web shows which agents and conversations are paid (CAI-7034)
 
   First half of 7.40, split before any code was written. The spawn relay refuses the field, and a start or a permission switch asks for the exact paid key before anything is stopped. The page shows the mark, never offers a plain `claude --resume` for a paid conversation, and shows a record that cannot be read as unreadable. A read-only tool for the director. Nothing on the page can choose a paid key yet.
@@ -746,6 +750,7 @@ Their numbers are not used again.
     { "task": "7.53", "ticket": "CAI-7029", "noPr": null, "dependsOn": ["7.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.54", "ticket": "CAI-7034", "noPr": null, "dependsOn": ["7.51"], "complexity": "judgment", "gate": "none" },
     { "task": "7.55", "ticket": "CAI-7070", "noPr": null, "dependsOn": ["7.40"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.56", "ticket": "CAI-7099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-4155", "noPr": null, "dependsOn": ["9.4"], "waitsFor": "yo has a model that the operator wants lanes on.", "complexity": "judgment", "gate": "none" },

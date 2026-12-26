@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { recordedHerdr } from "../src/recorded-herdr.ts";
+import test, { type TestContext } from "node:test";
+import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
+import { exposeToolDirectory, toolDirectoryExposed } from "../src/setup-tool-platform.ts";
 import fc from "fast-check";
 import { CLOUDFLARED_ASSETS, cloudflaredAsset, HERDR_ASSETS, herdrAsset, SetupToolConflict, type SetupToolContext, type SetupToolRuntime } from "../src/setup-tool-spec.ts";
+import { HERDR_RELEASE, HERDR_VERSION } from "../src/setup-tool-spec.ts";
 import { checkSetupTool, installSetupTool, selectedSetupTools, createSetupToolSteps } from "../src/setup-tools.ts";
 
 const context: SetupToolContext = { platform: "darwin", architecture: "arm64", environment: { HOME: "/fixture/user" }, signal: new AbortController().signal };
@@ -127,6 +135,7 @@ void test("an older herdr ahead of Cairn's copy on PATH is refused by name on re
   let installedCopy: string | undefined;
   let installs = 0;
   let preflights = 0;
+  // Premise: the PATH folder reads as exposed and the install hands back nothing to undo, as with an earlier run's line.
   const runtime: SetupToolRuntime = {
     resolve: () => Promise.resolve(shadow),
     version: (path) => Promise.resolve(path === shadow ? "herdr 0.9.1" : versions.herdr),
@@ -186,4 +195,158 @@ void test("the pinned herdr, a missing Cairn copy and malformed versions keep th
   assert.deepEqual(await checkSetupTool("herdr", context, noCopy), { state: "absent", reason: "Upgrade herdr" });
   const malformed: SetupToolRuntime = { ...noCopy, version: () => Promise.resolve("herdr nightly"), installedHerdr: () => assert.fail("no Cairn copy lookup") };
   assert.deepEqual(await checkSetupTool("herdr", context, malformed), { state: "conflicting", reason: "herdr version differs", path: "/elsewhere/herdr" });
+});
+
+// bash and zsh login files are POSIX shell profiles.
+const POSIX_PROFILES = { skip: process.platform === "win32" ? "POSIX shell profile files do not exist on Windows" : false };
+
+/** A member whose login shell reads .zprofile and then .zshrc; each file's export lines put a folder first. */
+async function loginProfiles(testContext: TestContext, files: Readonly<{ zprofile?: string; zshrc?: string }>) {
+  const home = await mkdtemp(join(tmpdir(), "setup-login-"));
+  testContext.after(() => rm(home, { recursive: true, force: true }));
+  const older = join(home, "older"), tools = join(home, ".local", "share", "cairn", "tools", "herdr-0.9.5");
+  const profile = join(home, ".zprofile");
+  if (files.zprofile !== undefined) await writeFile(profile, files.zprofile.replaceAll("OLDER", older).replaceAll("TOOLS", tools));
+  if (files.zshrc !== undefined) await writeFile(join(home, ".zshrc"), files.zshrc.replaceAll("OLDER", older));
+  const local: SetupToolContext = { ...context, environment: { HOME: home, SHELL: "/bin/zsh" } };
+  const read = (name: string) => readFile(join(home, name), "utf8").catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+  let installed = false;
+  const runtime: SetupToolRuntime = {
+    resolve: async () => {
+      const found: string[] = [];
+      for (const name of [".zprofile", ".zshrc"]) {
+        for (const match of (await read(name) ?? "").matchAll(/^export PATH='([^']*)':"\$PATH"$/gmu)) found.unshift(match[1]!);
+      }
+      return join(found.find((directory) => directory === older || directory === tools) ?? older, "herdr");
+    },
+    version: (path) => Promise.resolve(path.startsWith(older) ? "herdr 0.9.1" : versions.herdr),
+    install: () => { installed = true; return exposeToolDirectory(local, tools); },
+    installedHerdr: () => Promise.resolve(installed ? join(tools, "herdr") : undefined),
+    herdrDirectoryExposed: (directory) => toolDirectoryExposed(local, directory),
+  };
+  const recordedLines = async () => (await readReceipt(receiptPath(local.environment, "darwin")!))?.entries.filter((entry) => entry.kind === "line").map((entry) => entry.text) ?? [];
+  return { local, runtime, older, tools, read, recordedLines };
+}
+
+const OLDER_LAST = "export PATH='OLDER':\"$PATH\"\n";
+
+for (const [label, zprofile] of [
+  ["with its own lines and no final newline", "export KEPT=1\n# last line"],
+  ["that is empty", ""],
+  ["that setup had to create", undefined],
+] as const) {
+  void test(`a setup refused over an older herdr leaves a login profile ${label} as it was, and records no line`, POSIX_PROFILES, async (testContext) => {
+    const login = await loginProfiles(testContext, { ...(zprofile === undefined ? {} : { zprofile }), zshrc: OLDER_LAST });
+    const result = await installSetupTool("herdr", login.local, login.runtime);
+    assert.equal(result.state, "conflicting");
+    assert.match(result.reason, /^herdr 0\.9\.1 at .* comes before Cairn's herdr 0\.9\.5 at .* on PATH\. Remove or update it, or put .* ahead of it on PATH\.$/u);
+    assert.equal(await login.read(".zprofile"), zprofile);
+    assert.deepEqual(await login.recordedLines(), []);
+  });
+}
+
+void test("a PATH line that was in the login profile before a refused setup stays", POSIX_PROFILES, async (testContext) => {
+  const zprofile = "export PATH='TOOLS':\"$PATH\"\n";
+  const login = await loginProfiles(testContext, { zprofile, zshrc: OLDER_LAST });
+  const before = await login.read(".zprofile");
+  assert.equal((await installSetupTool("herdr", login.local, login.runtime)).state, "conflicting");
+  assert.equal(await login.read(".zprofile"), before);
+});
+
+void test("a setup that gets past the older herdr writes and records the PATH line", POSIX_PROFILES, async (testContext) => {
+  const login = await loginProfiles(testContext, { zprofile: OLDER_LAST });
+  assert.equal((await installSetupTool("herdr", login.local, login.runtime)).state, "done-and-ours");
+  const line = `export PATH='${login.tools}':"$PATH"`;
+  assert.equal(await login.read(".zprofile"), `export PATH='${login.older}':"$PATH"\n${line}\n`);
+  assert.deepEqual(await login.recordedLines(), [line]);
+});
+
+/** The login runtime, with something done between setup writing its line and reading it back. */
+const afterTheLine = (runtime: SetupToolRuntime, meddle: () => Promise<void>): SetupToolRuntime => ({
+  ...runtime,
+  install: async (tool) => { const takeBack = await runtime.install(tool); await meddle(); return takeBack; },
+});
+
+void test("a PATH line setup cannot take back is named with its file when the setup step is read back", POSIX_PROFILES, async (testContext) => {
+  const login = await loginProfiles(testContext, { zshrc: OLDER_LAST });
+  const profile = join(login.local.environment.HOME!, ".zprofile");
+  const runtime = afterTheLine(login.runtime, () => appendFile(profile, "export LATER=1\n"));
+  const step = createSetupToolSteps(() => ({ role: "host" as const, agents: [] }), "arm64", () => runtime)[0]!;
+  const stepContext = { answers: {}, platform: "darwin" as const, environment: login.local.environment };
+  const sentence = `Setup could not take its PATH line back from ${profile}; remove it by hand.`;
+  await assert.rejects(step.action(stepContext, {}, context.signal), (error: Error) => error.message.endsWith(sentence));
+  const reading = await step.check(stepContext, context.signal);
+  assert.equal(reading.state, "conflicting");
+  assert.ok(reading.reason.endsWith(sentence), reading.reason);
+  assert.ok((await login.read(".zprofile"))?.endsWith("export LATER=1\n"));
+});
+
+void test("a receipt that cannot be rewritten does not ask for a PATH line that is gone to be removed", POSIX_PROFILES, async (testContext) => {
+  const login = await loginProfiles(testContext, { zprofile: "export KEPT=1\n", zshrc: OLDER_LAST });
+  const folder = dirname(receiptPath(login.local.environment, "darwin")!);
+  testContext.after(() => chmod(folder, 0o700).catch((error: unknown) => error));
+  const result = await installSetupTool("herdr", login.local, afterTheLine(login.runtime, () => chmod(folder, 0o500)));
+  await chmod(folder, 0o700);
+  assert.equal(await login.read(".zprofile"), "export KEPT=1\n");
+  assert.equal((await login.recordedLines()).length, 1);
+  assert.match(result.reason, /ahead of it on PATH\.$/u);
+});
+
+/** A home whose install record holds a launchd Herdr job running `program`, with a manager that answers its live definition. */
+async function managedHome(testContext: TestContext, live: "as recorded" | "changed", programName = "herdr") {
+  const home = await mkdtemp(join(tmpdir(), "setup-kept-"));
+  testContext.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home };
+  const program = join(home, programName);
+  const definition = { path: join(home, "job.plist"), text: `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>${program}</string><string>server</string></array></dict></plist>` };
+  const recordPath = resolveHostInstallPaths(environment, "").recordPath;
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeFile(recordPath, JSON.stringify({ version: 1, pendingRestarts: [], tunnelDigest: null, services: { "cairn.herdr": {
+    target: { kind: "launchd", label: "cairn.herdr" }, recorded: [definition], pending: null, adopted: false, appliedDigest: null } } }));
+  const manager = () => ({ inspect: () => Promise.resolve({ status: "present" as const, name: "cairn.herdr", loaded: true, running: true,
+    definitions: [live === "as recorded" ? definition : { ...definition, text: "changed" }] }) });
+  return { environment, program, manager };
+}
+
+const untouched: SetupToolRuntime = { resolve: () => assert.fail("no PATH lookup"), version: () => assert.fail("no version from PATH"), install: () => assert.fail("no install") };
+const onPath: SetupToolRuntime = { resolve: () => Promise.resolve("/on/path/herdr"), version: () => Promise.resolve(HERDR_VERSION), install: () => assert.fail("no install") };
+
+async function herdrStep(testContext: TestContext, options: Readonly<{ live?: "as recorded" | "changed"; restartHerdr?: boolean; version: string; runtime: SetupToolRuntime }>) {
+  const managed = await managedHome(testContext, options.live ?? "as recorded");
+  const lines: string[] = [];
+  const step = createSetupToolSteps(() => ({ role: "host" as const, agents: [] }), "arm64", () => options.runtime, { manager: managed.manager,
+    herdrVersion: () => Promise.resolve(options.version), print: (line) => { lines.push(line); }, ...(options.restartHerdr === true ? { restartHerdr: true } : {}) })[0]!;
+  const stepContext = { answers: {}, platform: "darwin" as const, environment: managed.environment };
+  return { ...managed, lines, check: () => step.check(stepContext, context.signal), action: () => step.action(stepContext, {}, context.signal) };
+}
+
+void test("setup passes a managed Herdr of another version without a PATH lookup or an install, and says so once", POSIX_PROFILES, async (testContext) => {
+  const step = await herdrStep(testContext, { version: "herdr 0.0.1", runtime: untouched });
+  assert.equal((await step.check()).state, "done-and-ours");
+  await step.action();
+  await step.check();
+  assert.deepEqual(step.lines, [`Keeping the running herdr 0.0.1; this update does not move it to ${HERDR_VERSION}.`]);
+});
+
+void test("setup looks on PATH as before with --restart-herdr, a changed live definition or the pinned version", POSIX_PROFILES, async (testContext) => {
+  for (const options of [{ version: "herdr 0.0.1", restartHerdr: true }, { version: "herdr 0.0.1", live: "changed" as const }, { version: HERDR_VERSION }]) {
+    const step = await herdrStep(testContext, { ...options, runtime: onPath });
+    assert.deepEqual(await step.check(), { state: "done-and-ours", reason: "herdr ready", path: "/on/path/herdr" }, JSON.stringify(options));
+    assert.deepEqual(step.lines, []);
+  }
+});
+
+void test("a recorded Herdr program that is gone or gives no version refuses with its path", POSIX_PROFILES, async (testContext) => {
+  for (const content of [undefined, "#!/bin/sh\nexit 0\n"]) {
+    const managed = await managedHome(testContext, "as recorded");
+    if (content !== undefined) await writeFile(managed.program, content, { mode: 0o700 });
+    const reading = await recordedHerdr({ platform: "darwin", environment: managed.environment }, managed.manager);
+    const cause = content === undefined ? " (ENOENT)" : "";
+    assert.deepEqual(reading, { state: "broken", reason: `The Herdr service runs ${managed.program}, and no version can be read from it${cause}. Put that file back, or run the same command again with --restart-herdr, which takes the herdr found on PATH.` }, String(content));
+  }
+});
+
+void test("a recorded copy of the pinned release that is gone is looked for as before, so setup can put it back", POSIX_PROFILES, async (testContext) => {
+  const managed = await managedHome(testContext, "as recorded", join(".local", "share", "cairn", "tools", `herdr-${HERDR_RELEASE}`, "herdr"));
+  assert.equal(await recordedHerdr({ platform: "darwin", environment: managed.environment }, managed.manager), undefined);
 });

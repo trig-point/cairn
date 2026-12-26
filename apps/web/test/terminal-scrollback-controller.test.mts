@@ -145,6 +145,71 @@ for (const release of ["deadline", "cap", "request-failure", "no-answer"] as con
   });
 }
 
+const screenOnlyRead: PaneRecentState = { kind: "rows", rows: ["SCREEN"], truncated: true, coverage: "screen-only" };
+
+/** An attached scrollback whose every read is answered at once with what `answer` holds. */
+function answeredScrollback(answer: () => PaneRecentState, sends: () => boolean = () => true) {
+  const terminal = new FakeTerminal();
+  let reads = 0;
+  const scrollback = createPaneScrollback({
+    terminal,
+    serializer: { serialize: () => "SCREEN" },
+    writeFrame: () => undefined,
+    requestRead: () => { reads += 1; return sends(); },
+    readState: answer,
+    onScrolledUpChange: () => undefined,
+  });
+  scrollback.writeFrame(fullFrame);
+  const turn = (): void => {
+    scrollback.scrollIntent(3);
+    terminal.parse();
+  };
+  return { terminal, scrollback, turn, reads: () => reads };
+}
+
+void test("an agent with no history is read again only after a pause, not at every step of the wheel", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scrollback, turn, reads } = answeredScrollback(() => screenOnlyRead);
+  turn();
+  turn();
+  context.mock.timers.tick(999);
+  turn();
+  assert.equal(reads(), 1);
+  context.mock.timers.tick(1);
+  turn();
+  assert.equal(reads(), 2);
+  scrollback.dispose();
+  context.mock.timers.reset();
+});
+
+void test("a screen-only answer keeps the history already held", () => {
+  let answer = settledRead;
+  const { terminal, scrollback, turn, reads } = answeredScrollback(() => answer);
+  turn();
+  const held = terminal.baseY;
+  scrollback.scrollToLive();
+  scrollback.writeFrame(diffFrame);
+  answer = screenOnlyRead;
+  turn();
+  assert.equal(reads(), 2);
+  assert.ok(terminal.baseY >= held, `history fell from ${String(held)} to ${String(terminal.baseY)} rows`);
+  scrollback.dispose();
+});
+
+void test("a failed read over held history does not read again from a scrolled-up view", () => {
+  let sent = true;
+  const { terminal, scrollback, turn, reads } = answeredScrollback(() => settledRead, () => sent);
+  turn();
+  scrollback.scrollToLive();
+  scrollback.writeFrame(diffFrame);
+  sent = false;
+  turn();
+  terminal.scrollToLine(terminal.baseY - 3);
+  turn();
+  assert.equal(reads(), 2);
+  scrollback.dispose();
+});
+
 void test("Back to live cancels distance while the read is pending", () => {
   const terminal = new FakeTerminal();
   const scrollback = createPaneScrollback({
