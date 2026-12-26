@@ -518,6 +518,14 @@
       "arguments": "launch",
       "reason": "recordedHerdr: a parameter reaches readProgram"
     },
+    "packages/cli/src/review-panel/approach.ts#runReservedApproach": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runReservedApproach: a parameter reaches openSeatLogins"
+    },
     "packages/cli/src/review-panel/command.ts#runCalibrationPanel": {
       "value": [
         ""
@@ -2962,13 +2970,17 @@
       "count": 3,
       "reason": "createSetupToolRuntime in readProgram (2); readProgram in recordedHerdr"
     },
+    "packages/cli/src/review-panel/approach.ts": {
+      "count": 1,
+      "reason": "openSeatLogins in runReservedApproach"
+    },
     "packages/cli/src/review-panel/calibration-worker.ts": {
       "count": 1,
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 6,
-      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
+      "count": 7,
+      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 2,
