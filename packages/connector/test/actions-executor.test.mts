@@ -328,7 +328,7 @@ function actionWorld(
     verifySpawnProfile?: ActionExecutorOptions["verifySpawnProfile"];
     claudeResume?: ActionExecutorOptions["claudeResume"];
     records?: Pick<ActionExecutorOptions, "paidConversationsPath">;
-    commandProof?: ActionExecutorOptions["commandProof"];
+    commands?: Pick<ActionExecutorOptions, "commandProof">;
     workspaceTrust?: Pick<ActionExecutorOptions, "seedTrust">;
     authorizeSpawnProfile?: ActionExecutorOptions["authorizeSpawnProfile"];
     codexResumeIsLegacy?: ActionExecutorOptions["codexResumeIsLegacy"];
@@ -392,7 +392,7 @@ function actionWorld(
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
     ...options.launchClock,
     ...options.githubLane,
-    ...(options.commandProof === undefined ? {} : { commandProof: options.commandProof }),
+    ...options.commands,
     ...(options.verifySpawnProfile === undefined ? {} : { verifySpawnProfile: options.verifySpawnProfile }),
     ...(options.authorizeSpawnProfile === undefined ? {} : { authorizeSpawnProfile: options.authorizeSpawnProfile }),
     ...(options.codexResumeIsLegacy === undefined ? {} : { codexResumeIsLegacy: options.codexResumeIsLegacy }),
@@ -6819,7 +6819,7 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   client.enqueue("pane.read", { result: { read: { text: boxScreen(["half a draft"]) } } });
   client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
   const diagnostics: string[] = [];
-  const world = actionWorld(client, { diagnostics, commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } });
+  const world = actionWorld(client, { diagnostics, commands: { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } } });
 
   world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "/model", inputLineCheck: true,
     expectedAgent: { sessionId: "session-a", terminalId: "term-a" },

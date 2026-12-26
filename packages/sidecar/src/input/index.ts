@@ -1155,8 +1155,9 @@ export class SessionInputHandler {
     if (this.#readScreen === undefined || session === undefined || this.#port.clearLineOffered?.(nodeId) !== true) return undefined;
     if (this.#occupantOf(nodeId, session.occurrenceId)?.agentKind !== "claude") return undefined;
     // An unread screen leaves the menu refusal, which types nothing either.
-    const screen = await this.#readScreen(nodeId, session.paneId).catch(() => undefined);
-    const line = screen === undefined ? undefined : readInputLine(screen);
+    const screen = await this.#readScreen(nodeId, session.paneId)
+      .catch((failure: unknown) => new Error(`Input line unread: ${describeFailure(failure)}`));
+    const line = typeof screen === "string" ? readInputLine(screen) : undefined;
     return line?.state === "text" ? inputLineRows(line.rows) : undefined;
   }
 
@@ -2469,9 +2470,9 @@ export class SessionInputHandler {
       const inputLine = origin === "operator" ? await this.#heldInputLine(message) : undefined;
       if (inputLine === undefined && await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
       const why = inputLine === undefined ? "a menu is open on screen" : "Input line has text";
-      return { count: { ...createError(message.requestId, "operator-session-required",
+      return { count: Object.assign(createError(message.requestId, "operator-session-required",
         `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${why}`),
-        ...(inputLine === undefined ? {} : { inputLine }) } };
+        inputLine === undefined ? {} : { inputLine }) };
     }
     // An unread screen may hold a menu, and an ask's answer gets no later screen check.
     const agent = this.#occupantOf(message.nodeId, message.occurrenceId);
