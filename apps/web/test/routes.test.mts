@@ -172,7 +172,7 @@ const WINDOWS_PATH_MESSAGES: ReadonlyArray<readonly [message: string, shown: str
   [String.raw`## Output in C:\work\.cache`, String.raw`Output in C:\work\.cache`],
   [`| File |\n|---|\n| ${String.raw`C:\work\.cache\_a\(b)`}|`, `File${String.raw`C:\work\.cache\_a\(b)`}`],
   [`| ${String.raw`C:\work\|`} next |\n|---|`, String.raw`C:\work| next`],
-  [String.raw`[C:\work\.cache](https://docs.invalid)`, String.raw`C:\work\.cache`],
+  [String.raw`[C:\work\.cache](#top)`, String.raw`C:\work\.cache`],
   [String.raw`Share \\server\share\.hidden\_x is up`, String.raw`Share \\server\share\.hidden\_x is up`],
   [String.raw`In C:\Program Files\My App\.config now`, String.raw`In C:\Program Files\My App\.config now`],
   [String.raw`\*not bold\* C:\work\.cache and \*not bold\*`, String.raw`*not bold* C:\work\.cache and *not bold*`],
