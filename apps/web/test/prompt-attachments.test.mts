@@ -12,6 +12,7 @@ import {
 } from "@cairn/contract";
 
 import { sendPromptForAgent, sendPromptForStartingAgent } from "../src/app/pages/agentSend.ts";
+import { compactSender } from "../src/features/agent/compactRun.ts";
 import { composerSubmitFor } from "../src/features/agent/surfaceState.ts";
 import { LeaseStateStore } from "../src/features/lease/state.ts";
 import {
@@ -254,4 +255,15 @@ void test("a session command needs both capability reports and is never resent a
   assert.equal(fixture.bridge.sessionCommandsAvailable(key.nodeId), true);
   assert.equal(fixture.sentPayloads.filter((payload) => (JSON.parse(payload) as { sessionCommand?: unknown }).sessionCommand === true).length, 1);
   fixture.bridge.callbacks.onClose({} as CloseEvent);
+});
+
+void test("a freshly opened page's Compact goes out with takeover, holding nothing first", async () => {
+  const fixture = bridgeFixture(["agent.session-command"]);
+  deliver(fixture, { type: "agent.feed.status", nodeId: leaseKey.nodeId, status: "feed-available", sessionCommands: true });
+  const agent = { agentKind: "claude" as const, machine: leaseKey.nodeId, sessionId: leaseKey.sessionId, occurrenceId: "occurrence-command" };
+  const result = compactSender(agent, new LeaseStateStore().get(leaseKey), fixture.bridge)?.();
+  assert.partialDeepStrictEqual(JSON.parse(fixture.sentPayloads[0] ?? "null"),
+    { type: "session.prompt", sessionCommand: true, prompt: "/compact", takeover: true });
+  fixture.bridge.callbacks.onClose({} as CloseEvent);
+  assert.equal((await result)?.outcome, "unknown");
 });

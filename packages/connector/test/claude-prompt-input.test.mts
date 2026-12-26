@@ -232,6 +232,7 @@ void test("only an empty or suggested composer with no turn on screen reads as r
     [captured("turn-running-ansi"), "busy"],
     [framed("❯", "✶ Imagining… (4s · ↓ 82 tokens)"), "busy"],
     [captured("queued-while-busy"), "busy"],
+    [captured("image-prompt-pasting"), "draft"],
     [framed("❯\u00a0Press up to edit queued messages"), "queued"],
     // Claude paints that row dim, as it paints a suggestion.
     [framed("❯\u00a0\u001B[2mPress up to edit queued messages\u001B[0m"), "queued"],

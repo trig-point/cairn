@@ -3175,8 +3175,15 @@ export class ActionExecutor {
       beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
     });
     try {
-      const screen = await this.visibleScreen(entry, paneId, { readOnly: true });
-      return { accepted: true, sessionCommand: readComposer(screen) === "menu" ? "menu-open" : "delivered" };
+      // Claude lists the command's matches until Enter lands; only a menu that outlasts this wait is one.
+      const listDeadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
+      for (;;) {
+        const screen = await this.visibleScreen(entry, paneId, { readOnly: true });
+        if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered" };
+        if (listDeadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS
+          || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open" };
+        await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+      }
     } catch (error: unknown) {
       this.onDiagnostic("Could not read pane after session command", error);
       return { accepted: true, sessionCommand: "unknown" };

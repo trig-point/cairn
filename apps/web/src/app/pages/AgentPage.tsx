@@ -55,7 +55,16 @@ import {
 import type { RenderedForgetState } from "../../features/forget/index.ts";
 import { STOP_UNCONFIRMED_NOTICE } from "../../features/keyboard/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
-import { chatAvailability, chatInputState, chatSentPrompts, fullOutputAvailability } from "../../features/chat/index.ts";
+import {
+  browserChatClock,
+  chatAvailability,
+  chatInputState,
+  chatSentPrompts,
+  chatTranscriptCacheFor,
+  fullOutputAvailability,
+  useChatTranscriptTransport,
+} from "../../features/chat/index.ts";
+import { useChatRefreshInterval } from "../../features/settings/index.ts";
 import { AgentChat, ChatUnavailable } from "../../features/chat/index.tsx";
 import {
   applyFeeds,
@@ -105,6 +114,7 @@ import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/f
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
+import { compactSender, type CompactActions } from "../../features/agent/compactRun.ts";
 import { useKillConfirmation, type KillConfirmationControl } from "./useKillConfirmation.ts";
 import { killSurfaceForConfirmation } from "./killSurface.ts";
 import { KillProcessReport } from "./KillProcessReport.tsx";
@@ -196,6 +206,7 @@ interface AgentSurfacePropsInput {
   leaseState: LeaseState;
   leaseTransport: LeaseTransportContextValue;
   sendTransport: SendTransportContextValue;
+  followTranscript: FollowTranscript;
   answerTransport: AnswerTransportContextValue;
   answerRecord: AnswerRecord | undefined;
   killControl: KillConfirmationControl;
@@ -262,12 +273,34 @@ function terminalProtocolError(
     : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }
 
+function compactActions(
+  agent: SessionAgentRow,
+  leaseState: LeaseState,
+  sendTransport: SendTransportContextValue,
+  followTranscript: FollowTranscript,
+): CompactActions | undefined {
+  const send = compactSender(agent, leaseState, sendTransport);
+  const sessionId = agent.sessionId;
+  return send === undefined ? undefined : { send, follow: () => followTranscript(agent.machine, sessionId) };
+}
+
+type FollowTranscript = (nodeId: string, sessionId: string) => ReturnType<CompactActions["follow"]>;
+
+/** The chat's own transcript of a Claude session, which an open chat shares. */
+function useFollowTranscript(): FollowTranscript {
+  const transport = useChatTranscriptTransport();
+  const { interval } = useChatRefreshInterval();
+  return (nodeId, sessionId) => chatTranscriptCacheFor(transport, browserChatClock, interval)
+    .follow({ nodeId, vendor: "claude", sessionId });
+}
+
 function createAgentSurfaceProps({
   agent,
   machineFeed,
   leaseState,
   leaseTransport,
   sendTransport,
+  followTranscript,
   answerTransport,
   answerRecord,
   killControl,
@@ -314,6 +347,7 @@ function createAgentSurfaceProps({
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
+    onCompact: compactActions(agent, leaseState, sendTransport, followTranscript),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
         return null;
@@ -605,6 +639,7 @@ function phoneBackFor(
 }
 
 interface AgentPageCenterInput {
+  followTranscript: FollowTranscript;
   machineNames: ReadonlyMap<string, string>;
   sessionId: string;
   selectedAgent: ReturnType<typeof selectAgent>;
@@ -797,6 +832,7 @@ function renderAgentCenter({
   selectedLeaseState,
   leaseTransport,
   sendTransport,
+  followTranscript,
   answerTransport,
   answerRecord,
   killControl,
@@ -853,6 +889,7 @@ function renderAgentCenter({
         leaseState: selectedLeaseState,
         leaseTransport,
         sendTransport,
+        followTranscript,
         answerTransport,
         answerRecord,
         killControl,
@@ -1105,6 +1142,7 @@ export function AgentPage(): React.JSX.Element {
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
   const leaseTransport = useLeaseTransport();
+  const followTranscript = useFollowTranscript();
   const sendTransport = useSendTransport();
   const answerTransport = useAnswerTransport();
   const leaseKeys = sessionLeaseKeys(fleetQuery.data?.agents ?? []);
@@ -1224,6 +1262,7 @@ export function AgentPage(): React.JSX.Element {
 
   const attentionItems = needsYouItems(fleetQuery.data);
   const center = renderAgentCenter({
+    followTranscript,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,
     selectedAgent,

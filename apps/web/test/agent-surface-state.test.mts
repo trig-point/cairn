@@ -11,6 +11,7 @@ import {
   type KillEvidence,
   type RecentSend,
 } from "../src/features/agent/surfaceState.ts";
+import { compactSender, type CompactReply } from "../src/features/agent/compactRun.ts";
 import { NOTICE_VISIBLE_MS, noticeExpired } from "../src/features/agent/stopControl.ts";
 import type { AnswerRecord } from "../src/features/answer/state.ts";
 import type { LeaseState } from "../src/features/lease/state.ts";
@@ -264,4 +265,19 @@ void test("a notice expires once its time is up, and one without a time stays", 
     [noticeExpired(at, endMs - 1), noticeExpired(at, endMs), noticeExpired(undefined, endMs)],
     [false, true, false],
   );
+});
+
+void test("Compact is offered for Claude where the machine takes session commands, and sends /compact", async () => {
+  const sent: unknown[] = [];
+  let offered = true;
+  const transport = {
+    sessionCommandsAvailable: () => offered,
+    sendSessionCommand: (...args: unknown[]): Promise<CompactReply> => { sent.push(args); return Promise.resolve({ outcome: "delivered" }); },
+  };
+  const agent = { agentKind: "claude" as const, machine: "machine-a", sessionId: "session-a", occurrenceId: "occurrence-a" };
+  await compactSender(agent, connectionLostLease, transport)?.();
+  assert.deepEqual(sent, [[{ nodeId: "machine-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" }, 4, "/compact"]]);
+  assert.equal(compactSender({ ...agent, agentKind: "codex" }, connectionLostLease, transport), undefined);
+  offered = false;
+  assert.equal(compactSender(agent, connectionLostLease, transport), undefined);
 });
