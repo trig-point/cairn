@@ -569,6 +569,12 @@ const hostAnswering = (page: Page, text: string) => page.evaluate((data) => {
       emit({ type: "pane.output", ...pane, epoch, sequence, full: true, epochReason: "resize", geometry, data });
     });
   };
+  window.terminalOutput = (text) => {
+    const { paneId } = sent.findLast((message) => message.type === "pane.attach")!;
+    sequence += 1;
+    emit({ type: "pane.output", paneId, epoch, sequence, full: false, epochReason: "resubscribe", geometry,
+      data: btoa(String.fromCharCode(...new TextEncoder().encode(text))) });
+  };
   // An agent page can send its first attach and size before this host is there.
   sent.forEach(answerOne);
   sent.push = (...messages) => {
@@ -660,14 +666,21 @@ void test("the key bar stays above an open keyboard, on both pages and both Fold
   await assertKeyBarAboveKeyboard("/agents/session-invoice-retry", "phone-412x915", 700);
 });
 
-const RULE = "─".repeat(30);
-/** Claude's screen at a question, and the rows of it an operator has to see to answer. */
-const QUESTIONS = {
-  "a permission prompt": [RULE, "  Bash command", "", "    rm -r build", "    Remove the build folder", "", "  Do you want to proceed?",
-    "  ❯ 1. Yes", "    2. Yes, and don't ask again", "    3. No", "", "  Esc to cancel · Tab to amend"],
-  "a list of choices": [RULE, " ☐ Colour", "", "Which colour do you want?", "", "❯ 1. Red", "     The first", "  2. Blue", "     The second",
-    "  3. Type something.", RULE, "  4. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to c"],
-};
+// Drawn with wrapping off, so a rule is as wide as the terminal, whatever that is.
+const RULE = `\u001b[?7l${"─".repeat(200)}\u001b[?7h`;
+const OLDER = Array.from({ length: 80 }, (_, row) => `older output ${String(row)}`);
+/** Screens at a question. The first row under the last rule is where each question starts. */
+const PERMISSION = [RULE, "  Bash command", "", "    rm -r build", "    Remove the build folder", "", "  Do you want to proceed?",
+  "  ❯ 1. Yes", "    2. Yes, and don't ask again", "    3. No", "", "  Esc to cancel · Tab to amend"];
+const CHOICES = [RULE, " ☐ Colour", "", "Which colour do you want?", "", "❯ 1. Red", "     The first", "  2. Blue", "     The second",
+  "  3. Green", "     The third", "  4. Type something.", RULE, "  5. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"];
+const EXITING = ["❯ /exit", "", RULE, "  Background work is running", "  The following will stop:", "",
+  "  shell · first scheduled task", "  shell · second scheduled task", "", "  ❯ 1. Exit and stop tasks", "    2. Stay", "",
+  "  enter to confirm · esc to cancel"];
+// Neither dashes set in from the edge nor a short run of them is one of Claude's rules.
+const LONG_COMMAND = [RULE, "  Bash command", "", "    cat <<'END'", `    ${"─".repeat(20)}`, "──────────",
+  ...Array.from({ length: 18 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
+  "  ❯ 1. Yes", "    2. No", "", "  Esc to cancel"];
 
 /** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */
 const rowsOutOfSight = (page: Page, wanted: readonly string[]) => page.evaluate((texts) => {
@@ -679,88 +692,138 @@ const rowsOutOfSight = (page: Page, wanted: readonly string[]) => page.evaluate(
       || document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") == null;
   });
 }, wanted);
+const inSight = (page: Page, row: string) => page.waitForFunction((text) => {
+  const found = [...document.querySelectorAll(".xterm-rows > div")].findLast((line) => (line.textContent ?? "").trimEnd() === text);
+  const box = found?.getBoundingClientRect();
+  return box !== undefined && document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") != null;
+}, row.trimEnd());
+/** Waits for each of the two signs to be there or gone. */
+async function assertSigns(page: Page, above: boolean, below: boolean): Promise<void> {
+  await page.getByText("More above").waitFor({ state: above ? "visible" : "hidden" });
+  await page.getByText("More below").waitFor({ state: below ? "visible" : "hidden" });
+}
+/** How far the two boxes over the terminal are scrolled. */
+const scrolled = (page: Page) => page.evaluate(() => ["[data-terminal-view]", "[data-terminal-state]"]
+  .map((box) => document.querySelector(box)!.scrollTop));
 
-async function assertQuestionAboveKeyboard(name: keyof typeof QUESTIONS, kind: "visual viewport" | "window"): Promise<void> {
-  const where = `${name}, ${kind} shrinks`;
-  const [width, height, visible] = [390, 844, 508];
-  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true, fontSize: 15 });
-  const screen = [...Array.from({ length: 80 }, (_, row) => `older output ${String(row)}`), "", ...QUESTIONS[name]];
-  await hostAnswering(page, screen.join("\r\n"));
+async function askedPage(screen: readonly string[], agentKind: "claude" | "codex" = "claude") {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true, fontSize: 15, agentKind });
+  await hostAnswering(page, [...OLDER, "", ...screen].join("\r\n"));
   await page.getByRole("tab", { name: "Terminal" }).click();
-  const settled = () => page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
+  await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
     && document.querySelector('[data-terminal-state="attached"]') !== null);
-  await settled();
   const prompt = page.getByPlaceholder("ask the agent to do something");
   await prompt.fill("half a prompt");
   await page.evaluate(() => window.terminalPage.ask("question-1"));
   const answer = page.locator('[data-walk="agent-answer-composer"]');
   await answer.fill("half an answer");
+  return { page, prompt, answer, keyRow: page.locator("[data-terminal-key-row]") };
+}
+
+/**
+ * The question arrives with the keyboard closed, and the keyboard then opens over it. `rest` says where
+ * the question's last row is then: in sight already, one swipe away, or further.
+ */
+async function assertQuestionAboveKeyboard(screen: readonly string[], kind: "visual viewport" | "window",
+  rest: "in sight" | "one swipe" | "swipes"): Promise<void> {
+  const where = `${screen[screen.indexOf(RULE) + 1]!.trim()}, ${kind} shrinks`;
+  const [width, height, visible] = [390, 844, 508];
+  const { page, prompt, answer, keyRow } = await askedPage(screen);
   const resizes = (await sentOf(page, "pane.resize")).length;
   const shrink = (to: number) => shrinkPage(page, kind, width, to);
-  const keyRow = page.locator("[data-terminal-key-row]");
-  const partsBack = async () => {
-    await keyRow.waitFor();
-    await prompt.waitFor();
-    assert.equal(await prompt.inputValue(), "half a prompt", where);
-  };
-  const wanted = QUESTIONS[name].filter((row) => row !== "" && row !== RULE);
-  const startInView = () => page.waitForFunction((first) => {
-    const view = document.querySelector("[data-terminal-view]")!.getBoundingClientRect();
-    const row = [...document.querySelectorAll(".xterm-rows > div")].findLast((line) => (line.textContent ?? "").trimEnd() === first)
-      ?.getBoundingClientRect();
-    return row !== undefined && row.top >= view.top - 1 && row.bottom <= view.bottom + 1;
-  }, wanted[0]!.trimEnd());
+  const wanted = screen.slice(screen.indexOf(RULE)).filter((row) => row !== "" && row !== RULE && row.length < 36);
   await shrink(visible);
   await keyRow.waitFor({ state: "hidden" });
   await prompt.waitFor({ state: "hidden" });
-  const view = page.locator("[data-terminal-view]");
-  // The question is read from its start: its first row is in sight before any swipe.
-  await startInView();
-  await page.getByText("More above").waitFor();
+  await page.locator("[data-agent-notices]").waitFor({ state: "hidden" });
+  await inSight(page, wanted[0]!);
+  await assertSigns(page, false, rest !== "in sight");
   const unseen = await rowsOutOfSight(page, wanted);
-  if (unseen.length > 0) {
-    await swipe(page, -200);
-    await page.waitForFunction(() => {
-      const box = document.querySelector("[data-terminal-view]")!;
-      return box.scrollTop + box.clientHeight >= box.scrollHeight - 1;
-    });
-    assert.deepEqual(await rowsOutOfSight(page, unseen), [], `${where}: not one swipe away`);
-    const left = await view.evaluate((box) => box.scrollTop);
+  assert.equal(unseen.length === 0, rest === "in sight", `${where}: ${JSON.stringify(unseen)}`);
+  if (rest !== "in sight") {
+    for (let swipes = 0; swipes < (rest === "one swipe" ? 1 : 6); swipes += 1) await swipe(page, -250);
+    await inSight(page, wanted.at(-1)!);
+    await assertSigns(page, true, false);
+    if (rest === "one swipe") assert.deepEqual(await rowsOutOfSight(page, unseen), [], `${where}: not one swipe away`);
+    const left = await scrolled(page);
+    await page.evaluate(() => window.terminalOutput!("\u001b7\u001b[1;1Hnews\u001b8"));
+    await page.getByText("news").first().waitFor({ state: "attached" });
     await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
-    assert.equal(await view.evaluate((box) => box.scrollTop), left, `${where}: a reader was pulled back`);
+    assert.deepEqual(await scrolled(page), left, `${where}: a reader was pulled back`);
   }
   for (const control of [answer, page.locator('[data-walk="agent-answer-send"]')]) {
     const box = await control.boundingBox();
     assert.ok(box !== null && box.y >= 0 && box.y + box.height <= visible + 1, where);
   }
   await shrink(height);
-  await partsBack();
+  await keyRow.waitFor();
+  assert.equal(await prompt.inputValue(), "half a prompt", where);
   // With the keyboard closed again, the picker's last row is in view, as before.
-  await page.waitForFunction((last) => {
-    const row = [...document.querySelectorAll(".xterm-rows > div")].findLast((line) => (line.textContent ?? "").trimEnd() === last);
-    const box = row?.getBoundingClientRect();
-    return box !== undefined && document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") != null;
-  }, wanted.at(-1)!.trimEnd());
+  await inSight(page, screen.at(-1)!.length < 36 ? screen.at(-1)! : wanted.at(-1)!);
+  await assertSigns(page, false, false);
   assert.equal(await answer.inputValue(), "half an answer", where);
   assert.equal((await sentOf(page, "pane.resize")).length, resizes, where);
-  await answer.focus();
-  await shrink(visible);
-  await keyRow.waitFor({ state: "hidden" });
-  await page.evaluate(() => window.terminalPage.ask(null));
-  await partsBack();
-  await page.getByText("More above").waitFor({ state: "hidden" });
-  // A question that arrives under an open keyboard is read from its start too.
-  await page.evaluate(() => window.terminalPage.ask("question-2"));
-  await page.getByText("More above").waitFor();
-  await startInView();
   await page.close();
 }
 
-void test("an open question stays in sight above a phone keyboard, and what gave way comes back", async () => {
-  await assertQuestionAboveKeyboard("a permission prompt", "window");
-  await assertQuestionAboveKeyboard("a permission prompt", "visual viewport");
-  await assertQuestionAboveKeyboard("a list of choices", "window");
-  await assertQuestionAboveKeyboard("a list of choices", "visual viewport");
+void test("an open question is read from its start above a phone keyboard, with a sign on the side that is hidden", async () => {
+  await assertQuestionAboveKeyboard(PERMISSION, "window", "in sight");
+  await assertQuestionAboveKeyboard(PERMISSION, "visual viewport", "in sight");
+  await assertQuestionAboveKeyboard(CHOICES, "window", "one swipe");
+  await assertQuestionAboveKeyboard(CHOICES, "visual viewport", "one swipe");
+  await assertQuestionAboveKeyboard(EXITING, "window", "in sight");
+  await assertQuestionAboveKeyboard(LONG_COMMAND, "window", "swipes");
+});
+
+void test("where no question start is known, the view stays at the last line and says there is more above", async () => {
+  const { page } = await askedPage([RULE, ...Array.from({ length: 20 }, (_, line) => `codex ${String(line)}`), "  press enter to confirm"], "codex");
+  await shrinkPage(page, "window", 390, 508);
+  await inSight(page, "  press enter to confirm");
+  await assertSigns(page, true, false);
+  await page.close();
+});
+
+void test("typing into the terminal at a question keeps the line in use, and a tap reaches the prompt box", async () => {
+  const { page, prompt, keyRow } = await askedPage(CHOICES);
+  await shrinkPage(page, "window", 390, 508);
+  await keyRow.waitFor({ state: "hidden" });
+  await page.locator(".xterm-helper-textarea").focus();
+  await keyRow.waitFor();
+  const typed = Array.from({ length: 12 }, (_, line) => `typed ${String(line)}`);
+  await page.evaluate((text) => window.terminalOutput!(`\r\n${text}`), typed.join("\r\n"));
+  await inSight(page, typed.at(-1)!);
+  // Some phones give a tapped button no focus, so losing it must move nothing.
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await prompt.tap();
+  await page.waitForFunction(() => document.activeElement?.getAttribute("placeholder") === "ask the agent to do something");
+  await page.locator('[data-walk="agent-answer-composer"]').tap();
+  await keyRow.waitFor({ state: "hidden" });
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+  assert.equal(await keyRow.isVisible(), false);
+  assert.equal(await prompt.isVisible(), false);
+  await page.close();
+});
+
+void test("a page too short for the question does not scroll for a key row that gave way", async () => {
+  const { page, keyRow } = await askedPage(PERMISSION);
+  await shrinkPage(page, "window", 390, 370);
+  await keyRow.waitFor({ state: "hidden" });
+  await inSight(page, "  Bash command");
+  assert.equal(await page.locator("[data-agent-surface-layout]").evaluate((surface) => surface.scrollTop), 0);
+  await page.close();
+});
+
+void test("typed answer text outlives its question going for a moment, and not another question", async () => {
+  const { page, answer } = await askedPage(PERMISSION);
+  await page.evaluate(() => window.terminalPage.ask(null));
+  await answer.waitFor({ state: "detached" });
+  await page.evaluate(() => window.terminalPage.ask("question-1"));
+  await answer.waitFor();
+  assert.equal(await answer.inputValue(), "half an answer");
+  await page.evaluate(() => window.terminalPage.ask("question-2"));
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-walk="agent-answer-composer"]')?.value === "");
+  await page.close();
 });
 
 /** The text each send carried, in order, over either page's send path. */

@@ -37,31 +37,70 @@ function visibleHeight(): number {
     : Math.min(window.innerHeight, viewport.height * viewport.scale);
 }
 
+function lastWrittenRow(pane: HTMLElement): Element | undefined {
+  return [...pane.querySelectorAll(".xterm-rows > div")].findLast((row) => (row.textContent ?? "").trim() !== "");
+}
+
 /** Where the line in use ends inside the pane: the cursor's or the last written one, whichever is lower. */
 function lineInUseBottom(pane: HTMLElement): number {
-  const rows = [...pane.querySelectorAll(".xterm-rows > div")];
-  const written = rows.findLast((row) => (row.textContent ?? "").trim() !== "");
-  const marks = [written, pane.querySelector(".xterm-helper-textarea")]
+  const marks = [lastWrittenRow(pane), pane.querySelector(".xterm-helper-textarea")]
     .flatMap((mark) => mark === null || mark === undefined ? [] : [mark.getBoundingClientRect().bottom]);
   const box = pane.getBoundingClientRect();
   return marks.length === 0 ? box.height : Math.max(...marks) - box.top;
 }
 
-/**
- * Where the question on a Claude screen starts inside the pane: the last rule above its footer that
- * does not only set a choice apart. Undefined on any other screen.
- */
-function questionTop(pane: HTMLElement): number | undefined {
-  const rows = [...pane.querySelectorAll(".xterm-rows > div")];
-  const texts = rows.map((row) => (row.textContent ?? "").trim());
-  // A narrow pane can wrap the footer or cut its end, so its last rows are read as one.
-  if (!/Esc\s+to\s+c/u.test(texts.filter((text) => text !== "").slice(-3).join(" "))) {
-    return undefined;
+/** Whether a row is one of Claude's rules: a line of dashes from the first column to the last. */
+function fillsWidthWithRule(row: Element): boolean {
+  const text = (row.textContent ?? "").trimEnd();
+  const first = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode();
+  if (!/^─{8,}$/u.test(text) || first === null) {
+    return false;
   }
-  const start = texts.findLastIndex((text, index) => /^─{8,}$/u.test(text)
-    && !/^(?:❯\s*)?\d+\./u.test(texts.slice(index + 1).find((next) => next !== "") ?? ""));
-  const row = rows[start];
-  return row === undefined ? undefined : row.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  const cell = row.ownerDocument.createRange();
+  cell.setStart(first, 0);
+  cell.setEnd(first, 1);
+  const width = cell.getBoundingClientRect().width;
+  return row.getBoundingClientRect().width - text.length * width < 1.5 * width;
+}
+
+/** The row where Claude's question starts: the one under the last rule that does not only set a choice apart. */
+function claudeQuestionRow(rows: readonly Element[]): Element | undefined {
+  const rule = rows.findLastIndex((row, index) => fillsWidthWithRule(row) && !/^(?:❯\s*)?\d+\./u.test(
+    rows.slice(index + 1).map((next) => (next.textContent ?? "").trim()).find((next) => next !== "") ?? ""));
+  return rule < 0 ? undefined : rows[rule + 1];
+}
+
+/**
+ * Where an open question's view starts and what of it is out of sight. Two boxes scroll over a held
+ * pane, the view around it and the terminal's own screen inside it, so one position stands for both.
+ */
+function questionView(pane: HTMLElement, outer: HTMLElement, claude: boolean, typing: boolean) {
+  const inner = pane.querySelector<HTMLElement>("[data-terminal-state]") ?? outer;
+  const start = claude ? claudeQuestionRow([...pane.querySelectorAll(".xterm-rows > div")]) : undefined;
+  const scrolled = outer.scrollTop + (inner === outer ? 0 : inner.scrollTop);
+  const outerBox = outer.getBoundingClientRect();
+  const innerBox = inner.getBoundingClientRect();
+  const offset = innerBox.top - outerBox.top + outer.scrollTop;
+  const endBottom = pane.getBoundingClientRect().top + lineInUseBottom(pane);
+  const end = endBottom - outerBox.top + scrolled - outer.clientHeight;
+  // Who types into the terminal needs the line in use, however far the question's start is above it.
+  const from = start === undefined || typing
+    ? Infinity
+    : start.getBoundingClientRect().top - outerBox.top + scrolled - offset;
+  const at = Math.max(0, Math.round(Math.min(end, from)));
+  return {
+    key: `${String(at)}:${String(outer.clientHeight)}:${String(inner.clientHeight)}`,
+    above: start === undefined ? scrolled > 0 : start.getBoundingClientRect().top < Math.max(outerBox.top, innerBox.top) - 1,
+    // Rows only: the hidden input at the cursor is taller than a line, and hides nothing.
+    below: (lastWrittenRow(pane)?.getBoundingClientRect().bottom ?? 0) > Math.min(outerBox.bottom, innerBox.bottom) + 1,
+    scroll: (): void => {
+      const within = inner === outer ? 0 : Math.min(at, inner.scrollHeight - inner.clientHeight);
+      if (inner !== outer) {
+        inner.scrollTop = within;
+      }
+      outer.scrollTop = at - within;
+    },
+  };
 }
 
 /**
@@ -102,6 +141,7 @@ export function usePaneHeightHold(
     baselineRef.current ??= { width: window.innerWidth, height: window.innerHeight };
     const baseline = baselineRef.current;
     let shownLine: number | undefined;
+    let shownQuestion: string | undefined;
     let clearedBox: string | undefined;
     // A page too short for all its parts overflows, and its sticky key bar then lies over the terminal.
     const clearKeyBar = (): void => {
@@ -127,8 +167,14 @@ export function usePaneHeightHold(
     const asking = (): boolean => region.getAttribute("data-soft-keyboard") === "open"
       && pageRef.current?.querySelector('[data-question-box]') != null
       && pageRef.current.matches('[data-agent-surface-layout="phone"]');
-    const markMoreAbove = (): void => {
-      region.toggleAttribute("data-more-above", asking() && (pane.parentElement?.scrollTop ?? 0) > 0);
+    const questionNow = () => {
+      const scroller = pane.parentElement;
+      return scroller === null || !asking() ? undefined : questionView(pane, scroller,
+        pageRef.current?.getAttribute("data-agent-kind") === "claude", pane.contains(document.activeElement));
+    };
+    const markHidden = (question = questionNow()): void => {
+      region.toggleAttribute("data-more-above", question?.above === true);
+      region.toggleAttribute("data-more-below", question?.below === true);
     };
     const showLineInUse = (): void => {
       const scroller = pane.parentElement;
@@ -138,20 +184,37 @@ export function usePaneHeightHold(
       if (backToLive !== null) {
         // Back at the live screen, the line in use is brought into view again.
         shownLine = undefined;
+        shownQuestion = undefined;
       }
       if (scroller === null || backToLive !== null || region.getAttribute("data-soft-keyboard") !== "open") {
+        markHidden();
         return;
       }
+      const question = questionNow();
+      if (question !== undefined) {
+        // Only a move of the question or the room scrolls, so a reader's own scroll is left alone.
+        if (question.key !== shownQuestion) {
+          shownQuestion = question.key;
+          question.scroll();
+        }
+        markHidden(questionNow());
+        return;
+      }
+      if (shownQuestion !== undefined) {
+        // The terminal's own screen was moved for the question, and follows output again from its foot.
+        shownQuestion = undefined;
+        shownLine = undefined;
+        const screen = pane.querySelector("[data-terminal-state]");
+        screen?.scrollTo({ top: screen.scrollHeight });
+      }
+      markHidden(undefined);
       const bottom = lineInUseBottom(pane);
-      // A question too tall for the room is read from its start.
-      const start = asking() ? questionTop(pane) ?? Infinity : Infinity;
-      const top = Math.max(0, Math.min(bottom - scroller.clientHeight, start));
+      const top = Math.max(0, bottom - scroller.clientHeight);
       // Only a move of the line or the room scrolls, so a reader's own scroll is left alone.
       if (top !== shownLine) {
         shownLine = top;
         scroller.scrollTop = top;
       }
-      markMoreAbove();
     };
     const update = (): void => {
       const measuredOpen = softKeyboardOpen(baseline, window.innerWidth, visibleHeight());
@@ -163,6 +226,7 @@ export function usePaneHeightHold(
         endKeyboardHoldRef.current?.();
         endKeyboardHoldRef.current = null;
         shownLine = undefined;
+        shownQuestion = undefined;
         clearedBox = undefined;
       }
       setPageHeight(keyboardOpen ? heightAboveKeyboard(pageRef.current) : undefined);
@@ -180,7 +244,7 @@ export function usePaneHeightHold(
       }
       // A keyboard that closes leaves a reader's button raised until it is placed again.
       placeBackToLive();
-      markMoreAbove();
+      markHidden();
       if (!held) {
         return;
       }
@@ -195,10 +259,24 @@ export function usePaneHeightHold(
     update();
     const onBoxScroll = (): void => {
       placeBackToLive();
-      markMoreAbove();
+      markHidden();
     };
+    // The last part the operator went to decides what gives way, so a tap on a control never moves it first.
+    const onFocus = ({ target }: FocusEvent): void => {
+      const page = pageRef.current;
+      if (target instanceof Element && target.closest("[data-question-box]") !== null) {
+        page?.removeAttribute("data-keys-kept");
+      } else if (target instanceof Element && target.closest("[data-agent-frame-slot], [data-composer-slot]") !== null) {
+        page?.setAttribute("data-keys-kept", "");
+      }
+      showLineInUse();
+    };
+    const page = pageRef.current;
+    page?.addEventListener("focusin", onFocus);
     const box = pane.parentElement;
     box?.addEventListener("scroll", onBoxScroll);
+    // The terminal's own screen scrolls too, and its scroll does not bubble.
+    pane.addEventListener("scroll", onBoxScroll, true);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
     observer?.observe(region);
     // The page's own height changes after this effect, when the style it returns is drawn.
@@ -213,6 +291,8 @@ export function usePaneHeightHold(
       observer?.disconnect();
       output?.disconnect();
       box?.removeEventListener("scroll", onBoxScroll);
+      pane.removeEventListener("scroll", onBoxScroll, true);
+      page?.removeEventListener("focusin", onFocus);
       window.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("scroll", update);
@@ -225,6 +305,7 @@ export function usePaneHeightHold(
     return () => {
       region?.removeAttribute("data-soft-keyboard");
       region?.removeAttribute("data-more-above");
+      region?.removeAttribute("data-more-below");
       pane?.style.removeProperty("height");
     };
   }, [paneRef, regionRef]);

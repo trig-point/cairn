@@ -318,9 +318,10 @@ export function createTerminalAdapter(
   };
   const questionHeld = (): boolean => environment.layoutSettling?.isQuestionHeld?.() === true;
   const revealPicker = (): void => {
+    // With the keyboard open on a phone, the pane hold places both boxes, at the start of a long question.
+    if (viewport?.closest?.('[data-agent-surface-layout="phone"] [data-soft-keyboard="open"]') != null) return;
     scrollToBottom();
-    // With the keyboard open on a phone, the pane hold places the view, at the start of a long question.
-    if (viewport != null && viewport.closest?.('[data-agent-surface-layout="phone"] [data-soft-keyboard="open"]') == null) {
+    if (viewport != null) {
       viewport.scrollTop = viewport.scrollHeight;
     }
   };
