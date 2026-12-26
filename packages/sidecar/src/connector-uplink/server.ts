@@ -399,6 +399,7 @@ type AdmittedLeg = {
   grouping: "qualified" | undefined;
   /** True when this connector's hello offered to write images attached to a prompt. */
   promptAttachments: boolean;
+  guardedStop: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
   claudeSessionStatus: boolean;
   capturesProcessesOnClose: boolean;
@@ -1118,6 +1119,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   /** False while no connector is attached or its hello did not offer prompt images. */
+  public guardedStopFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.guardedStop === true;
+  }
+
   public promptAttachmentsFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.promptAttachments === true;
   }
@@ -1544,6 +1549,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       capabilities: [],
       grouping: undefined,
       promptAttachments: false,
+      guardedStop: false,
       claudeSessionStatus: false,
       capturesProcessesOnClose: false,
       bypass: undefined,
@@ -1632,6 +1638,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     leg.grouping = frame.grouping;
     leg.promptAttachments = frame.promptAttachments === true;
+    leg.guardedStop = frame.guardedStop === true;
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
     leg.conditionalPaneClose = frame.conditionalPaneClose;
@@ -2603,6 +2610,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       && (!sameActionCapabilitySet(replaced.leg.capabilities, leg.capabilities)
         || leg.capabilities.includes("corpus.approval.save")
         || replaced.leg.promptAttachments !== leg.promptAttachments
+        || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.bypass !== leg.bypass
         || replaced.leg.slashCommands?.revision !== leg.slashCommands?.revision
         || !isDeepStrictEqual(replaced.leg.corpusHelper, leg.corpusHelper)

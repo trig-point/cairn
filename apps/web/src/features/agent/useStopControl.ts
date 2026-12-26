@@ -18,22 +18,29 @@ interface StopControlTarget {
   readonly leaseState: LeaseState | undefined;
   readonly keyboardKey?: KeyboardSessionKey;
   readonly keyboardEnabled?: boolean;
+  readonly guardedStopAvailable?: boolean;
 }
 
 type StopSendTarget = Readonly<{
-  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId" | "feed"> | null;
+  agent: Pick<SessionAgentRow, "machine" | "sessionId" | "occurrenceId" | "feed" | "agentKind"> | null;
   leaseState: LeaseState | undefined;
+  guardedStopAvailable?: boolean | undefined;
 }>;
 
-/** Sends Ctrl+C to the agent; a Stop the page cannot send shows Not sent under key. */
 export function stopAgent(
   target: StopSendTarget,
   sendTransport: SendTransportContextValue,
   key: KeyboardSessionKey | null,
 ): boolean {
-  const sent = target.agent !== null
-    && target.leaseState !== undefined
-    && sendKeysForAgent(target.agent, target.agent.feed, target.leaseState, sendTransport, "\u0003");
+  const { agent, leaseState } = target;
+  const sent = agent !== null && leaseState !== undefined && (agent.agentKind === "gemini"
+    ? sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, "\u0003")
+    : target.guardedStopAvailable === true && agent.feed === "live" && leaseState.kind === "yours"
+      && sendTransport.sendKeys(
+        { nodeId: agent.machine, sessionId: agent.sessionId,
+          ...(agent.occurrenceId === undefined ? {} : { targetOccurrenceId: agent.occurrenceId }) },
+        leaseState.epoch, "\u001b", undefined, "stop",
+      ));
   if (!sent && key !== null) {
     sendTransport.keyboardStore.markInputDropped(key, NOT_SENT_NOTICE);
   }
@@ -52,9 +59,10 @@ export function useStopControl(
     : target.keyboardKey ?? sessionKey;
   const { lastOutcome: outcome, pendingCount } = useKeyboardOutcome(key);
   const refusalReason = useKeyboardRefusal(key);
+  const { agent, leaseState, guardedStopAvailable } = target;
   const onStop = useCallback(
-    (): boolean => stopAgent({ agent: target.agent, leaseState: target.leaseState }, sendTransport, key),
-    [key, sendTransport, target.agent, target.leaseState],
+    (): boolean => stopAgent({ agent, leaseState, guardedStopAvailable }, sendTransport, key),
+    [agent, guardedStopAvailable, key, leaseState, sendTransport],
   );
 
   return { outcome, pendingCount, refusalReason, onStop };

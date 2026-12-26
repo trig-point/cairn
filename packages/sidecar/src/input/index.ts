@@ -141,7 +141,14 @@ export type InputAdmissionVerdict =
   | { readonly kind: "operator-session-required" }
   | { readonly kind: "unauthorized" };
 
+export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
+  ["stop-approval-open", "An approval is open"],
+  ["stop-question-open", "A question is open"],
+  ["stop-menu-open", "A menu is open"],
+]);
+
 export type InputAdmissionValidator = Readonly<{
+  guardedStop?: true;
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;
   expectedTerminalId?: string;
@@ -163,7 +170,7 @@ export interface DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void>;
+  ): Promise<void | string>;
   /**
    * With attachments, resolves only once the machine reports a path for every image. composerGuard
    * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
@@ -1040,6 +1047,10 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     current?: () => boolean,
   ): Promise<ServerMessage> {
+    if (message.guardedStop === true && (origin !== "operator" || message.takeover === true
+      || takeover !== undefined || message.effort === true || message.data !== "\x1b")) {
+      return createError(message.requestId, "validation-failed", "Not sent");
+    }
     if (message.effort === true) {
       if (origin !== "operator") {
         return createError(message.requestId, "operator-session-required", "Effort requires an operator session");
@@ -1247,6 +1258,7 @@ export class SessionInputHandler {
     const admissionValidator: InputAdmissionValidator = {
       inputAdmission: admission,
       admit,
+      ...(message.guardedStop === true ? { guardedStop: true } : {}),
     };
     const pasteText = terminalPasteText(message.data);
     const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
@@ -1254,23 +1266,31 @@ export class SessionInputHandler {
       return createError(message.requestId, "validation-failed", "Unsupported terminal key", "data");
     }
     let writtenBatches = 0;
+    let deliveryNote: string | undefined;
     try {
       if (pasteText !== undefined) {
         await this.#port.sendText(message.nodeId, session.paneId, pasteText, admissionValidator);
       }
       for (const keyBatch of keyBatches) {
-        await this.#port.sendKeys(
+        const notice = await this.#port.sendKeys(
           message.nodeId,
           session.paneId,
           keyBatch,
           admissionValidator,
         );
+        if (typeof notice === "string") deliveryNote = notice;
         writtenBatches += 1;
         if (session.occurrenceId !== undefined && keyBatch.some(key => key === "enter" || key === "ctrl+Enter")) {
           this.#onFollowUpWritten?.(message.nodeId, session.occurrenceId);
         }
       }
     } catch (failure: unknown) {
+      if (message.guardedStop === true) {
+        const code = routerCodeFromFailure(failure);
+        return createError(message.requestId, code ?? "internal", code === "delivery-unconfirmed"
+          ? "Stop unconfirmed" : failure instanceof Error && [...STOP_REFUSAL_NOTICES.values()].includes(failure.message)
+            ? failure.message : "Not sent");
+      }
       const rejectedAdmission = admissionVerdictFromFailure(failure);
       if (rejectedAdmission !== undefined) {
         return withPartialDelivery(
@@ -1294,6 +1314,7 @@ export class SessionInputHandler {
       requestId: message.requestId,
       nodeId: message.nodeId,
       sessionId: message.sessionId,
+      ...(deliveryNote === undefined ? {} : { deliveryNote }),
     });
     return acceptedMessage;
   }

@@ -80,8 +80,22 @@ export function readComposer(screen: string): ComposerReading {
 const QUEUED_MESSAGES = /^Press up to edit queued messages$/u;
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
-const TURN_FOOTER = /esc to interrupt/u;
+const TURN_FOOTER = /esc to interrupt/iu;
 const MAX_SPINNER_LINES_ABOVE_COMPOSER = 15;
+
+export function readClaudeStopScreen(screen: string): "approval" | "question" | "menu" | "working" | "unclear" {
+  const lines = screenLines(screen);
+  const reading = readComposer(screen);
+  if (reading === "menu") {
+    const active = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).join("\n");
+    if (/Do you want to proceed\?/u.test(active)) return "approval";
+    return /Enter to select/u.test(active) ? "question" : "menu";
+  }
+  const composer = composerOf(lines);
+  if (reading !== "ready" || composer === undefined) return "unclear";
+  const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
+  return below.some((line) => TURN_FOOTER.test(line)) ? "working" : "unclear";
+}
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
 

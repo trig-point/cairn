@@ -5441,6 +5441,51 @@ void test("input and keys read a pane's terminal once until the pane ends", asyn
   assert.deepEqual(client.calls.map(call => call.method), ["pane.send_text", "pane.get", "pane.send_keys", "pane.send_text", "pane.get"]);
 });
 
+const claudeWorking = ["────────────", "❯", "────────────", "esc to interrupt"].join("\n");
+const codexWorking = "• Working (5s • esc to interrupt)\n\n› Draft";
+const codexApproval = "Would you like to run the following command?\nPress enter to confirm or esc to cancel";
+const stopCases = [
+  { title: "Claude sends one Esc", kind: "claude", screen: claudeWorking, writes: true },
+  { title: "Codex sends one Esc", kind: "codex", screen: codexWorking, writes: true, after: codexApproval, notice: "An approval is open" },
+  { title: "Claude approval stays open", kind: "claude", screen: "Do you want to proceed?\nEsc to cancel", refusal: "stop-approval-open" },
+  { title: "Claude question stays open", kind: "claude", screen: "Which option?\nEnter to select", refusal: "stop-question-open" },
+  { title: "Codex approval stays open", kind: "codex", screen: codexApproval, refusal: "stop-approval-open" },
+  { title: "Codex question stays open", kind: "codex", screen: "Which option?\nEnter to submit answer", refusal: "stop-question-open" },
+  { title: "Codex folded question stays open", kind: "codex", screen: `${codexWorking}\n• Queued follow-up inputs\n? 1 question\nshift+← to answer`, refusal: "stop-question-open" },
+  { title: "Idle agent receives no key", kind: "claude", screen: claudeWorking, status: "idle", refusal: "daemon-refused" },
+  { title: "Unclear screen receives no key", kind: "codex", screen: "", refusal: "daemon-refused" },
+] as const;
+
+for (const scenario of stopCases) {
+  void test(scenario.title, async () => {
+    const client = new FakeDaemonClient();
+    const order: string[] = [];
+    client.enqueue("agent.get", { result: { agent: {
+      agent: scenario.kind, agent_session: { agent: scenario.kind, value: "session-a" },
+      agent_status: "status" in scenario ? scenario.status : "working",
+    } } });
+    client.enqueue("pane.read", { result: { read: { text: scenario.screen } }, afterAdmission: () => { order.push("read"); } });
+    client.enqueue("pane.send_keys", { result: { type: "ok" }, afterAdmission: () => { order.push("key"); } });
+    if ("writes" in scenario) client.enqueue("pane.read", {
+      result: { read: { text: "after" in scenario ? scenario.after : "" } }, afterAdmission: () => { order.push("read"); },
+    });
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["escape"], stopSessionId: "session-a" }, "stop"), world.link);
+    await flushActionWork();
+    const written = client.calls.filter((call) => call.written);
+    if ("refusal" in scenario) {
+      assert.deepEqual(refusalReason(world.link), { code: scenario.refusal });
+      assert.deepEqual(written.map((call) => call.method), ["agent.get", "pane.read"]);
+    } else {
+      assert.deepEqual(order, ["read", "key", "read"]);
+      assert.deepEqual(written.filter((call) => call.method === "pane.send_keys").map((call) => call.params), [
+        { pane_id: "pane-a", keys: ["escape"] },
+      ]);
+      assert.deepEqual(successfulResult(world.link), { accepted: true, ...("notice" in scenario ? { stopNotice: scenario.notice } : {}) });
+    }
+  });
+}
+
 void test("terminal.list joins marked workspaces with their panes and reports each asked pane", async () => {
   const client = new FakeDaemonClient();
   client.enqueue("workspace.list", { result: { workspaces: [{ workspace_id: "ws-t", label: "cairn-terminal-one" }, { workspace_id: "ws-l", label: "lane" }, { workspace_id: "ws-o", label: "cairn-terminal-my notes" }] } });

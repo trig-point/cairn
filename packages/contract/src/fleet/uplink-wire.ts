@@ -473,6 +473,9 @@ export const UPLINK_REFUSAL_CODES = [
   "resume-model-unknown",
   // A guarded prompt refused before typing: a menu or question is on the Claude screen,
   "prompt-menu-open",
+  "stop-approval-open",
+  "stop-question-open",
+  "stop-menu-open",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
   // or the pane's agent or screen could not be read.
@@ -1147,6 +1150,7 @@ export type PromptInputActionPayload = Readonly<{
 }>;
 
 export type KeysInputActionPayload = Readonly<{
+  stopSessionId?: string;
   paneId: string;
   keys: readonly string[];
 }> & ExpectedTerminal;
@@ -1512,6 +1516,7 @@ export type PaneResizeActionResult = Readonly<{
 }>;
 
 export type AcceptedActionResult = Readonly<{
+  stopNotice?: string;
   accepted: boolean;
 }>;
 
@@ -1948,6 +1953,7 @@ export type ConnectorHelloFrame = Readonly<{
   launchEnvironment?: LaunchEnvironment;
   /** Present when agent.prompt writes attached images; absent means it would drop them. */
   promptAttachments?: true;
+  guardedStop?: true;
   conditionalPaneClose?: true;
   /** Present when pane.close lists the pane's processes before closing; absent means the sidecar reads them itself. */
   capturesProcessesOnClose?: true;
@@ -3223,6 +3229,7 @@ function parseKeysInputPayload(value: unknown): KeysInputActionPayload {
   return {
     paneId: requiredString(payload, "paneId"),
     keys: requiredStringArray(payload, "keys"),
+    ...presentFields({ stopSessionId: optionalText(payload, "stopSessionId") }),
     ...expectedTerminalOf(payload),
   };
 }
@@ -4347,7 +4354,7 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
   const result = asRecord(value, "Uplink action result");
-  return { accepted: requiredBoolean(result, "accepted") };
+  return { accepted: requiredBoolean(result, "accepted"), ...presentFields({ stopNotice: optionalText(result, "stopNotice") }) };
 }
 
 function parseDirectoryListResult(value: unknown): DirectoryListActionResult {
@@ -5560,9 +5567,10 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop"> {
   return {
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
+    ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
     ...(record.boundPrompt === true ? { boundPrompt: true as const } : {}),
   };
 }

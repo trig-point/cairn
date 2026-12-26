@@ -85,6 +85,7 @@ export type FeedConsumerOptions = Readonly<{
   actionCapabilitiesFor?: (nodeId: string) => readonly UplinkActionName[];
   launchModelsFor?: (nodeId: string) => LaunchModels | undefined;
   promptAttachmentsFor?: (nodeId: string) => boolean;
+  guardedStopFor?: (nodeId: string) => boolean;
   /** Whether the node's connector stamps Claude agents with their session file's status. */
   readsClaudeSessionStatusFor?: (nodeId: string) => boolean;
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
@@ -2307,6 +2308,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           status: "feed-available",
           rosterComplete: machine.rosterComplete,
           ...this.offerFields(machine.source.nodeId),
+          ...(this.options.guardedStopFor?.(machine.source.nodeId) === true ? { guardedStop: true } : {}),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
           ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),

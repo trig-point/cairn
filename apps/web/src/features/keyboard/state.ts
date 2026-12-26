@@ -9,6 +9,7 @@ export interface KeyboardSessionKey {
 interface PendingKeyboardRequest {
   readonly key: KeyboardSessionKey;
   readonly onDelivery: KeyboardDeliveryListener | undefined;
+  readonly guardedStop: boolean;
   cancelDeadline: () => void;
 }
 
@@ -16,7 +17,7 @@ interface PendingKeyboardRequest {
 export const NOT_SENT_NOTICE = "Not sent";
 
 export type KeyboardOutcome =
-  | { readonly kind: "accepted"; readonly at: string }
+  | { readonly kind: "accepted"; readonly at: string; readonly notice?: string }
   | { readonly kind: "refused"; readonly at: string; readonly reason: string };
 
 export type KeyboardDeliveryListener = (delivery: "sent" | "not-sent" | "unknown") => void;
@@ -118,12 +119,12 @@ export class KeyboardStateStore {
     this.publish(key);
   }
 
-  public begin(requestId: string, key: KeyboardSessionKey, onDelivery?: KeyboardDeliveryListener): boolean {
+  public begin(requestId: string, key: KeyboardSessionKey, onDelivery?: KeyboardDeliveryListener, guardedStop = false): boolean {
     if (this.pendingRequests.has(requestId)) {
       this.onProtocolError(new Error(`Keyboard request ${requestId} was already tracked`));
       return false;
     }
-    const pendingRequest: PendingKeyboardRequest = { key, onDelivery, cancelDeadline: () => undefined };
+    const pendingRequest: PendingKeyboardRequest = { key, onDelivery, guardedStop, cancelDeadline: () => undefined };
     this.pendingRequests.set(requestId, pendingRequest);
     this.changePendingCount(pendingRequest, 1);
     this.publish(key);
@@ -181,6 +182,7 @@ export class KeyboardStateStore {
       this.outcomes.set(keyboardStateKey(pendingRequest.key), {
         kind: "accepted",
         at: this.now(),
+        ...(pendingRequest.guardedStop && message.deliveryNote !== undefined ? { notice: message.deliveryNote } : {}),
       });
       this.publish(pendingRequest.key);
       return true;

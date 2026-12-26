@@ -1372,6 +1372,7 @@ export const sessionKeysSchema = zod.object({
   "epoch": zod.number().int().min(1),
   "data": zod.string().min(1),
   "effort": zod.boolean().optional(),
+  "guardedStop": zod.boolean().optional(),
   "takeover": zod.boolean().optional(),
 }).strip();
 export const occurrenceKeysSchema = zod.object({
@@ -1947,6 +1948,7 @@ export const agentFeedStatusSchema = zod.object({
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
+  "guardedStop": zod.boolean().optional(),
   "bypass": zod.enum(["allowed", "not-allowed"]).optional(),
   "launchModels": zod.object({
     "claude": zod.array(zod.string().min(1)).min(1).optional(),

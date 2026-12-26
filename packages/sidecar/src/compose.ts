@@ -1255,6 +1255,7 @@ async function composeStartedSidecar(
       ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
+    guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
     readsClaudeSessionStatusFor: claudeSessionStatusCapability(
       config.daemon.nodeId,
       localSessionStatus !== undefined,
@@ -2364,6 +2365,7 @@ function composedInputPort(options: Readonly<{
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
+    guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
     callDeadlineMs: options.config.input.daemonCallDeadlineMilliseconds,

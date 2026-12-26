@@ -1128,7 +1128,8 @@ function PromptInput({
       ) : null}
       {actionButton}
       {noticeTarget === null ? null : createPortal(
-        <>{statusNotice}{stopIsVisible ? stopNotice(keyboardOutcome, stopIsPending) : null}</>,
+        <>{statusNotice}{stopIsVisible || (keyboardOutcome?.kind === "accepted" && keyboardOutcome.notice !== undefined)
+          ? stopNotice(keyboardOutcome, stopIsPending) : null}</>,
         noticeTarget,
       )}
     </form>

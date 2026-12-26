@@ -40,7 +40,7 @@ export interface SendTransportContextValue {
   readonly store: SendStateStore;
   readonly keyboardStore: KeyboardStateStore;
   readonly sendInput: (key: SendKey, epoch: number, text: string) => boolean;
-  readonly sendKeys: (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener) => boolean;
+  readonly sendKeys: (key: SendKey, epoch: number, data: string, onHeldDelivery?: KeyboardDeliveryListener, purpose?: "stop") => boolean;
   /** The terminal's answer to a query from the pane, or a mouse report; sent only by the holder. Absent: never sent. */
   readonly sendTerminalReply?: (key: SendKey, epoch: number, data: string) => boolean;
   /** Whether the operator's input takes control in the same request on this connection. Absent means no. */

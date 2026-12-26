@@ -22,7 +22,7 @@
 import { dimSuggestionGlyph } from "@cairn/contract";
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
-import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
+import { CODEX_ELAPSED_SOURCE, CODEX_WIDGET_SUBMIT_PATTERN, CODEX_QUEUE_HEADING_PATTERN, CODEX_QUEUE_COUNT_PATTERN, CODEX_QUEUE_OPEN_HINT_PATTERN, CODEX_QUEUE_SUBMIT_PATTERN, CODEX_STATUS_PARAGRAPH_PATTERN, CODEX_APPROVAL_FOOTER, Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { CODEX_PROMPT_GLYPH, CODEX_TAIL_ROWS, lastCodexPromptRow, PLAIN_RULE_PATTERN } from "../codex-composer.ts";
 import type {
   AgentQuestionAnswerMessage,
@@ -884,7 +884,6 @@ function classifyInteraction(question: string, options: readonly string[]): Inte
 // Codex paints no rule above an interaction, so findInteractionBoundary never reaches one. Read
 // these frames from the composer up instead.
 const CODEX_ASSISTANT_LINE_PATTERN = /^\u2022\s+(.+)$/u;
-const CODEX_ELAPSED_SOURCE = String.raw`(?:<1s|(?:(?:\d+h )?\d+m )?\d+s)`;
 // The clock follows the host's 12- or 24-hour preference.
 const CODEX_TURN_FOOTER_PATTERN = new RegExp(
   String.raw`^(?:done|(?<worked>Worked for ${CODEX_ELAPSED_SOURCE}) •) (?:\d{1,2}:\d{2} (?:AM|PM)|\d{2}:\d{2})$`,
@@ -892,7 +891,6 @@ const CODEX_TURN_FOOTER_PATTERN = new RegExp(
 );
 const CODEX_SIDE_TIP_PATTERN = /^└ Tip: Use \/side to start a side conversation in a temporary fork without polluting the main thread\.$/u;
 const CODEX_NOTICE_PATTERN = /^\u26a0/u;
-const CODEX_WIDGET_SUBMIT_PATTERN = /\benter to submit answer\b/iu;
 
 type CodexComposer = Readonly<{ idle: boolean; transcriptEndIndex: number }>;
 
@@ -1032,7 +1030,7 @@ function newestAssistantBlock(
 // Approval identity keeps blank rows and indentation to detect changed commands, but excludes right-edge whitespace.
 function parseCodexApproval(lines: readonly RenderedLine[]): ParsedInteraction | undefined {
   const footerIndex = lines.findLastIndex((line) => line.normalized.length > 0);
-  if (lines[footerIndex]?.normalized !== "Press enter to confirm or esc to cancel") {
+  if (lines[footerIndex]?.normalized !== CODEX_APPROVAL_FOOTER) {
     return undefined;
   }
   const headingIndexes = lines.flatMap((line, lineIndex) =>
@@ -1092,10 +1090,6 @@ function parseCodexApproval(lines: readonly RenderedLine[]): ParsedInteraction |
   };
 }
 
-const CODEX_QUEUE_HEADING_PATTERN = /^• Queued follow-up inputs$/u;
-const CODEX_QUEUE_COUNT_PATTERN = new RegExp(String.raw`^\? 1 question(?: · ${CODEX_ELAPSED_SOURCE})?$`, "u");
-const CODEX_QUEUE_OPEN_HINT_PATTERN = /^(?:⇧|shift\+)← to answer$/u;
-const CODEX_QUEUE_SUBMIT_PATTERN = /^enter submit (?:⌃|ctrl\+)\] skip (?:⇧|shift\+)→ main prompt$/u;
 const CODEX_QUEUE_OTHER_LABEL = "Other";
 const OPEN_QUEUED_QUESTION_KEY = "shift+left";
 
@@ -1158,10 +1152,6 @@ function parseOpenQueuedQuestion(lines: readonly RenderedLine[]): ParsedInteract
   return queuedQuestion("open", question, answerable.map((option) => option.text), selected[0]);
 }
 
-const CODEX_STATUS_PARAGRAPH_PATTERN = new RegExp(
-  String.raw`^\u2022 (?:Working|Waiting for background terminal) \(${CODEX_ELAPSED_SOURCE} \u2022 esc to interrupt\)`,
-  "u",
-);
 
 function collapsedQuestionFromPair(
   questionRows: readonly RenderedLine[],

@@ -610,6 +610,7 @@ function reduceFeedStatus(
     ...(message.actionCapabilities === undefined
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
+    ...(message.guardedStop === true ? { guardedStop: true } : {}),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...(message.terminals === true ? { terminals: true } : {}),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),

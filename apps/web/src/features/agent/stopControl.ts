@@ -63,13 +63,17 @@ export function keyboardOutcomeNotice(outcome: KeyboardOutcome | null): string |
     return null;
   }
   if (outcome.kind === "accepted") {
-    return "interrupt accepted";
+    return outcome.notice ?? "interrupt accepted";
   }
   if (outcome.reason === NOT_SENT_NOTICE) {
     return NOT_SENT_NOTICE;
   }
   if (outcome.reason.includes("not-authorized")) {
     return "keystroke refused: not authorized for this machine";
+  }
+  const message = outcome.reason.replace(/^[^:]+:\s*/u, "");
+  if (["An approval is open", "A question is open", "A menu is open", NOT_SENT_NOTICE, "Stop unconfirmed"].includes(message)) {
+    return message;
   }
   return `keystroke refused: ${outcome.reason.replace(/^[^:]+:\s*/u, "")}`;
 }

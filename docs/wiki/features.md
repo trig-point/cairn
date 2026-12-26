@@ -56,6 +56,10 @@ the images.
   `This machine can't take images yet.`
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
+- **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
+  approval or menu is open, the page tells you and leaves it open. A prompt returned to the
+  agent's input line stays there for you to review. **Stop** requires a machine that can check
+  the terminal before sending the key.
 - On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
   (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
   shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.

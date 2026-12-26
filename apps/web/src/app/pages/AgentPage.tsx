@@ -300,7 +300,7 @@ function createAgentSurfaceProps({
       return sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments);
     },
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
-    onStop: stopControl.onStop,
+    onStop: agent.agentKind === "gemini" || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
     onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
@@ -1057,7 +1057,9 @@ export function AgentPage(): React.JSX.Element {
     : { nodeId: paneAgent.machine, sessionId: paneAgent.sessionId };
   useLeaseKeepalive(activeLeaseKey);
   useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, paneAgent?.feed, overviewViewRequested);
-  const stopControl = useStopControl({ agent: paneAgent, leaseState: paneLeaseState }, sendTransport);
+  const stopControl = useStopControl({
+    agent: paneAgent, leaseState: paneLeaseState, guardedStopAvailable: paneMachineFeed?.guardedStop === true,
+  }, sendTransport);
   const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
     if (paneAgent === null || paneLeaseState === undefined) {
       return false;

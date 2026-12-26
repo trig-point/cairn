@@ -2089,6 +2089,7 @@ export const wireMessageTable = {
       epoch: epochField,
       data: nonEmptyStringField,
       effort: { kind: "boolean", optional: true },
+      guardedStop: { kind: "boolean", optional: true },
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
       takeover: { kind: "boolean", optional: true },
@@ -2706,6 +2707,7 @@ export const wireMessageTable = {
       corpusApprovalEpoch: { ...nonEmptyStringField, optional: true },
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
+      guardedStop: { kind: "boolean", optional: true },
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
