@@ -825,8 +825,7 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
     const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
     const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
-    const restartsSidecar = plan.operation === "replace" && serviceName(plan.spec.target).endsWith(".sidecar");
-    if (restartsSidecar) await outage.watch((signal) => (context.sidecarHealth ?? sidecarReachable)(config, signal), admissionClock.wait);
+    const restartsSidecar = await watchSidecarRestart(plan, context, config, outage);
     try { await installWait(outer, `${serviceOperationLabel(plan.operation)} ${serviceName(plan.spec.target).split(".").at(-1)}`, clock, () => applyServicePlan(manager, linked.planned(plan), record, paths.recordPath, context.writeOperations, confirm, { ...inner, clock, installRole: "host", restartHerdr: consent },
       (applied) => recordServicePlan(receiptSite(context.environment, context.platform, "install-host"), applied), beforeStop, restoreGuard(plan)));
       linked.started(plan);
@@ -837,6 +836,13 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
       await writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }
   }
+}
+
+/** True for the replace that restarts the sidecar, once its look has started. */
+async function watchSidecarRestart(plan: ServicePlan, context: HostInstallContext, config: CairnConfig, outage: HostOutage): Promise<boolean> {
+  if (plan.operation !== "replace" || !serviceName(plan.spec.target).endsWith(".sidecar")) return false;
+  await outage.watch((signal) => (context.sidecarHealth ?? sidecarReachable)(config, signal), (milliseconds, signal) => admissionClock.wait(milliseconds, signal));
+  return true;
 }
 
 async function retainPreUpgradeConfig(path: string, prior: string | undefined, next: string, operations: HostInstallContext["writeOperations"]): Promise<{ text: string | undefined; created: boolean }> {

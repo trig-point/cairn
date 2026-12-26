@@ -280,7 +280,7 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
     const { root: releaseRoot, digest: release } = state.release;
     repair = "restore owned sidecar service access";
     const healthy = (signal: AbortSignal) => (context.revocation?.health ?? sidecarReachable)(state.config, signal);
-    await outage.watch(healthy, admissionClock.wait);
+    await outage.watch(healthy, (milliseconds, signal) => admissionClock.wait(milliseconds, signal));
     const execution = state.service.target.kind === "launchd" ? command(CONNECTOR_SUPERVISOR_EXECUTABLES.launchd, ["kickstart", "-k", `gui/${process.getuid?.()}/${state.service.target.label}`])
       : withPowerShellScript(commands.restart, (argumentList) => command("powershell.exe", argumentList));
     const failure = await execution.then(({ code, stdout, stderr }) => code === 0 ? undefined : `Sidecar restart failed (exit ${code}): ${restartDiagnostic(stdout, stderr)}; ${advice(running)}`);
