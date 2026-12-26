@@ -213,11 +213,7 @@ void test("opening scrolls once and writes preserve a reader unless already near
   adapter.dispose();
 });
 
-void test("a replacement frame never leaves the screen empty before its bytes are drawn", async () => {
-  // Two full frames a busy Codex pane sent: its first, and the one that replaced a full frame history.
-  const recorded = JSON.parse(
-    readFileSync(new URL("./fixtures/terminal-flash-frames.json", import.meta.url), "utf8"),
-  ) as { readonly geometry: { readonly width: number; readonly height: number }; readonly data: string }[];
+function xtermAdapter() {
   const xterm = new xtermModule.Terminal({ allowProposedApi: true });
   const adapter = createTerminalAdapter(
     {} as HTMLElement,
@@ -238,6 +234,15 @@ void test("a replacement frame never leaves the screen empty before its bytes ar
     },
     { addResizeListener: () => undefined, removeResizeListener: () => undefined },
   );
+  return { xterm, adapter };
+}
+
+void test("a replacement frame never leaves the screen empty before its bytes are drawn", async () => {
+  // Two full frames a busy Codex pane sent: its first, and the one that replaced a full frame history.
+  const recorded = JSON.parse(
+    readFileSync(new URL("./fixtures/terminal-flash-frames.json", import.meta.url), "utf8"),
+  ) as { readonly geometry: { readonly width: number; readonly height: number }; readonly data: string }[];
+  const { xterm, adapter } = xtermAdapter();
   const screen = (): string => Array.from(
     { length: xterm.rows },
     (_unused, row) => xterm.buffer.active.getLine(xterm.buffer.active.baseY + row)?.translateToString(true) ?? "",
@@ -259,6 +264,54 @@ void test("a replacement frame never leaves the screen empty before its bytes ar
   assert.notEqual(screen(), "");
   assert.equal(xterm.buffer.active.length, xterm.rows, "the replacement must still clear what was above the screen");
   adapter.dispose();
+});
+
+void test("a repaint drawn over the screen gives the reset's picture and keeps the rows above it", async () => {
+  // Three frames a busy Codex pane sent in a row: a full one, a diff, and a repaint of the whole screen.
+  const recorded = JSON.parse(
+    readFileSync(new URL("./fixtures/terminal-repaint-frames.json", import.meta.url), "utf8"),
+  ) as { readonly geometry: { readonly width: number; readonly height: number }; readonly full: boolean; readonly data: string }[];
+  const play = async (repaintIsFull: boolean) => {
+    const { xterm, adapter } = xtermAdapter();
+    let state = createPaneReducerState("pane-1");
+    for (const [index, frame] of recorded.entries()) {
+      const reduction = reducePaneFrame(state, {
+        type: "pane.output",
+        paneId: "pane-1",
+        epoch: 1,
+        sequence: index + 1,
+        full: index === 0 || (frame.full && repaintIsFull),
+        geometry: frame.geometry,
+        epochReason: "resubscribe",
+        data: frame.data,
+      });
+      assert.equal(reduction.outcome, "applied");
+      state = reduction.state;
+      writeTerminalFrame(adapter, reduction);
+      if (index === 0) {
+        // Rows above the screen, and a changed screen that the repaint has to cover.
+        writeTerminalFrame(adapter, { bytes: new TextEncoder().encode("\u001b[H\u001b[31mold\u001b[0m\u001b[32;1H" + "\r\n".repeat(5)), reset: false, geometry: undefined });
+      }
+    }
+    await new Promise<void>((resolve) => xterm.write("", resolve));
+    const buffer = xterm.buffer.active;
+    const cells = Array.from({ length: xterm.rows * xterm.cols }, (_unused, index) => {
+      const cell = buffer.getLine(buffer.baseY + Math.floor(index / xterm.cols))!.getCell(index % xterm.cols)!;
+      return [
+        cell.getChars() || " ", cell.getWidth(), cell.getFgColorMode(), cell.getFgColor(), cell.getBgColorMode(), cell.getBgColor(),
+        cell.isBold(), cell.isDim(), cell.isItalic(), cell.isUnderline(), cell.isInverse(), cell.isInvisible(),
+      ].join(" ");
+    });
+    const picture = { cells, cursor: [buffer.cursorX, buffer.cursorY], modes: { ...xterm.modes } };
+    const rowsAbove = buffer.baseY;
+    adapter.dispose();
+    return { picture, rowsAbove };
+  };
+
+  const [drawnOver, afterReset] = [await play(false), await play(true)];
+
+  assert.deepEqual(drawnOver.picture, afterReset.picture);
+  assert.deepEqual([drawnOver.rowsAbove, afterReset.rowsAbove], [5, 0]);
 });
 
 void test("resets the terminal before writing a replacement snapshot", () => {
