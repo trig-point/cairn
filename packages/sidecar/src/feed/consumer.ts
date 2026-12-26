@@ -26,6 +26,7 @@ import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, UplinkActionName } from "@cairn/contract/fleet";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
+import type { MachineUpdate } from "../update-command.ts";
 import { recognizeEmptyPrompt, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
   NOT_READ,
@@ -97,6 +98,7 @@ export type FeedConsumerOptions = Readonly<{
   /** Absent leaves harness off the status. */
   harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
+  updateFor?: (nodeId: string) => MachineUpdate | undefined;
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
   onAvailabilityChange?: (nodeId: string) => void;
   fleetDefaultsSourceFor?: (nodeId: string) => ContractAgentFeedStatusMessage["fleetDefaultsSource"];
@@ -733,6 +735,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   public unavailableValue(nodeId: string): MachineState["unavailable"] | undefined {
     const machine = this.machines.get(nodeId);
     return machine === undefined || machine.available ? undefined : machine.unavailable;
+  }
+
+  /** Both sides of a refused hello, as the machine's status states them; undefined while it is not refused. */
+  public versionMismatchOf(nodeId: string): MachineVersionMismatch | undefined {
+    return this.machines.get(nodeId)?.versionMismatch;
   }
 
   /** Publishes each named machine's status again, available or not, once it has been announced. */
@@ -2248,10 +2255,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands"> {
+  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
     const harness = this.options.harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
+    const update = this.options.updateFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
       ...(fleetSettings === undefined ? {} : { fleetSettings: {
@@ -2260,6 +2268,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(fleetDefaultsSource === undefined ? {} : { fleetDefaultsSource: { ...fleetDefaultsSource } }),
       ...(harness === undefined ? {} : { harness }),
       ...(slashCommands === undefined ? {} : { slashCommands }),
+      ...(update === undefined ? {} : { updateCommand: update.command }),
     };
   }
 

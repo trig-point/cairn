@@ -2724,6 +2724,8 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
+      updateCommand: { ...nonEmptyStringField, optional: true },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {

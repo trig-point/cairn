@@ -20,6 +20,7 @@ import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallCon
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { CODEX_LB_HOST_PORT } from "@cairn/contract/install-config";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
@@ -1961,6 +1962,78 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
     await assert.rejects(readdir(folder), { code: "ENOENT" });
   } finally { await fixture.close(); }
 });
+
+type SavedUsage = Readonly<{ codex?: unknown; claude?: unknown }> | undefined;
+/** A member that installs as the gateway machine; each install returns its saved usage settings. */
+async function withGatewayMember(balancers: readonly ("claude" | "codex")[], body: (member: Readonly<{
+  adapter: FakeDockerAdapter; reader: unknown; install: () => Promise<SavedUsage>; change: (update: (connector: Record<string, unknown>) => void) => Promise<void>;
+}>) => Promise<void>): Promise<void> {
+  const fixture = await memberFixture();
+  try {
+    const adapter = new FakeDockerAdapter(), files = codexLoginPaths(fixture.paths.cairnState);
+    const read = async () => JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: Record<string, unknown> & { providerUsage?: SavedUsage } };
+    await body({ adapter, reader: { port: CODEX_LB_HOST_PORT, guestPasswordPath: files.guest, adminLoginPath: files.operator },
+      install: async () => {
+        fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: [...balancers] } };
+        const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker: adapter,
+          modelGatewayRuntime: { dashboardSessionTransport: () => Promise.resolve(adapter.sessionState) } });
+        assert.equal(outcome.status, "written", JSON.stringify(outcome));
+        return (await read()).connector.providerUsage;
+      },
+      change: async (update) => { const config = await read(); update(config.connector); await writeFile(fixture.paths.configPath, JSON.stringify(config)); } });
+  } finally { await fixture.close(); }
+}
+
+void test("CAI-6954 a member that becomes the Codex gateway reads its accounts with Cairn's logins, and a rerun leaves a removed setting out", async () => withGatewayMember(["claude", "codex"], async (member) => {
+  assert.deepEqual(await member.install(), { codex: member.reader });
+  assert.deepEqual(await member.install(), { codex: member.reader });
+  await member.change((connector) => { delete connector.providerUsage; });
+  assert.equal(await member.install(), undefined);
+}));
+
+for (const [stop, message] of [["container", /could not create container/u], ["volume", /could not create named volume/u]] as const) void test(`CAI-6954 a member whose first install stopped at codex-lb's ${stop} gets its reader on the rerun`, async () => withGatewayMember(["codex"], async (member) => {
+  const run = member.adapter.run.bind(member.adapter);
+  member.adapter.run = async (argumentsList, mode) => {
+    if (stop === "container" && ["create", "run"].includes(argumentsList[0]!)) return { exitCode: 1, stdout: "" };
+    const result = await run(argumentsList, mode);
+    // The volume is made, and the install record does not name it yet.
+    if (stop === "volume" && argumentsList[0] === "volume" && argumentsList[1] === "create") throw new Error("stopped");
+    return result;
+  };
+  await assert.rejects(member.install(), message);
+  assert.deepEqual([...member.adapter.volumes], ["codex-lb-data"]);
+  member.adapter.run = run;
+  assert.deepEqual(await member.install(), { codex: member.reader });
+}));
+
+void test("CAI-6954 a member's gateway without Codex gets no usage setting until Codex is added", async () => {
+  const balancers: ("claude" | "codex")[] = ["claude"];
+  await withGatewayMember(balancers, async (member) => {
+    assert.equal(await member.install(), undefined);
+    balancers.push("codex");
+    assert.deepEqual(await member.install(), { codex: member.reader });
+  });
+});
+
+void test("CAI-6954 a member whose Docker fails once to list volumes refuses before it writes the gateway", async () => {
+  const fixture = await memberFixture();
+  try {
+    const docker = new FakeDockerAdapter(), run = docker.run.bind(docker);
+    let failed = false;
+    // Only the first listing fails, so the gateway install itself would go on.
+    docker.run = (argumentsList, mode) => { if (failed || argumentsList[0] !== "volume") return run(argumentsList, mode); failed = true; return Promise.resolve({ exitCode: 1, stdout: "" }); };
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["codex"] } };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, docker });
+    assert.match(outcome.status === "refused" ? outcome.reason : outcome.status, /Docker could not inspect named volume codex-lb-data\./u);
+    const { connector } = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { connector: Record<string, unknown> };
+    assert.deepEqual([connector.modelGateway, connector.providerUsage, docker.containers.size], [undefined, undefined, 0]);
+  } finally { await fixture.close(); }
+});
+
+void test("CAI-6954 a member that takes over an owner's codex-lb gets no usage setting", async () => withGatewayMember(["codex"], async (member) => {
+  member.adapter.volumes.add("codex-lb-data");
+  assert.equal(await member.install(), undefined);
+}));
 
 /** A gateway-machine member installed once, then its config given a saved Docker endpoint before the rerun. */
 async function withSavedDockerHost(body: (rerun: () => Promise<InstallOutcome>, supplied: Parameters<typeof runMemberInstall>[1], configPath: string) => Promise<void>): Promise<void> {

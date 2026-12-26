@@ -13,7 +13,7 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapDownloads, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, renderPage, stampBuildCapabilities, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, renderPage, stampBuildCapabilities, stampRelease, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
 import { pageStep } from "./build-release-rules.mts";
 
 void test("bootstrap stages the GitHub Releases URL when the downloads host is unset or empty", context => {
@@ -51,7 +51,7 @@ const listing = (files: readonly string[]) => [`${ROOT}/`, ...files.map(file => 
 void test("the archive check passes a full listing and names each required file it lacks", () => {
   assert.deepEqual(missingFiles(listing(REQUIRED_FILES), ROOT), []);
   for (const absent of [".nvmrc", "packages/cli/dist/bin.js", "packages/critic-harness/dist/credential-owner.mjs",
-    "apps/web/dist/index.html", "apps/web/dist/source-sha.txt", "BUILD_CAPABILITIES.json"]) {
+    "apps/web/dist/index.html", "apps/web/dist/source-sha.txt", "BUILD_CAPABILITIES.json", "BOOTSTRAP_URL.txt"]) {
     assert.deepEqual(missingFiles(listing(REQUIRED_FILES.filter(file => file !== absent)), ROOT), [absent], absent);
   }
 });
@@ -97,6 +97,20 @@ void test("packing counts a shallow clone's full history, and refuses when it ca
   assert.throws(() => commitCount(".", commit, clone({ unshallows: false })), /still shallow/u);
   assert.throws(() => commitCount(".", commit, clone({ count: "\n" })), /count is empty/u);
   assert.throws(() => commitCount(".", commit, () => { throw new Error("no origin"); }), /full history is unavailable/u);
+});
+
+void test("the archive names its build and that build's installer address on either download host", context => {
+  const stage = mkdtempSync(join(tmpdir(), "cairn-archive-stamp-"));
+  context.after(() => rmSync(stage, { recursive: true, force: true }));
+  const commit = "a".repeat(40), file = `cairn-bootstrap-${commit}${[".tar", "gz"].join(".")}`;
+  for (const [environment, address] of [
+    [{}, `https://${GITHUB_HOST}/trig-point/cairn/releases/download/builds/${file}`],
+    [{ CAIRN_DOWNLOADS_HOST: "downloads" }, `https://downloads/build-${commit}/${file}`],
+  ] as const) {
+    stampRelease(stage, commit, bootstrapDownloads(environment).url);
+    assert.equal(readFileSync(join(stage, "SOURCE_SHA.txt"), "utf8"), `${commit}\n`);
+    assert.equal(readFileSync(join(stage, "BOOTSTRAP_URL.txt"), "utf8"), `${address}\n`);
+  }
 });
 
 void test("the archive web revision must match the root stamp", context => {
