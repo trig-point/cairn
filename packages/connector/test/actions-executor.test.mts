@@ -6673,3 +6673,65 @@ void test("a Windows pane with an ended gateway launch is typed into again for a
   assert.notEqual(typed[1], typed[0]);
   assert.match(typed[1]!, /\.args\.json'$/u);
 });
+
+const boxScreen = (rows: readonly string[]): string =>
+  ["─".repeat(60), ...rows.map((row, index) => `${index === 0 ? "❯\u00a0" : "  "}${row}`), "─".repeat(60)].join("\n");
+const SHOWN = ["SECRET first row of the draft", "second row", "third row"];
+const claudeHolder = (sessionId: string): FakeDaemonScript => ({ result: { agent: {
+  agent: "claude", agent_session: { agent: "claude", value: sessionId }, terminal_id: "term-a", pane_id: "pane-a",
+} } });
+const screenRead = (rows: readonly string[]): FakeDaemonScript => ({ result: { read: { text: boxScreen(rows) } } });
+/** One press: the look before the key, the key, and the reads after it. */
+const press = (before: readonly string[], ...after: (readonly string[])[]) => ({ before, after });
+const clearLineCases: readonly Readonly<{
+  title: string; presses: readonly { before: readonly string[]; after: (readonly string[])[] }[]; keys: number;
+  session?: string; budgetMs?: number; lost?: true; unread?: true; result?: unknown; outcome?: string; code?: string; shown?: readonly string[];
+}>[] = [
+  { title: "Clear line empties a wrapped row with four Ctrl+U", keys: 4, result: { rows: [] }, presses: [
+    press(SHOWN, SHOWN.slice(0, 2)), press(SHOWN.slice(0, 2), [SHOWN[0]!, ""]),
+    press([SHOWN[0]!, ""], [SHOWN[0]!]), press([SHOWN[0]!], [""])] },
+  { title: "Clear line on an empty line presses nothing", keys: 0, result: { rows: [] }, presses: [press([""])] },
+  { title: "Clear line leaves a changed line alone", keys: 0, result: { rows: ["typed since"] }, presses: [press(["typed since"])] },
+  { title: "Clear line stops when the line changes between presses", keys: 1, result: { rows: ["typed since"] }, presses: [
+    press(SHOWN, SHOWN.slice(0, 2)), press(["typed since"])] },
+  { title: "Clear line stops when the line stops getting shorter", keys: 1, result: { rows: SHOWN }, presses: [
+    press(SHOWN, ...Array.from({ length: 10 }, () => SHOWN))] },
+  { title: "Clear line stops when the time is up", keys: 1, budgetMs: 300, result: { rows: SHOWN.slice(0, 2) }, presses: [
+    press(SHOWN, SHOWN.slice(0, 2))] },
+  { title: "Clear line says tooLong for rows that do not fit", keys: 0, result: { tooLong: true }, presses: [
+    press(Array.from({ length: 201 }, (_, index) => `row ${String(index)}`))] },
+  { title: "Clear line is unknown when the connection is lost after a key", keys: 1, lost: true, outcome: "unknown", presses: [press(SHOWN)] },
+  { title: "Clear line refuses another session", keys: 0, session: "session-new", outcome: "refused", code: "not-found", presses: [press(SHOWN)] },
+  { title: "Clear line refuses an unreadable screen", keys: 0, unread: true, outcome: "refused", code: "prompt-composer-unconfirmed", presses: [press(SHOWN)] },
+];
+
+for (const scenario of clearLineCases) {
+  void test(scenario.title, async () => {
+    const client = new FakeDaemonClient();
+    for (const { before, after } of scenario.presses) {
+      client.enqueue("agent.get", claudeHolder(scenario.session ?? "session-a"));
+      client.enqueue("pane.read", scenario.unread === true ? { result: { read: { text: "no box here" } } } : screenRead(before));
+      client.enqueue("pane.send_keys", { result: { type: "ok" } });
+      for (const rows of after) client.enqueue("pane.read", screenRead(rows));
+    }
+    if (scenario.lost === true) client.enqueue("pane.read", { error: new HerdrDaemonClientError("transport", "socket closed") });
+    const clock = new FakeClock();
+    const diagnostics: [message: string, error?: unknown][] = [];
+    const world = actionWorld(client, { clock, diagnosticCalls: diagnostics, timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      // Only the pauses between a key and its reads pass by themselves.
+      if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["ctrl+u"], expectedTerminalId: "term-a",
+      clearLine: { sessionId: "session-a", rows: scenario.shown ?? SHOWN } }, "clear", scenario.budgetMs), world.link);
+    await flushActionWork(400);
+    const reply = replies(world.link)[0];
+    assert.equal(reply?.outcome, scenario.outcome ?? "ok");
+    if (scenario.code !== undefined) assert.deepEqual(refusalReason(world.link), { code: scenario.code });
+    if (scenario.result !== undefined) assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: scenario.result });
+    const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+    assert.deepEqual(keys.map((call) => call.params), Array.from({ length: scenario.keys }, () => ({ pane_id: "pane-a", keys: ["ctrl+u"] })));
+    assert.doesNotMatch(inspect(diagnostics, { depth: 8 }), /SECRET/u);
+  });
+}

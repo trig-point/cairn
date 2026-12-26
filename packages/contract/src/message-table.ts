@@ -4,6 +4,7 @@ import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./prot
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
+import { MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS } from "./input-line.ts";
 import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN } from "./slash-commands.ts";
 import { machineNamePattern } from "./fleet/join.ts";
 import { FLEET_NODE_ROLES } from "./fleet/registry-role.ts";
@@ -49,6 +50,10 @@ const agentSwitchField = {
     reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
     detail: { kind: "string", pattern: "^.+$", optional: true },
   },
+} as const;
+
+const inputLineRowsField = {
+  kind: "array", maxItems: MAX_INPUT_LINE_ROWS, maxJsonBytes: MAX_INPUT_LINE_JSON_BYTES, items: { kind: "string" },
 } as const;
 
 const slashCommandListField = {
@@ -2132,6 +2137,8 @@ export const wireMessageTable = {
       data: nonEmptyStringField,
       effort: { kind: "boolean", optional: true },
       guardedStop: { kind: "boolean", optional: true },
+      // The operator's Clear line: the rows of the input line he was shown.
+      clearLine: { kind: "object", optional: true, fields: { rows: inputLineRowsField } },
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
       takeover: { kind: "boolean", optional: true },
@@ -2754,6 +2761,8 @@ export const wireMessageTable = {
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
       guardedStop: { kind: "boolean", optional: true },
+      // True when the machine's connector clears a Claude input line. Absent means no.
+      clearLine: { kind: "boolean", optional: true },
       sessionCommands: { kind: "boolean", optional: true },
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
@@ -3320,6 +3329,11 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       deliveryNote: { kind: "string", minLength: 1, optional: true },
+      // Answers a clearLine request: the rows that stand in the input line now.
+      inputLine: {
+        kind: "object", optional: true,
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+      },
     },
     variants: [
       { sessionId: requiredIdentifier },

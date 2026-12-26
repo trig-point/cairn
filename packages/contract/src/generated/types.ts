@@ -1454,6 +1454,9 @@ export type SessionKeysMessage = {
   data: string;
   effort?: boolean | undefined;
   guardedStop?: boolean | undefined;
+  clearLine?: {
+    rows: Array<string>;
+  } | undefined;
   takeover?: boolean | undefined;
 };
 
@@ -1925,6 +1928,7 @@ export type AgentFeedStatusMessage = {
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
   guardedStop?: boolean | undefined;
+  clearLine?: boolean | undefined;
   sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {
@@ -2750,12 +2754,20 @@ export type KeysAcceptedMessage = {
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   sessionId: string;
 } | {
   type: "keys.accepted";
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   occurrenceId: string;
 };
 

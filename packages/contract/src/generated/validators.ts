@@ -1395,6 +1395,9 @@ export const sessionKeysSchema = zod.object({
   "data": zod.string().min(1),
   "effort": zod.boolean().optional(),
   "guardedStop": zod.boolean().optional(),
+  "clearLine": zod.object({
+    "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes"),
+  }).strip().optional(),
   "takeover": zod.boolean().optional(),
 }).strip();
 export const occurrenceKeysSchema = zod.object({
@@ -1982,6 +1985,7 @@ export const agentFeedStatusSchema = zod.object({
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
   "guardedStop": zod.boolean().optional(),
+  "clearLine": zod.boolean().optional(),
   "sessionCommands": zod.boolean().optional(),
   "bypass": zod.enum(["allowed", "not-allowed"]).optional(),
   "launchModels": zod.object({
@@ -3021,6 +3025,10 @@ const keysAcceptedValidator = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "deliveryNote": zod.string().min(1).optional(),
+  "inputLine": zod.object({
+    "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+    "tooLong": zod.literal(true).optional(),
+  }).strip().optional(),
   "sessionId": zod.string().min(1).optional(),
   "occurrenceId": zod.string().min(1).optional(),
 }).strip().superRefine((message, context) => {
