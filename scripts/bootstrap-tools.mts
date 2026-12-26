@@ -364,6 +364,24 @@ export function terminalQuestions(signal: AbortSignal, streams: ReadLineOptions 
   return { prompt, signal: AbortSignal.any([signal, interrupted.signal]), close: () => { terminal.close(); } };
 }
 
+async function recordBootstrapAnswers(site: { environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; tools: string }, selection: SetupSelection, saveSelection: boolean, say: (line: string) => void): Promise<void> {
+  const { environment } = site;
+  try {
+    await markBootstrapReceipt(site, "begin");
+    await recordBootstrapFolders(site);
+    if (saveSelection) {
+      const path = setupSelectionPath(environment);
+      const folder = dirname(path), home = environment.USERPROFILE ?? environment.HOME;
+      for (let current = folder; await ownershipBefore(current) === "created"; current = dirname(current)) {
+        await recordBootstrapWrite(site, { kind: "folder", path: current }, current === folder ? "created" : "shared");
+        if (home === undefined || !current.startsWith(`${home}${sep}`)) break;
+      }
+      await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
+      await saveSetupSelection(selection, environment, process.platform);
+    }
+  } catch { say("Cannot save answers for the next run."); }
+}
+
 async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments>, signal: AbortSignal, tools: string, run: Run, say: (line: string) => void, log: (line: string) => void, entry: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<{ setupRole?: SetupSelection["role"] }> {
   if (options.launcherOnly !== undefined) return {};
   const environment = process.env;
@@ -382,20 +400,7 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
   // With the option, setup takes the join line from the choice and refuses the flag.
   if (!confirmSaved && selection.join !== undefined && !options.setupArguments.includes("--join")) options.setupArguments.push("--join", selection.join);
   // Prerequisites may stop the bootstrap before setup can save complete answers.
-  if (!options.setupArguments.includes("--answers")) try {
-    await markBootstrapReceipt(site, "begin");
-    await recordBootstrapFolders(site);
-    if (confirmed === undefined) {
-      const path = setupSelectionPath(environment);
-      const folder = dirname(path), home = environment.USERPROFILE ?? environment.HOME;
-      for (let current = folder; await ownershipBefore(current) === "created"; current = dirname(current)) {
-        await recordBootstrapWrite(site, { kind: "folder", path: current }, current === folder ? "created" : "shared");
-        if (home === undefined || !current.startsWith(`${home}${sep}`)) break;
-      }
-      await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
-      await saveSetupSelection(selection, environment, process.platform);
-    }
-  } catch { say("Cannot save answers for the next run."); }
+  if (!options.setupArguments.includes("--answers")) await recordBootstrapAnswers(site, selection, confirmed === undefined, say);
   await provisionTools({ selection, platform: process.platform, arch: process.arch, tools, node: process.execPath, environment, signal, log, run, say });
   return { setupRole: selection.role };
 }

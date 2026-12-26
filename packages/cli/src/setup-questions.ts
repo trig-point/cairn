@@ -59,11 +59,15 @@ export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: 
   return parseSetupAnswers({ ...saved, gatewayKinds: selection.gatewayKinds, destination: { ...saved.destination, modelGatewayMachine: selection.modelGatewayMachine },
     cloudflare: { ...names, relayHostname } });
 }
+function selectionDefaults(previous: SetupAnswers | undefined) {
+  if (previous === undefined) return undefined;
+  return { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
+    ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) };
+}
 export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, kept: InstalledValues = {}): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);
   const selection = initial ?? await askSetupSelection(prompt, defaultNodeId, signal, joined,
-    previous === undefined ? undefined : { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
-      ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) },
+    selectionDefaults(previous),
     undefined, undefined, readJoinDestination, installed);
   const { nodeId, agents, modelGatewayMachine } = selection;
   const role = selection.role === "member" ? "fleet" : "host";

@@ -424,6 +424,19 @@ function parseSetupArguments(argumentsList: readonly string[]) {
     } });
 }
 
+function refuseConfirmConflict(values: SetupValues, selected: SetupPart | undefined): void {
+  const conflict = (["join", "answers", "machine-name", "add-gateway", "claude-gateway-port", "codex-gateway-port", "gemini-gateway-port",
+    "adopt-connector", "adopt-herdr", "print-join"] as const).find(key => values[key] !== undefined);
+  requireSetup(conflict === undefined && selected !== "check", `${CONFIRM_SAVED_ANSWERS_FLAG} cannot be used with ${conflict === undefined ? "setup check" : `--${conflict}`}.`);
+}
+async function reportUnusableAnswers(options: SetupCommandOptions, readError: unknown): Promise<void> {
+  if (readError === undefined) options.print("No saved answers.");
+  else {
+    requireSetup(await replaceableAnswersFile(options.environment, options.platform, readError), cannotReplaceAnswers(options.environment));
+    options.print(`${readError instanceof SetupInputError ? "Invalid" : "Cannot read"} saved answers: ${resolveSetupAnswersPath(options.environment)}`);
+  }
+}
+
 async function executeSetupCommand({ values, positionals }: ReturnType<typeof parseSetupArguments>, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, suspendQuestions: () => () => void, legacySetup: LegacySetup): Promise<number> {
     if (options.environment[BOOTSTRAP_DEFER_LAUNCHER] === "published") {
       requireSetup(positionals.length === 0 && Object.keys(values).length === 0, "Launcher finalization takes no setup options.");
@@ -434,11 +447,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     signal.throwIfAborted();
     const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
     const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
-    if (confirmSaved) {
-      const conflict = (["join", "answers", "machine-name", "add-gateway", "claude-gateway-port", "codex-gateway-port", "gemini-gateway-port",
-        "adopt-connector", "adopt-herdr", "print-join"] as const).find(key => values[key] !== undefined);
-      requireSetup(conflict === undefined && selected !== "check", `${CONFIRM_SAVED_ANSWERS_FLAG} cannot be used with ${conflict === undefined ? "setup check" : `--${conflict}`}.`);
-    }
+    if (confirmSaved) refuseConfirmConflict(values, selected);
     // `check` and `connect` refuse the flag with their own lines.
     requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
     if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
@@ -460,13 +469,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     return withSetupCommandLock(options, async (heldLock, folders) => {
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
-      if (confirmSaved && lockedAnswers === undefined) {
-        if (readError === undefined) options.print("No saved answers.");
-        else {
-          requireSetup(await replaceableAnswersFile(options.environment, options.platform, readError), cannotReplaceAnswers(options.environment));
-          options.print(`${readError instanceof SetupInputError ? "Invalid" : "Cannot read"} saved answers: ${resolveSetupAnswersPath(options.environment)}`);
-        }
-      }
+      if (confirmSaved && lockedAnswers === undefined) await reportUnusableAnswers(options, readError);
       if (values["add-gateway"] && gatewayAlreadyChosen(selected, values, lockedAnswers, options)) return 0;
       if (selected === "check") {
         if (lockedAnswers !== undefined) requireLegacySelection(legacySetup.expected, lockedAnswers);
