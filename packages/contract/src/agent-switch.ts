@@ -39,3 +39,22 @@ export type AgentSwitchActionPayload =
   | Readonly<{ step: "end" | "start" | "cancel"; switchId: string }>;
 
 export type AgentSwitchActionResult = Readonly<{ switch: AgentSwitch }>;
+
+/** The fixed words a refused switch step carries to the caller, beside its code. */
+export const AGENT_SWITCH_REFUSALS = Object.freeze({
+  unsupported: "This connector saves no switch",
+  notBuilt: "Not built yet",
+  running: "The switch is still running",
+  waiting: "Still waiting for Herdr",
+  notFound: "No such switch",
+  unreadable: "Saved agents unreadable",
+  open: "A switch is already open",
+  twice: "Conversation saved twice",
+  twoPanes: "Conversation open twice",
+  changed: "Conversation changed",
+  bypass: "Bypass not allowed here",
+  gone: "Agent gone",
+  unnamed: "Give it a name first",
+  folder: "Folder unread",
+  process: "Process unread",
+} as const);

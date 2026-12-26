@@ -1,4 +1,5 @@
-import { renameSync } from "node:fs";
+import {
+  renameSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import {
   resolveAgentIdentitiesPath,
   rewriteIdentityHints,
   type AgentIdentityRecord,
+  type SavedSwitch, recordSessionRotations, saveAgentSwitch, cancelAgentSwitch,
 } from "../src/agent-identities.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 
@@ -237,4 +239,84 @@ void test("a Windows rename refused once is tried again and lands in the same st
   const read = await readAgentIdentities(path);
   assert.ok(read.kind === "ok");
   assert.equal(read.records[0]?.launchId, "second");
+});
+
+const switchTuple = { agent: "claude", source: "herdr:claude", kind: "id", value: "session-1" };
+const launchProcess = { pid: 11, startedAtMs: 100 };
+
+const wish: SavedSwitch = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1",
+  home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, process: launchProcess, deadlineAtMs: 900_000 };
+const switchCandidate: AgentIdentityRecord & { switch: SavedSwitch } = { cairnAgentId: FIRST_ID, herdrSession: "default", agentKind: "claude", tuple: switchTuple,
+  lastName: "worker", lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1", launchSettings: { permissionMode: "default" },
+  switch: wish };
+
+async function only(path: string): Promise<AgentIdentityRecord> {
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok" && read.records.length === 1, JSON.stringify(read));
+  return read.records[0]!;
+}
+
+void test("a saved switch reads back whole, with a record made for an agent that had none", async (t) => {
+  const path = await scratchStore(t);
+  const full: SavedSwitch = { ...wish, paidKey: "key-one", endSentAtMs: 5, goneAtMs: 6, written: true, reason: "start-refused", detail: "Folder gone" };
+  assert.deepEqual(await saveAgentSwitch(path, { ...switchCandidate, switch: full }), { kind: "saved", switch: full });
+  assert.deepEqual(await only(path), { ...switchCandidate, switch: full });
+});
+
+void test("a switch reuses the conversation's record and keeps its saved settings", async (t) => {
+  const path = await scratchStore(t);
+  const saved = { permissionMode: "default", model: "opus" } as const;
+  await recordAgentIdentity(path, { cairnAgentId: SECOND_ID, herdrSession: "default", agentKind: "claude", tuple: switchTuple, launchSettings: saved }, []);
+  await saveAgentSwitch(path, switchCandidate);
+  const record = await only(path);
+  assert.deepEqual([record.cairnAgentId, record.launchSettings, record.attached, record.switch?.id], [SECOND_ID, saved, undefined, "switch-1"]);
+});
+
+void test("the same switch ID gets the saved answer, and a second open switch is refused", async (t) => {
+  const path = await scratchStore(t);
+  await saveAgentSwitch(path, switchCandidate);
+  assert.deepEqual(await saveAgentSwitch(path, { ...switchCandidate, switch: { ...wish, permissionMode: "default" } }), { kind: "saved", switch: wish });
+  assert.deepEqual(await saveAgentSwitch(path, { ...switchCandidate, switch: { ...wish, id: "switch-2" } }), { kind: "another-open" });
+});
+
+void test("cancel closes an open switch and leaves the restore mark, and a second cancel dismisses it", async (t) => {
+  const path = await scratchStore(t);
+  await recordAgentIdentity(path, { ...switchCandidate, switch: undefined, attached: { cwd: "/work" } } as unknown as AgentIdentityRecord, []);
+  await saveAgentSwitch(path, switchCandidate);
+  assert.equal((await cancelAgentSwitch(path, "switch-1")).kind, "cancelled");
+  const closed = await only(path);
+  assert.deepEqual([closed.switch?.state, closed.switch?.reason, closed.attached], ["closed", "cancelled", { cwd: "/work" }]);
+  assert.equal((await cancelAgentSwitch(path, "switch-1")).kind, "cancelled");
+  assert.equal((await only(path)).switch, undefined);
+  assert.deepEqual(await cancelAgentSwitch(path, "switch-1"), { kind: "not-found" });
+});
+
+void test("cancel is refused while an end or a start can still take effect", async (t) => {
+  for (const pending of [{ endSentAtMs: 5 }, { state: "starting" as const, written: true as const }]) {
+    const path = await scratchStore(t);
+    await saveAgentSwitch(path, { ...switchCandidate, switch: { ...wish, ...pending } });
+    assert.deepEqual(await cancelAgentSwitch(path, "switch-1"), { kind: "in-effect" });
+  }
+});
+
+void test("a new conversation closes the switch in the same write", async (t) => {
+  const path = await scratchStore(t);
+  await saveAgentSwitch(path, { ...switchCandidate, launchId: "launch-1", launchTerminalId: "term-1", launchProcess });
+  await recordSessionRotations(path, [{ cairnAgentId: FIRST_ID, fromTuple: switchTuple, tuple: { ...switchTuple, value: "session-2" },
+    launchProcess, launchTerminalId: "term-1", launchId: "launch-1" }]);
+  const record = await only(path);
+  assert.deepEqual([record.tuple.value, record.switch?.state, record.switch?.reason], ["session-2", "closed", "conversation-changed"]);
+});
+
+void test("a save for a conversation whose record went, or a caller that stopped waiting, writes nothing", async (t) => {
+  const path = await scratchStore(t);
+  assert.deepEqual(await saveAgentSwitch(path, switchCandidate, { hadRecord: true }), { kind: "conversation-changed" });
+  await assert.rejects(saveAgentSwitch(path, switchCandidate, { assertWanted: () => { throw new Error("too late"); } }), /too late/u);
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+});
+
+void test("a switch that stopped after its start line was written can be cancelled", async (t) => {
+  const path = await scratchStore(t);
+  await saveAgentSwitch(path, { ...switchCandidate, switch: { ...wish, state: "stopped", reason: "start-unconfirmed", written: true, endSentAtMs: 5 } });
+  assert.equal((await cancelAgentSwitch(path, "switch-1")).kind, "cancelled");
 });

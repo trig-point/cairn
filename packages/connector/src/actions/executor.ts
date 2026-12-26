@@ -35,8 +35,8 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
-import { runAgentSwitch, settleAgentSwitches } from "../agent-switch-action.ts";
-import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchOutcome } from "../agent-identities.ts";
+import { runAgentSwitch, settleAgentSwitches, type MissingCancel } from "../agent-switch-action.ts";
+import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -460,6 +460,7 @@ export type ActionExecutorOptions = Readonly<{
   sessionTokens?: SessionTokensReader | undefined;
   /** The agents a Herdr restart left out, and the dismissal of one; absent, agent.restarts is not run. */
   agentRestarts?: (dismiss: string | undefined, assertWanted: () => void) => Promise<AgentRestartsResult>;
+  cancelMissingSwitch?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
   commandProof?: CommandProofReader | undefined;
   claudeResume?: Readonly<{
     verify(sessionId: string, cwd: string, signal: AbortSignal): Promise<AgentProfileIdentity | undefined>;
@@ -487,8 +488,9 @@ export type AgentIdentityPort = Readonly<{
   /** Only for a launch refused before its request was written. */
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
   /** Absent, agent.switch is not served. */
-  saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>) => Promise<SaveSwitchOutcome>;
-  cancelSwitch?: (switchId: string) => Promise<CancelSwitchOutcome>;
+  saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void) => Promise<CancelSwitchOutcome>;
+  peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
   newClaudeSessionId(): string;
   codexHookTrust?: (
@@ -1030,6 +1032,7 @@ export class ActionExecutor {
   private readonly sessionLister: SessionLister | undefined;
   private readonly sessionTokens: SessionTokensReader | undefined;
   private readonly agentRestarts: ActionExecutorOptions["agentRestarts"];
+  private readonly cancelMissingSwitch: ActionExecutorOptions["cancelMissingSwitch"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly claudeResumePanes = new Map<string, ClaudeResumeSelection & {
@@ -1136,6 +1139,7 @@ export class ActionExecutor {
     this.sessionLister = options.sessionLister;
     this.sessionTokens = options.sessionTokens;
     this.agentRestarts = options.agentRestarts;
+    this.cancelMissingSwitch = options.cancelMissingSwitch;
     this.commandProof = options.commandProof;
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
@@ -3756,7 +3760,10 @@ export class ActionExecutor {
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
-      refuse: (code, words) => new ActionRefusalError(code, words),
+      // The words go as the cause too, which is what reaches the caller.
+      refuse: (code, words) => new ActionRefusalError(code, words, words),
+      assertWanted: () => this.assertRunnable(entry),
+      ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
     });
   }
 
@@ -7434,6 +7441,11 @@ export class ActionExecutor {
       detail = undefined;
     }
     const reason = codeOnlyRefusalReason(code);
+    // Every sidecar that knows the action reads its words.
+    if (request.action === "agent.switch") {
+      const words = START_REFUSAL_CAUSES.find(candidate => candidate === detail);
+      return words === undefined ? reason : { ...reason, cause: words };
+    }
     if (request.action !== "agent.start") return reason;
     const fixedCause = START_REFUSAL_CAUSES.find(candidate => candidate === detail);
     const cause = fixedCause ?? (code === "daemon-refused" ? "Herdr refused the launch."

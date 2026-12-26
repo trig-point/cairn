@@ -1,4 +1,5 @@
-import { shownSwitch } from "./agent-identities.ts";
+import { shownSwitch, switchInEffect } from "./agent-identities.ts";
+import type { MissingCancel } from "./agent-switch-action.ts";
 import { isDeepStrictEqual } from "node:util";
 
 import { constants } from "node:fs";
@@ -192,6 +193,7 @@ export class RestartSweep {
     assertWanted();
     if (!this.worked || lists === undefined) return "still waiting for Herdr";
     if ([...this.starts.values()].includes(cairnAgentId)) return "the agent is restarting";
+    if (record.switch !== undefined && switchInEffect(record.switch)) return "The switch is still running";
     run.dismissed.set(cairnAgentId, new Set(lists.agents.filter((agent) => listedTuple(agent)?.value === record.tuple.value)
       .map((agent) => agent.terminal_id)));
     let unwanted: unknown;
@@ -201,8 +203,10 @@ export class RestartSweep {
       try { assertWanted(); }
       catch (error) { unwanted = error; return []; }
       const current = records.find((candidate) => candidate.cairnAgentId === cairnAgentId);
-      moved = !isDeepStrictEqual(current?.attached, record.attached) || current?.lastBoundTerminalId !== record.lastBoundTerminalId;
-      return moved ? [] : [{ cairnAgentId, attached: null }];
+      moved = !isDeepStrictEqual(current?.attached, record.attached) || current?.lastBoundTerminalId !== record.lastBoundTerminalId
+        || !isDeepStrictEqual(current?.switch, record.switch);
+      return moved ? [] : [{ cairnAgentId, attached: null },
+        ...(current?.switch === undefined ? [] : [{ cairnAgentId, switchClosed: "cancelled" as const }])];
     });
     const marked = (await this.records()).some((after) => after.cairnAgentId === cairnAgentId && after.attached !== undefined);
     if (marked) {
@@ -214,6 +218,18 @@ export class RestartSweep {
     run.forget(cairnAgentId);
     this.attempts.delete(cairnAgentId);
     return undefined;
+  }
+
+  /** Cancel for a saved switch: of a missing agent it is the dismissal, so nothing starts it afterwards. */
+  public async cancelSwitch(cairnAgentId: string, assertWanted: () => void): Promise<MissingCancel> {
+    await this.idle();
+    if (!this.worked) return "waiting";
+    if (this.options.run.missing?.has(cairnAgentId) !== true) return "not-missing";
+    const refused = await this.dismiss(cairnAgentId, assertWanted);
+    if (refused === undefined) return "cancelled";
+    // Back after all, so it lives and its switch only closes.
+    if (refused === "the agent is back" || refused === "not in the list") return "not-missing";
+    return refused === "still waiting for Herdr" || refused === "the agent changed" ? "waiting" : "running";
   }
 
   /** The host link dropped with Herdr unchanged: starts stop, and what is listed stays readable here. */
@@ -297,6 +313,16 @@ export class RestartSweep {
     for (const record of store?.records ?? []) {
       const entry = missing.get(record.cairnAgentId);
       if (entry === undefined) continue;
+      // A dropped mark leaves nothing to start from, and must not stop the agents after it.
+      if (record.attached === undefined) {
+        this.options.run.forget(record.cairnAgentId);
+        continue;
+      }
+      if (record.switch !== undefined && record.switch.state !== "closed") {
+        this.report({ cairnAgentId: record.cairnAgentId, paneId: this.options.run.pane(record.cairnAgentId, lists.panes)?.paneId,
+          reason: "switch open" });
+        continue;
+      }
       if (!restoreOff) {
         missing.set(record.cairnAgentId, { reason: WAITING_REASON });
         continue;

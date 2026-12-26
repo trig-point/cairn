@@ -697,10 +697,21 @@ void test("a status Herdr has not read yet keeps the last known turn and the res
 });
 
 void test("a listed agent with a saved switch carries what a row may show of it", () => {
-  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION, terminalId: "term-1",
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION, home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" },
     process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
   const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
   const { event } = stampFeedEvent(CLAUDE_LIST, { kind: "ok", records }, "default");
   assert.ok(event.event === "agent.list");
   assert.deepEqual(event.agents[0]?.agent_switch, { id: "switch-1", permissionMode: "bypass", state: "waiting" });
+});
+
+void test("a switch's home follows the list while its agent is listed there, and then stays", () => {
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
+    home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
+  const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
+  const decided = (agents: readonly RawAgentSnapshot[]) => stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default")
+    .decide!(records).filter((update) => "switchHome" in update || "switchClosed" in update);
+  const moved = { ...agent("term-1", "w2:p3", "claude", CLAUDE_SESSION), cwd: "/work", foreground_cwd: "/work/tree" };
+  assert.deepEqual(decided([moved]), [{ cairnAgentId: CLAUDE_ID, switchHome: { paneId: "w2:p3", terminalId: "term-1", cwd: "/work", agentFolder: "/work/tree" } }]);
+  assert.deepEqual(decided([]), []);
 });

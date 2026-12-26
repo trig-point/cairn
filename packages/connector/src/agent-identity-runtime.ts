@@ -114,6 +114,7 @@ export function createAgentIdentities(options: Readonly<{
   sessionSettings?: SessionSettingsReader;
   onDiagnostic: (message: string, error?: unknown) => void;
 }>): ConnectorAgentIdentities {
+  const switches = new AgentIdentityCache(options.path, (message) => options.onDiagnostic(message));
   return {
     ...(options.processReader === undefined ? {} : {
       processes: {
@@ -131,8 +132,9 @@ export function createAgentIdentities(options: Readonly<{
       record: async (record, listedTuples) => await recordAgentIdentity(options.path, record, listedTuples),
       relaunch: async (request) => await relaunchAgentIdentity(options.path, request),
       forget: async (cairnAgentId, launchId) => await deleteAgentIdentity(options.path, cairnAgentId, launchId),
-      saveSwitch: async (candidate) => await saveAgentSwitch(options.path, candidate),
-      cancelSwitch: async (switchId) => await cancelAgentSwitch(options.path, switchId),
+      saveSwitch: async (candidate, checks) => await saveAgentSwitch(options.path, candidate, checks),
+      cancelSwitch: async (switchId, assertWanted) => await cancelAgentSwitch(options.path, switchId, assertWanted),
+      peek: () => switches.current(),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
       newClaudeSessionId: () => randomUUID(),
       openCodexThread: async ({ configArgs, invocation, ...request }) => await openCodexThread({

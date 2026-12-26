@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { shownSwitch } from "./agent-identities.ts";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
@@ -12,6 +13,7 @@ import type {
   ProcessIdentity,
   ProviderTuple,
   SessionRotation,
+  SwitchUpdate,
 } from "./agent-identities.ts";
 import type { HerdrRun } from "./herdr-run.ts";
 
@@ -362,7 +364,7 @@ function attachmentUpdates(
 
 /** The pane's folder, and Claude's own where it differs (a worktree). */
 export function markFolders(agentKind: string, agent: RawAgentSnapshot,
-  attached: AgentIdentityRecord["attached"]): Readonly<{ cwd: string | undefined; agentFolder: string | undefined }> {
+  attached: Readonly<{ cwd?: string; agentFolder?: string }> | undefined): Readonly<{ cwd: string | undefined; agentFolder: string | undefined }> {
   const cwd = agent.cwd || attached?.cwd;
   const front = agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
   return { cwd, agentFolder: front === cwd ? undefined : front };
@@ -433,6 +435,20 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
+/** Until the checked process is proved gone, its terminal's list says where the agent is, or that it left. */
+function switchUpdates(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[]): readonly SwitchUpdate[] {
+  return records.flatMap(({ cairnAgentId, agentKind, tuple, switch: saved }): SwitchUpdate[] => {
+    if (saved === undefined || saved.state === "closed" || saved.goneAtMs !== undefined) return [];
+    const there = agents.filter((agent) => agent.terminal_id === saved.home.terminalId && listedTuple(agent) !== undefined);
+    const own = there.find((agent) => sameListedTuple(agent, tuple));
+    if (own === undefined) return there.length === 0 ? [] : [{ cairnAgentId, switchClosed: "conversation-changed" }];
+    const { cwd = saved.home.cwd, agentFolder } = markFolders(agentKind, own, saved.home);
+    const home = { paneId: own.pane_id ?? saved.home.paneId, terminalId: saved.home.terminalId, cwd,
+      ...(agentFolder === undefined ? {} : { agentFolder }) };
+    return isDeepStrictEqual(home, saved.home) ? [] : [{ cairnAgentId, switchHome: home }];
+  });
+}
+
 function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnapshot, "agent_switch"> {
   return record?.switch === undefined ? {} : { agent_switch: shownSwitch(record.switch) };
 }
@@ -500,9 +516,10 @@ export function stampFeedEvent(
     hints,
     decide: (current) => {
       const now = bindable(current, herdrSession);
+      const switched = switchUpdates(event.agents, now);
       const changes = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
       if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
-      return [...changes.hints, ...changes.attachment?.updates ?? []];
+      return [...changes.hints, ...changes.attachment?.updates ?? [], ...switched];
     },
     launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
     sessionRotations: sessionRotations(agents, records, readings),

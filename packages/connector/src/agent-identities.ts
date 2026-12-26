@@ -73,9 +73,12 @@ export type AgentIdentityRecord = Readonly<{
  * Cancel is refused only while something can still take effect: a start in `starting`, or a sent end
  * of a `waiting` agent not yet proved gone. Whoever stops waiting for a start moves it to `stopped`.
  */
+/** Where the agent is: it follows the list while the checked process lives there, and then stays. */
+export type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
+
 export type SavedSwitch = AgentSwitch & Readonly<{
   sessionId: string;
-  terminalId: string;
+  home: SwitchHome;
   process: ProcessIdentity;
   /** Counts only until the checked process is proved gone. */
   deadlineAtMs: number;
@@ -144,7 +147,11 @@ export type IdentityHintUpdate = Readonly<{
   lastName?: string;
 }>;
 
-export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
+/** What a list says about an open switch: where its agent now is, or that its conversation was left. */
+export type SwitchUpdate = Readonly<{ cairnAgentId: string }>
+  & (Readonly<{ switchHome: SwitchHome }> | Readonly<{ switchClosed: AgentSwitchReason }>);
+
+export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate | SwitchUpdate;
 
 /** What one complete list changes, worked out from the records read under the store's lock. */
 export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
@@ -437,6 +444,7 @@ export type SaveSwitchOutcome =
   | Readonly<{ kind: "saved"; switch: SavedSwitch }>
   | Readonly<{ kind: "another-open" }>
   | Readonly<{ kind: "session-held-twice" }>
+  | Readonly<{ kind: "conversation-changed" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
 export type CancelSwitchOutcome =
@@ -445,8 +453,16 @@ export type CancelSwitchOutcome =
   | Readonly<{ kind: "not-found" }>
   | Readonly<{ kind: "store-unreadable"; reason: string }>;
 
+export type SaveSwitchChecks = Readonly<{
+  /** The caller read a record of this conversation, so one that is gone now is not replaced by a second. */
+  hadRecord?: boolean;
+  /** Throws where the caller no longer waits for the answer; asked last before the write. */
+  assertWanted?: () => void;
+}>;
+
 /** `candidate` carries the switch, and becomes the record of a conversation that had none. */
-export async function saveAgentSwitch(path: string, candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>): Promise<SaveSwitchOutcome> {
+export async function saveAgentSwitch(path: string, candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>,
+  { hadRecord = false, assertWanted = () => undefined }: SaveSwitchChecks = {}): Promise<SaveSwitchOutcome> {
   let outcome: SaveSwitchOutcome = { kind: "saved", switch: candidate.switch };
   await mutateAgentIdentities(path, (records) => {
     const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
@@ -459,21 +475,23 @@ export async function saveAgentSwitch(path: string, candidate: AgentIdentityReco
       outcome = { kind: "session-held-twice" };
       return false;
     }
+    if (owners.length === 0 && hadRecord) {
+      outcome = { kind: "conversation-changed" };
+      return false;
+    }
     const [id, owner] = owners[0] ?? [candidate.cairnAgentId, storedOf(candidate)];
     if (owner.switch !== undefined && owner.switch.state !== "closed" && owners.length > 0) {
       outcome = { kind: "another-open" };
       return false;
     }
-    const { lastName, lastBoundTerminalId, lastBoundPaneId, attached, launchSettings } = candidate;
+    const { lastName, lastBoundTerminalId, lastBoundPaneId, launchSettings, permissionMode } = candidate;
+    assertWanted();
     records.set(id, { ...owner, switch: candidate.switch,
       ...(lastName === undefined ? {} : { lastName }),
       ...(lastBoundTerminalId === undefined ? {} : { lastBoundTerminalId }),
       ...(lastBoundPaneId === undefined ? {} : { lastBoundPaneId }),
-      // The new folders, over what the old mark says about the turn and an earlier try.
-      ...(attached === undefined ? {} : { attached: { ...attached,
-        ...(owner.attached?.working === undefined ? {} : { working: owner.attached.working }),
-        ...(owner.attached?.tried === undefined ? {} : { tried: owner.attached.tried }) } }),
-      ...(owner.launchSettings !== undefined || launchSettings === undefined ? {} : { launchSettings }) });
+      ...(owner.launchSettings !== undefined || launchSettings === undefined ? {}
+        : { launchSettings, ...(permissionMode === undefined ? {} : { permissionMode }) }) });
     return true;
   }, (reason) => {
     outcome = { kind: "store-unreadable", reason };
@@ -481,24 +499,28 @@ export async function saveAgentSwitch(path: string, candidate: AgentIdentityReco
   return outcome;
 }
 
-/** A closed switch is dismissed; an open one is closed, and its mark goes so nothing starts the agent. */
-export async function cancelAgentSwitch(path: string, switchId: string): Promise<CancelSwitchOutcome> {
+/** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
+export function switchInEffect(saved: SavedSwitch): boolean {
+  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.goneAtMs === undefined);
+}
+
+/** A closed switch is dismissed, an open one closed. The restore mark is not this write's to change. */
+export async function cancelAgentSwitch(path: string, switchId: string,
+  assertWanted: () => void = () => undefined): Promise<CancelSwitchOutcome> {
   let outcome: CancelSwitchOutcome = { kind: "not-found" };
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     const saved = found?.[1].switch;
     if (found === undefined || saved === undefined) return false;
     const [id, record] = found;
-    if (saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.goneAtMs === undefined)) {
+    if (switchInEffect(saved)) {
       outcome = { kind: "in-effect" };
       return false;
     }
     const next = { ...record };
     if (saved.state === "closed") delete (next as { switch?: SavedSwitch }).switch;
-    else {
-      next.switch = closedSwitch(saved, "cancelled");
-      delete (next as { attached?: AttachedMark }).attached;
-    }
+    else next.switch = closedSwitch(saved, "cancelled");
+    assertWanted();
     outcome = { kind: "cancelled", switch: next.switch ?? saved };
     records.set(id, next);
     return true;
@@ -512,9 +534,14 @@ function closedSwitch(saved: SavedSwitch, reason: AgentSwitchReason): SavedSwitc
   return { ...saved, state: "closed", reason };
 }
 
-/** An open switch ends with the conversation it was asked for. */
+/** Cancel and dismiss of a missing agent, as one write with the removal of its mark. */
+export function dismissedSwitch(saved: SavedSwitch): SavedSwitch | undefined {
+  return saved.state === "closed" ? undefined : closedSwitch(saved, "cancelled");
+}
+
+/** An open switch ends with the conversation it was asked for, until its process is proved gone. */
 function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
-  return record.switch === undefined || record.switch.state === "closed" ? {}
+  return record.switch === undefined || record.switch.state === "closed" || record.switch.goneAtMs !== undefined ? {}
     : { switch: closedSwitch(record.switch, "conversation-changed") };
 }
 
@@ -536,6 +563,20 @@ export async function updateAgentSwitch(path: string, switchId: string, change: 
 
 /** A launch process is written once, and not to a record that was relaunched since it was read. */
 function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
+  if ("switchHome" in update) {
+    return current.switch === undefined ? undefined : { ...current, switch: { ...current.switch, home: { ...update.switchHome } } };
+  }
+  if ("switchClosed" in update) {
+    if (update.switchClosed === "cancelled") {
+      const next = { ...current };
+      const kept = current.switch === undefined ? undefined : dismissedSwitch(current.switch);
+      if (kept === undefined) delete (next as { switch?: SavedSwitch }).switch;
+      else next.switch = kept;
+      return next;
+    }
+    const closed = switchLeftBehind(current);
+    return closed.switch === undefined ? undefined : { ...current, ...closed };
+  }
   if ("launchProcess" in update) {
     const stale = current.launchProcess !== undefined
       || current.launchId !== update.launchId
@@ -544,11 +585,7 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
     return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
   }
   if ("attached" in update) {
-    if (update.attached !== null) {
-      return { ...current, attached: { ...update.attached }, ...(update.attached.otherSession === true ? switchLeftBehind(current) : {}) };
-    }
-    // The folder is where an open switch starts the agent again, however long it has been away.
-    if (current.switch !== undefined && current.switch.state !== "closed") return current;
+    if (update.attached !== null) return { ...current, attached: { ...update.attached } };
     const unmarked = { ...current };
     delete (unmarked as { attached?: AttachedMark }).attached;
     return unmarked;
@@ -765,8 +802,9 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
   if (!isRecord(value)) return undefined;
   const process = parseProcessIdentity(value.process);
   const route = value.expectedRoute === undefined ? undefined : managedRouteSchema.safeParse(value.expectedRoute);
-  const { sessionId, terminalId, deadlineAtMs, paidKey, endSentAtMs, goneAtMs } = value;
-  if (process === undefined || route?.success === false || !isText(sessionId) || !isText(terminalId) || !isTime(deadlineAtMs)
+  const { sessionId, deadlineAtMs, paidKey, endSentAtMs, goneAtMs } = value;
+  const home = storedHome(value.home);
+  if (process === undefined || route?.success === false || !isText(sessionId) || home === undefined || !isTime(deadlineAtMs)
     || (paidKey !== undefined && !isText(paidKey)) || (endSentAtMs !== undefined && !isTime(endSentAtMs))
     || (goneAtMs !== undefined && !isTime(goneAtMs))) return undefined;
   let shown: AgentSwitch;
@@ -776,13 +814,20 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     throw error;
   }
   return { switch: {
-    ...shown, sessionId, terminalId, process, deadlineAtMs,
+    ...shown, sessionId, home, process, deadlineAtMs,
     ...(route === undefined ? {} : { expectedRoute: route.data }),
     ...(paidKey === undefined ? {} : { paidKey }),
     ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     ...(value.written === true ? { written: true as const } : {}),
   } };
+}
+
+function storedHome(value: unknown): SwitchHome | undefined {
+  if (!isRecord(value)) return undefined;
+  const { paneId, terminalId, cwd, agentFolder } = value;
+  if (!isText(paneId) || !isText(terminalId) || !isText(cwd) || (agentFolder !== undefined && !isText(agentFolder))) return undefined;
+  return { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) };
 }
 
 function isTime(value: unknown): value is number {

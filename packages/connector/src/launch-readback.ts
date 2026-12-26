@@ -42,7 +42,7 @@ export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: n
 }
 
 export function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
-  const bypass = argv.includes("--dangerously-skip-permissions") || argv.includes("--permission-mode=bypassPermissions")
+  const bypass = argv.includes("--permission-mode=bypassPermissions")
     || argv.some((token, at) => token === "--permission-mode" && argv[at + 1] === "bypassPermissions");
   return bypass ? "bypass" : "default";
 }

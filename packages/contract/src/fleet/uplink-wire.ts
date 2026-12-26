@@ -1,3 +1,4 @@
+import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
@@ -601,6 +602,7 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "Launch route cannot be confirmed",
   "Herdr refused the launch.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
+  ...Object.values(AGENT_SWITCH_REFUSALS),
 ] as const);
 
 export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
@@ -5121,7 +5123,7 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   const reasonFields = Object.keys(reason);
   const code = requiredString(reason, "code");
   if (reasonFields.some((fieldName) => fieldName !== "code"
-    && !(action === "agent.start" && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
+    && !((action === "agent.start" || action === "agent.switch") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
     && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
     && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {

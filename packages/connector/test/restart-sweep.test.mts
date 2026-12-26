@@ -1253,3 +1253,113 @@ void test("a paid conversation with no way to stay paid is refused once, not tri
   await made.list([pane(1)]);
   assert.deepEqual([made.reasons(), made.state.started.length], [["paid key"], 1]);
 });
+
+const SWITCHES = {
+  none: undefined,
+  waiting: {},
+  "waiting, process gone": { goneAtMs: 5 },
+  stopped: { state: "stopped", reason: "start-unconfirmed", goneAtMs: 5 },
+  closed: { state: "closed", reason: "not-stopped" },
+} as const;
+
+const switched = (changes: object) => ({ id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: sessionOf(1),
+  home: { paneId: "w1:p1", terminalId: "old-1", cwd: FOLDER }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 900_000,
+  ...changes }) as NonNullable<AgentIdentityRecord["switch"]>;
+
+/** What the binder writes for one list of the panes as they were before any restart. */
+async function bindList(path: string, agents: readonly RawAgentSnapshot[], counts: { since: ReadonlyMap<string, number> }, nowMs: number) {
+  const view = { panes: [pane(1, { terminalId: "old-1" }), pane(2, { terminalId: "old-2" })], run: undefined, counts, nowMs };
+  const stamped = stampFeedEvent({ event: "agent.list", agents }, await readAgentIdentities(path), "default", () => undefined, view);
+  await rewriteIdentityHints(path, [stamped.decide!]);
+  counts.since = stamped.goneSince ?? counts.since;
+}
+
+/**
+ * Each cell: the sessions started after a Herdr restart (2 is an ordinary agent listed after the switched one),
+ * then the switch and the restore mark of the switched one.
+ */
+void test("an open switch, a Herdr restart, a left conversation, cancel and dismiss leave every other agent's restore alone", async (context) => {
+  const second = agent(2, "old-2");
+  const table: Record<keyof typeof SWITCHES, Record<string, string>> = {
+    none: {
+      restart: "1,2 none tried", "ended by hand": "2 none unmarked", clear: "2 none marked", "resume of another record": "3,2 none unmarked",
+      "another agent": "1,2 none tried", dismiss: "2 none unmarked",
+    },
+    waiting: {
+      restart: "2 waiting marked", "ended by hand": "2 waiting unmarked", clear: "2 closed:conversation-changed marked",
+      "resume of another record": "3,2 closed:conversation-changed unmarked", "another agent": "1,2 closed:conversation-changed tried",
+      cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+    },
+    "waiting, process gone": {
+      restart: "2 waiting marked", "ended by hand": "2 waiting unmarked", clear: "2 waiting marked",
+      "resume of another record": "3,2 waiting unmarked", "another agent": "2 waiting marked",
+      cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+    },
+    stopped: {
+      restart: "2 stopped:start-unconfirmed marked", "ended by hand": "2 stopped:start-unconfirmed unmarked",
+      clear: "2 stopped:start-unconfirmed marked", "resume of another record": "3,2 stopped:start-unconfirmed unmarked",
+      "another agent": "2 stopped:start-unconfirmed marked", cancel: "2 closed:cancelled unmarked", dismiss: "2 closed:cancelled unmarked",
+    },
+    closed: {
+      restart: "1,2 closed:not-stopped tried", "ended by hand": "2 closed:not-stopped unmarked", clear: "2 closed:not-stopped marked",
+      "resume of another record": "3,2 closed:not-stopped unmarked", "another agent": "1,2 closed:not-stopped tried",
+      cancel: "2 none unmarked", dismiss: "2 none unmarked",
+    },
+  };
+  const got: Record<string, Record<string, string>> = {};
+  for (const [state, cells] of Object.entries(table)) {
+    for (const event of Object.keys(cells)) {
+      const changes = SWITCHES[state as keyof typeof SWITCHES];
+      const first = record(1, changes === undefined ? {} : { switch: switched(changes) });
+      const other = event === "resume of another record" ? [record(3, { attached: undefined as never, lastBoundTerminalId: "gone-3", lastBoundPaneId: "w9:p9" })] : [];
+      const made = await rig(context, [first, record(2, { lastBoundTerminalId: "old-2" }), ...other]);
+      const counts = { since: new Map<string, number>() };
+      const lists: Record<string, readonly RawAgentSnapshot[]> = {
+        "ended by hand": [second],
+        clear: [agent(1, "old-1", "w1:p1", sessionOf(9)), second],
+        "resume of another record": [{ ...agent(1, "old-1", "w1:p1", sessionOf(3)), cwd: FOLDER }, second],
+        "another agent": [{ ...newCodex, terminal_id: "old-1" }, second],
+      };
+      const before = lists[event];
+      if (before !== undefined) await bindList(made.path, before, counts, 0);
+      if (event === "ended by hand") await bindList(made.path, before!, counts, 60_000);
+      // Herdr restores a pane with the conversation it last held.
+      const panes = [pane(1, event === "resume of another record" ? { session: tupleOf(3) } : {}), pane(2)];
+      if (event === "cancel" || event === "dismiss") {
+        made.state.ready = false;
+        await made.list(panes);
+        if (event === "cancel") assert.equal(await made.sweep.cancelSwitch(idOf(1), () => undefined), "cancelled", state);
+        else await made.sweep.answer(idOf(1));
+        made.state.ready = true;
+      }
+      await made.list(panes);
+      const store = await readAgentIdentities(made.path);
+      assert.ok(store.kind === "ok");
+      const after = store.records.find((entry) => entry.cairnAgentId === idOf(1))!;
+      const started = made.state.started.map((target) => Number(target.sessionId.slice(-2))).sort((a, b) => (a === 2 ? 1 : b === 2 ? -1 : a - b));
+      const shown = after.switch === undefined ? "none" : [after.switch.state, after.switch.reason].filter(Boolean).join(":");
+      const mark = after.attached === undefined ? "unmarked" : after.attached.tried === undefined ? "marked" : "tried";
+      (got[state] ??= {})[event] = `${started.join(",")} ${shown} ${mark}`;
+    }
+  }
+  assert.deepEqual(got, table);
+});
+
+void test("the not-back entry carries the open switch, and neither the paid key's name nor the route", async (context) => {
+  const made = await rig(context, [record(1, { switch: switched({ paidKey: "secret-key-name", expectedRoute: { label: "Gemini gateway", revision: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" } }) })]);
+  await made.list([pane(1)]);
+  const answer = await made.sweep.answer();
+  assert.ok(answer.state === "listed");
+  assert.deepEqual([answer.entries[0]?.reason, answer.entries[0]?.switch], ["switch open", { id: "switch-1", permissionMode: "bypass", state: "waiting" }]);
+  assert.doesNotMatch(JSON.stringify(answer), /secret|e{64}/u);
+});
+
+void test("a mark dropped before the pass stops no agent listed after it", async (context) => {
+  const made = await rig(context, [record(1), record(2)]);
+  made.state.ready = false;
+  await made.list([pane(1), pane(2)]);
+  await rewriteIdentityHints(made.path, [{ cairnAgentId: idOf(1), attached: null }]);
+  made.state.ready = true;
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual(made.state.started.map((target) => target.sessionId), [sessionOf(2)]);
+});
