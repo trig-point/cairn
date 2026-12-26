@@ -1,3 +1,4 @@
+import type { MonotonicClock } from "@cairn/herdr-client";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type {
   AgentFeedSubscribeMessage,
@@ -135,6 +136,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   ownerIdentityScheduler?: OwnerIdentityScheduler;
   paneSources?: PaneSourceProvider;
   paneAttachOptions?: PaneAttachRuntimeOptions;
+  monotonicNow?: MonotonicClock | undefined;
   inputHandler?: SessionInputHandler;
   reportPrompts?: ReportPrompts;
   resolvePromptSender?: (message: SessionPromptMessage, context: RouterHandlerContext) => PromptSender | undefined;
@@ -294,7 +296,7 @@ export class FeedLeaseRouterController {
     this.feedConsumer = feedConsumer;
     this.leases = leases;
     this.diagnostics = diagnostics;
-    this.openPaneStreamLog = createPaneStreamLog(diagnostics);
+    this.openPaneStreamLog = createPaneStreamLog(diagnostics, options.monotonicNow);
     this.paneSources = options.paneSources ?? new UnavailablePaneSourceProvider();
     this.paneAttachOptions = options.paneAttachOptions;
     this.inputHandler = options.inputHandler;
@@ -857,6 +859,8 @@ export class FeedLeaseRouterController {
     }
     const predecessor = this.paneAttachments.get(key);
     const abortController = new AbortController();
+    // Its end is logged before the new stream says it was attached again.
+    predecessor?.log.end("replaced by a new attach");
     const attachment: PaneAttachment = {
       key,
       context,

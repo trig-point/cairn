@@ -1051,6 +1051,7 @@ void test("a terminal stream logs the seconds since its last output when the pag
   const state = viewWorld(context);
   const page = state.viewer();
   await page.streaming();
+  state.clock.now += 10_000;
   state.pane.output("private-terminal-text");
   await page.next();
   // The send is stamped once it completes, a turn after the frame arrives.
@@ -1059,12 +1060,15 @@ void test("a terminal stream logs the seconds since its last output when the pag
   page.detach();
   await page.next();
   await page.streaming();
+  await page.streaming();
   state.pane.fail("source words that stay out");
   await page.next();
   assert.deepEqual(logged(state.lines), [
     `pane stream start {"machine":"member-a","pane":"p1"}`,
     `pane stream end {"machine":"member-a","pane":"p1","reason":"detached"}`,
     `pane stream attached again on this connection {"machine":"member-a","pane":"p1","secondsSinceOutput":42}`,
+    `pane stream end {"machine":"member-a","pane":"p1","reason":"replaced by a new attach"}`,
+    `pane stream attached again on this connection {"machine":"member-a","pane":"p1","secondsSinceOutput":0}`,
     `pane stream end {"machine":"member-a","pane":"p1","reason":"resync required: stream-closed"}`,
   ]);
 });

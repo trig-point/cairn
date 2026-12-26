@@ -1826,3 +1826,32 @@ void test("screens that only look like a dialog stay no question", () => {
     assert.equal(parseInteraction(screen, "claude"), undefined, name);
   }
 });
+
+const cursorOnRow = (screen: string, row: number): string =>
+  screen.replace("❯ 1.", "  1.").replace(new RegExp(`  (?=${String(row)}\\. )`, "u"), "❯ ");
+
+void test("an exit dialog is the same question with the cursor on any row", () => {
+  for (const [screen, rows] of [[BACKGROUND_EXIT, 3], [WORKTREE_EXIT, 2]] as const) {
+    for (let row = 1; row <= rows; row += 1) {
+      const moved = cursorOnRow(screen, row);
+      assert.equal(parseInteraction(moved, "claude")?.selectedOptionIndex, row - 1, moved);
+      assert.equal(questionIdentity(requireInteraction(moved)), questionIdentity(requireInteraction(screen)));
+    }
+  }
+});
+
+void test("a question without a mark keeps its free-text field when the footer wraps inside its cancel key", () => {
+  const [first, onField] = ["claude-free-text-tabs-first-ansi.txt", "claude-free-text-tabs-field-selected-ansi.txt"]
+    .map((name) => requireInteraction(readPromptFixture(name).replace("Which deployment colour?", "Pick a deployment colour")));
+  assert.equal(onField!.selectedOptionIndex, 2);
+  assert.equal(acceptsFreeText(onField!), true);
+  assert.equal(questionIdentity(onField!), questionIdentity(first!));
+});
+
+void test("answering the folder trust dialog moves to the chosen row and presses Enter", async () => {
+  const port = new MenuPort(FOLDER_TRUST, [CLAUDE_IDLE_FIXTURE]);
+  const handler = steppedHandler(port);
+  const message = answerMessageFor(handler, FOLDER_TRUST, { answer: "Yes, I trust this folder" });
+  assert.equal((await handler.handleClientMessage(message)).type, "question.answer.accepted");
+  assert.deepEqual(port.writes, [["keys", ["Down", "Enter"]]]);
+});

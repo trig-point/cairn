@@ -202,6 +202,8 @@ export function createTerminalView(options: TerminalViewOptions) {
     let own = streams.get(context);
     if (own === undefined) streams.set(context, own = new Map<string, Stream>());
     const predecessor = own.get(row.id);
+    // Its end is logged before the new stream says it was attached again.
+    predecessor?.log.end("replaced by a new attach");
     const stream: Stream = { context, requestId, terminalId: row.id, abort: new AbortController(),
       log: openLog(context, nodeId, paneId), acknowledged: false, released: false };
     own.set(row.id, stream);
