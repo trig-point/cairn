@@ -4,7 +4,7 @@ import { Deadline, type DaemonRequestOptions, type MonotonicClock } from "@cairn
 import type { ProcessIdentity } from "../agent-identities.ts";
 import type { ProcessReadBounds } from "../agent-process-reader.ts";
 import { readGeminiChildEnvironment } from "../gemini-launch-env.ts";
-import { isMarkedGeminiAgent, WINDOWS_GEMINI_PROOF_MS, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
+import { isMarkedGeminiAgent, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
 import { geminiLaunchOwner, isRunning } from "../gemini-windows-launcher.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { agentProcessId, harnessArgv, programName } from "../launch-readback.ts";
@@ -16,6 +16,8 @@ import type { GeminiGatewayLane, StartAttempts } from "./start-attempts.ts";
 const UNROUTED = "unrouted-agy";
 const UNREAD = "agy-could-not-check";
 const GRACE_MS = 2_000;
+/** The agent list's own limit on Windows: no write waits on it, and a full proof was measured at up to 7 s on a loaded machine. */
+export const WINDOWS_GEMINI_LIST_PROOF_MS = 15_000;
 type Refusal = typeof UNROUTED | typeof UNREAD;
 /** A proven Windows verdict keeps what it rested on, and the starter that holds agy's process. */
 type Verdict = { status: "clear" | "verified" | Refusal; process?: ProcessIdentity; laneId?: string; terminalId?: string; proof?: string;
@@ -64,14 +66,15 @@ export class UnroutedGemini {
       const lane = this.lane(target, geminiSessionOf(agent.agent_session));
       if (this.observing.get(paneId) !== generation) {
         this.observing.set(paneId, generation);
-        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_GEMINI_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id, true).finally(() => {
+        void this.refusal(paneId, generation, Deadline.after(this.options.windows === undefined ? GRACE_MS : WINDOWS_GEMINI_LIST_PROOF_MS, this.options.clock), undefined, undefined, agent.terminal_id, true).finally(() => {
           if (this.observing.get(paneId) === generation) this.observing.delete(paneId);
         });
       }
       const last = this.lastStatus.get(paneId);
       const session = geminiSessionOf(agent.agent_session);
       const verified = last?.status === "verified" && last.terminalId === agent.terminal_id
-        && (session === undefined || last.conversation === undefined || last.conversation === session);
+        // /clear and /resume move the conversation; elsewhere the session sync records that before it matters.
+        && (this.options.windows === undefined || session === undefined || last.conversation === undefined || last.conversation === session);
       const refused = (last?.status === UNROUTED || last?.status === UNREAD) && last.terminalId === agent.terminal_id;
       return lane === null || (lane !== undefined && (!verified || served !== true)) || refused
         ? { ...agent, interactive_ready: false } : agent;
@@ -114,7 +117,7 @@ export class UnroutedGemini {
   private lane(target: Pick<GeminiGatewayLane, "paneId" | "workspaceId" | "terminalId">, session: string | undefined): GeminiGatewayLane | null | undefined {
     try {
       const identity = this.options.daemonIdentity();
-      if (identity !== undefined) return this.options.attempts.geminiGatewayLane(target, identity, session);
+      if (identity !== undefined) return this.options.attempts.geminiGatewayLane(target, identity, session, this.options.windows !== undefined);
       // A Windows pipe has no socket identity; only a pane or conversation the gateway used is unreadable.
       const { attempts } = this.options;
       return attempts.hasGeminiGatewayLane(target.paneId)
@@ -175,7 +178,9 @@ export class UnroutedGemini {
     const argv = foregroundArgv(info);
     if (argv === undefined || deadline.expired()) return { status: UNREAD, terminalId };
     const pid = agentProcessId(info);
-    if (pid === undefined || !isAgy(info)) return { status: recorded === undefined ? "clear" : UNROUTED, terminalId };
+    if (pid === undefined || !isAgy(info)) {
+      return { status: recorded === undefined ? "clear" : recorded.unsavedDaemon === undefined ? UNROUTED : UNREAD, terminalId };
+    }
     const conversation = conversationOf(argv, reported);
     const lane = recorded ?? this.lane(target, conversation);
     if (lane === null) return { status: UNREAD, terminalId };
@@ -207,23 +212,30 @@ export class UnroutedGemini {
     const { terminalId } = target;
     const { expectedGeneration, deadline } = request;
     if (this.options.coverage().served !== true) return { status: UNREAD, terminalId };
-    const proof = this.proofKey(target, lane, conversation ?? reported, pid, info, expectedGeneration);
+    const proof = this.proofKey(target, lane, pid, info, expectedGeneration);
     // Windows proves through PowerShell, too slow to repeat on every agent list; writes and the stop never reuse.
+    const seen = conversation ?? reported;
     const kept = this.proven(target.paneId, proof);
-    if (reuse && kept !== undefined) {
-      return { ...verifiedConversation(attempts, lane, terminalId, conversation ?? reported), proof: kept.proof!, starter: kept.starter!,
-        conversation: kept.conversation! };
+    // A new agy has no conversation until its first prompt. Its first one is no change; another one is a new proof.
+    if (reuse && kept !== undefined && (kept.conversation === undefined || kept.conversation === seen)) {
+      const verdict = verifiedConversation(attempts, lane, terminalId, seen);
+      return verdict.status !== "verified" ? verdict
+        : { ...verdict, proof: kept.proof!, starter: kept.starter!, ...(seen !== undefined && { conversation: seen }) };
     }
     const birth = await readBirth(pid, { timeoutMs: deadline.remainingMs(), signal });
     if (this.options.generation() !== expectedGeneration) return { status: UNREAD, terminalId };
     if (birth === undefined || deadline.expired()) return this.slow(target, proof, deadline);
     const marked = lane.terminalId === terminalId ? await this.verifyMark(lane, info, birth, expectedGeneration, request, signal) : "unmarked";
     if (marked === "unread") return this.slow(target, proof, deadline);
+    // Nothing says this launch is of another Herdr, so only the record's proof of this agy decides, and it saves the answer.
+    if (lane.unsavedDaemon !== undefined) {
+      if (marked !== "verified") return { status: UNREAD, terminalId };
+      attempts.saveGeminiLaunchDaemon(lane.id, lane.unsavedDaemon);
+    }
     if (marked === "stale") return { status: UNROUTED, terminalId };
     if (marked === "verified") {
       const verdict = verifiedConversation(attempts, lane, terminalId, conversation ?? reported);
       const starter = proof === undefined || verdict.status !== "verified" ? undefined : await this.starterOf(lane);
-      const seen = conversation ?? reported;
       return { ...verdict, ...(starter !== undefined && { proof: proof!, starter }), ...(seen !== undefined && { conversation: seen }) };
     }
     return conversation !== undefined && attempts.geminiLaneHolds(lane.id, conversation)
@@ -250,13 +262,13 @@ export class UnroutedGemini {
   }
 
   /** All a Windows proof rests on that costs no process read. */
-  private proofKey(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, lane: GeminiGatewayLane, conversation: string | undefined,
+  private proofKey(target: Pick<GeminiGatewayLane, "paneId" | "terminalId">, lane: GeminiGatewayLane, 
     pid: number, info: unknown, generation: number): string | undefined {
     const { baseUrl } = this.options.coverage();
     if (this.options.windows === undefined || !lane.currentDaemon || lane.terminalId !== target.terminalId
       || lane.marker.childEnv === undefined || baseUrl !== lane.marker.childEnv.set.GOOGLE_GEMINI_BASE_URL
       || markedProcess(info, lane.marker) !== pid) return undefined;
-    return JSON.stringify([target.terminalId, pid, generation, lane.id, conversation, foregroundArgv(info), baseUrl]);
+    return JSON.stringify([target.terminalId, pid, generation, lane.id, foregroundArgv(info), baseUrl]);
   }
 
   /** A read that ran out of time says nothing new about a process already proven; any other failure does. */
@@ -283,7 +295,7 @@ export class UnroutedGemini {
     if (request.deadline.expired() || this.options.generation() !== generation) return "unread";
     const { served, baseUrl } = this.options.coverage();
     if (served !== true || baseUrl === undefined) return "unread";
-    return lane.currentDaemon && baseUrl === expected.set.GOOGLE_GEMINI_BASE_URL && markedProcess(reread.process_info, lane.marker) === pid
+    return (lane.currentDaemon || lane.unsavedDaemon !== undefined) && baseUrl === expected.set.GOOGLE_GEMINI_BASE_URL && markedProcess(reread.process_info, lane.marker) === pid
       ? "verified" : "stale";
   }
 

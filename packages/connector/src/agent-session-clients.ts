@@ -88,7 +88,7 @@ export async function createGeminiAcpClient(
   environment: NodeJS.ProcessEnv,
   route: GeminiGatewayLaunchRoute | undefined,
   seams: Readonly<{ platform?: NodeJS.Platform; readHelp?: typeof readAgyAcpHelp; resolveAgy?: WindowsAgyResolver | undefined; windowsPrivacy?: AcpFolderPrivacy;
-    startChild?: (args: readonly string[], env: NodeJS.ProcessEnv) => MuseServeChild }> = {},
+    startChild?: (args: readonly string[], env: NodeJS.ProcessEnv, executable: string) => MuseServeChild }> = {},
 ): Promise<MuseServeClient> {
   const platform = seams.platform ?? process.platform;
   const configured = environment[AGY_PATH_KEY];
@@ -108,7 +108,7 @@ export async function createGeminiAcpClient(
   return new MuseServeClient({
     executablePath,
     commandArgs,
-    ...(seams.startChild === undefined ? {} : { startChild: () => seams.startChild!(commandArgs, env) }),
+    ...(seams.startChild === undefined ? {} : { startChild: () => seams.startChild!(commandArgs, env, executablePath) }),
     initializeParams: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cairn_connector", version: clientVersion } },
     sendInitialized: false,
     label: "agy acp",

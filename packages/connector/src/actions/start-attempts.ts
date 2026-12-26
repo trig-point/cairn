@@ -21,7 +21,9 @@ export type ReadyProof = ProcessIdentity & Readonly<{ sequence: number; argvDige
 export type LaunchProofTarget = Pick<WorkspaceCreateActionResult, "workspaceId" | "paneId" | "terminalId">;
 type LaunchCandidate = { id: string; marker: LaunchEvidence; process: ProcessIdentity };
 type CandidateScope = { generation: number; leg: string } | { daemonIdentity: string };
-export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; currentDaemon: boolean }>;
+export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; currentDaemon: boolean;
+  /** The running Herdr, for a launch that was saved without one: unread, never another Herdr. */
+  unsavedDaemon?: string }>;
 const GATEWAY_LANE_ROWS = `
   FROM start_attempts AS attempts JOIN start_receipts USING (id)
   LEFT JOIN launch_settlements ON attempt = attempts.id
@@ -525,11 +527,12 @@ export class StartAttempts {
     return this.readLaunchCandidates(target, { generation, leg });
   }
 
-  public geminiGatewayLane(target: LaunchProofTarget, daemonIdentity: string, session?: string): GeminiGatewayLane | undefined {
+  /** `unsaved` also finds this terminal's launch that was saved without its Herdr, as Windows can leave one. */
+  public geminiGatewayLane(target: LaunchProofTarget, daemonIdentity: string, session?: string, unsaved = false): GeminiGatewayLane | undefined {
     const database = this.existingDatabase();
     if (database === undefined) return undefined;
     const row = database.prepare(`
-      SELECT attempts.id, terminal, daemon = ? AS currentDaemon,
+      SELECT attempts.id, terminal, daemon = ? AS currentDaemon, daemon IS NULL AS daemonUnsaved,
         CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
       FROM (
         SELECT attempts.id, attempts.terminal, attempts.rowid AS receiptOrder, start_receipts.result,
@@ -538,18 +541,27 @@ export class StartAttempts {
           json_extract(result, '$.result.sessionId') AS bound, json_extract(result, '$.expectedSessionId') AS expected
         ${GATEWAY_LANE_ROWS} AND workspace = ?
       ) AS attempts
-      WHERE (terminal = ? AND daemon = ? AND released IS NOT 1) OR ? IN (bound, expected)
+      WHERE (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) OR ? IN (bound, expected)
         OR id IN (SELECT start FROM gemini_conversations WHERE session = ?)
-      ORDER BY (terminal = ? AND daemon = ? AND released IS NOT 1) DESC, receiptOrder DESC LIMIT 1
-    `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, session ?? null,
-      session ?? null, target.terminalId, daemonIdentity);
+      ORDER BY (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) DESC, receiptOrder DESC LIMIT 1
+    `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, Number(unsaved), session ?? null,
+      session ?? null, target.terminalId, daemonIdentity, Number(unsaved));
     if (row === undefined) return undefined;
     const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
     if (typeof row.id !== "string" || typeof row.terminal !== "string" || receipt?.launch?.childEnv === undefined) {
       throw new Error("Unreadable Gemini gateway receipt");
     }
     return { ...target, id: row.id, terminalId: row.terminal, marker: receipt.launch,
-      currentDaemon: row.currentDaemon === 1 };
+      currentDaemon: row.currentDaemon === 1, ...(unsaved && row.daemonUnsaved === 1 && { unsavedDaemon: daemonIdentity }) };
+  }
+
+  /** Never replaces a saved identity. The sample is what the launch proof reads; the receipt stands until there is one. */
+  public saveGeminiLaunchDaemon(id: string, daemonIdentity: string): void {
+    this.open().prepare(`
+      UPDATE start_receipts SET result = json_set(result, '$.daemonIdentity', ?),
+        sample = CASE WHEN sample IS NULL THEN NULL ELSE json_set(sample, '$.daemonIdentity', ?) END
+      WHERE id = ? AND COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) IS NULL
+    `).run(daemonIdentity, daemonIdentity, id);
   }
 
   /** The gateway lane this terminal was started by, wherever the pane has moved to since. */

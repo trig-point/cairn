@@ -19,7 +19,7 @@ import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } 
 import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows-agy.ts";
 import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
-import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
+import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
@@ -699,7 +699,6 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
-/** From the typed line: node and agy start, the record, the start time and the proof, which alone takes seconds cold. */
 const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 /** A launch with no running process and unchanged this long is swept, before the next launch here. */
 const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
@@ -1222,8 +1221,10 @@ export class ActionExecutor {
     };
   }
 
-  private async requireRoutedGemini(entry: PendingAction, paneId: string, foreground?: unknown): Promise<void> {
-    const refusal = await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, entry.deadline, entry.abort.signal, foreground);
+  /** `reuse` rests on the proof the agent list already made: a full Windows one outlasts a prompt's or a readiness read's time. */
+  private async requireRoutedGemini(entry: PendingAction, paneId: string, foreground?: unknown, reuse = false): Promise<void> {
+    const refusal = await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, entry.deadline, entry.abort.signal, foreground,
+      undefined, reuse);
     if (refusal !== undefined) throw new ActionRefusalError(refusal, refusal);
   }
 
@@ -2793,7 +2794,7 @@ export class ActionExecutor {
         { target: payload.paneId, text: images?.text ?? payload.text },
         "agent_prompted",
         undefined,
-        checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId) } : undefined,
+        checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId, undefined, true) } : undefined,
       );
     } catch (error: unknown) {
       await images?.afterFailure();
@@ -5772,6 +5773,7 @@ export class ActionExecutor {
       foreground = this.markedLaunchForeground(entry, paneId, terminalId, launcher.marker, process);
       const { matches } = foreground;
       launch.stillForeground = matches;
+      if (this.windowsGemini(launcher)) await this.proveForTheList(entry, paneId, terminalId);
       let renamed = false;
       const attemptId = request.payload.attempt?.id;
       const readySample = attemptId === undefined ? undefined
@@ -5901,6 +5903,16 @@ export class ActionExecutor {
       if (!sent) throw error;
       this.onDiagnostic("Managed launch input acknowledgement unavailable", error);
     }
+  }
+
+  /**
+   * Leaves the unrouted check's proof made before a Windows start answers or reports ready: its brief follows at once, and a
+   * write has no time for a full proof. The start itself does not depend on the answer.
+   */
+  private async proveForTheList(entry: PendingAction, paneId: string, terminalId: string): Promise<void> {
+    const limit = Math.min(WINDOWS_GEMINI_LIST_PROOF_MS, Math.max(0, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS));
+    await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, Deadline.after(limit, this.clock), entry.abort.signal,
+      undefined, terminalId, true);
   }
 
   private windowsGemini(launcher: PreparedManagedLauncher): boolean {
@@ -6661,7 +6673,7 @@ export class ActionExecutor {
         "pane_process_info",
       );
       const paneId = entry.request.payload.paneId;
-      if (this.unroutedGemini?.tracks(paneId, processResult.process_info)) await this.requireRoutedGemini(entry, paneId, processResult.process_info);
+      if (this.unroutedGemini?.tracks(paneId, processResult.process_info)) await this.requireRoutedGemini(entry, paneId, processResult.process_info, true);
       return isShellAlone(asOptionalRecord(processResult.process_info));
     } catch (error: unknown) {
       if (error instanceof ActionRefusalError || error instanceof HerdrDaemonGenerationError

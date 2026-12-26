@@ -28,7 +28,7 @@ import {
   type ProcessTablePort,
 } from "../src/actions/executor.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
-import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
+import { UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "../src/actions/unrouted-gemini.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { takeGeminiArguments } from "../src/gemini-launch-claim.ts";
@@ -1709,12 +1709,12 @@ void test("the Windows unrouted check proves agy from the starter's record and k
     coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
     listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => assert.fail("nothing is stopped"),
     windows: { prepare: () => Promise.resolve(),
-      privacy: { makePrivateDirectory: () => Promise.resolve(true), fileIsPrivate: () => { if (slowList) clock.advance(6_000); return Promise.resolve(true); } } },
+      privacy: { makePrivateDirectory: () => Promise.resolve(true), fileIsPrivate: () => { if (slowList) clock.advance(WINDOWS_GEMINI_LIST_PROOF_MS + 1); return Promise.resolve(true); } } },
     read: method => Promise.resolve(method === "pane.get"
       ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy" } }
       : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv }] } }),
     readBirth: target => {
-      if (slow) clock.advance(6_000);
+      if (slow) clock.advance(WINDOWS_GEMINI_LIST_PROOF_MS + 1);
       return Promise.resolve({ pid: target, startedAtMs: 11_000 });
     },
   });
@@ -1750,7 +1750,7 @@ void test("one idle Windows gateway agy is proven once, and again only when what
   const counted = () => { calls += 1; return Promise.resolve(true); };
   let status = "idle";
   let shown: readonly string[] = argv;
-  const pid = 11;
+  let pid = 11;
   const detector = new UnroutedGemini({
     attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
     coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => "windows:5:5000",
@@ -1778,8 +1778,23 @@ void test("one idle Windows gateway agy is proven once, and again only when what
   // A start time and two access list reads.
   assert.equal(await lists(1), 3);
   assert.equal(await lists(5), 0);
-  // Herdr naming another conversation is a new key, with the same process and arguments.
+  // A write rests on that proof: a full one would outlast the prompt's own time, and another process is refused.
+  const write = () => detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(2_000, clock.clock), undefined, undefined, undefined, true);
+  const proofCalls = calls;
+  assert.equal(await write(), undefined);
+  assert.equal(calls, proofCalls);
+  const proven = pid;
+  pid = proven + 1;
+  assert.notEqual(await write(), undefined);
+  pid = proven;
+  assert.ok(await lists(1) > 0);
+  // A new agy has no conversation until its first prompt: that one appearing is the same process and launch.
   session = "44444444-4444-4444-8444-444444444444";
+  const before1 = calls;
+  assert.equal(await write(), undefined);
+  assert.equal(calls, before1);
+  // Herdr naming another conversation is a new key, with the same process and arguments.
+  session = "55555555-5555-4555-8555-555555555555";
   assert.ok(await lists(1) > 0);
   session = undefined;
   assert.equal(await lists(1), 3);
@@ -1838,4 +1853,59 @@ void test("a Windows proof that can't be read refuses, stops nothing and marks n
   assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), "agy-could-not-check");
   assert.equal(await detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock)), "agy-could-not-check");
   assert.deepEqual(marked, []);
+});
+
+void test("a Windows launch saved without its Herdr is refused until its starter's record proves agy, and one that differs stays refused", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  for (const saved of [undefined, "windows:9:9000"]) for (const session of [undefined, "33333333-3333-4333-8333-333333333333"]) {
+    const { root, argv, marker, stores } = await windowsGeminiMark(context);
+    await writeFile(`${marker.script}.claim-${process.pid}`, "");
+    const attempts = new StartAttempts(root, NODE_ID);
+    stores.push(attempts);
+    attempts.consumeCreate("attempt", 7);
+    attempts.bind("attempt", 7, WINDOWS_PANE);
+    assert.equal(attempts.consumeStart("attempt", 7, WINDOWS_PANE.paneId, WINDOWS_PANE.terminalId,
+      { result: { paneId: WINDOWS_PANE.paneId, agentId: WINDOWS_PANE.terminalId, sessionId: session ?? null },
+        launch: { ...marker, leg: "leg", notBeforeMs: 10_000 }, ...(saved !== undefined && { daemonIdentity: saved }) }), true);
+    const clock = new StepClock();
+    let identity: string | undefined;
+    let access: "private" | "unread" = "unread";
+    let pid = 11;
+    const marked: unknown[] = [];
+    attempts.recordUnclearGeminiConversation = (...args) => { marked.push(args); };
+    const detector = new UnroutedGemini({
+      attempts, clock: clock.clock, processStartResolutionMs: 0.001, generation: () => 7,
+      coverage: () => ({ served: true, baseUrl: "http://127.0.0.1:18470" }), daemonIdentity: () => identity,
+      listedAgent: () => undefined, timer: () => {}, diagnose: () => {}, signal: () => assert.fail("nothing is stopped"),
+      windows: { prepare: () => Promise.resolve(), privacy: { makePrivateDirectory: () => Promise.resolve(true),
+        fileIsPrivate: () => Promise.resolve(true), filePrivacy: () => Promise.resolve(access) } },
+      read: method => Promise.resolve(method === "pane.get"
+        ? { pane: { pane_id: WINDOWS_PANE.paneId, terminal_id: WINDOWS_PANE.terminalId, workspace_id: WINDOWS_PANE.workspaceId, agent: "agy",
+          ...(session !== undefined && { agent_session: { agent: "agy", kind: "id", source: herdrSessionSourceFor("gemini"), value: session } }) } }
+        : { process_info: { shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, name: "agy.exe", argv }] } }),
+      readBirth: target => Promise.resolve({ pid: target, startedAtMs: 11_000 }),
+    });
+    const ask = () => detector.refusal(WINDOWS_PANE.paneId, 7, Deadline.after(5_000, clock.clock));
+    const row = JSON.stringify([saved, session]);
+    if (saved !== undefined) {
+      identity = "windows:5:5000";
+      access = "private";
+      // Another Herdr's launch is found only by its conversation.
+      assert.equal(await ask(), session === undefined ? undefined : "unrouted-agy", row);
+      continue;
+    }
+    // The Herdr can't be read, then the record can't, then another process is in front: each refuses and marks nothing.
+    assert.equal(await ask(), "agy-could-not-check", row);
+    identity = "windows:5:5000";
+    assert.equal(await ask(), "agy-could-not-check", row);
+    access = "private";
+    pid = 12;
+    assert.equal(await ask(), "agy-could-not-check", row);
+    pid = 11;
+    assert.deepEqual(marked, [], row);
+    assert.equal(await ask(), undefined, row);
+    assert.equal(attempts.geminiGatewayLane(WINDOWS_PANE, "windows:5:5000")?.currentDaemon, true, row);
+    assert.equal(attempts.geminiGatewayLane(WINDOWS_PANE, "windows:9:9000"), undefined, row);
+  }
 });

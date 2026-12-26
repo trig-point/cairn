@@ -3521,6 +3521,22 @@ void test("the daemon no-effect refusal table covers each action-specific code",
   });
 });
 
+void test("a prompt to a Gemini agent rests on the proof already made, not on one its own short time can't hold", async () => {
+  const client = new FakeDaemonClient();
+  const reused: unknown[] = [];
+  // Stands for a Windows proof that outlasts the prompt: only the kept one answers in time.
+  const unroutedGemini = { tracks: () => true, refusal: (...args: readonly unknown[]) => {
+    reused.push(args[6]);
+    return Promise.resolve(args[6] === true ? undefined : "agy-could-not-check" as const);
+  } };
+  const world = actionWorld(client, { unroutedGemini: unroutedGemini as unknown as NonNullable<ActionExecutorOptions["unroutedGemini"]> });
+  client.enqueue("agent.prompt", { result: { type: "agent_prompted" } });
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "hello" }, "gemini-prompt"), world.link);
+  await flushActionWork();
+  assert.deepEqual(reused, [true]);
+  assert.equal(client.calls[0]?.written, true);
+});
+
 void test("agent.prompt refuses pre-input rejections while preserving later handler errors as unknown", async () => {
   for (const [daemonCode, message, refusalCode] of [
     ["agent_not_found", "agent target pane-a not found", "not-found"],
@@ -6187,7 +6203,7 @@ function windowsGeminiStart(context: TestContext, shellName: string, sendFails =
   protect: (path: string) => void = path => { mkdirSync(path, { recursive: true }); },
   also: Readonly<{ prefix?: string; laneCommands?: boolean; running?: string; diagnostics?: string[]; recordLate?: boolean;
     startsAfterMs?: number; proofMs?: number; slowStartReads?: number;
-    gateway?: (root: string) => Pick<ActionExecutorOptions, "launchRoute" | "identities" | "windowsPrivacy"> }> = {}) {
+    gateway?: (root: string) => Pick<ActionExecutorOptions, "launchRoute" | "identities" | "windowsPrivacy" | "unroutedGemini"> }> = {}) {
   const root = mkdtempSync(join(tmpdir(), also.prefix ?? "cairn-gemini-windows-"));
   const previous = process.env.CAIRN_AGY_PATH;
   // Only the installed agy is accepted, so this Node is linked under that spelling.
@@ -6530,6 +6546,16 @@ void test("a Windows agy outside its own AppData folder is refused by name", win
   assert.deepEqual(left(), []);
 });
 
+void test("a Windows gateway start leaves the list's proof made before it answers, so its first prompt is not refused", windowsStarts, async context => {
+  const asked: unknown[] = [];
+  const unroutedGemini = { tracks: () => false, observe: (agents: unknown) => agents,
+    refusal: (...args: readonly unknown[]) => { asked.push([args[0], args[6]]); return Promise.resolve(undefined); } };
+  const { run, pane } = windowsGeminiStart(context, "powershell.exe", false, undefined, undefined,
+    { gateway: () => ({ unroutedGemini: unroutedGemini as unknown as NonNullable<ActionExecutorOptions["unroutedGemini"]> }) });
+  await run();
+  assert.deepEqual(asked, [[pane.pane_id, true]]);
+});
+
 void test("a Windows gateway resume types nothing while the old starter still runs under the shell", windowsStarts, async context => {
   const { typed, run, resume, ended, begin, store, pane } = windowsGeminiStart(context, "powershell.exe");
   await run();
@@ -6563,7 +6589,7 @@ void test("a Windows pane with an ended gateway launch is typed into again for a
   // The conversation that agy held is the gateway's, as capture records it.
   const lane = store.geminiGatewayLane({ paneId: pane.pane_id, workspaceId: pane.workspace_id, terminalId: pane.terminal_id }, "windows:5:1")!;
   assert.equal(store.recordGeminiGatewayConversation(lane.id, "22222222-2222-4222-8222-222222222222"), true);
-  // The lister finds no conversation, so the resume goes on to type and then cannot confirm it.
+  // The lister finds the conversation, so the resume types; nothing here reports it back, so it cannot be confirmed.
   await assert.rejects(resume(), { message: "Session resume is unconfirmed." });
   assert.equal(typed.length, 2);
   assert.notEqual(typed[1], typed[0]);

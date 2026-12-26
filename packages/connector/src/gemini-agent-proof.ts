@@ -25,7 +25,7 @@ const START_WINDOW_SLACK_MS = 1_000;
 
 /** The gateway's owner-only checks. Making an existing folder "private" refuses one that is not already so. */
 export type StarterRecordPrivacy = Pick<WindowsPrivacy, "fileIsPrivate" | "filePrivacy" | "makePrivateDirectory">;
-/** How long one proof on Windows may take; it starts PowerShell, about a second warm and two cold. */
+/** How long one proof may take on Windows at a start, its recovery and a capture. */
 export const WINDOWS_GEMINI_PROOF_MS = 5_000;
 
 export type GeminiAgentProofPorts = Readonly<{

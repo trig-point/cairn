@@ -2575,11 +2575,11 @@ void test("a gateway `agy acp` on Windows runs only the installed agy, found by 
   const create = (found: string) => createGeminiAcpClient(root, () => {}, { HOME: root, USERPROFILE: root }, route,
     { resolveAgy: () => Promise.resolve(found), windowsPrivacy: { fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true) },
       readHelp: executable => { asked.push(executable); return Promise.resolve("--cli_dir_name"); },
-      startChild: args => { started.push(args); throw new Error("no child"); } });
+      startChild: (args, _env, executable) => { started.push([executable, ...args]); throw new Error("no child"); } });
   const client = await create(installed);
   await assert.rejects(client.call({ method: "initialize", params: {}, signal: context.signal, remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MILLISECONDS }));
   assert.deepEqual(asked, [installed]);
-  assert.deepEqual(started, [["acp", "--cli_dir_name=cairn-acp"]]);
+  assert.deepEqual(started, [[installed, "acp", "--cli_dir_name=cairn-acp"]]);
   await assert.rejects(create(process.execPath), { message: "Install Antigravity in its default folder." });
 });
 
