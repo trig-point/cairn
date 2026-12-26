@@ -29,7 +29,7 @@ Without a browser for Settings, run `cairn model-gateway login` in a terminal on
 - For Claude, TeamClaude starts first and runs without an account. If you decline its sign-in, the command still goes on to Codex. A sign-in in the terminal stops TeamClaude while you sign in, then starts it again.
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
-- For personal Claude sign-in, press Enter at `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. The terminal shows `Sign in:` followed by the address. Open it, sign in, and copy the code. A file opens in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, paste it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
+- For personal Claude sign-in, press Enter at `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Open the address shown after `Sign in:`, sign in, and copy the code. On Windows, paste it into the setup window and select **Continue**. On macOS, paste it into the file that opens in TextEdit and save. If the window or editor does not open, use the hidden terminal prompt. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
 - For Codex, the codex-lb dashboard opens in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
   1. Sign in with the user name and password in the file it names. Setup made this login.
   2. Open Accounts at the top.
@@ -265,8 +265,7 @@ reached, so spawn one agent of each kind to check.
 
 Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
-refused with the reason if the gateway cannot take it. It is not available on Windows yet, where
-the start is refused. Without a Gemini gateway, each machine uses its own sign-in. A conversation
+refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
 keeps the route it began on. No default includes Gemini.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),

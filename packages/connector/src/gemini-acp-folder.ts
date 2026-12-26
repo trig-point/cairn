@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AGY_ACP_FOLDER_NAME, agyAcpFolder } from "@cairn/host-service";
 import { writeFileDurably } from "./durable-write.ts";
+import { powershellPrivacy, type WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 
 /** agy takes the gateway's API key from a settings file on disk; `agy acp` has no `--settings` option. */
 const SETTINGS = `${JSON.stringify({ modelProvider: "gemini" })}\n`;
@@ -37,24 +38,44 @@ function settingsStand(path: string): boolean {
   }
 }
 
+export type AcpFolderPrivacy = Pick<WindowsPrivacy, "makePrivateDirectory" | "fileIsPrivate">;
+
+/** Folders whose access lists this connector has proven since it started. */
+const provenFolders = new Set<string>();
+
 /** Writes Cairn's own agy settings folder, in the home the agy child will have; false when it could not be written. */
-export function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv,
-  onDiagnostic: (message: string, error?: unknown) => void): boolean {
+export async function prepareGeminiAcpFolder(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
+  windowsPrivacy?: AcpFolderPrivacy): Promise<boolean> {
   const home = (process.platform === "win32" ? environment.USERPROFILE : environment.HOME) || homedir();
   const folder = agyAcpFolder(home);
   const settings = join(folder, "settings.json");
   try {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") chmodSync(folder, 0o700);
-    if (!settingsStand(settings)) {
-      const written = writeFileDurably(settings, SETTINGS, 0o600);
-      if (!written.written) {
-        onDiagnostic(`Gemini gateway: agy's settings were not written (${written.error})`);
+    if (process.platform === "win32") {
+      // The person's own folders above are made as usual; Cairn's is left for the access list call to create.
+      mkdirSync(dirname(folder), { recursive: true });
+    } else {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      chmodSync(folder, 0o700);
+    }
+    const stands = settingsStand(settings);
+    // Windows has no mode bits. The call creates the folder owner-only, and refuses one that is not.
+    if (process.platform === "win32" && !(stands && provenFolders.has(folder))) {
+      const privacy = windowsPrivacy ?? powershellPrivacy();
+      if (!await privacy.makePrivateDirectory(folder) || stands && !await privacy.fileIsPrivate(settings)) {
+        onDiagnostic(`Gemini gateway: agy's settings could not be made private in ${folder}`);
         return false;
       }
     }
+    if (!stands) {
+      const written = writeFileDurably(settings, SETTINGS, 0o600);
+      if (!written.written) {
+        onDiagnostic(`Gemini gateway: agy's settings were not written in ${folder} (${written.error})`);
+        return false;
+      }
+    }
+    if (process.platform === "win32") provenFolders.add(folder);
   } catch (error) {
-    onDiagnostic(`Gemini gateway: agy's settings folder could not be prepared (${code(error)})`, error);
+    onDiagnostic(`Gemini gateway: agy's settings folder ${folder} could not be prepared (${code(error)})`, error);
     return false;
   }
   pruneLogs(join(folder, "log"), onDiagnostic);
