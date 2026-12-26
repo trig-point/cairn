@@ -393,6 +393,11 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     return { exitCode: 0, stdout: container === undefined ? "" : `${container.name}\n` };
   }
 
+  private inspectState(container: FakeContainer): DockerCommandResult {
+    const status = container.restarting ? "restarting" : container.running ? "running" : "exited";
+    return { exitCode: 0, stdout: [container.containerId, `/${container.name}`, container.restart, status, container.exitCode ?? 0, container.outOfMemory ?? false, `${container.volume} `].join("|") };
+  }
+
   private inspectContainer(argumentsList: readonly string[]): DockerCommandResult {
     const name = argumentsList[argumentsList.length - 1] ?? "";
     const container = this.findContainer(name);
@@ -404,10 +409,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     }
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
     if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
-    if (format.includes(".State.ExitCode")) {
-      const status = container.restarting ? "restarting" : container.running ? "running" : "exited";
-      return { exitCode: 0, stdout: [container.containerId, `/${container.name}`, container.restart, status, container.exitCode ?? 0, container.outOfMemory ?? false, `${container.volume} `].join("|") };
-    }
+    if (format.includes(".State.ExitCode")) return this.inspectState(container);
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
     // Docker leaves an empty Tmpfs out of its answer, and a template that names it then fails.
     if (format.includes(".HostConfig.Tmpfs") && container.tmpfs === undefined) return { exitCode: 1, stdout: "" };
