@@ -1157,7 +1157,7 @@ function PromptInput({
         <>
           {statusNotice}
           {images.refused.map((refused) => (
-            <span className="min-w-0 truncate text-step--1 text-caution" data-outcome="" data-refused-send="" key={refused.requestId} role="status" title={`${refused.notice}: ${refused.text}`}>
+            <span className="min-w-0 max-w-1/5! truncate text-step--1 text-caution" data-outcome="" data-refused-send="" key={refused.requestId} role="status" title={`${refused.notice}: ${refused.text}`}>
               Not sent: {refused.text || "images"}
             </span>
           ))}
