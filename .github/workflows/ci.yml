@@ -391,12 +391,12 @@ jobs:
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 50
-    # Two shards keep the package-test step inside its limit; the plan reader splits the files.
+    # Three shards keep the package-test step inside its limit; the plan reader splits the files.
     # The width matches MATRIX_SHARDS in scripts/ci-runner.mts.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     env:
       TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
       TURBO_SCM_HEAD: ${{ github.sha }}
@@ -453,12 +453,12 @@ jobs:
       - name: Web package tests
         timeout-minutes: 8
         env:
-          CAIRN_WEB_TEST_SHARD: ${{ matrix.shard }}/2
+          CAIRN_WEB_TEST_SHARD: ${{ matrix.shard }}/3
         run: pnpm --filter @cairn/web test
 
-      # Shard 2 never holds more browser test files than shard 1, so it takes the journeys.
+      # The last shard never holds more browser test files than another, so it takes the journeys.
       - name: PR browser checks with mocked networking
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ matrix.shard == 3 }}
         timeout-minutes: 8
         run: pnpm --filter @cairn/journeys test:pr
 

@@ -238,11 +238,12 @@ void test("ci.yml runs selection and all Linux jobs directly on ubuntu-latest", 
   assert.deepEqual([selected.web_tests, selected.build_test], ["true", "true"]);
 });
 
-void test("auto: one free slot sends web-tests shard 1 to self-hosted and shard 2 to Ubicloud", () => {
+void test("auto: one free slot sends web-tests shard 1 to self-hosted and the others to Ubicloud", () => {
   const routes = decideRoutes("auto", ["web-tests", "build-test-rest"], snapshot(running("self-hosted-cairn"), running("self-hosted-cairn-2")), CONFIG, NOW);
   assert.deepEqual(routes["web-tests"]?.shards, {
     "1": { fleet: "self-hosted", runsOn: SELF_HOSTED_RUNS_ON, reason: "self-hosted: 1 of 3 slots free" },
     "2": { fleet: "ubicloud", runsOn: "ubicloud-standard-4", reason: "ubicloud: self-hosted full, 0 of 3 slots free" },
+    "3": { fleet: "ubicloud", runsOn: "ubicloud-standard-4", reason: "ubicloud: self-hosted full, 0 of 3 slots free" },
   });
   assert.equal(routes["build-test-rest"]?.reason, "ubicloud: self-hosted full, 0 of 3 slots free", "shard 1 took the only free slot");
 });
