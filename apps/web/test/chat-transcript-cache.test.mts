@@ -9,7 +9,7 @@ import {
   TRANSCRIPT_READ_FLOOR_MS,
   type ChatSessionController,
 } from "../src/features/chat/controller.ts";
-import { COMPACT_QUIET_WAIT_MS, startCompact, type CompactReply } from "../src/features/agent/compactRun.ts";
+import { COMPACT_LIMIT_MS, COMPACT_QUIET_WAIT_MS, startCompact, type CompactReply } from "../src/features/agent/compactRun.ts";
 import { chatSentPrompts } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
 import {
@@ -520,10 +520,9 @@ function compaction(position: number): TranscriptItem {
 }
 
 /** A Compact of the lane, over the real cache; the record already holds one older compaction. */
-function compactLane(reply: CompactReply = { outcome: "delivered" }) {
-  const harness = createHarness();
+function compactLane(reply: CompactReply = { outcome: "delivered" }, harness = createHarness()) {
   const notices: [string, boolean][] = [];
-  const agent = { idle: true, maySend: true };
+  const agent = { idle: true, maySend: true, asking: false };
   let sends = 0;
   const cancel = startCompact({
     follow: () => harness.cache.follow(LANE),
@@ -531,6 +530,7 @@ function compactLane(reply: CompactReply = { outcome: "delivered" }) {
     send: () => { sends += 1; return Promise.resolve(reply); },
     maySend: () => agent.maySend,
     idle: () => agent.idle,
+    asking: () => agent.asking,
     onNotice: (notice, running) => notices.push([notice, running]),
   });
   /** Waits for the next read and answers it. */
@@ -620,4 +620,52 @@ void test("Compact and an open chat share one reader, and the chat keeps reading
   await left.open();
   left.cancel();
   assert.equal(readsAfter(left), 0);
+});
+
+void test("Compact sends only once the reader has caught up, so an earlier compaction never counts", async () => {
+  const harness = createHarness();
+  const chat = harness.cache.hold(LANE);
+  chat.controller.setActive(true);
+  answerOpening(harness, LANE, [message(1)], "tail");
+  chat.controller.setActive(false);
+  const run = compactLane({ outcome: "delivered" }, harness);
+  const poll = async (items: readonly TranscriptItem[], reachedEnd: boolean): Promise<void> => {
+    harness.clock.advance(SETTING_MS);
+    pending(harness, LANE).settle(page(items, "tail", reachedEnd));
+    await Promise.resolve();
+  };
+  await poll([message(2)], false);
+  assert.equal(run.sends(), 0);
+  await poll([compaction(3)], true);
+  assert.deepEqual([run.sends(), run.last()], [1, ["Compacting", true]]);
+  await poll([], true);
+  assert.deepEqual(run.last(), ["Compacting", true]);
+});
+
+void test("Compact is not confirmed once a question opens, or ten minutes after the send", async () => {
+  const asked = compactLane();
+  await asked.open();
+  asked.agent.idle = false;
+  asked.agent.asking = true;
+  await asked.answer([]);
+  assert.deepEqual(asked.last(), ["Compaction not confirmed", false]);
+  const busy = compactLane();
+  await busy.open();
+  busy.agent.idle = false;
+  const sentAt = busy.clock.now();
+  while (busy.clock.now() + SETTING_MS - sentAt < COMPACT_LIMIT_MS) await busy.answer([]);
+  assert.deepEqual(busy.last(), ["Compacting", true]);
+  await busy.answer([]);
+  assert.deepEqual(busy.last(), ["Compaction not confirmed", false]);
+  assert.equal(readsAfter(busy), 0);
+});
+
+void test("Compact waits through a reader that is down for a moment", async () => {
+  const run = compactLane();
+  await run.open();
+  run.clock.advance(SETTING_MS);
+  pending(run, LANE).settle({ kind: "refused", code: "internal", message: "reader down", transcriptRefusal: "reader-unavailable" });
+  assert.deepEqual(run.last(), ["Compacting", true]);
+  await run.answer([compaction(2)]);
+  assert.deepEqual(run.last(), ["Compacted", false]);
 });

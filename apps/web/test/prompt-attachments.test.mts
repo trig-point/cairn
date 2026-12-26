@@ -54,7 +54,7 @@ function deliver(fixture: BridgeFixture, message: Record<string, unknown>): void
   fixture.bridge.callbacks.onMessage({ data: JSON.stringify(message) } as MessageEvent);
 }
 
-function bridgeFixture(sidecarCapabilities: readonly string[], sidecarProtocolVersion = PROTOCOL_VERSION_MAX): BridgeFixture {
+function bridgeFixture(sidecarCapabilities: readonly string[], sidecarProtocolVersion = PROTOCOL_VERSION_MAX, holdsLease = true): BridgeFixture {
   const sentPayloads: string[] = [];
   const source = new LiveFleetSource();
   const leaseStore = new LeaseStateStore();
@@ -96,16 +96,18 @@ function bridgeFixture(sidecarCapabilities: readonly string[], sidecarProtocolVe
     ownerId: "operator",
     nodeId: "machine-a",
   });
-  leaseStore.beginClaim(leaseKey, "claim-request");
-  leaseStore.receive({
-    type: "lease.granted",
-    nodeId: leaseKey.nodeId,
-    requestId: "claim-request",
-    sessionId: leaseKey.sessionId,
-    ownerId: "operator",
-    epoch: 4,
-    expiresAt: "2026-10-06T12:05:00.000Z",
-  });
+  if (holdsLease) {
+    leaseStore.beginClaim(leaseKey, "claim-request");
+    leaseStore.receive({
+      type: "lease.granted",
+      nodeId: leaseKey.nodeId,
+      requestId: "claim-request",
+      sessionId: leaseKey.sessionId,
+      ownerId: "operator",
+      epoch: 4,
+      expiresAt: "2026-10-06T12:05:00.000Z",
+    });
+  }
   sentPayloads.length = 0;
   return fixture;
 }
@@ -258,7 +260,7 @@ void test("a session command needs both capability reports and is never resent a
 });
 
 void test("a freshly opened page's Compact goes out with takeover, holding nothing first", async () => {
-  const fixture = bridgeFixture(["agent.session-command"]);
+  const fixture = bridgeFixture(["agent.session-command"], PROTOCOL_VERSION_MAX, false);
   deliver(fixture, { type: "agent.feed.status", nodeId: leaseKey.nodeId, status: "feed-available", sessionCommands: true });
   const agent = { agentKind: "claude" as const, machine: leaseKey.nodeId, sessionId: leaseKey.sessionId, occurrenceId: "occurrence-command" };
   const result = compactSender(agent, new LeaseStateStore().get(leaseKey), fixture.bridge)?.();

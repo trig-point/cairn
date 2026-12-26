@@ -64,7 +64,7 @@ export interface ChatSessionOptions {
 export interface ChatSessionController {
   readonly getState: () => ChatSessionState;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Told after each read of the newest items, with false when it brought no page; an unchanged page counts. */
+  /** Told after each read of the newest items, with false when it brought no page; a poll still catching up is not told. */
   readonly onRead: (listener: (read: boolean) => void) => () => void;
   /** Chat shown: read and poll. Hidden: no poll is sent until it is shown again. */
   readonly setActive: (active: boolean) => void;
@@ -383,8 +383,10 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       settle(purpose, byOperator, outcome, sentHeadCursor, sentTailCursor);
       publishFilling();
       const read = outcome.kind === "page";
-      // The opening read forward brings a cursor, not the conversation.
-      if (purpose !== "older" && !(purpose === "newest" && read)) {
+      // The opening read forward brings a cursor, not the conversation. A poll short of the end has
+      // more to bring, and only a forward read's `reachedEnd` says so.
+      const behind = purpose === "poll" && outcome.kind === "page" && !outcome.reachedEnd;
+      if (purpose !== "older" && !(purpose === "newest" && read) && !behind) {
         for (const listener of readListeners) listener(read);
       }
       pump();

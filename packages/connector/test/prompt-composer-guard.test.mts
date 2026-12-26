@@ -725,6 +725,25 @@ void test("a command list that closes is delivered, and a dialog that stays is a
   assert.ok(asking.methods().filter((method) => method === "pane.read").length > 2, "read again before answering");
 });
 
+void test("a slow reread after a session command ends at the list's own deadline", hang, async () => {
+  const time = new SteppedTime();
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "idle";
+  daemon.afterPrompt = () => { daemon.screen = fixture("slash-autocomplete"); };
+  const answer = daemon.request.bind(daemon);
+  let reads = 0;
+  daemon.request = async (nodeId, method, params, expected, options = {}) => {
+    // The second read after the command takes three seconds and is held to its deadline.
+    if (method === "pane.read" && daemon.typed() && (reads += 1) === 2) {
+      time.nowMs += 3_000;
+      if (options.deadline !== undefined && time.nowMs >= options.deadline.atMs) throw new Error("deadline passed");
+    }
+    return await answer(nodeId, method, params, expected, options);
+  };
+  const reply = await sendPrompt(daemon, false, { ...SESSION_COMMAND_OPTIONS, time });
+  assert.deepEqual(reply.outcome === "ok" ? reply.result : reply, { accepted: true, sessionCommand: "unknown" });
+});
+
 void test("a question appearing after a session command write replaces the delivered result", hang, async () => {
   const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
   daemon.status = "idle";

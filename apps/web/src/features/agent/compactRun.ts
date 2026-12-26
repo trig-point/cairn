@@ -14,6 +14,8 @@ export interface CompactActions {
 
 /** How long an idle agent with no new compaction, or a record that cannot be read, is waited for. */
 export const COMPACT_QUIET_WAIT_MS = 10_000;
+/** How long after the send an agent that goes on working is waited for. */
+export const COMPACT_LIMIT_MS = 10 * 60_000;
 
 /** Absent for another kind of agent, or where the machine does not offer session commands. */
 export function compactSender(
@@ -43,6 +45,8 @@ export interface CompactRunOptions {
   /** Asked again right before the send, which follows a read. */
   readonly maySend: () => boolean;
   readonly idle: () => boolean;
+  /** A question or approval is open. */
+  readonly asking: () => boolean;
   readonly onNotice: (notice: string, running: boolean) => void;
 }
 
@@ -53,6 +57,7 @@ export function startCompact(options: CompactRunOptions): () => void {
   const { controller, release } = options.follow();
   let phase: "reading" | "sending" | "watching" = "reading";
   let newestBefore = "";
+  let sentAt = 0;
   let known: ReadonlySet<string> = new Set();
   let failingSince: number | undefined;
   let idleSince: number | undefined;
@@ -80,6 +85,7 @@ export function startCompact(options: CompactRunOptions): () => void {
     newestBefore = items.reduce((newest, item) => (item.recordedAt ?? "") > newest ? item.recordedAt! : newest, "");
     known = new Set(compactions(items).map((item) => item.itemId));
     phase = "sending";
+    sentAt = options.now();
     void options.send().then((reply) => {
       if (done) return;
       if (reply.outcome === "delivered") phase = "watching";
@@ -90,8 +96,13 @@ export function startCompact(options: CompactRunOptions): () => void {
   };
 
   options.onNotice("Compacting", true);
+  /** A reader that is down is still read, so only another failure ends the run at once. */
+  const failedForGood = (): boolean => {
+    const { status, failure } = controller.getState();
+    return status === "failed" && failure?.transcriptRefusal !== "reader-unavailable";
+  };
   // A transcript that already failed for good is never read again.
-  if (controller.getState().status === "failed") {
+  if (failedForGood()) {
     unread();
     return stop;
   }
@@ -99,7 +110,7 @@ export function startCompact(options: CompactRunOptions): () => void {
     const { items, status } = controller.getState();
     if (!read || status === "failed") {
       failingSince ??= options.now();
-      if (status === "failed" || options.now() - failingSince >= COMPACT_QUIET_WAIT_MS) unread();
+      if (failedForGood() || options.now() - failingSince >= COMPACT_QUIET_WAIT_MS) unread();
       return;
     }
     failingSince = undefined;
@@ -108,6 +119,10 @@ export function startCompact(options: CompactRunOptions): () => void {
     } else if (phase === "watching") {
       if (compactions(items).some((item) => !known.has(item.itemId) && (item.recordedAt ?? "") > newestBefore)) {
         end("Compacted");
+        return;
+      }
+      if (options.asking() || options.now() - sentAt >= COMPACT_LIMIT_MS) {
+        end("Compaction not confirmed");
         return;
       }
       idleSince = options.idle() ? idleSince ?? options.now() : undefined;

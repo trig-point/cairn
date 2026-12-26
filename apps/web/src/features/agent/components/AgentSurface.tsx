@@ -1526,6 +1526,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
               <HeaderCompact
                 agent={agent}
                 actions={onCompact}
+                asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
                 canSend={question === null && !promptComposerState({
                   feed: effectiveFeedState,
@@ -1621,13 +1622,14 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-function HeaderCompact({ agent, actions, canSend, noticeTarget }: {
+function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
   actions: CompactActions | undefined;
   canSend: boolean;
+  asking: boolean;
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
-  if (actions === undefined || agent.agentKind !== "claude") return null;
+  if (agent.agentKind !== "claude") return null;
   const idle = agentIsIdle(agent);
   return (
     <AgentCompactControl
@@ -1635,6 +1637,7 @@ function HeaderCompact({ agent, actions, canSend, noticeTarget }: {
       actions={actions}
       disabled={!canSend || !idle}
       idle={idle}
+      asking={asking || agent.questionId !== null}
       noticeTarget={noticeTarget}
     />
   );

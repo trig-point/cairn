@@ -3178,7 +3178,7 @@ export class ActionExecutor {
       // Claude lists the command's matches until Enter lands; only a menu that outlasts this wait is one.
       const listDeadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
       for (;;) {
-        const screen = await this.visibleScreen(entry, paneId, { readOnly: true });
+        const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, listDeadline);
         if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered" };
         if (listDeadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS
           || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open" };
