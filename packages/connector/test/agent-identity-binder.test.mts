@@ -20,6 +20,7 @@ import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity
 import { mergeDispatchRoster } from "../src/dispatch-roster.ts";
 import type { HerdrDaemonClient } from "@cairn/herdr-client";
 import { fakeSockets } from "./support/fake-socket.mts";
+import { awaitWithDeadline } from "./support/await-with-deadline.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { shutdownFixture } from "./support/shutdown-fixture.mts";
@@ -782,9 +783,6 @@ void test("through the connector, the list that shows an agy gone is judged with
       lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
     await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
 
-    // Reading a process start time holds nothing open, so the test does while it waits for the sync.
-    const alive = setInterval(() => undefined, 1_000);
-    context.after(() => clearInterval(alive));
     let listener: FeedEventListener | undefined;
     let listedSession = MINE;
     // The sync asks for a list when it first reads the lock, and again when its pass has reported.
@@ -832,7 +830,8 @@ void test("through the connector, the list that shows an agy gone is judged with
     };
 
     await list([agy(MINE)]);
-    await reported.promise;
+    // The helper also keeps the loop alive: reading a process start time holds nothing open.
+    await awaitWithDeadline(reported.promise, "the sync pass");
     // One turn of the loop, so the pass has ended and the next list starts one of its own.
     await new Promise((done) => setImmediate(done));
     await list([]);

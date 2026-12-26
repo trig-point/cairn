@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -106,19 +106,19 @@ void test("another process holding the lock counts, also while it is stopped", {
   const file = join(geminiPresenceFolder(geminiHome), `${FIRST}.lock`);
   await mkdir(geminiPresenceFolder(geminiHome), { recursive: true });
   await writeFile(file, "");
-  // A grandchild, because the reading leaves out the caller's own children.
-  const shell = spawn("/bin/sh", ["-c", `/bin/sh -c 'exec 3<"$0"; echo $$; read line' "$0"; :`, file], { stdio: ["pipe", "pipe", "ignore"] });
+  // A grandchild, because the reading leaves out the caller's own children. The shell stops it when told and says
+  // "stopped" once the system shows it so, since a signal is delivered after kill returns.
+  const holds = `exec 3<"$0"; echo $$; exec /bin/sleep 120`;
+  const script = `/bin/sh -c '${holds}' "$0" & pid=$!; read go; kill -STOP $pid; until /bin/ps -o state= -p $pid | /usr/bin/grep -q T; do :; done; echo stopped; wait`;
+  const shell = spawn("/bin/sh", ["-c", script, file], { stdio: ["pipe", "pipe", "ignore"] });
   const closed = once(shell, "close", { signal: AbortSignal.timeout(timeoutMs) });
+  const said = async () => String((await once(shell.stdout, "data", { signal: AbortSignal.timeout(timeoutMs) }))[0]).trim();
   let holder: number | undefined;
   try {
-    holder = Number(String((await once(shell.stdout, "data", { signal: AbortSignal.timeout(timeoutMs) }))[0]).trim());
+    holder = Number(await said());
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true);
-    process.kill(holder, "SIGSTOP");
-    // The signal is delivered after kill returns, so the reading waits until the process shows as stopped.
-    const by = Date.now() + timeoutMs;
-    while (!execFileSync("/bin/ps", ["-o", "state=", "-p", String(holder)], { encoding: "utf8" }).trim().startsWith("T")) {
-      assert.ok(Date.now() < by, "the holder did not stop");
-    }
+    shell.stdin.write("stop\n");
+    assert.equal(await said(), "stopped");
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true, "stopped");
   } finally {
     if (holder !== undefined) process.kill(holder, "SIGKILL");

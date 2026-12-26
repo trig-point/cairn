@@ -489,7 +489,7 @@ export class RestartSweep {
     if (folder === undefined) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    if (pane.cwd !== record.attached!.cwd) return reason("another folder");
+    if (pane.cwd !== record.attached.cwd) return reason("another folder");
     if (record.lastName === undefined || !isValidAgentName(record.lastName) || record.launchSettings === undefined) {
       return reason("no name or settings recorded");
     }
