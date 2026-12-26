@@ -1,4 +1,5 @@
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
+import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -1857,6 +1858,7 @@ async function composeStartedSidecar(
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1920,6 +1922,7 @@ async function composeStartedSidecar(
         consumer.restateStatuses(consumer.availability().keys(), true);
         context.send({ type: "fleet.machine.name.saved", requestId });
       } },
+      "transport.drop": transportReports.disposition,
       "fleet.rail-groups.request": railGroups.disposition,
       ...terminalOperator.dispositions,
       ...terminalView.dispositions,
@@ -2080,6 +2083,7 @@ async function composeStartedSidecar(
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,
+      transportDropsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
       readFleetOccupancy: readOccupancy,
@@ -2107,6 +2111,7 @@ async function composeStartedSidecar(
     rulings.close();
     askRuns.close();
     updates.close();
+    await transportReports.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2182,6 +2187,7 @@ async function composeStartedSidecar(
         rulings.close();
         askRuns.close();
         updates.close();
+        await transportReports.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();

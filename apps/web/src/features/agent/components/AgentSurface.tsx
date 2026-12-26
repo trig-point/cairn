@@ -64,7 +64,7 @@ import {
   type TerminalConnectionState,
   type SendOutcomeLine,
 } from "../surfaceState.js";
-import { lineageLabel } from "../identityText.js";
+import { lineageLabel, machineLabel } from "../identityText.js";
 import { isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
 import { statusWord } from "../../../shared/fleet/statusWord.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
@@ -179,6 +179,7 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
 
 interface SurfaceTopBarProps {
   agent: AgentRow;
+  machineNames: AgentSurfaceBaseProps["machineNames"];
   hasEffortControls?: boolean;
   nameHeading?: React.ReactNode;
   currentUser: string;
@@ -383,6 +384,7 @@ function useSlashCommandPicker(
   prompt: string,
   setPrompt: Dispatch<SetStateAction<string>>,
   customCommands: AgentRow["slashCommands"],
+  disabled: boolean,
 ): SlashCommandPickerState {
   const [slashPickerOpen, setSlashPickerOpen] = useState(false);
   const [activeSlashCommandIndex, setActiveSlashCommandIndex] = useState(0);
@@ -395,11 +397,15 @@ function useSlashCommandPicker(
     ? []
     : filterSlashCommands(slashCommands, slashQuery);
   const slashCatalogKey = slashCommands.join("\0");
-  const showSlashPicker = slashPickerOpen && agentKind !== undefined && slashQuery !== null;
+  const showSlashPicker = !disabled && slashPickerOpen && agentKind !== undefined && slashQuery !== null;
 
   useEffect(() => {
     setActiveSlashCommandIndex(0);
   }, [agentKind, slashQuery, slashCatalogKey]);
+
+  useEffect(() => {
+    if (disabled) setSlashPickerOpen(false);
+  }, [disabled]);
 
   const replacePrompt = (nextPrompt: string): void => {
     setPrompt(nextPrompt);
@@ -449,6 +455,7 @@ interface AgentSurfaceBaseProps {
   /** Stands in for the plain heading, so the page can offer Rename beside the name. */
   nameHeading?: React.ReactNode;
   machineFeed: MachineFeed;
+  machineNames?: ReadonlyMap<string, string> | undefined;
   currentUser: string;
   leaseOwner: string | null;
   leaseState?: LeaseState | undefined;
@@ -544,7 +551,7 @@ function InputReadingNotice({ agent }: { agent: AgentRow }): React.JSX.Element |
   );
 }
 
-function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.Element | null {
+function FeedNotice({ machineFeed, machineNames }: Pick<AgentSurfaceBaseProps, "machineFeed" | "machineNames">): React.JSX.Element | null {
   if (machineFeed.feed === "live") {
     return null;
   }
@@ -552,7 +559,7 @@ function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.El
     ? `feed ${machineFeed.feed}`
     : machineUnavailablePredicate(machineFeed, machineFeed.unavailable);
   return (
-    <p className="text-caution" role="status" title={`${machineFeed.machine} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
+    <p className="text-caution" role="status" title={`${machineLabel(machineFeed.machine, machineNames)} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
       Machine feed {machineFeed.feed}
     </p>
   );
@@ -589,6 +596,7 @@ function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: st
 /** The top bar in every range: who the agent is, what it is doing, and Kill. */
 function SurfaceTopBar({
   agent,
+  machineNames,
   hasEffortControls,
   nameHeading,
   currentUser,
@@ -624,9 +632,9 @@ function SurfaceTopBar({
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
       status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
-      launch={`${agent.machine} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
+      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
       launchTitle={launchTitleForRow(agent)}
-      lineage={lineageLabel(agent)}
+      lineage={lineageLabel(agent, machineNames)}
       leaseState={displayedLeaseState.kind}
       commands={commands}
       kill={
@@ -939,6 +947,15 @@ function PromptInput({
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
   const composerClasses = phone ? COMPOSER_CLASSES.phone : COMPOSER_CLASSES.wide;
+  const composerState = promptComposerState({
+    feed: feedState,
+    leaseOwner,
+    currentUser,
+    leaseState,
+    unavailableReason,
+    takeoverAvailable,
+  });
+  const promptIsDisabled = composerState.inputDisabled;
   const {
     slashDescriptions,
     activeSlashCommandIndex,
@@ -949,7 +966,7 @@ function PromptInput({
     selectSlashCommand,
     showSlashPicker,
     updateActiveSlashCommandIndex,
-  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands);
+  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands, promptIsDisabled);
   useEffect(() => {
     draft.text = prompt;
   }, [draft, prompt]);
@@ -965,15 +982,6 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
-  const composerState = promptComposerState({
-    feed: feedState,
-    leaseOwner,
-    currentUser,
-    leaseState,
-    unavailableReason,
-    takeoverAvailable,
-  });
-  const promptIsDisabled = composerState.inputDisabled;
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,
@@ -1290,7 +1298,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
       <span data-terminal-scrollback-label={terminal.scrollbackLabel === undefined ? undefined : ""} role="status" className="text-ink-3" title={terminal.scrollbackLabel}>
         {terminal.scrollbackLabel}
       </span>
-      <FeedNotice machineFeed={props.machineFeed} />
+      <FeedNotice machineFeed={props.machineFeed} machineNames={props.machineNames} />
       {agent.feed === "live" ? null : <span role="status" className="text-caution" title="Controls unavailable">Controls unavailable</span>}
       {terminal.frameState === "detached" && terminal.protocolError !== null && terminal.notConnected !== true ? (
         <span role="alert" className="text-caution" title={terminal.protocolError}>Terminal stream unavailable</span>
@@ -1434,6 +1442,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
 
   const identity: SurfaceTopBarProps = {
     agent,
+    machineNames: props.machineNames,
     hasEffortControls,
     nameHeading: props.nameHeading,
     currentUser,
