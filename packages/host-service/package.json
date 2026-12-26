@@ -77,7 +77,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy",
+    "build": "node ../../scripts/heavy.mts build",
+    "build:direct": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy",
     "assets:verify": "node scripts/windows-atomic-assets.mts verify",
     "assets:rebuild": "node scripts/windows-atomic-assets.mts rebuild",
     "assets:check": "node scripts/windows-atomic-assets.mts check",
@@ -89,9 +90,11 @@
     "assets:antigravity-smoke": "node --test --test-reporter=tap smoke/windows-antigravity.mts",
     "assets:filesystem:smoke": "node smoke/windows-atomic-directory.mts",
     "assets:staging:smoke": "node smoke/windows-atomic-staging.mts",
-    "test": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
+    "test": "node ../../scripts/heavy.mts test",
+    "test:direct": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=../../scripts/test-file-progress.mts --test-reporter-destination=stdout test/*.test.mts",
     "test:session:relay:remaining": "node ../../scripts/run-package-tests.mts --import ../../scripts/test-process-guard.mts --test --test-concurrency=1 --test-name-pattern=\"^C1 (whole-script|request cutoff|backpressure:|RED )\" test/windows-atomic-relay-native.test.mts",
-    "typecheck": "tsc --project tsconfig.json --noEmit"
+    "typecheck": "node ../../scripts/heavy.mts typecheck",
+    "typecheck:direct": "tsc --project tsconfig.json --noEmit"
   },
   "dependencies": {
     "@cairn/agent-environment": "workspace:*",

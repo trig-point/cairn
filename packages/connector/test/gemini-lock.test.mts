@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -95,6 +95,13 @@ void test("a process that hides its open files is passed over unless it is an ag
       await writeFile(join(procRoot, "7", "comm"), `${name}\n`);
       assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "linux", procRoot }), held, name);
     }
+    // No comm file, as when the process ends between the refusal and the reading of its name.
+    await rm(join(procRoot, "7", "comm"));
+    assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "linux", procRoot }), false, "ended while read");
+    await mkdir(join(procRoot, "8", "fd"), { recursive: true });
+    await symlink(await realpath(join(geminiPresenceFolder(geminiHome), `${FIRST}.lock`)), join(procRoot, "8", "fd", "3"));
+    await writeFile(join(procRoot, "8", "status"), "PPid:\t1\n");
+    assert.equal(await readLockHeld(FIRST, { geminiHome, platform: "linux", procRoot }), true, "the search goes on");
   } finally {
     await chmod(hidden, 0o700);
     await rm(geminiHome, { recursive: true, force: true });

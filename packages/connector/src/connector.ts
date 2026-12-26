@@ -54,6 +54,7 @@ import type { ProcessReadBounds } from "./agent-process-reader.ts";
 import type { ProcessIdentity } from "./agent-identities.ts";
 import { readPosixCommandLines } from "./posix-command-lines.ts";
 import { readWindowsCommandLines } from "./windows-command-lines.ts";
+import { RestoredWorkspaces } from "./restored-workspaces.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
@@ -652,6 +653,7 @@ export class FleetConnector {
   private judgeHistoryAckLink: OwnedSocket | undefined;
   private feedUnsubscribe: FeedUnsubscribe | undefined;
   private daemonGeneration: number | undefined;
+  private readonly restoredWorkspaces: RestoredWorkspaces | undefined;
   private readonly restartSweep: RestartSweep | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
@@ -798,6 +800,7 @@ export class FleetConnector {
     this.startAttempts = starts.startAttempts;
     this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
     this.geminiSessions = this.createGeminiSessionSync(daemonClient);
+    this.restoredWorkspaces = this.createRestoredWorkspaces(daemonClient);
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
@@ -866,6 +869,7 @@ export class FleetConnector {
           sessionTokens: options.sessionTokens,
           commandProof: options.commandProof,
           ...processTableOptions(options),
+          ...this.restoredWorkspaceActionOptions(),
           ...launchOptions(options),
           ...transcriptOptions(options),
           ...gatewayKeyOptions(options),
@@ -1171,6 +1175,40 @@ export class FleetConnector {
 
   private geminiLockOptions() {
     return { geminiHome: this.geminiHome(), onDiagnostic: this.onDiagnostic };
+  }
+
+  private createRestoredWorkspaces(daemonClient: FleetConnectorOptions["daemonClient"]): RestoredWorkspaces | undefined {
+    const { agentIdentities, processTable, actionClock } = this.options;
+    const attempts = this.startAttempts;
+    if (agentIdentities === undefined || processTable === undefined || attempts === undefined || daemonClient === undefined) return undefined;
+    return new RestoredWorkspaces({
+      clock: actionClock ?? monotonicNowMs, wallClock: () => Date.now(), windows: processTable.platform === "windows",
+      table: async () => await this.readCleanupTable(processTable),
+      session: agentIdentities.port.herdrSession,
+      identities: async () => {
+        await agentIdentities.hintWriter.idle();
+        await agentIdentities.processes?.rotations.idle();
+        return await agentIdentities.port.read();
+      },
+      hasAttempt: (paneId, generation) => attempts.hasAvailablePane(paneId, generation),
+      log: this.onDiagnostic,
+    });
+  }
+
+  private restoredWorkspaceActionOptions(): Pick<ActionExecutorOptions, "restoredWorkspaces"> {
+    const { restoredWorkspaces } = this;
+    return restoredWorkspaces === undefined ? {} : { restoredWorkspaces };
+  }
+
+  private async readCleanupTable(port: NonNullable<FleetConnectorOptions["processTable"]>): Promise<ProcessTableRead> {
+    return port.platform === "windows" ? await this.readPaneShellTable() : await this.readPosixPaneTable(port);
+  }
+
+  private async readPosixPaneTable({ platform, maxBufferBytes, read }: NonNullable<FleetConnectorOptions["processTable"]>): Promise<ProcessTableRead> {
+    const table = read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
+    const { kind, durationMs } = table;
+    return kind === "ok" ? { kind, durationMs, rows: table.rows }
+      : { kind, durationMs, reason: table.reason, detail: table.reason };
   }
 
   private async readPaneShellTable(): Promise<ProcessTableRead> {
@@ -1938,8 +1976,7 @@ export class FleetConnector {
         if (windows) return await this.readPaneShellTable();
         const table = options.processTable;
         if (table === undefined || table.platform === "windows") return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
-        const { platform, maxBufferBytes, read } = table;
-        return read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
+        return await this.readPosixPaneTable(table);
       },
       daemonIdentity: windows
         ? () => this.daemonGeneration === undefined ? undefined : this.actionExecutor?.geminiDaemonIdentity(this.daemonGeneration)
@@ -2189,6 +2226,7 @@ export class FleetConnector {
       ...resume,
       ...launchModels,
       ...launchStatus,
+      ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const } : {}),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,
@@ -2428,6 +2466,16 @@ export class FleetConnector {
     return stamped.event;
   }
 
+  private cleanupRestoredWorkspaces(link: OwnedSocket): void {
+    const generation = this.daemonGeneration;
+    const daemon = this.options.daemonClient;
+    if (generation === undefined || daemon === undefined) return;
+    void this.restoredWorkspaces?.listed(generation, this.listedPanes,
+      (method, params, result, options) => daemon.request(this.options.credential.nodeId, method, params, result,
+        { ...options, expectedGeneration: generation }),
+      () => !this.stopped && this.controlLink === link && this.daemonGeneration === generation);
+  }
+
   private subscribeToFeedOrThrow(link: OwnedSocket): void {
     this.slashCommandsUnsubscribe = this.options.slashCommands?.subscribe((republished) => {
       if (this.controlLink === link) {
@@ -2460,6 +2508,7 @@ export class FleetConnector {
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
             this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
           }
+          if (event.event === "agent.list") this.cleanupRestoredWorkspaces(link);
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,

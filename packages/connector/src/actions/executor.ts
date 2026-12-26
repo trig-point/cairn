@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
+import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
@@ -62,6 +63,7 @@ import {
   HerdrDaemonGenerationError,
   HerdrDaemonResponseError,
   monotonicNowMs,
+  readCodexStopScreen,
   type DaemonRequestOptions,
   type MonotonicClock,
 } from "@cairn/herdr-client";
@@ -193,6 +195,7 @@ import {
   imageDraftNumbers,
   promptBaseline,
   readComposer,
+  readClaudeStopScreen,
   readIdleEmptyComposer,
   holdsFirstBrief,
   latestTextTurn,
@@ -434,6 +437,7 @@ export type ActionExecutorOptions = Readonly<{
    * neither action is offered, because a report built on a table nobody read would claim coverage.
    */
   processTable?: ProcessTablePort;
+  restoredWorkspaces?: Pick<RestoredWorkspaces, "isClosing" | "hold">;
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
@@ -1058,6 +1062,7 @@ export class ActionExecutor {
   /** Freed when the read's command ends, not when its reply goes, so a late command holds its slot. */
   private readonly observations = new Map<string, PendingAction>();
   private readonly processTable: ProcessTablePort | undefined;
+  private readonly restoredWorkspaces: ActionExecutorOptions["restoredWorkspaces"];
   private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
   private readonly maxObservationActions: number;
   private readonly fenceOutstanding: FenceOutstandingSet;
@@ -1194,6 +1199,7 @@ export class ActionExecutor {
     this.claudeResume = options.claudeResume;
     this.allowBypass = options.allowBypass === true;
     this.processTable = options.processTable;
+    this.restoredWorkspaces = options.restoredWorkspaces;
     this.endProcesses = options.endProcesses ?? endWindowsProcesses;
     this.maxObservationActions = options.maxObservationActions ?? 2;
     if (!Number.isInteger(this.maxObservationActions) || this.maxObservationActions <= 0) {
@@ -1299,6 +1305,16 @@ export class ActionExecutor {
   }
 
   public async resumeInPane(request: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
+    const { paneId } = request;
+    if (this.restoredWorkspaces?.isClosing(paneId) === true) {
+      throw new LocalResumeRefusal("Session resume refused (busy).", "busy", true);
+    }
+    const release = this.restoredWorkspaces?.hold(paneId);
+    try { return await this.resumeRequestedPane(request, fence); }
+    finally { release?.(); }
+  }
+
+  private async resumeRequestedPane(request: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
     const target = { ...request, cwd: request.cwd ?? await this.paneFolder(request.paneId) };
     const connection = this.currentLaunchConnection?.();
     if (!this.accepting || connection === undefined) {
@@ -1395,6 +1411,10 @@ export class ActionExecutor {
       this.handleCancel(request, link);
       return;
     }
+    if (request.action === "agent.start" && this.restoredWorkspaces?.isClosing(request.payload.paneId) === true) {
+      this.sendRefused(request, link, "busy");
+      return;
+    }
     const observation = PROCESS_OBSERVATION_ACTIONS.has(request.action);
     if (observation && this.observations.size >= this.maxObservationActions) {
       this.sendRefused(request, link, "busy");
@@ -1436,8 +1456,12 @@ export class ActionExecutor {
     }
     this.pending.set(request.requestId, entry);
     this.armDeadline(entry);
+    const release = request.action === "agent.start" ? this.restoredWorkspaces?.hold(request.payload.paneId) : undefined;
     const running = this.run(entry);
-    if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => this.runningStarts.delete(entry)));
+    if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => {
+      this.runningStarts.delete(entry);
+      release?.();
+    }));
     const local = this.localResumes.get(request.requestId);
     if (local !== undefined) local.settledUnwritten = running.then(() => (!entry.sent || local.startRefused === true)
       && local.identityWriteFailed !== true && local.identityRestoreFailed !== true);
@@ -1578,6 +1602,9 @@ export class ActionExecutor {
       case "agent.prompt":
         return await this.executePrompt(entry, entry.request.payload);
       case "pane.keys":
+        if (entry.request.payload.stopSessionId !== undefined) {
+          return await this.executeGuardedStop(entry, entry.request.payload);
+        }
         await this.requestDaemon(
           entry,
           "pane.send_keys",
@@ -2170,6 +2197,44 @@ export class ActionExecutor {
       throw error;
     }
     if (current !== expected) throw new ActionRefusalError("not-found", "Another terminal holds this pane");
+  }
+
+  private async executeGuardedStop(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<AcceptedActionResult> {
+    const { paneId, expectedTerminalId, stopSessionId } = payload;
+    const refuse = (message: string): never => { throw new ActionRefusalError("daemon-refused", message); };
+    const notice = (reading: string): string | undefined => ({
+      approval: "An approval is open", question: "A question is open", menu: "A menu is open",
+    })[reading as "approval" | "question" | "menu"];
+    if (payload.keys.length !== 1 || payload.keys[0] !== "escape") refuse("Not sent");
+    const read = async (kind: unknown) => {
+      const reply = await this.requestDaemon(entry, "pane.read",
+        { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
+        "pane_read", undefined, { readOnly: true });
+      const screen = requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
+      return kind === "claude" ? readClaudeStopScreen(screen) : readCodexStopScreen(screen.split(/\r?\n/u));
+    };
+    let kind: unknown;
+    await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["escape"] }, "ok", undefined, {
+      writeWithConnect: true,
+      beforeWrite: async () => {
+        await this.typingCheck(entry, paneId, expectedTerminalId)?.beforeWrite();
+        const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
+        kind = agent?.agent;
+        const session = asOptionalRecord(agent?.agent_session);
+        if ((kind !== "claude" && kind !== "codex") || session?.agent !== kind || session?.value !== stopSessionId) refuse("Not sent");
+        const reading = await read(kind);
+        const blocked = notice(reading);
+        if (reading === "approval" || reading === "question" || reading === "menu") {
+          throw new ActionRefusalError(`stop-${reading}-open`, blocked ?? "Not sent");
+        }
+        if (reading !== "working" || agent?.agent_status !== "working") refuse("Not sent");
+      },
+    });
+    const stopNotice = notice(await read(kind).catch((error: unknown) => {
+      this.onDiagnostic("Could not read the pane after Stop", error);
+      return "unclear";
+    }));
+    return { accepted: true, ...(stopNotice === undefined ? {} : { stopNotice }) };
   }
 
   private typingCheck(entry: PendingAction, paneId: string, expected: string | undefined, writeWithConnect = false): Readonly<{ beforeWrite: () => Promise<void> }> | undefined {
