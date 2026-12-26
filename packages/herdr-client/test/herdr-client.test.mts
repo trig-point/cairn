@@ -469,6 +469,12 @@ void test("a pane list gives every pane's IDs, or nothing when one is missing", 
   assert.equal(parseHerdrListedPanes(captured), undefined);
 });
 
+void test("an agent list keeps the folder of the agent's own process", () => {
+  const listed = { terminal_id: "term_1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
+  const [agent] = parseHerdrAgentListResponse({ result: { type: "agent_list", agents: [listed] } });
+  assert.equal(agent?.foreground_cwd, "/work/one/wt");
+});
+
 // Panes as Herdr 0.9.5 listed them after a restart with its own resume off: one with a saved session, one without.
 void test("a pane list gives each pane's folder, agent and session where Herdr lists them", () => {
   const session = { agent: "claude", kind: "id", source: "herdr:claude", value: "11111111-2222-4333-8444-555555555555" };

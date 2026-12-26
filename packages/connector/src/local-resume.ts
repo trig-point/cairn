@@ -14,6 +14,8 @@ export type LocalResume = Readonly<{
   terminalId: string;
   /** Absent: the folder the pane is in. */
   cwd?: string;
+  /** Where the agent is started, when that is not the pane's folder. Set in process only. */
+  startFolder?: string;
   sessionId: string;
   duringUpgrade?: true;
   priorTerminalId?: string;
