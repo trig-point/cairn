@@ -4271,12 +4271,15 @@ export class ActionExecutor {
     delete entry.codexSession;
     const route = await this.codexSessionRoute(session.sessionId, entry.abort.signal, codexHome);
     const { sessionId, named } = session;
-    if (named !== undefined && typeof route === "object" && route.paidKey === named) return this.recordCodexSession(sessionId, named);
-    if (named === undefined && (route === "ordinary" || route === "unreadable")) return;
-    const local = this.localResumes.get(entry.request.requestId);
-    if (local !== undefined) local.paidRefused = true;
-    throw startRefusal(named === undefined || route === "paid"
-      ? "This Codex session ran on a paid key that has no record." : "This conversation does not run on that paid key.");
+    try {
+      paidStartAccount(this.paidConversationsPath, sessionId, named, route);
+    } catch (error: unknown) {
+      if (!(error instanceof PaidStartRefusal)) throw error;
+      const local = this.localResumes.get(entry.request.requestId);
+      if (local !== undefined) local.paidRefused = true;
+      throw startRefusal(error.refusal);
+    }
+    if (named !== undefined) this.recordCodexSession(sessionId, named);
   }
 
   private recordCodexSession(sessionId: string, account: string): void {

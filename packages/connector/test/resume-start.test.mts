@@ -3352,7 +3352,7 @@ void test("a Codex session made inside a paid pane resumes only where the reques
     ["the file names another key", { paidKey: "other" }, "work", other],
     ["only one of provider and prefix", "paid", "work", unrecorded],
     ["an ordinary file", "ordinary", "work", other],
-    ["no file to read", "unreadable", "work", other],
+    ["no file to read", "unreadable", "work", /paid record for this conversation cannot be read/u],
   ];
   const own = [{}, { unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
     legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }];

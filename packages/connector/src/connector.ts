@@ -2,6 +2,7 @@ import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
+import { PaidCodexPaneSessions } from "./paid-conversations.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
@@ -2317,13 +2318,29 @@ export class FleetConnector {
     });
   }
 
+  private paidCodexPanes: PaidCodexPaneSessions | undefined;
+
   private stampPaid(event: RawFeedEvent): RawFeedEvent {
     const reader = this.options.paidPanes;
     if (reader === undefined) return event;
+    this.askPaidCodexSessions(event);
     const stamped = reader.apply(event);
     const seen = stamped.event === "agent.list" ? reader.seen(stamped.agents) : [];
     if (seen.length > 0) this.options.agentIdentities?.hintWriter.write(seen);
     return stamped;
+  }
+
+  private askPaidCodexSessions(event: RawFeedEvent): void {
+    const { paidConversationsPath, codexSessionRoute, agentIdentities } = this.options;
+    const store = agentIdentities?.cache.current();
+    if (event.event !== "agent.list" || paidConversationsPath === undefined || codexSessionRoute === undefined || store?.kind !== "ok") return;
+    this.paidCodexPanes ??= new PaidCodexPaneSessions({ folder: paidConversationsPath, onDiagnostic: this.onDiagnostic,
+      route: (sessionId, signal) => codexSessionRoute(sessionId, signal, undefined) });
+    for (const { agent, agent_session: session, cairn_agent_id: id } of event.agents) {
+      if (agent !== "codex" || session?.kind !== "id" || !id) continue;
+      const launchedOn = store.records.find((record) => record.cairnAgentId === id)?.launchSettings?.paidKey;
+      if (launchedOn !== undefined) this.paidCodexPanes.observe(session.value, launchedOn);
+    }
   }
 
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
