@@ -67,11 +67,8 @@ void test("a background page whose shell changed its size sends nothing", async 
 void test("a focus that has ended by the time the page attaches puts no size on the wire", async () => {
   const { page, size } = await sizedPage();
   await unfocus(page);
-  await page.evaluate(() => {
-    window.terminalPage.holdHello();
-    window.terminalPage.drop();
-  });
-  await nthSent(page, "hello", 1);
+  await page.evaluate(() => window.terminalPage.drop());
+  await nthSent(page, "pane.attach", 2);
   await focus(page);
   await unfocus(page);
   await answerAttach(page, 2, "missed", size.width, size.height);
@@ -85,11 +82,8 @@ void test("a focus that has ended by the time the page attaches puts no size on 
 void test("a page that gets the focus during its re-attach sends once, after the first frame", async () => {
   const { page, size } = await sizedPage();
   await unfocus(page);
-  await page.evaluate(() => {
-    window.terminalPage.holdHello();
-    window.terminalPage.drop();
-  });
-  await nthSent(page, "hello", 1);
+  await page.evaluate(() => window.terminalPage.drop());
+  await nthSent(page, "pane.attach", 2);
   await focus(page);
   assert.equal((await sentOf(page, "pane.resize")).length, 1);
   await answerAttach(page, 2, "unlocked", 200, 50);
