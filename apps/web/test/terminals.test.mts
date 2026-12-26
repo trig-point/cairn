@@ -666,7 +666,7 @@ const QUESTIONS = {
   "a permission prompt": [RULE, "  Bash command", "", "    rm -r build", "    Remove the build folder", "", "  Do you want to proceed?",
     "  ❯ 1. Yes", "    2. Yes, and don't ask again", "    3. No", "", "  Esc to cancel · Tab to amend"],
   "a list of choices": [RULE, " ☐ Colour", "", "Which colour do you want?", "", "❯ 1. Red", "     The first", "  2. Blue", "     The second",
-    "  3. Type something.", RULE, "  4. Chat about this", "", "Enter to select · Esc to cancel"],
+    "  3. Type something.", RULE, "  4. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to c"],
 };
 
 /** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */

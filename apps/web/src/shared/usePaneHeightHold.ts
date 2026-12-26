@@ -54,8 +54,8 @@ function lineInUseBottom(pane: HTMLElement): number {
 function questionTop(pane: HTMLElement): number | undefined {
   const rows = [...pane.querySelectorAll(".xterm-rows > div")];
   const texts = rows.map((row) => (row.textContent ?? "").trim());
-  // A narrow pane can wrap the footer, so its last rows are read as one.
-  if (!/Esc\s+to\s+cancel/u.test(texts.filter((text) => text !== "").slice(-3).join(" "))) {
+  // A narrow pane can wrap the footer or cut its end, so its last rows are read as one.
+  if (!/Esc\s+to\s+c/u.test(texts.filter((text) => text !== "").slice(-3).join(" "))) {
     return undefined;
   }
   const start = texts.findLastIndex((text, index) => /^─{8,}$/u.test(text)
