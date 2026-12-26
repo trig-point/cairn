@@ -172,6 +172,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public execExitCode = 0;
   public accountFileExists = true;
   public accountConfig = TEAMCLAUDE_CONFIG_FIXTURE;
+  public appendLoginAccount = false;
   public quotaConfig: Record<string, unknown> = {};
   public prepareExitCode = 0;
   public bootstrapLog = BOOTSTRAP_BANNER_FIXTURE;
@@ -428,7 +429,14 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (argumentsList.includes("python3")) return this.readCodexAccounts(argumentsList.at(-1)!);
     if (argumentsList.includes("login")) {
       if (this.loginResult instanceof Error) throw this.loginResult;
-      if (this.loginResult.exitCode === 0) { this.accountFileExists = true; this.accountConfig = TEAMCLAUDE_CONFIG_FIXTURE; this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS; }
+      if (this.loginResult.exitCode === 0) {
+        this.accountFileExists = true;
+        const signedIn = JSON.parse(TEAMCLAUDE_CONFIG_FIXTURE) as { accounts: FakeRow[] };
+        this.accountConfig = this.appendLoginAccount
+          ? JSON.stringify({ accounts: [...accountRows(this), ...signedIn.accounts] })
+          : TEAMCLAUDE_CONFIG_FIXTURE;
+        this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS;
+      }
       return this.loginResult;
     }
     if (argumentsList.at(-2)?.includes("/teamclaude/")) return this.controlTeamClaude(argumentsList[3]!, argumentsList.at(-1)!);
@@ -4495,10 +4503,16 @@ void test("CAI-6884 the company account's name cannot be the placeholder's", asy
   assert.deepEqual(answers, ["Company account input is invalid.", "Could not save the company account."]);
 });
 
+const PAID_LOGIN_ROW = { name: "paid-fixture-account", type: "apikey", apiKey: "fixture-paid-credential", disabled: true };
+
 const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; atConsent?: (adapter: FakeDockerAdapter) => void;
   outcome?: string; server: readonly string[] }>[] = [
   { label: "without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: true, server: ["stop", "start"] },
   { label: "restarting without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restarting = true; }, signIn: true, server: ["stop", "start", "stop", "start"] },
+  { label: "restarting with only a paid key", change: ({ adapter, server }) => {
+    adapter.accountConfig = JSON.stringify({ accounts: [PAID_LOGIN_ROW] });
+    server.restarting = true;
+  }, signIn: true, server: [] },
   { label: "whose account is rejected", change: ({ adapter }) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; }, signIn: true, server: ["stop", "start"] },
   { label: "whose sign-in is declined", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: false,
     outcome: "TeamClaude login incomplete.", server: [] },
@@ -5500,14 +5514,16 @@ async function hostInstallAsksNothing(testContext: TestContext): Promise<void> {
 }
 
 void test("a rerun on a gateway with only a paid key, or only the placeholder, leaves the server running", async (testContext) => {
-  const paid = { name: "paid-fixture-account", type: "apikey", apiKey: "fixture-paid-credential", disabled: true };
-  const company = { ...paid, apiKey: "fixture-company-credential", upstream: "http://company.example.test" };
+  const paid = PAID_LOGIN_ROW;
+  const company = { ...paid, apiKey: "fixture-company-credential", upstream: "http://127.0.0.1:4141" };
   const subscription = { name: "fixture-subscription", type: "oauth", accessToken: SECRET_SENTINEL };
-  for (const { label, accounts, offersSignIn, keepsRunning, owned } of [
+  for (const { label, accounts, offersSignIn, keepsRunning, owned, stopped } of [
     { label: "none", accounts: [], offersSignIn: true, keepsRunning: true, owned: true },
     { label: "placeholder", accounts: [PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: true },
     { label: "paid key", accounts: [paid], offersSignIn: true, keepsRunning: true, owned: true },
-    { label: "paid key and placeholder on an unowned server", accounts: [paid, PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: false },
+    { label: "paid key and placeholder", accounts: [paid, PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key on a stopped unowned server", accounts: [paid], offersSignIn: false, keepsRunning: true, owned: false, stopped: true },
+    { label: "paid key on an unowned server", accounts: [paid], offersSignIn: false, keepsRunning: true, owned: false },
     { label: "switched-off company account", accounts: [company], offersSignIn: false, keepsRunning: true, owned: true },
     { label: "subscription", accounts: [subscription], offersSignIn: false, keepsRunning: true, owned: true },
   ]) await testContext.test(label, async () => withTemporaryDirectory(async directory => {
@@ -5523,24 +5539,31 @@ void test("a rerun on a gateway with only a paid key, or only the placeholder, l
     await writeInstallRecord(paths.recordPath, record);
     const output: string[] = [];
     const print = (line: string) => { output.push(line); };
-    let offered = false;
+    let offeredWhileRunning: boolean | undefined;
     const login = (confirmTeamClaudeLogin: () => Promise<boolean>) => runModelGatewayLoginCommand(["login"],
       { adapter, environment, platform: "darwin", print, loginPrompt: () => Promise.resolve("no"), confirmTeamClaudeLogin });
     const exit = await login(() => {
-      offered = true;
-      assert.equal(gateway.running, keepsRunning);
+      offeredWhileRunning = gateway.running;
       return Promise.resolve(false);
     });
-    assert.equal(offered, offersSignIn);
+    assert.equal(offeredWhileRunning, offersSignIn ? keepsRunning : undefined);
     assert.equal(exit, offersSignIn ? 1 : 0);
+    if (!owned) {
+      assert.ok(output.includes("Sign in to Claude inside your TeamClaude server."));
+      assert.equal((await readInstallRecord(paths.recordPath, [])).modelGateway?.unfinished, undefined);
+    }
+    if (accounts.some(account => account === paid)) assert.ok(output.includes("TeamClaude is running with paid keys."));
+    if (stopped) gateway.running = false;
     assert.equal(await installModelGatewayProduction({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState, platform: "darwin",
       askForSignIn: false, rerunCommand: "unused", persist: () => Promise.resolve(), print }), undefined);
     assert.equal(adapter.containers.get(gateway.name), gateway);
     assert.equal(gateway.running, keepsRunning);
-    assert.deepEqual(serverChanges(adapter), []);
+    assert.deepEqual(serverChanges(adapter), stopped ? ["start"] : []);
     if (owned && accounts.some(account => account === paid)) {
       adapter.calls.length = 0;
+      adapter.appendLoginAccount = true;
       assert.equal(await login(() => Promise.resolve(true)), 0);
+      assert.deepEqual(accountRows(adapter).slice(0, accounts.length), accounts);
       assert.ok(adapter.calls.some(({ argumentsList }) => argumentsList.includes("login")));
       assert.equal(adapter.containers.get(gateway.name), gateway);
       assert.equal(gateway.running, keepsRunning);
