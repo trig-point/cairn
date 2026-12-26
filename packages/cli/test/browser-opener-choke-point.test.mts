@@ -18,6 +18,9 @@ const EVENT_METHODS = new Set(["on", "once", "off", "addListener", "removeListen
 const SOURCE_FILE = /\.(?:ts|mts|tsx)$/;
 const SKIPPED_SOURCE_FILE = /\.(?:test\.[cm]?tsx?|d\.[cm]?ts)$/;
 
+// Parsing every source cost most of this file, so only a text that could hold one of the shapes above is parsed.
+const MAY_NAME_OPENER = /open(?:["'`]|\$\{)|-open|osascript|Start-Process|rundll32|url\.dll|explorer|sensible-browser|wslview|SETUP_\w*BROWSER|\bcmd(?:\.exe)?(?:["'`]|\$\{)|\\[ux\r\n]/i;
+
 type OpenerUse = Readonly<{ line: number; name: string; target: string | undefined }>;
 type OpenerAllowance = Readonly<{ name: string; count: number; target?: RegExp; reason: string }>;
 const ALLOWED_OPENER_USES = new Map<string, OpenerAllowance>([
@@ -101,7 +104,7 @@ function openerUses(path: string, text: string): OpenerUse[] {
 
 /** A file's opener uses as `file:line:name`, empty when its allowance covers every one; an allowance that no longer matches is reported too. */
 function openerOffenders(file: string, text: string): string[] {
-  const uses = openerUses(file, text);
+  const uses = ALLOWED_OPENER_USES.has(file) || MAY_NAME_OPENER.test(text) ? openerUses(file, text) : [];
   const named = uses.map((use) => `${file}:${use.line}:${use.name}`);
   const allowance = ALLOWED_OPENER_USES.get(file);
   if (allowance === undefined) return named;
@@ -140,6 +143,7 @@ await test("CAI-3134 the opener scan flags each opener shape it covers and leave
   ];
   const missed = cases.filter(([text, name]) => !openerUses("case.ts", text).some((use) => use.name === name)).map(([text]) => text);
   assert.deepEqual(missed, []);
+  assert.deepEqual(cases.filter(([text]) => !MAY_NAME_OPENER.test(text)), [], "the scan must parse every flagged shape");
   assert.deepEqual(openerUses("config.ts", 'export const SETUP_MAC_BROWSER_PROGRAM = "open"; export const SETUP_WINDOWS_BROWSER_PROGRAM = "rundll32.exe";'), []);
   assert.deepEqual(openerUses("socket.ts", 'socket.on("open", () => undefined); socket.once("open", listener);'), []);
   assert.deepEqual(openerUses("file.ts", 'fs.open(path, "r", callback); await open(path, "r");'), []);
