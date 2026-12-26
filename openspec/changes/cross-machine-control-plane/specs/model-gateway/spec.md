@@ -16,7 +16,7 @@ The user SHALL choose at install, once for the whole fleet, whether the fleet us
 - **THEN** the runbook names Docker and an always-awake gateway machine as the gateway's cost, and a login on every machine as the cost of own logins
 
 ### Requirement: One gateway machine runs the balancers as containers
-One fleet machine, named by a setting (the gateway machine), SHALL run the model gateway: TeamClaude for Claude Code and codex-lb for Codex. After Migration M, a gateway install that explicitly selects Gemini SHALL also run CLIProxyAPI v8.1.23 for Gemini and Antigravity CLI on the same gateway machine. The existing Claude and Codex selection remains the default. The install SHALL run its selected balancers as containers with their account stores on named volumes, under a restart policy, with ports bound to loopback only, the same way on Windows (WSL), macOS and Linux; its only per-OS check SHALL be that Docker is present, and it MUST stop with a message naming Docker when it is not. This requirement and those below SHALL apply only to a fleet installed with the gateway. A pool of one logged-in account SHALL be valid, so a single-account user who chooses the gateway is served through it like everyone else. Cairn SHALL make no routing decisions: it SHALL NOT add a routing policy, an account exclusion or a per-agent account pin, and which account serves a request SHALL stay the balancer's own rule (design decision 17).
+One fleet machine, named by a setting (the gateway machine), SHALL run the model gateway: TeamClaude for Claude Code and codex-lb for Codex. After Migration M, a gateway install that explicitly selects Gemini SHALL also run CLIProxyAPI v8.1.23 for Gemini and Antigravity CLI on the same gateway machine. The existing Claude and Codex selection remains the default. The install SHALL run its selected balancers as containers with their account stores on named volumes, under a restart policy, with ports bound to loopback only, the same way on Windows (WSL), macOS and Linux; its only per-OS check SHALL be that Docker is present, and it MUST stop with a message naming Docker when it is not. This requirement and those below SHALL apply only to a fleet installed with the gateway. A gateway SHALL install, run and accept client keys before it has an account, on the host or on another machine, and a later update SHALL ask for none and keep every account it has. A pool of one logged-in account SHALL be valid, so a single-account user who chooses the gateway is served through it like everyone else. Cairn SHALL make no routing decisions: it SHALL NOT add a routing policy, an account exclusion or a per-agent account pin, and which account serves a request SHALL stay the balancer's own rule (design decision 17).
 
 #### Scenario: Docker is missing
 - **WHEN** the install runs with the gateway option on a machine without Docker
@@ -25,6 +25,10 @@ One fleet machine, named by a setting (the gateway machine), SHALL run the model
 #### Scenario: The balancers survive a Docker restart
 - **WHEN** Docker restarts on the gateway machine
 - **THEN** the configured balancer containers come back with their credential stores, and their ports are reachable only on loopback
+
+#### Scenario: A host's gateway without an account
+- **WHEN** the host installs both gateways and nobody has signed in
+- **THEN** both containers run, each accepts the host's client key and refuses a wrong one, and accounts can be added later
 
 #### Scenario: A pool of one account
 - **WHEN** the user chooses the gateway at install and logs in a single account on the gateway machine
