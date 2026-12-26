@@ -373,7 +373,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
-    const approach = await prepareApproach(options, routes, options.briefHash, root);
+    const approach = await prepareApproach(options, routes, options.briefHash, root, readSeatLogin(options.seats, config));
     return {
       key: approach.key, fingerprint: () => approach.fingerprint,
       verifyReplay: (result: ReviewRequestResult) => readApproachRun(result, root, options),

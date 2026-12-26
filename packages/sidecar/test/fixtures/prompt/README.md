@@ -7,6 +7,9 @@ Real `herdr agent read <pane> --source visible --lines 40` captures, taken read-
 | `claude-2.1.330-mac-exit-draft-plain.txt` | Claude Code 2.1.330 on Mac, plain Herdr read cropped to the box and footer | no match for empty prompt, exact `/exit` draft |
 | `claude-2.1.355-mac-exit-menu-ansi.txt` | Claude Code 2.1.355 on Mac with an empty config folder, `/exit` typed and not entered, ANSI Herdr read cropped to the box and the command menu under it | no match for empty prompt, exact `/exit` draft |
 | `claude-2.1.357-windows-exit-menu-plain.txt` | Rows transcribed from a Claude Code 2.1.357 Windows screen with the command menu under the box, entries after the second replaced by built-in commands and one MCP row with a neutral name, its shape (a tag one space after the name) from a real Windows screen | no match for empty prompt, exact `/exit` draft |
+| `claude-2.1.358-windows-resume-picker-ansi.txt` | Claude Code 2.1.358 on Windows in a throwaway Herdr session, the `/resume` list with no saved session; ANSI Herdr read, the rows above the command are blanked | no match |
+| `claude-2.1.358-windows-named-idle-ansi.txt` | Claude Code 2.1.358 on Windows started with `--name "sample session name"`, idle, the name in the upper rule; ANSI Herdr read, the rows above the box are blanked | no match for the feed's empty prompt, because a warning stands under the mode footer; the reader used before typing accepts it |
+| `claude-2.1.358-windows-named-draft-ansi.txt` | the same pane with half a line typed | no match |
 | `claude-mac-idle.txt` | Claude Code 2.1.286, Mac, idle; the user name in the status row reads `operator` | empty prompt |
 | `claude-mac-idle-pr-footer.txt` | Claude Code 2.1.286, Mac, idle with a PR in the footer; transcript rows above the box are blanked and the branch names are neutral | empty prompt |
 | `claude-windows-idle.txt` | Claude Code, Windows, manual mode footer | empty prompt |
@@ -203,6 +206,10 @@ The collapsed ANSI capture also recognizes an empty composer; the feed parses th
 ### Muse Code 1.4.25
 
 The five `muse-1.4.25-*-plain.txt` files come from Herdr visible-pane reads on the M5 in a disposable workspace. The working screen keeps the empty composer under the activity line. The approval capture used `--approval-mode untrusted`. The scratch path and account usage details are removed or redacted.
+
+### Muse Code 1.5.5 on Windows
+
+`muse-1.5.5-windows-empty-ansi.txt` (empty prompt) and `muse-1.5.5-windows-draft-ansi.txt` (no match) are ANSI Herdr visible-pane reads of one throwaway pane on native Windows that got no prompt. The upper rule reads `Voice input (Alt+V to start)`, where the Mac writes `(⌥ + v to start)`. The start-up notices are blanked and the folder reads `C:\project`.
 
 ### Muse Code 1.4.28
 

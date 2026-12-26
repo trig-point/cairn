@@ -64,7 +64,7 @@ import {
   type TerminalConnectionState,
   type SendOutcomeLine,
 } from "../surfaceState.js";
-import { lineageLabel } from "../identityText.js";
+import { lineageLabel, machineLabel } from "../identityText.js";
 import { isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
 import { statusWord } from "../../../shared/fleet/statusWord.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
@@ -86,6 +86,7 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
+import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
 import type { KeyboardStateStore } from "../../keyboard/index.ts";
@@ -105,7 +106,7 @@ export interface TerminalFrameProps {
   frameState: TerminalConnectionState;
   droppedOutput: boolean;
   paneContent: ReactNode;
-  protocolError: string | null;
+  protocolError: TerminalConnectionFailure | string | null;
   /** The stream has failed long enough for the page to show the failure; `onRetry` reopens it. */
   notConnected?: boolean;
   onRetry?: () => void;
@@ -179,6 +180,7 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
 
 interface SurfaceTopBarProps {
   agent: AgentRow;
+  machineNames: AgentSurfaceBaseProps["machineNames"];
   hasEffortControls?: boolean;
   nameHeading?: React.ReactNode;
   currentUser: string;
@@ -383,6 +385,7 @@ function useSlashCommandPicker(
   prompt: string,
   setPrompt: Dispatch<SetStateAction<string>>,
   customCommands: AgentRow["slashCommands"],
+  disabled: boolean,
 ): SlashCommandPickerState {
   const [slashPickerOpen, setSlashPickerOpen] = useState(false);
   const [activeSlashCommandIndex, setActiveSlashCommandIndex] = useState(0);
@@ -395,11 +398,15 @@ function useSlashCommandPicker(
     ? []
     : filterSlashCommands(slashCommands, slashQuery);
   const slashCatalogKey = slashCommands.join("\0");
-  const showSlashPicker = slashPickerOpen && agentKind !== undefined && slashQuery !== null;
+  const showSlashPicker = !disabled && slashPickerOpen && agentKind !== undefined && slashQuery !== null;
 
   useEffect(() => {
     setActiveSlashCommandIndex(0);
   }, [agentKind, slashQuery, slashCatalogKey]);
+
+  useEffect(() => {
+    if (disabled) setSlashPickerOpen(false);
+  }, [disabled]);
 
   const replacePrompt = (nextPrompt: string): void => {
     setPrompt(nextPrompt);
@@ -449,6 +456,7 @@ interface AgentSurfaceBaseProps {
   /** Stands in for the plain heading, so the page can offer Rename beside the name. */
   nameHeading?: React.ReactNode;
   machineFeed: MachineFeed;
+  machineNames?: ReadonlyMap<string, string> | undefined;
   currentUser: string;
   leaseOwner: string | null;
   leaseState?: LeaseState | undefined;
@@ -467,6 +475,7 @@ interface AgentSurfaceBaseProps {
   onKillCancel?: () => void;
   onKillConfirm?: () => void;
   onKillRequest?: () => void;
+  machineWaiting?: boolean;
   controlsUnavailableReason?: string | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
@@ -544,7 +553,7 @@ function InputReadingNotice({ agent }: { agent: AgentRow }): React.JSX.Element |
   );
 }
 
-function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.Element | null {
+function FeedNotice({ machineFeed, machineNames }: Pick<AgentSurfaceBaseProps, "machineFeed" | "machineNames">): React.JSX.Element | null {
   if (machineFeed.feed === "live") {
     return null;
   }
@@ -552,7 +561,7 @@ function FeedNotice({ machineFeed }: { machineFeed: MachineFeed }): React.JSX.El
     ? `feed ${machineFeed.feed}`
     : machineUnavailablePredicate(machineFeed, machineFeed.unavailable);
   return (
-    <p className="text-caution" role="status" title={`${machineFeed.machine} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
+    <p className="text-caution" role="status" title={`${machineLabel(machineFeed.machine, machineNames)} ${state} ${formatAsOf(machineFeed.since)}. These are last-known values.`}>
       Machine feed {machineFeed.feed}
     </p>
   );
@@ -589,6 +598,7 @@ function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: st
 /** The top bar in every range: who the agent is, what it is doing, and Kill. */
 function SurfaceTopBar({
   agent,
+  machineNames,
   hasEffortControls,
   nameHeading,
   currentUser,
@@ -624,9 +634,9 @@ function SurfaceTopBar({
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
       status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
-      launch={`${agent.machine} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
+      launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortAtStart: hasEffortControls === true })}`}
       launchTitle={launchTitleForRow(agent)}
-      lineage={lineageLabel(agent)}
+      lineage={lineageLabel(agent, machineNames)}
       leaseState={displayedLeaseState.kind}
       commands={commands}
       kill={
@@ -691,7 +701,10 @@ function OwnershipControls({
 
 function KillButton({ disabled, onClick, visible }: { disabled: boolean; onClick?: (() => void) | undefined; visible: boolean }): React.JSX.Element {
   return (
-    <Button className={`min-h-11 min-w-11 border-border-strong bg-bg capitalize text-ink disabled:pointer-events-auto disabled:cursor-not-allowed ${visible ? "" : "invisible transition-none"}`} data-walk="agent-kill" data-touch-exempt="agent-header" disabled={disabled} onClick={onClick} type="button" variant="outline">
+    <Button className={`min-h-11 min-w-11 border-border-strong bg-bg capitalize text-ink disabled:pointer-events-auto disabled:cursor-not-allowed ${visible ? "" : "invisible transition-none"}`} data-walk="agent-kill" data-touch-exempt="agent-header" disabled={disabled} onClick={onClick === undefined ? undefined : (event) => {
+      event.currentTarget.focus();
+      onClick();
+    }} type="button" variant="outline">
       kill
     </Button>
   );
@@ -780,6 +793,7 @@ function PaneWithChat({
             {paneContent}
           </div>
         </div>
+        {phone ? <span className="pointer-events-none absolute end-1 bottom-1 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-below:block">More below</span> : null}
       </div>
       {chat === null ? null : (
         <div
@@ -938,6 +952,15 @@ function PromptInput({
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerHeight = useComposerHeightControls(useComposerLayoutRoom(composerFormRef, phone ? "phone" : "wide"));
   const composerClasses = phone ? COMPOSER_CLASSES.phone : COMPOSER_CLASSES.wide;
+  const composerState = promptComposerState({
+    feed: feedState,
+    leaseOwner,
+    currentUser,
+    leaseState,
+    unavailableReason,
+    takeoverAvailable,
+  });
+  const promptIsDisabled = composerState.inputDisabled;
   const {
     slashDescriptions,
     activeSlashCommandIndex,
@@ -948,7 +971,7 @@ function PromptInput({
     selectSlashCommand,
     showSlashPicker,
     updateActiveSlashCommandIndex,
-  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands);
+  } = useSlashCommandPicker(agentKind, prompt, setPrompt, customCommands, promptIsDisabled);
   useEffect(() => {
     draft.text = prompt;
   }, [draft, prompt]);
@@ -964,15 +987,6 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
-  const composerState = promptComposerState({
-    feed: feedState,
-    leaseOwner,
-    currentUser,
-    leaseState,
-    unavailableReason,
-    takeoverAvailable,
-  });
-  const promptIsDisabled = composerState.inputDisabled;
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,
@@ -1160,6 +1174,7 @@ function KillConfirm({
     <AgentActionConfirmation
       title={`Kill ${agent.name}?`}
       label="Kill confirmation"
+      modal
       confirmText="Confirm"
       onCancel={onCancel}
       onConfirm={onConfirm}
@@ -1222,18 +1237,27 @@ function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.
   );
 }
 
-const NOT_CONNECTED_REASON = "The stream from this machine is not open.";
-
 function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   // Before the early return: a pane that flips to not connected and back must call the same hooks.
   const compact = useLayoutRange() !== "desktop";
+  const failure = terminal.protocolError;
   if (terminal.notConnected === true && terminal.onRetry !== undefined) {
     return (
-      <span data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex items-center text-caution" title={terminal.protocolError ?? NOT_CONNECTED_REASON}>
-        <span className="min-w-0 truncate">Terminal not connected</span>
+      <div data-terminal-state-line="" data-terminal-not-connected="" role="status" className="inline-flex max-w-[calc(100%-5rem)] items-center text-caution">
+        <div className="min-w-0 truncate">
+          <TerminalFailureNotice failure={typeof failure === "object" && failure !== null ? failure : {
+            line: "The terminal is disconnected.",
+            details: failure ?? "The stream from this machine is not open.",
+          }} />
+        </div>
         <Button className="ms-1 shrink-0" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
-      </span>
+      </div>
     );
+  }
+  if (terminal.frameState === "detached" && failure !== null) {
+    return typeof failure === "string"
+      ? <span role="alert" className="text-caution">{failure}</span>
+      : <TerminalFailureNotice failure={failure} />;
   }
   const reconnectDot = compact && (terminal.frameState === "resyncing" || terminal.frameState === "backing-off");
   const terminalState = terminalStateLine(reconnectDot ? "attached" : terminal.frameState, terminal.droppedOutput);
@@ -1276,24 +1300,21 @@ function SurfaceNotices(props: AgentSurfaceProps & {
     ? killControlState(agent.occurrenceId).notice
     : null;
   return (
-    <div className={`${props.phone ? PHONE_NOTICES : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
+    <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
       <InputReadingNotice agent={agent} />
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
-      <TerminalConnectionNotice terminal={terminal} />
+      {props.machineWaiting === true ? null : <TerminalConnectionNotice terminal={terminal} />}
       <span data-epoch-reason={terminal.resetReason} role="status" className="text-caution" title={terminal.resetReason}>
         {terminal.resetReason === undefined ? null : "Screen reset"}
       </span>
       <span data-terminal-scrollback-label={terminal.scrollbackLabel === undefined ? undefined : ""} role="status" className="text-ink-3" title={terminal.scrollbackLabel}>
         {terminal.scrollbackLabel}
       </span>
-      <FeedNotice machineFeed={props.machineFeed} />
+      {props.machineWaiting === true ? null : <FeedNotice machineFeed={props.machineFeed} machineNames={props.machineNames} />}
       {agent.feed === "live" ? null : <span role="status" className="text-caution" title="Controls unavailable">Controls unavailable</span>}
-      {terminal.frameState === "detached" && terminal.protocolError !== null && terminal.notConnected !== true ? (
-        <span role="alert" className="text-caution" title={terminal.protocolError}>Terminal stream unavailable</span>
-      ) : null}
       <KeyboardNotice terminal={terminal} />
       {killNotice === null ? null : <span className="text-caution" role="status" title={killNotice}>Kill unavailable</span>}
       {killStatus === null ? null : (
@@ -1384,6 +1405,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
 
   const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt });
 
+  const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
   // The phone's row and the header's line have a fixed height, so a notice that comes or goes cannot refit the terminal.
   const notices = <SurfaceNotices {...props} terminal={effectiveTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
@@ -1432,6 +1454,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
 
   const identity: SurfaceTopBarProps = {
     agent,
+    machineNames: props.machineNames,
     hasEffortControls,
     nameHeading: props.nameHeading,
     currentUser,
@@ -1458,7 +1481,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   // the terminal nor the composer. On the phone the wrappers are display:contents and each slot
   // takes its own grid row.
   return (
-    <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"}>
+    <div className={classes.outer} ref={pageRef} style={pageStyle} data-agent-surface-layout={phone ? "phone" : "wide"} data-agent-surface-compact={range !== "desktop"} data-agent-kind={agent.agentKind}>
       <div className={classes.grid}>
         <div className={classes.head}>
           <SurfaceHeadSlots
@@ -1479,26 +1502,22 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             phone={phone}
             viewState={viewState}
           />
-          {props.killState === "confirming" ? (
-            <div className={classes.killConfirm}>
-              <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
-                onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
-            </div>
-          ) : null}
           {answer === null ? null : (
-            <div className={classes.question}>
-              <SurfaceQuestion answer={answer} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
-            </div>
+            <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget} />
           )}
         </div>
         <div className={classes.columns} data-agent-surface-columns>
           <div className={classes.mainColumn} data-agent-main-column>
             <div className={classes.frameSlot} data-agent-frame-slot="">{terminalFrame}</div>
-            <div className={classes.composerSlot}>{promptInput}</div>
+            <div className={classes.composerSlot} data-composer-slot="">{promptInput}</div>
           </div>
         </div>
         <KeyBarSlot keyRow={viewState.view === "terminal" ? terminal.keyRow : null} phone={phone} />
       </div>
+      {props.killState === "confirming" ? (
+        <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
+          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
+      ) : null}
     </div>
   );
 }
@@ -1508,7 +1527,7 @@ function KeyBarSlot({ keyRow, phone }: Readonly<{ keyRow: ReactNode; phone: bool
   if (keyRow === null || keyRow === undefined) {
     return null;
   }
-  return <div className={phone ? "sticky bottom-0 z-30 row-start-7" : "row-start-3"}>{keyRow}</div>;
+  return <div className={phone ? `sticky bottom-0 z-30 row-start-7 ${GIVES_WAY}` : "row-start-3"}>{keyRow}</div>;
 }
 
 interface SurfaceClasses {
@@ -1516,7 +1535,6 @@ interface SurfaceClasses {
   readonly grid: string;
   readonly head: string;
   readonly topBar: string;
-  readonly killConfirm: string;
   readonly question: string;
   readonly columns: string;
   readonly mainColumn: string;
@@ -1524,6 +1542,10 @@ interface SurfaceClasses {
   readonly composerSlot: string;
 }
 
+// While an answer is typed on a phone, these leave their room to the question. They stay where the operator
+// last went to the composer or the terminal. Each class is written out whole, for Tailwind to find it.
+const GIVES_WAY = "in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
+const EMPTY_GIVES_WAY = "not-has-[>:not(:empty)]:in-[[data-agent-surface-layout=phone]:not([data-keys-kept]):has([data-soft-keyboard=open]):has([data-question-box])]:hidden";
 const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-width:thin] pointer-coarse:h-[44px] [&>*]:shrink-0";
 // The rest of the header's line, with room for "Send failed" kept free: a long notice is cut, and its tooltip has the full text.
 // The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
@@ -1538,7 +1560,6 @@ const WIDE_SURFACE_CLASSES: SurfaceClasses = {
   topBar: "",
   // Placed by order, not row, so an absent question box leaves no empty row and no extra gap.
   question: "order-1",
-  killConfirm: "order-2 empty:hidden",
   columns: "relative grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)]",
   mainColumn: "grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] gap-2",
   frameSlot: "contents",
@@ -1550,12 +1571,11 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   grid: "grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_minmax(6rem,1fr)_auto_auto_auto]",
   head: "contents",
   topBar: "row-start-1",
-  killConfirm: "row-start-3 px-3",
   question: "row-start-5 pt-3 pb-2",
   columns: "contents",
   mainColumn: "contents",
   frameSlot: "row-start-4 grid min-h-0 pt-2",
-  composerSlot: "row-start-6",
+  composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
 
 function SurfaceHeadSlots({
@@ -1607,9 +1627,33 @@ function SurfaceHeadSlots({
   );
 }
 
+/** Keeps the text typed for a question until another question comes or an answer to it is taken. */
+function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfaceProps["question"], record: AnswerRecord | undefined) {
+  const held = useRef({ key: "", text: "" });
+  const key = question == null ? null : JSON.stringify([agent.machine, agent.sessionId, question.id]);
+  const taken = question != null && record?.questionId === question.id && record.status === "accepted";
+  if (key !== null && (key !== held.current.key || taken)) {
+    held.current = { key, text: "" };
+  }
+  return held;
+}
+
+/** The answer box in its row, with the sign that the question starts out of sight where the person answers. */
+function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+  return (
+    <div className={`relative ${className}`} data-question-id={answer.question.id}>
+      {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
+      <SurfaceQuestion answer={answer} draft={draft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
+    </div>
+  );
+}
+
 /** The answer's text and send state live here, above the range's classes, so unfolding keeps them. */
-function SurfaceQuestion({ answer, wide, noticeTarget }: { answer: AnswerFormInput; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
-  const form = useAnswerForm(answer);
+function SurfaceQuestion({ answer, draft, wide, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+  const form = useAnswerForm({ ...answer, initialAnswer: draft.current.text });
+  useLayoutEffect(() => {
+    draft.current.text = form.answer;
+  }, [draft, form.answer]);
   // The box takes rows from the terminal, and a pane refit to fewer rows can push the question off
   // the agent screen, which closes the box. The fit waits until the box closes. CAI-3785.
   useLayoutEffect(() => beginLayoutMove("question"), []);

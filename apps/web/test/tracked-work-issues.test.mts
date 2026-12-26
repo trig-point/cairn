@@ -459,3 +459,98 @@ void test("CAI-6188: a ticket in the URL opens from the summary or through the C
     }
   });
 });
+
+/** Settles the oldest held read, which must be the project's own. */
+const settle = (page: Page, project: string | null, how: "answer" | "fail") => page.evaluate(async ([asked, outcome]) => {
+  const read = window.heldReads?.shift();
+  if (read?.project !== asked) throw new Error(`Held read is for ${String(read?.project)}`);
+  await read[outcome]();
+}, [project, how] as const);
+
+void test("CAI-7088: each click marks its project at once over a loading line, only the last one's answer shows, a failure is said for it, and a project opened before shows at once", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity" });
+    const shown = () => page.evaluate(() => ({
+      marked: document.querySelector("[aria-current=true][data-project]")?.getAttribute("data-project"),
+      project: document.querySelector(".tracked-issues")?.getAttribute("data-project") ?? null,
+      says: [...document.querySelectorAll("p[role=status]")].map((line) => line.textContent),
+    }));
+    const click = (project: string) => page.locator(`[data-project="${project}"].tracked-work-rail__project`).click();
+    const loading = (marked: string) => ({ marked, project: null, says: ["Loading tracked work"] });
+    await page.locator(".tracked-issues").waitFor();
+    await page.evaluate(() => { window.heldReads = []; });
+    await click("review-service");
+    assert.deepEqual(await shown(), loading("review-service"));
+    await click("muse");
+    assert.deepEqual(await shown(), loading("muse"));
+    await settle(page, "review-service", "answer");
+    assert.deepEqual(await shown(), loading("muse"), "the first click's late answer");
+    await settle(page, "muse", "fail");
+    assert.deepEqual(await shown(), { marked: "muse", project: null, says: ["Could not read tracked work"] });
+    await click("muse");
+    assert.deepEqual(await shown(), loading("muse"), "a click on the failed project asks again");
+    await settle(page, "muse", "answer");
+    assert.deepEqual(await shown(), { marked: "muse", project: "muse", says: [] });
+    await click("antigravity");
+    assert.deepEqual(await shown(), { marked: "antigravity", project: "antigravity", says: [] }, "opened before");
+    await settle(page, "antigravity", "fail");
+    assert.deepEqual(await shown(), { marked: "antigravity", project: "antigravity", says: ["Could not read tracked work"] });
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7088: an address without a project marks the rail's first row while it loads, also right after that row is removed", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=antigravity" });
+    const shown = () => page.evaluate(() => [document.querySelector("[aria-current=true][data-project]")?.getAttribute("data-project"), document.querySelector("p[role=status]")?.textContent]);
+    await page.locator(".tracked-issues").waitFor();
+    await page.evaluate(() => { window.heldReads = []; window.dashboardHistory!.push("/tracked-work"); });
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    assert.deepEqual(await shown(), ["tracker", "Loading tracked work"]);
+    await settle(page, null, "answer");
+    await page.getByRole("button", { name: "Remove Sample tracker" }).click();
+    await page.getByRole("group", { name: "Remove Sample tracker" }).getByRole("button", { name: "Remove" }).click();
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    assert.deepEqual(await shown(), ["review-service", "Loading tracked work"]);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7088: a ticket from a link waits while its project shows kept content, through a failed read too, and opens with the answer", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=review-service" });
+    await page.locator('.tracked-issues[data-project="review-service"]').waitFor();
+    await page.locator('[data-project="antigravity"].tracked-work-rail__project').click();
+    await page.locator('.tracked-issues[data-project="antigravity"]').waitFor();
+    await page.evaluate(() => { window.heldReads = []; window.dashboardHistory!.push("/tracked-work?project=review-service&ticket=CAI-5301"); });
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    const waiting = async () => [await page.locator('.tracked-issues[data-project="review-service"]').count(), await page.getByRole("dialog").count(), (await urlSearch(page)).includes("ticket=CAI-5301")];
+    assert.deepEqual(await waiting(), [1, 0, true], "kept content, its read in flight");
+    await settle(page, "review-service", "fail");
+    assert.deepEqual(await waiting(), [1, 0, true], "after a failed read");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    await settle(page, "review-service", "answer");
+    await page.getByRole("dialog", { name: "Review rounds on every fleet machine" }).waitFor();
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7088: an open list offers nothing to press from a failed read until the project's read answers", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { realSize: "paged", route: "/tracked-work?project=web-v1" });
+    await page.locator("summary").filter({ hasText: /^Completed issues/u }).click();
+    const more = page.locator(".tw-more").filter({ hasText: /^More$/u });
+    await more.waitFor();
+    await page.evaluate(() => { window.heldReads = []; window.dispatchEvent(new Event("online")); });
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    await settle(page, "web-v1", "fail");
+    assert.equal(await more.count(), 0, "after the failed read");
+    await page.locator('[data-project="web-v1"].tracked-work-rail__project').click();
+    await page.getByText("Could not read tracked work").waitFor({ state: "detached" });
+    assert.equal(await more.count(), 0, "while it is read again");
+    await settle(page, "web-v1", "answer");
+    await more.waitFor();
+    await closeDashboardPage(page);
+  });
+});

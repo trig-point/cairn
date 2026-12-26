@@ -10,7 +10,8 @@ import { servedModelIdentity } from "./core/usage.ts";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, reviewAgentPath, reviewLauncherFingerprint } from "./review-launcher.ts";
 import { cliCheckLimitMs } from "./review-time-limits.ts";
 import { captureSeatOutput } from "./seat-cli-output.ts";
-import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable } from "./seat-cli-profile.ts";
+import { prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, SeatVersionUnavailable,
+  type ClaudeGatewayRoute, type CodexGatewayRoute } from "./seat-cli-profile.ts";
 import { runSeatCli, type SeatProcessGate } from "./seat-cli-process.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
 import { launchReviewSeat } from "./seat-launcher.ts";
@@ -122,6 +123,9 @@ interface ApproachSeatInput {
   launcher: Awaited<ReturnType<typeof approachLauncher>>;
   cwd: string;
   route?: SeatProviderRoute | undefined;
+  /** A CLI seat's way to the shared accounts; without one it uses the machine's own sign-in. */
+  claudeRoute?: ClaudeGatewayRoute | undefined;
+  codexRoute?: CodexGatewayRoute | undefined;
   view?: ApproachView | undefined;
   excluded?: readonly string[];
   readProcessRows?: ReviewProcessRows | undefined;
@@ -263,7 +267,7 @@ async function runCliCandidate(input: ApproachSeatInput, binary: "codex" | "clau
     const workspace = join(scratch, "workspace");
     mkdirSync(workspace, { mode: 0o700 });
     const profile = prepareCli(binary, path, binary === "muse" ? paths.join(delimiter) : reviewAgentPath(cwd, paths, excluded),
-      cwd, homedir(), scratch, workspace, true, view?.root, excluded);
+      cwd, homedir(), scratch, workspace, true, view?.root, excluded, false, undefined, undefined, input.codexRoute, input.claudeRoute);
     check();
     await qualifyCli(profile, seat.model, deadline, signal, input.preparationGate, unverified, check);
     const asked = input.round === "R2" ? `${input.prompt}\n\n${numberingAsk}` : input.prompt;

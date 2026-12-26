@@ -20,6 +20,8 @@ const DIRECTORY_OPERATION = "gateway-route-directory";
 export type WindowsPrivacy = Readonly<{
   /** Whether the file's owner counts as this account (`ownerIsThisAccount`) and its DACL allows no other account but SYSTEM and Administrators. */
   fileIsPrivate(path: string): Promise<boolean>;
+  /** The same check for a caller to which "could not be read" is not "open to another account". */
+  filePrivacy?(path: string): Promise<"private" | "open" | "unread">;
   /** Creates a new file owned by this user with a protected DACL naming this user alone, read back before `text` is written. */
   writePrivateFile(path: string, text: string): Promise<boolean>;
   /** Creates the directory if needed and gives it a protected DACL naming this user alone, read back to verify. */
@@ -36,6 +38,17 @@ export function judgePrivateFile(reading: KeyDescriptorReading): boolean {
   if (!ownerIsThisAccount(descriptor) || !descriptor.daclPresent || descriptor.daclNull || !descriptor.readable) return false;
   return descriptor.entries.every((entry) => entry.type === ACCESS_DENIED_ACE
     || (entry.type === ACCESS_ALLOWED_ACE && (entry.sid === descriptor.user || TRUSTED_SIDS.includes(entry.sid))));
+}
+
+/** "unread" is a check that failed or an account that may not open the file, which proves nothing about the list. */
+async function readFilePrivacy(path: string, runTool: ToolRunner | undefined): Promise<"private" | "open" | "unread"> {
+  try {
+    const reading = await readWindowsFileDescriptor(path, runTool, true);
+    if (reading.kind === "unreadable" || reading.kind === "read" && !reading.descriptor.readable) return "unread";
+    return judgePrivateFile(reading) ? "private" : "open";
+  } catch {
+    return "unread";
+  }
 }
 
 /** Uses SetAccessControl because Set-Acl requires privileges a Limited connector lacks. */
@@ -87,13 +100,8 @@ export function powershellPrivacy(runTool?: ToolRunner): WindowsPrivacy {
     runTool === undefined && currentWindowsScriptSignal() === undefined
       ? withWindowsScriptSignal(AbortSignal.timeout(60_000), work) : work();
   return {
-    fileIsPrivate: async (path) => {
-      try {
-        return judgePrivateFile(await check(() => readWindowsFileDescriptor(path, runTool, true)));
-      } catch {
-        return false;
-      }
-    },
+    filePrivacy: async (path) => await check(() => readFilePrivacy(path, runTool)),
+    fileIsPrivate: async (path) => await check(() => readFilePrivacy(path, runTool)) === "private",
     makePrivateDirectory: async (path) => {
       const outcome = await check(() => runScript(runTool, DIRECTORY_OPERATION, privateDirectoryScript(path), undefined, [], undefined, true));
       return "answer" in outcome && !("failure" in outcome) && outcome.answer.status === "private" && outcome.answer.private === true;

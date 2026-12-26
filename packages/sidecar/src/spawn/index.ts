@@ -271,6 +271,10 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
 }
 
+function legacyReserve(claim: ReturnType<SpawnHandler["claimReservation"]>, message: AgentSpawnMessage): (() => LaneReservation) | undefined {
+  return claim === undefined || "reply" in claim ? undefined : () => claim.reserve(undefined, undefined, message.numberTakenName);
+}
+
 /** The `onStartRefused` code of a claim that another start holds. */
 export const ONBOARDING_STARTED = "onboarding-started";
 /** The `onStartRefused` code of a machine whose Cairn cannot check the expected repository. */
@@ -773,7 +777,7 @@ export class SpawnHandler {
     try {
       claim = requester.admissionClaim ?? this.claimReservation(message, requester);
       if (claim !== undefined && "reply" in claim) return claim.reply;
-      result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, claim?.reserve);
+      result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, legacyReserve(claim, message));
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
       result = error instanceof StartDispatched ? spawnError(message.requestId, "spawn-failed", error.message, DISPATCH_UNCONFIRMED)
@@ -920,7 +924,7 @@ export class SpawnHandler {
       if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
         return response("confirm", { offer });
       }
-      reservation = claim.reserve(nodeId, route);
+      reservation = claim.reserve(nodeId, route, request.numberTakenName);
       return await this.startPlacedAgent(candidate, offer, placementPort, reservation, requester, progress, response, browserOutcome, onRefusal);
     } catch (error) {
       return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome, requester.onStartRefused);
@@ -1103,6 +1107,7 @@ export class SpawnHandler {
     // Revocation can arrive while directory resolution is pending.
     if (spawnRequester.isCurrent?.() === false) return this.preSendError(message, "machine-not-connected", "Source disconnected");
     const reservation = reserve?.();
+    if (reservation !== undefined) message = { ...message, name: reservation.name() };
     spawnRequester = { ...spawnRequester, launchRecord: this.launchFor(message) };
     if (reservation !== undefined) {
       spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution), onPaneClosed: (pane) => {

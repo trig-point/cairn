@@ -9,7 +9,6 @@
     "icacls", // The Windows backup key tests set and repair a scratch key's access control list.
     "launchctl", "lsof", // Smoke scripts use the native macOS service and process tools.
     "mkfifo", // The Claude session file tests make a FIFO to prove the reader never opens one.
-    "notepad.exe", // Guided setup opens the file a person pastes a token or code into in Windows Notepad.
     "openssl", // The notification fault smoke creates a throwaway TLS certificate.
     "powershell.exe", // The Windows backup tests read a run's job object and a key's access control list through PowerShell.
     "ps", // The backup supervision tests read a killed run's process group back through ps.

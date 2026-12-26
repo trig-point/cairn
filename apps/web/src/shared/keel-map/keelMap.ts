@@ -73,6 +73,9 @@ export const ticketState = ({ elsewhere, state }: MapTask): string | null =>
 export const unreadNotes = ({ notRead, afterUnread }: MapTask): readonly string[] =>
   [...(notRead === undefined ? [] : [MAP_STYLE.notReadReason(notRead)]), ...(afterUnread === undefined ? [] : [MAP_STYLE.afterUnread(afterUnread)])];
 
+/** Whether the task's own reason already says it waits, so its state label would only repeat it. */
+export const reasonSaysWaiting = (task: MapTask): boolean => task.state === "waiting" && (task.waitsFor !== undefined || unreadNotes(task).length > 0);
+
 type Link = Readonly<{ source: string; target: string; critical: boolean }>;
 
 /** The views to choose from: everything folded, then each section, then each wave followed by its parts. */
@@ -221,7 +224,7 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
     ariaLabel: `Task ${task.task}${task.title === undefined ? "" : `, ${task.title}, ${MAP_STYLE.noTicket.toLowerCase()}`}${task.ticket === null ? "" : `, ${task.ticket}`}${task.elsewhere === undefined ? "" : `, ${task.elsewhere.owner}`}, ${state(task).label.toLowerCase()}${ticketState(task) === null ? "" : `, ${ticketState(task)}`}${task.warning === undefined ? "" : `, ${MAP_STYLE.stalled.label.toLowerCase()}: ${MAP_STYLE.stalledReason(task.warning)}`}${task.waitsFor === undefined ? "" : `, ${MAP_STYLE.waitsFor(task.waitsFor)}`}${unreadNotes(task).map((note) => `, ${note}`).join("")}, ${MAP_STYLE.waveLabel(task.wave, task.part).toLowerCase()}`,
     column: task.wave,
     kind: "card",
-    chips: [{ text: state(task).label, tone: state(task).tone }, ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
+    chips: [...(reasonSaysWaiting(task) ? [] : [{ text: state(task).label, tone: state(task).tone }]), ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
       ...[ticketState(task)].flatMap((text) => (text === null ? [] : [{ text, tone: "neutral" as const, title: text }])),
       ...unreadNotes(task).map((note) => ({ text: note, tone: "neutral" as const, title: note })),
       // Titled, so the map cuts it before it cuts a chip the card had without it.

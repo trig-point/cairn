@@ -2,17 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PassThrough } from "node:stream";
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
-import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired, readPastedValue, runTerminalProgram } from "../src/setup-handoffs.ts";
+import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired, readPastedValue, readWindowsPasteWindow, runTerminalProgram } from "../src/setup-handoffs.ts";
 import { readHiddenPassword } from "../src/herdr-signing/password.ts";
 import type { SetupCheck } from "../src/setup-runner.ts";
-import { SetupStepFailed } from "../src/setup-types.ts";
+import { SetupCancelled, SetupStepFailed } from "../src/setup-types.ts";
 import type { DashboardBrowser } from "../src/dashboard-browser.ts";
 
 function recordingBrowser(opened: boolean, opens: string[]): DashboardBrowser {
@@ -79,10 +79,124 @@ await test("answers mode and missing TTY reject each human method before side ef
     assert.deepEqual(runtime.lines, []);
   }
 });
+function pasteWindowChild() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: () => { child.emit("close", null, "SIGTERM"); },
+  });
+  return child;
+}
+
+await test("Windows paste exit zero returns the exact bytes", async () => {
+  const child = pasteWindowChild();
+  const pending = readWindowsPasteWindow("token", fixture().signal, { start: () => child });
+  const expected = Buffer.from(" synthetic café ");
+  const chunk = Buffer.from(expected);
+  child.stdout.write(chunk);
+  child.emit("close", 0);
+  assert.deepEqual(await pending, expected);
+  assert.deepEqual(chunk, Buffer.alloc(chunk.length));
+});
+
+await test("Windows paste window script keeps its exit codes, masked input and desktop check", async () => {
+  const child = pasteWindowChild();
+  let script = "";
+  const pending = readWindowsPasteWindow("token", fixture().signal, { start: text => { script = text; return child; } });
+  child.emit("close", 0);
+  await pending;
+  for (const part of ["[Environment]::UserInteractive", ".SessionId -eq 0) { exit 3 }", ".UseSystemPasswordChar = $true", "[Windows.Forms.DialogResult]::OK) { exit 2 }"])
+    assert.ok(script.includes(part), part);
+});
+
+await test("Windows paste exit two cancels without opening the hidden prompt", async () => {
+  const runtime = fixture();
+  const child = pasteWindowChild();
+  const handoffs = createSetupHandoffs({ ...runtime,
+    pasteFiles: { platform: "win32", folder: "unused", readWindow: (label, signal) => readWindowsPasteWindow(label, signal, { start: () => child }) },
+    readSecret: () => assert.fail("unexpected hidden prompt"),
+  });
+  const pending = handoffs.secret("Paste a token.", () => assert.fail("unexpected value"), undefined, { label: "token", file: "unused" });
+  child.emit("close", 2);
+  await assert.rejects(pending, SetupCancelled);
+  assert.deepEqual(runtime.lines, ["Paste a token.", "Paste the token in the setup window."]);
+});
+
+await test("Unavailable Windows paste window reports once before the hidden prompt", async () => {
+  const outcomes = ["nonzero exit", "external stop", "child error", "failed start"] as const;
+  const linesByOutcome: string[][] = [];
+  for (const end of outcomes) {
+    const runtime = fixture();
+    const child = pasteWindowChild();
+    const handoffs = createSetupHandoffs({ ...runtime,
+      pasteFiles: { platform: "win32", folder: "unused", readWindow: (label, signal) => readWindowsPasteWindow(label, signal, {
+        start: () => {
+          if (end === "failed start") throw new Error("fixture start failure");
+          return child;
+        },
+      }) },
+      readSecret: () => {
+        runtime.print("Hidden prompt.");
+        return Promise.resolve(Buffer.from("synthetic"));
+      },
+    });
+    const pending = handoffs.secret("Paste a token.", value => {
+      assert.equal(value.toString(), "synthetic");
+      return Promise.resolve();
+    }, undefined, { label: "token", file: "unused" });
+    if (end === "child error") child.emit("error", new Error("fixture child error"));
+    if (end !== "failed start") child.emit("close", end === "external stop" ? null : end === "child error" ? 0 : 3);
+    await pending;
+    linesByOutcome.push(runtime.lines);
+  }
+  assert.deepEqual(linesByOutcome, outcomes.map(() => ["Paste a token.", "Paste the token in the setup window.",
+    "The setup window closed or did not open.", "Hidden prompt."]));
+});
+
+await test("Stopping setup ends the Windows paste helper", async (context) => {
+  const runtime = fixture();
+  const child = pasteWindowChild();
+  const kill = context.mock.method(child, "kill");
+  const pending = readWindowsPasteWindow("token", runtime.signal, { start: () => child });
+  runtime.controller.abort();
+  assert.equal(kill.mock.callCount(), 1);
+  await assert.rejects(pending, SetupCancelled);
+});
+
 function assertNoSecret(output: string, environment: NodeJS.ProcessEnv): void {
   assert.equal(output.includes("dummy-private-token"), false, "Secret reached output.");
   assert.equal(Object.values(environment).includes("dummy-private-token"), false, "Secret reached environment.");
 }
+await test("Windows paste retries from the window and consumes the value without a paste file", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+  const runtime = fixture();
+  const root = await mkdtemp(join(tmpdir(), "setup-paste-window-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const rejected = Buffer.from(" ");
+  const submitted = Buffer.from(" dummy-private-token ");
+  const replies = [rejected, submitted];
+  let consumed: Buffer | undefined;
+  const handoffs = createSetupHandoffs({
+    ...runtime,
+    readSecret: () => assert.fail("must not fall back to the terminal"),
+    pasteFiles: {
+      folder: join(root, "paste"),
+      platform: "win32",
+      secure: () => assert.fail("must not create a paste folder"),
+      readWindow: () => Promise.resolve(replies.shift() ?? assert.fail("unexpected retry")),
+    },
+  });
+  await handoffs.secret("Paste token.", async (value) => {
+    assert.equal(value.toString(), "dummy-private-token");
+    assert.deepEqual(await readdir(root), []);
+    consumed = value;
+  }, undefined, { label: "token", file: "token.txt" });
+  assert.deepEqual(replies, []);
+  assert.ok(submitted.every(byte => byte === 0));
+  assert.ok(rejected.every(byte => byte === 0));
+  assert.ok(consumed?.every(byte => byte === 0));
+  assertNoSecret(runtime.lines.join("\n"), process.env);
+});
+
 await test("secret memory is wiped on success and failure without reaching output or child arguments", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const fail of [false, true]) {
     const runtime = fixture();
