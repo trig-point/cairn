@@ -9,7 +9,7 @@ import { SerialDispatcher, type RouterHandlerContext } from "../src/router/route
 const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{ cairnAgentId: "agent-1", kind: "claude", reason: "folder gone", working: true }] };
 
 const later = () => Date.now() + 60_000;
-const operator = () => ({ accessRequired: true, inputOrigin: "operator", operatorAccess: { email: "operator@example.invalid", assertion: "now", expiresAt: later() } });
+const operator = () => ({ accessRequired: true, inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: later() } });
 
 async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel" },
   answer?: MachineAuthorityRegistry["dispatch"], caller: object = operator(), served: UplinkActionName[] = ["agent.restarts"]) {
