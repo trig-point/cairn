@@ -20,6 +20,10 @@
       "types": "./dist/cliproxy-install.d.ts",
       "import": "./dist/cliproxy-install.js"
     },
+    "./cliproxy-page-asset": {
+      "types": "./dist/cliproxy-page-asset.d.ts",
+      "import": "./dist/cliproxy-page-asset.js"
+    },
     "./cliproxy-paid-keys": {
       "types": "./dist/cliproxy-paid-keys.d.ts",
       "import": "./dist/cliproxy-paid-keys.js"
@@ -78,7 +82,7 @@
   ],
   "scripts": {
     "build": "node ../../scripts/heavy.mts build",
-    "build:direct": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy",
+    "build:direct": "tsc --project tsconfig.build.json && node scripts/windows-atomic-assets.mts copy && node scripts/copy-cliproxy-page.mts",
     "assets:verify": "node scripts/windows-atomic-assets.mts verify",
     "assets:rebuild": "node scripts/windows-atomic-assets.mts rebuild",
     "assets:check": "node scripts/windows-atomic-assets.mts check",

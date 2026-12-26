@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
+import { PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
 import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
@@ -185,6 +186,74 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
   }
   await assert.rejects(writeInitialCliproxyConfig(managementSecret, contents => Promise.reject(new Error(contents))),
     (error: unknown) => error instanceof Error && error.message === "CLIProxyAPI initial config could not be written.");
+});
+
+void test("the managed config is accepted with the page on or off, and with no other mix of the three settings", async () => {
+  const managementSecret = secret();
+  let published = "";
+  await writeInitialCliproxyConfig(managementSecret, contents => { published = contents; return Promise.resolve(); });
+  const config = JSON.parse(published) as { management: Record<string, unknown> };
+  const accepted: unknown[][] = [];
+  for (const remote of [true, false, undefined]) for (const off of [true, false, undefined]) for (const still of [true, false, undefined]) {
+    const management = { "secret-key": managementSecret, "allow-remote": remote, "disable-control-panel": off, "disable-auto-update-panel": still };
+    await verifyConfig(managementSecret, JSON.stringify({ ...config, management })).then(() => accepted.push([remote, off, still]),
+      (error: unknown) => { assert.match(String(error), /differs from the managed settings: management page\./u); });
+  }
+  const logging = { ...config, observability: { logs: { "request-log": true }, usage: { "usage-statistics-enabled": true } } };
+  await assert.rejects(verifyConfig(managementSecret, JSON.stringify(logging)), /managed settings: observability\.logs\.request-log\. No/u);
+  assert.deepEqual(accepted, [[true, false, true], [false, true, false], [false, true, undefined]]);
+});
+
+/** A balancer that holds the page settings. `onWrite` runs once a change is in and may lose its reply. */
+function fakePanel(held: Record<string, unknown>, onWrite: () => void = () => {}, onRead: (reads: number) => void = () => {}) {
+  const panel = { held, writes: 0, reads: 0 };
+  const manage: CliproxyManagement = async (request, signal) => {
+    await Promise.resolve();
+    if (signal?.aborted === true) throw new Error("CLIProxyAPI management helper failed.");
+    if (request.method === "PATCH") {
+      panel.writes += 1;
+      panel.held = { ...panel.held, ...request.body as Record<string, unknown> };
+      onWrite();
+    } else onRead(panel.reads += 1);
+    return { status: 200, etag: ETAG, body: JSON.stringify(panel.held) };
+  };
+  return { panel, manage };
+}
+
+void test("off ends every mix of the three page settings, and on refuses the ones Cairn never writes", async () => {
+  for (const remote of [true, false, undefined]) for (const off of [true, false, undefined]) for (const still of [true, false, undefined]) {
+    const mix = { "allow-remote": remote, "disable-control-panel": off, "disable-auto-update-panel": still };
+    const closing = fakePanel(mix);
+    await setPanel(closing.manage, "off");
+    assert.deepEqual({ "disable-auto-update-panel": false, ...JSON.parse(JSON.stringify(closing.panel.held)) as object }, PANEL_OFF, JSON.stringify(mix));
+    const opening = fakePanel(mix);
+    const managed = remote === true && off === false && still === true || remote === false && off === true && still !== true;
+    if (managed) await setPanel(opening.manage, "on");
+    else await assert.rejects(setPanel(opening.manage, "on"), /managed settings: management page\./u);
+    assert.deepEqual(opening.panel.held, managed ? PANEL_ON : mix);
+  }
+});
+
+void test("a change whose reply is lost to the time limit is read again with a time limit of its own", async () => {
+  const run = (onRead?: (reads: number) => void, caller = new AbortController(), cancel = false) => {
+    const limits: AbortController[] = [];
+    const lost = () => {
+      if (cancel) caller.abort(new Error("cancelled"));
+      limits.at(-1)?.abort();
+      throw new Error("CLIProxyAPI management helper failed.");
+    };
+    const { panel, manage } = fakePanel(PANEL_OFF, lost, onRead);
+    const deadline = () => { limits.push(new AbortController()); return AbortSignal.any([caller.signal, limits.at(-1)!.signal]); };
+    return { panel, done: setPanel(manage, "on", caller.signal, undefined, deadline) };
+  };
+  const confirmed = run();
+  await confirmed.done;
+  assert.deepEqual([confirmed.panel.held, confirmed.panel.writes, confirmed.panel.reads], [PANEL_ON, 1, 2]);
+  const unread = run(reads => { if (reads === 2) throw new Error("CLIProxyAPI management helper failed."); });
+  await assert.rejects(unread.done, { message: PANEL_UNCONFIRMED });
+  const cancelled = run(undefined, new AbortController(), true);
+  await assert.rejects(cancelled.done, { message: "cancelled" });
+  assert.deepEqual([cancelled.panel.writes, cancelled.panel.reads], [1, 1]);
 });
 
 void test("Gemini pool adds, lists, rotates and removes by fingerprint with every wire model", async () => {
