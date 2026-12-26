@@ -43,6 +43,7 @@ import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
+import { updateCommands } from "./update-command.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
@@ -74,7 +75,7 @@ import {
   DispatchRosterReader,
   LaneTicketReader,
   claudeSessionStatusReaderFor,
-  claudeTranscriptReaderFromConfig,
+  claudePermissionModeReaderFromConfig,
   createPaneReaders,
   paidPaneReader,
   stampAgentReadings,
@@ -256,6 +257,8 @@ export type ComposeSidecarOptions = Readonly<{
   stateEnvironment?: ConfigEnvironment;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
+  /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
+  bootstrapUrl?: string | undefined;
   readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
@@ -408,7 +411,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     nodeId,
     spawnRoot: connector.paths.spawnRoot,
     agentRoutes: connector.agentRoutes,
-    claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
     codexServer: undefined,
@@ -800,6 +803,8 @@ function localClaudeSessionStatusReader(
 export type HarnessStatusComposition = Readonly<{
   /** The machine's harness field, derived from a fresh snapshot; undefined on a plane with no uplink. */
   harnessFor: (nodeId: string) => HarnessStatusField | undefined;
+  /** How the machine's Cairn compares with the host's, without counting as stated. */
+  cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
   /** Recomputes every field and restates each machine whose field moved since its last status. */
   inputsChanged: () => void;
 }>;
@@ -838,6 +843,7 @@ export function composeHarnessStatus(options: Readonly<{
       if (field !== undefined) stated.set(nodeId, field);
       return field;
     },
+    cairnDriftFor: (nodeId) => derive().get(nodeId)?.drift.cairn,
     inputsChanged: () => {
       options.feed()?.restateStatuses(movedMachines(stated, derive()));
     },
@@ -1036,6 +1042,15 @@ async function composeStartedSidecar(
     hostNodeId: config.daemon.nodeId,
     uplink: () => uplink,
     feed: () => composedConsumer.current,
+  });
+  const updateFor = updateCommands({
+    hostNodeId: config.daemon.nodeId,
+    build: options.releaseBuild,
+    bootstrapUrl: options.bootstrapUrl,
+    reportFor: (nodeId) => machineReports.read(nodeId),
+    cairnDriftFor: harnessStatus.cairnDriftFor,
+    feed: () => composedConsumer.current,
+    lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
   });
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
@@ -1252,6 +1267,7 @@ async function composeStartedSidecar(
     corpusHostFor: (nodeId: string) => uplink?.corpusHostFor(nodeId),
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
+    updateFor,
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
     onAvailabilityChange: (nodeId) => {
       harnessStatus.inputsChanged();
@@ -1771,8 +1787,7 @@ async function composeStartedSidecar(
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
-    // Every click is refused until the host builds the command (CAI-7073).
-    updateFor: () => undefined,
+    updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({
