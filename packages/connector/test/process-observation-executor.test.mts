@@ -204,7 +204,7 @@ async function turns(count = 5): Promise<void> {
 
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
-  extraRows?: readonly ProcessTableRow[];
+  extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
@@ -224,10 +224,16 @@ async function switchEndFixture(context: test.TestContext, options: {
   } };
   const calls: number[][] = [];
   const reads: string[] = [];
+  const keys: string[] = [];
   const diagnostics: string[] = [];
   const executor = new ActionExecutor({
-    platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 10_000, maxOutstandingActions: 1,
+    platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
+    processAlive: () => {
+      if (options.leaves === true) return false;
+      clock.advance(10_000);
+      return true;
+    },
     client: { request: (_node, method) => {
       reads.push(method);
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
@@ -235,7 +241,13 @@ async function switchEndFixture(context: test.TestContext, options: {
       if (method === "pane.get") return Promise.resolve({ pane: listed });
       if (method === "pane.read") {
         clock.advance(2_000);
-        return Promise.resolve({ read: { text: "──────────────\n❯\n──────────────" } });
+        const typed = keys.length > 0 ? options.typed ?? "" : "";
+        return Promise.resolve({ read: { text: `──────────────\n❯${typed}\n──────────────` } });
+      }
+      if (method === "pane.send_keys") {
+        keys.push("key");
+        if (options.lostKeys === true) return Promise.reject(new Error("no pane"));
+        return Promise.resolve({});
       }
       assert.equal(method, "pane.process_info");
       return Promise.resolve({ process_info: info });
@@ -260,12 +272,12 @@ async function switchEndFixture(context: test.TestContext, options: {
   context.after(() => executor.stop());
   const ask = (payload: unknown) => {
     reply = Promise.withResolvers();
-    executor.receive(request("agent.switch", payload, 10_000), link);
+    executor.receive(request("agent.switch", payload, 60_000), link);
     return reply.promise;
   };
   assert.equal((await ask(wish)).outcome, "ok");
   return { end: () => ask({ step: "end", switchId: wish.switchId }),
-    cancel: () => ask({ step: "cancel", switchId: wish.switchId }), calls, diagnostics, reads, clock };
+    cancel: () => ask({ step: "cancel", switchId: wish.switchId }), calls, diagnostics, reads, keys, clock };
 }
 
 void test("a Windows end refuses another child of the shell before dispatching any signal", async (context) => {
@@ -275,6 +287,26 @@ void test("a Windows end refuses another child of the shell before dispatching a
     code: "launch-precondition-failed", cause: "Shell has another child",
   });
   assert.deepEqual(calls, []);
+});
+
+void test("a Windows end asks an idle Claude to leave after the last look and ends only what is left of its tree", async (context) => {
+  const { end, calls, keys, reads } = await switchEndFixture(context, { leaves: true });
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual([keys.length, calls], [2, [[12]]]);
+  assert.deepEqual(reads.slice(reads.indexOf("pane.send_keys") - 2, reads.indexOf("pane.send_keys")), ["agent.get", "pane.read"]);
+});
+
+void test("a Windows end does not kill a Claude that stayed and holds typed text", async (context) => {
+  const { end, calls, keys } = await switchEndFixture(context, { typed: "\u00a0hello" });
+  const refused = await end();
+  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "Could not end Claude" });
+  assert.deepEqual([keys.length, calls], [2, []]);
+});
+
+void test("a Windows end still ends Claude hard when its keys do not arrive", async (context) => {
+  const { end, calls } = await switchEndFixture(context, { lostKeys: true });
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual(calls, [[11, 12]]);
 });
 
 void test("a Windows end succeeds when Claude ended and a captured child was already gone", async (context) => {
@@ -313,7 +345,7 @@ void test("a Windows end that starts after the screen deadline releases Cancel",
     return Promise.resolve({ ended: [], failures: [], late: true as const });
   } });
   const refused = await end();
-  assert.deepEqual([deadline, reads.slice(-2)], [27_000, ["agent.get", "pane.read"]]);
+  assert.deepEqual([deadline, reads.slice(-2)], [51_000, ["agent.get", "pane.read"]]);
   assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
   assert.equal((await cancel()).outcome, "ok");
 });

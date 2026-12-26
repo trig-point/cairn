@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
+import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
@@ -254,6 +255,10 @@ import {
 } from "../process-capture.ts";
 
 const SWITCH_END_MAX_SCREEN_AGE_MS = 5_000;
+/** Claude takes the second Ctrl+C only shortly after the first, so its hint is not waited for longer. */
+const SWITCH_EXIT_HINT_MS = 500;
+// A clean exit runs SessionEnd hooks and closes MCP servers: 2.4 s measured with one server and a 2 s hook.
+const SWITCH_EXIT_WAIT_MS = 10_000;
 
 const MANAGED_LAUNCH_READS = new Set(["agent.get", "agent.list", "pane.get", "pane.list", "pane.process_info", "pane.read"]);
 
@@ -445,6 +450,8 @@ export type ActionExecutorOptions = Readonly<{
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
   endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
+  /** Replaces the real check, for tests. */
+  processAlive?: (pid: number) => boolean;
   /**
    * The Cairn agent ID records (CAI-2034). Absent, an agent.start that carries an ID launches as
    * before and reports it unrecorded with reason no-store.
@@ -1088,6 +1095,7 @@ export class ActionExecutor {
   private readonly processTable: ProcessTablePort | undefined;
   private readonly restoredWorkspaces: ActionExecutorOptions["restoredWorkspaces"];
   private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
+  private readonly processAlive: (pid: number) => boolean;
   private readonly maxObservationActions: number;
   private readonly fenceOutstanding: FenceOutstandingSet;
   private readonly seenRequestIds = new Map<ActionControlLink, Set<string>>();
@@ -1225,6 +1233,7 @@ export class ActionExecutor {
     this.processTable = options.processTable;
     this.restoredWorkspaces = options.restoredWorkspaces;
     this.endProcesses = options.endProcesses ?? endWindowsProcesses;
+    this.processAlive = options.processAlive ?? isProcessAlive;
     this.maxObservationActions = options.maxObservationActions ?? 2;
     if (!Number.isInteger(this.maxObservationActions) || this.maxObservationActions <= 0) {
       throw new RangeError("maxObservationActions must be a positive integer");
@@ -4247,7 +4256,23 @@ export class ActionExecutor {
     dispatch(tree === undefined ? undefined : deadlineAtMs);
     entry.sent = true;
     if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
-    const outcome = await this.endCapturedProcesses(tree.targets, { deadlineAtMs, connectorPid: process.pid });
+    // A killed Claude leaves the pane's terminal in its own input modes, so on Windows it is first asked to leave.
+    if (this.wallClock().getTime() >= deadlineAtMs) {
+      entry.sent = false;
+      return "endLate";
+    }
+    await this.askSwitchClaudeToLeave(entry, saved);
+    if (!this.processAlive(target.pid)) {
+      const left = tree.targets.filter(({ pid }) => pid !== target.pid);
+      if (left.length > 0) await this.endCapturedProcesses(left);
+      return true;
+    }
+    if (await this.switchClaudeTaken(entry, saved)) {
+      entry.sent = false;
+      return false;
+    }
+    const outcome = await this.endCapturedProcesses(tree.targets,
+      { deadlineAtMs: Math.min(this.wallClock().getTime() + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs), connectorPid: process.pid });
     if (outcome.ended.length === 0) {
       entry.sent = false;
       return outcome.late === true ? "endLate" : false;
@@ -4256,6 +4281,47 @@ export class ActionExecutor {
     const unconfirmed = tree.targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
     if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
     return true;
+  }
+
+  /** Ctrl+C twice, as a person leaves an idle Claude; only the process being gone says that it worked. */
+  private async askSwitchClaudeToLeave(entry: PendingAction, { home, process: target }: SavedSwitch): Promise<void> {
+    const press = async () => {
+      try {
+        await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
+      } catch (error: unknown) {
+        this.onDiagnostic("Could not ask Claude to leave", safeErrorName(error));
+      }
+    };
+    await press();
+    const hint = Deadline.after(Math.min(SWITCH_EXIT_HINT_MS, entry.deadline.remainingMs()), this.clock);
+    while (!await this.showsExitHint(entry, home.paneId) && !hint.expired()) await this.waitForLaunchPoll(hint);
+    await press();
+    // What is left of the action keeps a hard end possible.
+    const gone = Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
+    while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+  }
+
+  private async showsExitHint(entry: PendingAction, paneId: string): Promise<boolean> {
+    try {
+      const reply = await this.requestDaemon(entry, "pane.read", { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text" },
+        "pane_read", undefined, { readOnly: true });
+      return /again to exit/iu.test(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read Claude's exit hint", safeErrorName(error));
+      return false;
+    }
+  }
+
+  /** True where somebody uses the Claude that did not leave: a turn runs or text stands in it. Still leaving is not use. */
+  private async switchClaudeTaken(entry: PendingAction, saved: SavedSwitch): Promise<boolean> {
+    try {
+      await this.requireSwitchIdleAndEmpty(entry, saved);
+      return false;
+    } catch (error: unknown) {
+      const cause = error instanceof ActionRefusalError ? error.message : undefined;
+      this.onDiagnostic("Claude did not leave", cause ?? safeErrorName(error));
+      return cause === SWITCH_WORDS.busy || cause === SWITCH_WORDS.draft;
+    }
   }
 
   private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
