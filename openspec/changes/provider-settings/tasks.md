@@ -348,7 +348,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Does not hold Web V1. Its restart half went to CAI-6957. Starts when a Claude or Codex agent is seen waiting behind a slow Gemini agent, and not before CAI-5273 and CAI-6957, which move this work into the connector.
 
-- [ ] 6.9 Gemini agents start and resume through the gateway on Windows (CAI-6975)
+- [x] 6.9 Gemini agents start and resume through the gateway on Windows (CAI-6975)
 
   The host and one member run Windows, and the connector refuses every such start there. Third of three parts: resume, the check for panes without a route, `agy acp`, and the route, opened last after its probes. The proof is 6.10, the starter 6.11, the start and stop 6.12.
 

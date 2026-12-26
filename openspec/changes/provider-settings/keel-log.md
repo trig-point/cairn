@@ -84,5 +84,4 @@
 - 2026-12-26 | 4.58 | added | split | The way to Docker without a WSL session became a task of its own.
 - 2026-12-26 | 4.59 | added | operator | He wants the usage of all AI accounts in Cairn itself.
 - 2026-12-26 | 4.60 | added | missed | The repair of WSL on jetragon had no row of its own.
-- 2026-12-26 | 4.3 | out-of-order | other | CAI-5234 was closed today; the Windows part stays open as 6.9.
 - 2026-12-26 | 4.61 | added | operator | He wants the page of Gemini's balancer on, like the ones of the other two.
