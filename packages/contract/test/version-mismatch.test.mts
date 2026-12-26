@@ -9,6 +9,7 @@ import {
   RELEASE_BUILD_NOT_REPORTED,
   RELEASE_BUILD_UNKNOWN,
   RELEASE_BUILD_UNREADABLE,
+  parseConnectorFrame,
   readConnectorHelloVersion,
   versionMismatchCloseReason,
 } from "../src/fleet.ts";
@@ -49,6 +50,17 @@ void test("the version reader names version and build without the full parse", (
     helloText({ protocolVersion: "7" }),
   ]) {
     assert.equal(readConnectorHelloVersion(text), undefined, text);
+  }
+});
+
+void test("both hello readers name a known operating system and read any other value as not reported", () => {
+  const systemsOf = (fields: Record<string, unknown>) => {
+    const parsed = parseConnectorFrame(helloText(fields));
+    return [readConnectorHelloVersion(helloText(fields))?.os, parsed.type === "connector.hello" ? parsed.os : "no hello"];
+  };
+  for (const os of ["darwin", "linux", "win32"]) assert.deepEqual(systemsOf({ os }), [os, os]);
+  for (const fields of [{}, { os: "freebsd" }, { os: "" }, { os: null }, { os: 1 }]) {
+    assert.deepEqual(systemsOf(fields), [undefined, undefined], JSON.stringify(fields));
   }
 });
 

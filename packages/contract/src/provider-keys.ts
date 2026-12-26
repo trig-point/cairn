@@ -23,12 +23,17 @@ export function otherProvidersKey(balancer: "gemini" | "claude" | "codex", key: 
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key",
+  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
 ]);
 
 /** A paid key's TeamClaude row, or its model prefix in the Gemini balancer: this and the operator's name. No account row passes as one. */
 export const PAID_KEY_PREFIX = "paid-";
 export const paidKeyName = z.string().regex(/^[a-z0-9-]{1,32}$/u);
+export const PAID_MODEL_PREFIX = /^paid-[a-z0-9-]{1,32}\//u;
+/** The model a person chose: what every reader of a Codex launch or session saves and shows. */
+export const unpaidModel = (model: string): string => model.replace(PAID_MODEL_PREFIX, "");
+/** The model name that reaches a paid key and no other. */
+export const paidModel = (name: string, model: string): string => `${PAID_KEY_PREFIX}${name}/${unpaidModel(model)}`;
 
 export const providerKeysRequestSchema = z.union([
   z.strictObject({ balancer: z.enum(["gemini", "claude"]), op: z.literal("list") }),
@@ -69,6 +74,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   "name-hidden": "Choose another name",
   "not-google-key": "This is not a Google key",
   "not-anthropic-key": "This is not an Anthropic key",
+  "google-account": "Remove the Google account first",
   "not-openai-key": "This is not an OpenAI key",
 };
 

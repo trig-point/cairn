@@ -8,7 +8,7 @@ V1 SHALL accept only the typed done check that every PR linked to a completed me
 
 Registration SHALL atomically enforce uniqueness on the project ref and return the existing item ID on conflict.
 
-The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address and set its orchestrator, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
+The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address, set its orchestrator and change the board setting, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
 
 The director's add SHALL use the page's defaults, SHALL refuse a bare slug, an initiative address and a workspace that is not connected, and SHALL answer before Linear is read. When the project is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
 
@@ -631,6 +631,79 @@ The host SHALL ask the machines on a timer of its own and never when the page op
 - **WHEN** no row of the session table names the ticket before the merge
 - **THEN** the pull request is left out as one with no session known
 
+### Requirement: The host measures how long a question waited for the director
+
+The host SHALL record with each delivery between the director and another agent that agent's Cairn ID and whether the sender marked the message as needing an answer, as not needing one, or did not say. It MUST NOT read the message text for this and MUST NOT match an asker by name. A question is a message to the director that was marked as needing an answer. The director's first later message to that asker answers each of its open questions, each with its own wait. The tracked-work numbers SHALL give the count, median and longest wait of the questions answered in the last seven days, the open questions apart with the age of the oldest, and how many messages of those days could not be judged. A question and its answer SHALL leave the numbers together: nothing older than the delivery records' retention time of 30 days is read, so an open question leaves the count after 30 days. With no director named, the number SHALL say so and give no count. Only the director the board names takes a question and answers it, whoever else holds the role. The number SHALL say from when messages were marked, or that none was yet. No line for this number is shown on the page yet.
+
+#### Scenario: Two questions before one answer
+
+- **WHEN** an agent asks twice and the director then writes to it once
+- **THEN** two questions count as answered, each with its own wait
+
+#### Scenario: A message that needs no answer
+
+- **WHEN** a message to the director is marked as needing no answer
+- **THEN** it is neither a question nor counted as not judged
+
+#### Scenario: The sender did not say, or has no Cairn ID
+
+- **WHEN** a message carries no mark, or a question comes from an agent with no Cairn ID
+- **THEN** it counts as not judged, and with no marked question there is no median
+
+#### Scenario: New sessions
+
+- **WHEN** the director or the asker starts a new session, or the asker moves to another machine, before the answer
+- **THEN** the answer still closes the question
+
+#### Scenario: An old question
+
+- **WHEN** a question is older than the retention time, answered or not
+- **THEN** neither it nor its answer is counted
+
+#### Scenario: No director is named
+
+- **WHEN** no director is named, also where an agent holds the director role
+- **THEN** the number says so and gives no count
+
+#### Scenario: Another agent holds the director role
+
+- **WHEN** an agent that holds the role and is not the named director writes to an asker
+- **THEN** the asker's question stays open
+
+#### Scenario: The records cannot be read
+
+- **WHEN** the host cannot read its delivery records
+- **THEN** the number says it was not read and gives no count
+
+### Requirement: The host counts merges at a commit that nobody reviewed
+
+With the merge of a pull request the host SHALL store the pull request's own last commit, never the squash commit, beside the merge agreement and never as part of it. It is stored with the first read of the merge, as null when GitHub gives none. A stored merge without it SHALL NOT be read again, and its commit stays not known. A status read's head SHALL NOT stand in for it.
+
+The board's numbers SHALL place every pull request merged in the last seven days, chosen as for the other numbers, in exactly one of five counts: merged at the reviewed commit, merged at another commit, never reviewed, commit not known, or review result not recorded. The round that counts SHALL be the last one recorded at or before the merge among those that no later record replaced. A round that started before the merge and was recorded after it SHALL NOT count. The commit is not known when the host has no head for the merge, when the round names no full commit, or when the merge time is not known and there is a round.
+
+The numbers SHALL read "not read", with no counts, when the newest read of the review store did not succeed in full or has no answer for a merged pull request, and when no pull request is seen to have merged while a merge read is missing. Merges that could not be read SHALL be said beside the counts. The page shows no line for these numbers yet, and nothing is started, sent or merged.
+
+#### Scenario: The approval arrives after the merge
+
+- **WHEN** a pull request merges and the round that approves its head is recorded afterwards
+- **THEN** that round does not count, and the pull request is placed by the rounds recorded before the merge, or as never reviewed
+
+#### Scenario: A commit is pushed after the last review
+
+- **WHEN** the last round recorded before the merge judged another commit than the pull request's own last commit
+- **THEN** the pull request counts as merged at another commit
+
+#### Scenario: A merge stored before the head was read
+
+- **WHEN** the host holds a merge without the pull request's own last commit
+- **THEN** the pull request counts as commit not known, if it has a round
+- **AND** the merge is not read again
+
+#### Scenario: The review store cannot be read
+
+- **WHEN** the newest read of the review store failed
+- **THEN** the numbers say "not read" and give no count
+
 ### Requirement: The host keeps each open pull request's last review round
 
 While the board has an open pull request, the host SHALL ask the review store every five minutes, one request at a time, for the last finished review round of each one, also when no project is active. The answer SHALL carry the round's number, its result, the commit it judged, its time, its worst open finding and what its open findings touch, and no review text. A round belongs to a pull request by its repository and recorded number; its label counts only when no number was recorded and the label names exactly one. Rounds that the review-bot sweep wrote and rounds that a later record replaced SHALL NOT count. Only the host SHALL be able to ask for this read, and a request for more than 1,000 pull requests SHALL fail with a named reason. The host SHALL store the last good answer with its time and the pull requests it covers.
@@ -778,6 +851,10 @@ The host SHALL read after a membership read and after the read of review rounds 
 
 For each ticket, one pure function SHALL answer with exactly one next step or one stop, from stored facts only. It SHALL start nothing, write nothing and read no clock. The steps are: approach check, copy requirements, start build, start review round, send findings back, clear to merge, clean up, and nothing to do. A stop SHALL have a type from one fixed list, the facts it rests on, the one action that clears it, and one of three groups: it waits, it needs a decision, or something is broken. A fact that could not be read, or that nobody recorded, SHALL be a stop and never a pass, unless the answer names it as not judged. A ticket that no rule covers SHALL get a stop of its own type. Every answer SHALL name what was not judged and the age of the oldest read it used. The host SHALL gather the facts from its own stored reads, the current agent lists, its table of sessions and tickets, and its record of open lane starts, and SHALL hand over a fact that is missing, old or could not be read as exactly that, also when an earlier read of it succeeded.
 
+A read of a ticket's links, or of a pull request's status, checks or review, SHALL count as unknown when it is older than a lane's last work on the ticket, and the answer SHALL name which read is missing. The ticket's own read SHALL be compared with the merge of its pull requests instead; the reads of its approach check and requirements are compared with neither. An open ticket that was last read before one of its pull requests merged SHALL be unknown until its next good read, which decides, also when someone opened the ticket again; a merge without a recorded time SHALL count as late as the read that saw it. "No pull request" SHALL need a read of the ticket's links after a lane's last work on it, and a step on a pull request SHALL need its commit, checks and review read after that work. A lane's last work is the time its state last changed, or the end of its session when the lane is gone; a lane whose time is not known SHALL leave these reads unknown. A merge is final and needs no later read, so a finished ticket whose pull request is known to be merged SHALL keep that answer when a lane worked after the read; one whose read found no merge SHALL be unknown until a read after that work. Two open pull requests SHALL count as two only when both reads are current. When the reads of a closed pull request are in doubt and its ticket has no lane and is not started, a hold in the plan, a blocker or a missing place in the plan SHALL be named first; if no plan names the ticket, no later read will come, and the answer SHALL be the stop for a closed pull request.
+
+A lane start that is still being sent SHALL count as work on the ticket, with its own mark in the answer, and SHALL be told apart from a start that nobody confirmed, which is a stop. A finished ticket whose pull requests are in doubt and will not be read again, because it was cancelled or is in no tracked project, SHALL be named apart from one that a later read will answer. The cause of a stop SHALL name the ticket by its issue reference and pull requests in a fixed order, so that a new ticket key or another order of the links gives the same cause.
+
 A review result SHALL count only for the commit it judged. A result with an open finding that is critical, or that touches security, keys, money, concurrency or a data migration, SHALL lead to a new round when the head is another commit, also after SHIP. HOLD alone SHALL never clear a merge.
 
 When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
@@ -807,6 +884,247 @@ When a machine that is not connected last had a lane of the ticket that was not 
 
 - **WHEN** a ticket is ready and a machine's list of lanes is missing
 - **THEN** the answer is a stop that says the lanes were not read, never a step that starts a build
+
+#### Scenario: A pull request merged and its ticket was not read since
+
+- **WHEN** a started ticket's pull request merged after the ticket was last read
+- **THEN** the answer is the stop "tickets not read", never "started without work"
+- **AND** after the next good read, the ticket's state there decides
+
+#### Scenario: A lane worked after the last read
+
+- **WHEN** a lane went idle or ended after the last read of an open ticket's links, or of its pull request's status or review
+- **THEN** the answer is a stop that names the read that is missing, until that read comes in after the lane's last work
+
+#### Scenario: A lane worked a little after its merge
+
+- **WHEN** a finished ticket's pull request is known to be merged, and its lane went idle after that read
+- **THEN** the answer is clean up, not "merge not read"
+
+#### Scenario: One of two open pull requests was read too early
+
+- **WHEN** a ticket has two open pull requests, no lane works, and one of them was last read before a lane's last work
+- **THEN** the answer is the stop "pull requests not read", not "two pull requests"
+
+#### Scenario: A ticket goes back to the backlog after its pull request was closed
+
+- **WHEN** a lane worked after the last read of a closed pull request, the lane ended, and the ticket is not started and waits for another task of the plan
+- **THEN** the answer is the stop that names that task, not "pull requests not read"
+
+#### Scenario: A lane start is on its way
+
+- **WHEN** a start for the ticket is still being sent
+- **THEN** the answer is nothing to do, marked with the start
+
+#### Scenario: A cancelled ticket still has old pull request reads
+
+- **WHEN** a cancelled ticket's pull requests were last read too long ago
+- **THEN** it is named among the finished tickets that nobody reads again, not among those that a later read will answer
+
+### Requirement: A stop is cleared only when its own fact was read and says so
+
+For each type of stop the rules SHALL ask one question about the one thing its cause names, from the ticket's facts alone, and a type without its question SHALL not compile. A stop SHALL be cleared only when that fact was read and says that the stop is over. A fact that is missing, old or could not be read SHALL clear nothing, and neither SHALL another answer in the stop's place. A stop for a read that failed SHALL be cleared by a good read of the same thing. Where the facts cannot answer the question, the stop SHALL stay until its ticket ends.
+
+A ticket that was read as finished, with its pull requests read and none open and with no lane left, SHALL clear its stops too, except those about two lanes, a lane that is not visible or has no pull request, a lane start, a question, a merge that is missing, or a read of the plan, the questions or the lanes. A stop about an approach check SHALL be cleared without a read of that check once the ticket's labels and its plan were read, name a class, and none of them is judgment. A type that the rules no longer know SHALL never be cleared.
+
+#### Scenario: Another task holds the ticket now
+
+- **WHEN** a ticket waits for a task of the plan, and later another task or an event holds it, or the earlier task cannot be read
+- **THEN** the stop is not cleared, and it is cleared once the plan was read, nothing in it holds the ticket, and the ticket is not started
+- **AND** for a started ticket it stays until the ticket ends, because nobody reads the earlier tasks for it
+
+#### Scenario: A lane that asked is in an unknown state
+
+- **WHEN** a ticket's lane asked a question and its state is unknown now, or the lane is no longer seen
+- **THEN** the stop is not cleared, and it is cleared once the lane is seen in a known state in which it neither asks nor is blocked
+
+#### Scenario: One of two open pull requests is replaced
+
+- **WHEN** a ticket had the pull requests 7 and 8 open, and later has 8 and 9 open
+- **THEN** the stop for two pull requests is not cleared, and it is cleared once at most one is open
+
+#### Scenario: Main is merged while a finding is open
+
+- **WHEN** a pull request with an open finding and no lane gets a new commit without a new round
+- **THEN** the stop is not cleared, and it is cleared by a newer round or once the pull request is not open
+
+#### Scenario: Nobody reads the blockers of a ticket
+
+- **WHEN** a ticket waited for a blocker and is in no tracked project any more
+- **THEN** the stop is not cleared, because its blockers were not read
+
+### Requirement: The board's next steps have a record that survives a restart
+
+The tracked work store SHALL keep one entry each time a ticket's next step or stop changes. An entry SHALL hold the issue, the ticket's key at that time, the tracked projects that held the ticket, the whole answer as first given, the version of the rules, the number of the board setting, and when the answer was first seen. A step SHALL be the same while its target is the same, and a stop while its type and its cause are the same. A doubt about a whole project SHALL be one entry for the project. The record SHALL start, send and merge nothing.
+
+An entry SHALL end when it is no longer the answer. A stop SHALL be cleared only when the caller says that its condition is gone, and SHALL never be cleared because it ended. A stop that comes back without having been cleared SHALL name the first entry with its cause.
+
+One pass SHALL be one write of the ended, cleared and new entries and the recorded time. A busy store or a bad value SHALL write nothing. The recorded time SHALL be kept for each project as intervals, so a gap is never taken for a time in which nothing happened.
+
+After a restart the store SHALL give the entries that have not ended, the stops that ended without being cleared, and the causes that were cleared. An entry that cannot be read SHALL be named, SHALL never count as cleared and SHALL hide no other entry. Ended entries and old intervals SHALL be deleted after 90 days by the next pass, including one over no project. An entry that has not ended SHALL stay, along with every ended entry with the same cause, so a cleared cause stays known while its stop is open. Removing a project from the board SHALL delete no entry. A backup SHALL hold the record, and a restore that refuses changed stores SHALL leave the record out of that comparison.
+
+#### Scenario: A stop goes away and comes back
+
+- **WHEN** a stop ends, nobody says that its condition is gone, and the same stop is seen again after a restart
+- **THEN** a new entry begins that names the first one, and the first one is still not cleared
+
+#### Scenario: The host was off for an hour
+
+- **WHEN** a pass does not go on from the project's last one
+- **THEN** a new interval begins, and the hour between the two reads as not recorded
+
+#### Scenario: One entry is damaged
+
+- **WHEN** a stored entry cannot be read
+- **THEN** the store names it beside the entries it could read, and its cause is not among the cleared ones
+
+#### Scenario: The operator undoes an update
+
+- **WHEN** only the record was written since the backup and the operator restores it with `--if-unchanged`
+- **THEN** the restore goes ahead and puts back the record of the backup
+
+### Requirement: The host records the next steps of the projects the live setting names
+
+Once a minute, one pass at a time, the host SHALL read the board setting and write down the next step or stop of each ticket in the projects it names. With no project, or a setting that cannot be read, it SHALL work out no answer and load no evidence; when the setting cannot be read, no entry SHALL end. The pass SHALL start, send and merge nothing, and SHALL write nothing once the host has stopped.
+
+A stop SHALL count after five minutes in a row; a step, and a stop that comes back in normal work, on the second pass in a row. Both SHALL keep the time they were first seen. A restart or a missed pass, which is more than two minutes between two passes, SHALL start the count and the project's recorded time again. A project that failed or was not written SHALL start its recorded time again too. A pass over a project whose facts are incomplete counts as recorded time, and the project's own entry names the doubt. A ticket SHALL get its first entry only for an answer other than nothing to do. A project SHALL be judged only after its tickets were read since the host started, and an answer that rests on a review or an approach check only after the first read of the review store since then.
+
+A ticket of several named projects SHALL have one answer, from the first of them in a fixed order that does not follow the setting, and its entry SHALL name each of them. When that project cannot be judged, or its facts are incomplete and give no answer for the ticket, no other SHALL answer in its place. A doubt that covers a whole project SHALL be one entry for the project and none for its tickets. An error or a busy store in one project SHALL leave its entries as they are, and the other projects SHALL go on.
+
+An answer that ends with nothing in its place SHALL end. A ticket SHALL keep its entry while any named project has it or may still have it. A ticket that left the named projects SHALL be ended only after every one of them was read whole, and a finished ticket as soon as its project read that nothing is left on it. An open lane start is something left. A project taken off the setting SHALL end its entries and clear nothing, and a stop that an older version of the rules gave SHALL not be cleared. A stop whose condition goes and comes back before another answer counts stays one entry and gives no "same stop again"; that errs on the safe side.
+
+#### Scenario: A stop is hidden for a while
+
+- **WHEN** a stop counts, a question for the operator becomes the ticket's answer, and the question is answered later
+- **THEN** the stop's entry ends without being cleared, and the entry that follows names it as its first one
+
+#### Scenario: The host restarts in the middle of a stop
+
+- **WHEN** the host restarts four minutes after a stop was first seen
+- **THEN** the stop counts five minutes after the first pass that sees it again
+
+#### Scenario: One of two projects cannot be read
+
+- **WHEN** two named projects hold a ticket, and the read of the first one's tickets fails
+- **THEN** the ticket's entry stays as it is, the first project gets one entry for the failed read, and the second project's other tickets are judged
+
+#### Scenario: The setting changes and the host restarts
+
+- **WHEN** the setting changes to another project that also has the ticket, and the host restarts before that project is read
+- **THEN** the ticket's entry stays, and the same stop from the other project goes on in it
+
+#### Scenario: A project is taken off the setting
+
+- **WHEN** a project with a stop is taken off the setting and put back later
+- **THEN** the stop's entry ends without being cleared, and the stop that comes back names it
+
+### Requirement: The host keeps what happened to a ticket after the board named its next step
+
+The host SHALL keep what a later read needs to compare a recorded step with what then happened, and that would otherwise be lost. It SHALL judge none of it, and SHALL start, send and merge nothing.
+
+An entry that ends SHALL keep one reason: another answer, no answer in its place, the ticket ended, the ticket left the named projects, the project left the setting, or damaged. An abandoned project SHALL read as one that left the setting. "The ticket ended" SHALL be known only for a finished ticket outside the project's plan on which the pass found no open pull request, lane, session or lane start; a finished ticket in the plan gets the answer nothing to do, so its entry before that reads as another answer. An entry that ended before the host kept reasons SHALL read as unknown. An entry SHALL also keep whether it ended in a gap, because nobody knows when in the gap it ended. There is a gap when a pass since the answer was last given was missed, failed, or did not read whole a named project that the entry names. For a project's own entry only a missed or failed pass is a gap, because its answer is the doubt itself. Beside the time an answer was first seen, its entry SHALL keep the time of the pass that made it count.
+
+For each named project the host SHALL keep the whole order of the tickets that are ready to start, with the number of the board setting and the time. The tickets and their order SHALL come from the rule that gives the page's next step. A ticket in the order that could not be judged SHALL be marked. An order that could not be judged, that failed, or that has a ready task whose ticket is not known SHALL be kept as not judged and SHALL keep back no answer of the project. A project without a plan SHALL be kept as that. Neither SHALL read as an empty order. A row SHALL be added only when the order or the setting changed or when the pass does not go on from the project's last one. An order SHALL hold only within the recorded time of its project: a time in which nobody read the project is missing there, and gets no row of its own.
+
+For each open pull request that a pass looked at, the host SHALL keep each last commit once, with the time of the read that first showed it. Commits SHALL be kept only for tickets that are not completed.
+
+All of it SHALL be written in the same write as the project's pass, or not at all. The orders and commits SHALL be kept apart from the entries, so a damaged one makes no entry unreadable and stops no pass, and the read that meets it SHALL name it. They SHALL be deleted after 90 days with the entries, except the order in force when the 90 days begin and a commit that the passes still see. A commit SHALL go one day later, because the time a pass last saw it is stored at most once a day. A backup SHALL hold them, and a restore that refuses changed stores SHALL leave them out of that comparison.
+
+#### Scenario: The answer changed while the host was off
+
+- **WHEN** the host restarts and the ticket has another answer than before
+- **THEN** the old entry ends with the reason another answer, and it says that it ended in a gap
+
+#### Scenario: A read failed just before the answer changed
+
+- **WHEN** two named projects have a ticket, one of them cannot be read whole in one pass, and the ticket has another answer in the next
+- **THEN** the old entry says that it ended in a gap, and the recorded time of both projects goes on
+
+#### Scenario: The same order in three passes
+
+- **WHEN** three passes in a row find the same ready tickets in the same order, and a fourth finds another order
+- **THEN** there are two rows, and the first ticket of each is the next step that the page showed at that time
+
+#### Scenario: The plan cannot be read
+
+- **WHEN** the read of a project's plan fails
+- **THEN** the host keeps that the order could not be judged, not that no ticket was ready
+
+#### Scenario: A pull request gets a second commit
+
+- **WHEN** a pass sees a second commit, the host restarts, and a pass sees the first one again
+- **THEN** there are two rows, each with the time of the read that first showed its commit
+
+### Requirement: A live setting names the projects for which the board works out next steps
+
+The host SHALL keep one board setting: the projects for which it works out next steps, in order, the highest number of them, and the review round from which every further round goes to the operator. The first values SHALL be no project, a limit of 1 and round 4. The host SHALL read the setting each time it uses it. The setting is never permission to start, send or merge anything: an action needs its own permission, which only the operator can give.
+
+Each change SHALL add one row with its time and who made it, and SHALL never change an earlier row. A field that a change leaves out SHALL keep its value, and a change to the values already in force SHALL add no row. A read SHALL also give the setting before the current one. Bad input and a newly named project that is not tracked SHALL be refused, and a refused change SHALL write nothing.
+
+Projects that cannot be read, or a setting that cannot be read at all, SHALL mean no project. A number that cannot be read SHALL take the newest older value that can be read, or else the first value. The answer SHALL name every field that could not be read. The limit SHALL cut the list as it was written; a project within the limit that is no longer tracked is then skipped and named, and no later project takes its place.
+
+The named director SHALL read and change the setting through the check that its other writes use. A command on the host SHALL read and change it over the host's own connection only, with the check repeated inside the write, and its author SHALL be the command on the host, never the operator, because that connection proves a user account and not a person. A lane, a browser and any other machine SHALL be refused. A backup SHALL keep the setting, and a restore that must find nothing changed SHALL refuse when the setting was changed since the backup.
+
+#### Scenario: Nobody has set anything
+
+- **WHEN** the setting is read on a host where no change was made
+- **THEN** it names no project, a limit of 1 and round 4
+
+#### Scenario: A change names one field
+
+- **WHEN** the director sets the projects, and a command on the host then sets only the limit
+- **THEN** the projects stay, the next use of the setting has the new limit without a restart, and each row has its own author
+- **AND** the read gives the director's setting as the one before
+
+#### Scenario: A listed project left the board
+
+- **WHEN** the list names three projects, the limit is 2 and the first is no longer tracked
+- **THEN** only the second is used, the first is named as skipped, and the third stays over the limit
+
+#### Scenario: A field is damaged
+
+- **WHEN** the newest row's projects and limit cannot be read
+- **THEN** the setting names no project, takes the newest older limit that can be read, and names both fields
+
+#### Scenario: The command runs on another machine
+
+- **WHEN** somebody runs the command on a machine that is not the host
+- **THEN** it says to run it on the host, and nothing is written
+
+### Requirement: The board's next steps and stops are read from the record
+
+The host SHALL answer one read of the next-step record, which `cairn tracked-work show` prints and the director's tool gives, and which stores, starts, sends and merges nothing. For each project the board setting names, the answer SHALL hold every open entry with its ticket, or a mark that it is about the whole project, its step or stop, since when, and for a stop the one action that clears it. It SHALL count the stops of the last seven days by type, the most frequent first, with waits, decisions and broken apart, counting once a stop that came back without having been cleared. For each project it SHALL give how much of the seven days was recorded, in time and as a share, and say in fixed words that a change between two passes a minute apart can go unseen and that a stop shorter than 5 minutes is not counted. A project the setting lists over its limit SHALL be answered as over the limit, never as not named. The command's JSON and the director's tool SHALL carry the same fixed words. The answer SHALL stay inside the slice size limit and say how many entries it left out.
+
+#### Scenario: A project is not named
+
+- **WHEN** a tracked project that the setting does not name is asked for
+- **THEN** the answer says that the setting does not name it, not that it has no stops
+
+#### Scenario: A project is over the limit
+
+- **WHEN** the setting lists a tracked project beyond its limit
+- **THEN** the list and `show` for that project say it is over the limit
+
+#### Scenario: A stop from before the window is still open
+
+- **WHEN** a stop began more than seven days ago and has not ended
+- **THEN** it is listed and counted
+
+#### Scenario: Something cannot be read
+
+- **WHEN** fields of the setting fall back to older values
+- **THEN** the answer names those fields
+
+- **WHEN** the setting or the record cannot be read at all
+- **THEN** the read is an error, never an empty list, and `show` still prints the rest and says so in one line
+
+#### Scenario: An entry is damaged or of an older type
+
+- **WHEN** an open entry, or an ended entry that is not a step, is damaged
+- **THEN** it is counted and named by its ticket or entry number, and the other entries are still given
+
+- **WHEN** an entry holds a type this version no longer knows
+- **THEN** it is shown under its own name
 
 ### Requirement: Agent delivery uses the store-first channel
 

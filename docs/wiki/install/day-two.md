@@ -93,8 +93,9 @@ A clean run ends with `Cairn uninstall completed.` It removes Cairn's config, st
 saved rollback copies, so [back up](backup.md) what you want to keep first.
 It leaves your corpus folder, Git checkouts, worktrees and agent logins.
 
-Read the output for things to delete yourself: Cloudflare resources it kept, supplied
-credentials files, shared folders and OS permissions. On Windows, it also names the
+Read the output for things to delete yourself. Lines such as `Cloudflare tunnel to delete:`, near
+the top, name what uninstall leaves in your Cloudflare account. The output also names supplied credentials
+files, shared folders and OS permissions. On Windows, it also names the
 agent MCP registrations to remove. [Uninstall details](reference.md#uninstall-details)
 covers shared tools, optional CLI removal and incomplete cleanup.
 

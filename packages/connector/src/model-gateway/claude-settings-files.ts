@@ -14,10 +14,16 @@ import type { WindowsPrivacy } from "./windows-privacy.ts";
 const SETTINGS_FILE = /^claude-((?:[0-9a-f]{2}){1,120})-[0-9a-f]{12}\.json$/u;
 
 /** Beside a settings file, so a restarted connector still knows the agent after its pane ID changed. */
-const AGENT_RECORD = ".agent";
+export const AGENT_RECORD = ".agent";
 
 /** A typed `claude` can wait behind a slow shell (CAI-4477), so listings cannot remove a file during this grace period. */
 const SETTINGS_READ_GRACE_MS = 5 * 60_000;
+
+/** The pane a settings file was written for, or nothing for another kind of file. */
+export function settingsFilePane(name: string): string | undefined {
+  const pane = SETTINGS_FILE.exec(name)?.[1];
+  return pane === undefined ? undefined : Buffer.from(pane, "hex").toString("utf8");
+}
 
 export type ClaudeSettingsFilesOptions = Readonly<{
   routeDirectory: string;
@@ -123,7 +129,7 @@ export class ClaudeSettingsFiles {
       ...(source.refresh === undefined ? {} : { refresh: source.refresh.bind(source) }),
       subscribe: (listener, lifecycle) => source.subscribe((event) => {
         this.observe(event);
-        listener(event);
+        listener(this.marked(event));
       }, lifecycle),
     };
   }
@@ -160,6 +166,11 @@ export class ClaudeSettingsFiles {
 
   /** Subclass policy for a recovered file: remove it now, or the cleanup to run when it is removed. */
   protected adopt?(path: string): "retire" | ((removed?: boolean) => void) | undefined;
+
+  /** Subclass policy: the event as the feed carries it on. */
+  protected marked(event: RawFeedEvent): RawFeedEvent {
+    return event;
+  }
 
   public observe(event: RawFeedEvent): void {
     if (event.event === "pane.closed" || event.event === "pane.exited") {

@@ -64,3 +64,12 @@
 - 2026-12-25 | 8.9 | added | split | Taken out of 8.2, which was larger than one pull request
 - 2026-12-25 | 8.10 | added | review | The approach check found that the guides offer an old build
 - 2026-12-25 | 8.10 | removed | other | Now 3.25 of public-open-source-cutover: the cutover ends only when the guides offer the newest release
+- 2026-12-25 | 3.11 | added | bug | Both testers of the guides read the Cloudflare lines as what uninstall deletes
+- 2026-12-25 | 3.12 | added | bug | The guide test on Windows looked at what the paste step leaves
+- 2026-12-25 | 7.22 | added | bug | One red run on windows-latest; it waits for a second one
+- 2026-12-25 | 2.24 | added | bug | The operator saw the release numbers start again at v0.1.x
+- 2026-12-25 | 2.25 | added | split | First part of 2.22: a lost reply must not lock the update's terminal
+- 2026-12-25 | 2.26 | added | split | Second part of 2.22: the host owns the command text
+- 2026-12-25 | 2.27 | added | split | Third part of 2.22: the run itself, without a page
+- 2026-12-25 | 2.28 | added | split | Fourth part of 2.22: waits for the two setup changes in the same files
+- 2026-12-25 | 2.22 | dependency | split | Keeps the page with the button, after its four parts

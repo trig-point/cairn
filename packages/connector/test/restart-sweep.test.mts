@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -20,11 +20,13 @@ import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
 import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
-import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
+import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
+import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
 
@@ -65,6 +67,9 @@ function agent(index: number, terminal = `new-${index}`, paneId = `w1:p${index}`
 const codexTuple = (index: number) => ({ agent: "codex", source: "herdr:codex", kind: "id", value: sessionOf(index) });
 const codex = (changes: Partial<AgentIdentityRecord> = {}) => record(1, { agentKind: "codex", tuple: codexTuple(1), ...changes });
 const codexPane = (changes: Partial<ListedPane> = {}) => pane(1, { session: codexTuple(1), ...changes });
+const geminiTuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+const gemini = () => record(1, { agentKind: "gemini", tuple: geminiTuple });
+const geminiPane = () => pane(1, { session: geminiTuple });
 /** A new Codex typed into the restored pane, which Herdr lists with the old session until its first turn. */
 const newCodex = { terminal_id: "new-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", agent: "codex", agent_session: codexTuple(1) } as const;
 const newCodexProcess = { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "codex", argv: ["codex", "--no-daemon"] }] };
@@ -126,6 +131,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     claudeSessions: () => sessions.sessionsByProcess(),
     liveClaudeSessions: () => sessions.liveSessions(),
     commandLines: () => Promise.resolve([]),
+    geminiBack: () => Promise.resolve(false),
+    geminiHeld: () => Promise.resolve(false),
     checkProfile: () => Promise.resolve(),
     folderExists: () => Promise.resolve(true),
     allowBypass: true,
@@ -170,6 +177,10 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
 const refusal = (code: LocalResumeRefusal["code"], unwritten = true, routeMissing = false) =>
   () => Promise.reject(new LocalResumeRefusal("refused", code, unwritten, routeMissing));
 
+function front(...pids: number[]) {
+  return { shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) };
+}
+
 type Row = Readonly<{
   name: string;
   records?: readonly AgentIdentityRecord[];
@@ -188,9 +199,12 @@ function without(field: "lastName" | "launchSettings"): AgentIdentityRecord {
 const two = record(2, { lastBoundTerminalId: "old-2" });
 const ROWS: readonly Row[] = [
   { name: "no pane", panes: [], reason: "no pane" },
-  { name: "a Gemini", records: [record(1, { agentKind: "gemini" })], reason: "not supported yet" },
+  { name: "a Gemini on Windows", records: [gemini()], panes: [geminiPane()], options: { platform: "win32" }, reason: "not started on Windows" },
+  { name: "a Claude refused for a missing route", records: [record(1)], panes: [pane(1)],
+    options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, true, true, false, false, "Gateway route missing.")) }, reason: "no login route" },
+  { name: "a Gemini whose conversation is held", records: [gemini()], panes: [geminiPane()], options: { geminiHeld: () => Promise.resolve(true) }, reason: "running elsewhere" },
+  { name: "an agent of a kind the sweep does not start", records: [record(1, { agentKind: "muse" })], reason: "not supported yet" },
   { name: "a pinned Codex", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], reason: "pinned profile" },
-  { name: "a Codex on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, reason: "not started on Windows" },
   {
     name: "a new Codex lists the old session", records: [codex()], panes: [codexPane({ agent: "codex" })], agents: [newCodex],
     options: { processInfo: () => Promise.resolve(newCodexProcess) }, reason: "another session",
@@ -218,6 +232,21 @@ const ROWS: readonly Row[] = [
     options: { commandLines: () => Promise.resolve(["/bin/zsh", `/opt/bin/codex --no-daemon resume ${sessionOf(1)}`]) }, reason: "running elsewhere",
   },
   { name: "a Claude runs outside Herdr", options: { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) }, reason: "running elsewhere" },
+  {
+    name: "a Codex runs through npm's Windows shim outside its pane", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
+    options: {
+      platform: "win32", processInfo: () => Promise.resolve(front(10)),
+      commandLines: () => Promise.resolve([`"C:\\Program Files\\nodejs\\node.exe" C:\\npm\\codex\\bin\\codex.js resume ${sessionOf(1)}`]),
+    },
+  },
+  {
+    name: "a Codex outside its pane names the session in quotes", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
+    options: { commandLines: () => Promise.resolve([`codex resume "${sessionOf(1)}"`]) },
+  },
+  {
+    name: "a Codex outside its pane runs as CODEX.EXE", records: [codex()], panes: [codexPane()], reason: "running elsewhere",
+    options: { commandLines: () => Promise.resolve([`C:\\Tools\\CODEX.EXE resume ${sessionOf(1)}`]) },
+  },
   { name: "the process list is unreadable", records: [codex()], panes: [codexPane()], options: { commandLines: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "Claude's sessions are unreadable", options: { liveClaudeSessions: () => Promise.resolve(undefined) }, reason: "waiting" },
   { name: "the shell is busy", options: { processInfo: () => Promise.resolve(resumed(sessionOf(9))) }, reason: "waiting" },
@@ -232,6 +261,35 @@ for (const row of ROWS) {
     assert.deepEqual(made.state.started.filter((target) => target.sessionId === sessionOf(1)), []);
   });
 }
+
+const WORKTREE = "/work/one/wt";
+type Folders = Readonly<{ name: string; at?: string; shut?: string; started: readonly (readonly [string, string | undefined])[]; codex?: true }>;
+const FOLDERS: readonly Folders[] = [
+  { name: "the agent's own folder wins over the shell's", started: [[FOLDER, WORKTREE]] },
+  { name: "an agent folder that cannot be entered gives way to the shell's", shut: WORKTREE, started: [[FOLDER, undefined]] },
+  { name: "a pane in the agent's folder is not the recorded pane", at: WORKTREE, started: [] },
+  { name: "a Codex is started in the shell's folder", started: [[FOLDER, undefined]], codex: true },
+];
+for (const row of FOLDERS) {
+  void test(`a restart's folder: ${row.name}`, async (context) => {
+    const attached = { cwd: FOLDER, working: true, agentFolder: WORKTREE };
+    const made = await rig(context, [row.codex ? codex({ attached }) : record(1, { attached })],
+      { folderExists: (folder) => Promise.resolve(folder !== row.shut) });
+    const at = { cwd: row.at ?? FOLDER };
+    await made.list([row.codex ? codexPane(at) : pane(1, at)]);
+    assert.deepEqual(made.state.started.map((target) => [target.cwd, target.startFolder]), row.started);
+    assert.equal(made.state.lines.some((line) => line.includes(`${String(row.shut)} cannot be entered; starting in ${FOLDER}`)), row.shut !== undefined);
+  });
+}
+
+void test("a folder without the search right cannot be entered", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-enter-"));
+  const barred = join(root, "barred");
+  await mkdir(barred, { mode: 0o600 });
+  context.after(async () => { await chmod(barred, 0o700); await rm(root, { recursive: true, force: true }); });
+  const report = () => assert.fail("a barred folder is not unread");
+  assert.deepEqual([await canEnterFolder(barred, report), await canEnterFolder(root, report)], [false, true]);
+});
 
 void test("a lost agent is started once in its pane and is back only when its process names the session", async (context) => {
   const made = await rig(context, [record(1)]);
@@ -248,6 +306,88 @@ void test("a lost agent is started once in its pane and is back only when its pr
   assert.equal(made.state.started.length, 1);
   assert.deepEqual(made.state.lines,
     ["restart sweep: pane w1:p1: restarting", "restart sweep: pane w1:p1: started but not seen", "restart sweep: pane w1:p1: back"]);
+});
+
+void test("a lost Gemini is started in its restored shell and is back only when its agy holds the lock", async (context) => {
+  let back = false;
+  const made = await rig(context, [gemini()], { geminiBack: () => Promise.resolve(back) });
+  // The restored shell still remembers another conversation, which is no other session.
+  const shell = [pane(1, { session: { ...geminiTuple, value: sessionOf(9) } })];
+  await made.list(shell);
+  assert.deepEqual(made.state.started.map((target) => [target.kind, target.sessionId]), [["gemini", sessionOf(1)]]);
+  const running = [{ ...agent(1), agent: "agy", agent_session: geminiTuple }];
+  await made.list([geminiPane()], running);
+  assert.deepEqual(made.reasons(), ["started but not seen"]);
+  back = true;
+  await made.list([geminiPane()], running);
+  assert.deepEqual(made.reasons(), []);
+});
+
+void test("a Gemini refusal that passes is tried again and a final one is named in its own words", async (context) => {
+  const refused = (code: LocalResumeRefusal["code"], cause: string | undefined) =>
+    () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, false, false, false, cause));
+  for (const [code, cause, reason, retried] of [
+    ["gateway-unreachable", "Model gateway unreachable.", "gateway unreachable", true],
+    ["gateway-unreachable", "Gemini gateway port not ready.", "gateway port not ready", true],
+    ["launch-precondition-failed", "Herdr's restore setting could not be checked.", "Herdr config unchecked", true],
+    ["gateway-unreachable", "Fleet mode change pending.", "mode change pending", true],
+    ["reader-unavailable", undefined, "agy reader unavailable", true],
+    ["gateway-unreachable", "Gateway rejected this machine's key.", "Gateway rejected this machine's key.", false],
+    ["launch-precondition-failed", "Gateway conversation was not recorded.", "Gateway conversation was not recorded.", false],
+  ] as const) {
+    const made = await rig(context, [gemini()]);
+    made.state.answer = refused(code, cause);
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    assert.deepEqual(made.reasons(), [reason], cause ?? code);
+    made.state.now += 60_000;
+    await made.list([geminiPane()]);
+    assert.equal(made.state.started.length, retried ? 2 : 1, cause ?? code);
+  }
+});
+
+void test("a Claude or Codex refusal is judged as before, whatever its cause says", async (context) => {
+  for (const [code, final, cause, reason] of [
+    ["reader-unavailable", true, undefined, "start refused"],
+    ["gateway-unreachable", false, "Model gateway unreachable.", "waiting"],
+    ["gateway-unreachable", true, "Gateway route missing.", "start refused"],
+  ] as const) {
+    for (const kind of [record(1), codex()]) {
+      const made = await rig(context, [kind]);
+      made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, final, false, false, cause));
+      const panes = [kind.agentKind === "codex" ? codexPane() : pane(1)];
+      await made.list(panes);
+      await made.list(panes);
+      assert.deepEqual(made.reasons(), [reason], `${kind.agentKind} ${cause ?? code}`);
+    }
+  }
+});
+
+void test("a Gemini whose lock cannot be read says so, and one opened meanwhile is not typed", async (context) => {
+  let held: boolean | undefined;
+  const made = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(held) });
+  await made.list([geminiPane()]);
+  await made.list([geminiPane()]);
+  assert.deepEqual([made.state.started.length, made.reasons()], [0, ["lock unreadable"]]);
+  held = false;
+  made.state.now += 60_000;
+  await made.list([geminiPane()]);
+  const [target] = made.state.started;
+  assert.equal(await target!.stillFree!(), true);
+  held = true;
+  assert.equal(await target!.stillFree!(), false);
+});
+
+void test("a Gemini resume is free only when its lock is read as not held", async (context) => {
+  for (const [held, free] of [[false, true], [true, false], [undefined, false]] as const) {
+    let answer: boolean | undefined = false;
+    let stillFree: (() => Promise<boolean>) | undefined;
+    const made = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(answer),
+      resume: (request) => { stillFree = (request as unknown as { stillFree?: () => Promise<boolean> }).stillFree; return Promise.resolve(); } });
+    await made.list([geminiPane()]);
+    answer = held;
+    assert.equal(await stillFree?.(), free, String(held));
+  }
 });
 
 void test("a held upgrade lock starts nothing until it is free", async (context) => {
@@ -501,7 +641,7 @@ void test("nothing runs while Herdr may still restore agents itself", async (con
 
 void test("a refusal that will not pass by itself is named once and not tried again", async (context) => {
   for (const [code, reason] of [
-    ["session-not-found", "no saved conversation"],
+    ["session-not-found", "no saved conversation for its folder"],
     ["session-live", "another session"],
     ["name-taken", "start refused"],
   ] as const) {
@@ -564,8 +704,6 @@ void test("an upgrade that begins between two lists stops every later start", as
   assert.deepEqual(made.state.started, []);
 });
 
-const front = (...pids: number[]) => ({ shell_pid: 10, foreground_processes: pids.map((pid) => ({ pid })) });
-
 void test("on Windows a pane is started in only while its shell alone is in front and has no child", async (context) => {
   const unread: ProcessTableRead = { kind: "failed", reason: "timeout", detail: "slow", durationMs: 0 };
   for (const [info, read, starts, reads] of [
@@ -580,6 +718,42 @@ void test("on Windows a pane is started in only while its shell alone is in fron
     await made.list([pane(1)]);
     assert.deepEqual([made.state.started.length, asked], [starts, reads]);
   }
+});
+
+void test("on Windows a Codex is resumed after a restart", async (context) => {
+  const made = await rig(context, [codex()], { platform: "win32", processInfo: () => Promise.resolve(front(10)) });
+  await made.list([codexPane()]);
+  assert.deepEqual(made.state.started.map((target) => [target.kind, target.sessionId, target.unasked]), [["codex", sessionOf(1), true]]);
+});
+
+void test("the Windows command lines name a running node program's arguments", {
+  skip: process.platform !== "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async (context) => {
+  // This test file runs in its own node.exe, whose command line names it.
+  const lines = await readWindowsCommandLines(CONNECTOR_TEST_HANG_CEILING_MS, 4 * 1024 * 1024, context.signal);
+  assert.equal(lines?.some((line) => line.includes("restart-sweep")), true);
+});
+
+void test("a resume whose read ran out of time is tried again after the pause, with no other name", async (context) => {
+  const made = await rig(context, [codex()], { platform: "win32", processInfo: () => Promise.resolve(front(10)) });
+  made.state.answer = refusal("budget-expired");
+  await made.list([codexPane()]);
+  await made.list([codexPane()]);
+  assert.deepEqual([made.state.started.length, made.reasons()], [1, ["waiting"]]);
+  made.state.answer = () => Promise.resolve(undefined);
+  made.state.now += 2_000;
+  await made.list([codexPane()]);
+  assert.equal(made.state.started.length, 2);
+});
+
+void test("the Windows command lines are not read where a codex.exe shows none or the answer is no JSON", () => {
+  const said: string[] = [];
+  const read = (text: string) => parseWindowsCommandLines(text, 4_096, message => { said.push(message); });
+  const node = { name: "node.exe", line: "node codex.js" };
+  assert.deepEqual(read(JSON.stringify([node, { name: "cmd.exe", line: null }])), ["node codex.js"]);
+  assert.equal(read(JSON.stringify([node, { name: "Codex.exe", line: null }])), undefined);
+  assert.equal(read("hidden-word not json"), undefined);
+  assert.deepEqual([said.length, said.join().includes("hidden")], [1, false]);
 });
 
 void test("on Windows a busy pane reads the process table once per pause", async (context) => {
@@ -600,7 +774,7 @@ void test("a refused agent that a person resumes by hand in its pane is no longe
   const made = await rig(context, [record(1)]);
   made.state.answer = refusal("session-not-found");
   await made.list([pane(1)]);
-  assert.deepEqual(made.reasons(), ["no saved conversation"]);
+  assert.deepEqual(made.reasons(), ["no saved conversation for its folder"]);
   made.state.processes.set("w1:p1", resumed(sessionOf(1)));
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), []);
@@ -708,6 +882,21 @@ void test("an agent is back when its process names the session in any spelling",
   }
 });
 
+const NPM_CODEX = ["C:\\Program Files\\nodejs\\node.exe", "C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js"];
+
+void test("a Codex on Windows is back when node or codex.exe names the session", async (context) => {
+  for (const [name, program] of [["node.exe", NPM_CODEX], ["codex.exe", ["C:\\Tools\\codex.exe"]]] as const) {
+    let info: unknown = front(10);
+    const made = await rig(context, [codex()], { platform: "win32", processInfo: () => Promise.resolve(info) });
+    await made.list([codexPane()]);
+    assert.equal(made.state.started.length, 1, name);
+    info = { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, name, argv: [...program, "resume", sessionOf(1)] }] };
+    await made.list([codexPane({ agent: "codex" })], [newCodex]);
+    assert.deepEqual(made.reasons(), [], name);
+  }
+});
+
 void test("a connection that changes while the mark is written leaves no mark behind", async (context) => {
   const made = await rig(context, [record(1)]);
   made.state.written = () => {
@@ -758,6 +947,26 @@ void test("an old session already on the new terminal in a run's first list is l
   assert.deepEqual(made.reasons(), ["another session"]);
   await made.list([pane(1)]);
   assert.deepEqual([made.sweep.entries().map((entry) => entry.cairnAgentId), made.state.started], [[idOf(1)], []]);
+});
+
+void test("a new connection forgets the gate's refusal, one still being checked included", async (context) => {
+  const asked = Promise.withResolvers<void>();
+  let held = Promise.withResolvers<"herdr-config-unverified">();
+  const made = await rig(context, [record(1)], {
+    gate: { detail: "", generationChanged: () => undefined, verify: () => { asked.resolve(); return held.promise; } },
+  });
+  made.send([pane(1)]);
+  await asked.promise;
+  made.sweep.reset();
+  held.resolve("herdr-config-unverified");
+  await made.sweep.settled();
+  assert.deepEqual(await made.sweep.lastAnswer(), { state: "waiting" });
+  held = Promise.withResolvers();
+  held.resolve("herdr-config-unverified");
+  await made.list([pane(1)]);
+  assert.ok("refused" in await made.sweep.lastAnswer());
+  made.sweep.reset();
+  assert.deepEqual(await made.sweep.lastAnswer(), { state: "waiting" });
 });
 
 void test("once the restore check refuses within one connection, an agent that is back leaves and one that is not stays", async (context) => {
@@ -900,16 +1109,16 @@ const TEXTS: readonly Text[] = [
   { reason: "no login route", answer: refusal("claude-signed-out"), command: false },
   { reason: "pinned profile", options: { checkProfile: () => Promise.reject(new Error("pinned")) }, command: false },
   { reason: "started but not seen", answer: () => Promise.reject(new Error("unconfirmed")), command: true },
-  { reason: "not supported yet", records: [record(1, { agentKind: "gemini" })], kind: "gemini", command: true },
   { reason: "waiting for you", records: [codex()], panes: [codexPane()], kind: "codex", command: true,
     answer: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, true)) },
-  { reason: "not started on Windows", records: [codex()], panes: [codexPane()], options: { platform: "win32" }, kind: "codex", command: true },
+  { reason: "waiting for you", records: [codex()], panes: [codexPane()], options: { platform: "win32", processInfo: () => Promise.resolve(front(10)) }, kind: "codex",
+    command: true, answer: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, true)) },
   { reason: "another Codex version", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-version-mismatch") },
   { reason: "no login route", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("codex-signed-out") },
-  { reason: "no saved conversation", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },
+  { reason: "no saved conversation for its folder", records: [codex()], panes: [codexPane()], kind: "codex", command: false, answer: refusal("session-not-found") },
   { reason: "no name or settings recorded", records: [without("launchSettings")], command: true },
   { reason: "another session", records: [record(1, { attached: { cwd: FOLDER, working: true, otherSession: true } })], command: false },
-  { reason: "no saved conversation", answer: refusal("session-not-found"), command: false },
+  { reason: "no saved conversation for its folder", answer: refusal("session-not-found"), command: false },
   { reason: "start refused", answer: refusal("name-taken"), command: false },
   { reason: "pinned profile", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], kind: "codex", command: false },
   { reason: "another session", records: [record(1, { agentKind: "codex" })], panes: [pane(1, { agent: "codex" })], kind: "codex", command: false },
@@ -932,14 +1141,28 @@ for (const row of TEXTS) {
 }
 
 void test("the reasons the page reads again on are the words the sweep sends", async (context) => {
-  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting"]);
+  assert.deepEqual(RESTART_UNFINISHED_REASONS, ["restarting", "waiting", "gateway unreachable", "gateway port not ready",
+    "mode change pending", "Herdr config unchecked", "agy reader unavailable", "lock unreadable"]);
   const starting = await rig(context, [record(1)]);
   starting.state.answer = () => new Promise(() => undefined);
   starting.send([pane(1)]);
   await starting.sweep.idle();
   const held = await rig(context, [record(1)], { ready: () => false });
   await held.list([pane(1)]);
-  assert.deepEqual([...starting.reasons(), ...held.reasons()], RESTART_UNFINISHED_REASONS);
+  const sent: (string | undefined)[] = [...starting.reasons(), ...held.reasons()];
+  for (const [code, cause] of [["gateway-unreachable", "Model gateway unreachable."], ["gateway-unreachable", "Gemini gateway port not ready."],
+    ["gateway-unreachable", "Fleet mode change pending."], ["launch-precondition-failed", "Herdr's restore setting could not be checked."],
+    ["reader-unavailable", undefined]] as const) {
+    const made = await rig(context, [gemini()]);
+    made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", code, true, false, false, false, false, cause));
+    await made.list([geminiPane()]);
+    await made.list([geminiPane()]);
+    sent.push(...made.reasons());
+  }
+  const unread = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(undefined) });
+  await unread.list([geminiPane()]);
+  await unread.list([geminiPane()]);
+  assert.deepEqual([...sent, ...unread.reasons()], RESTART_UNFINISHED_REASONS);
 });
 
 void test("waiting for Herdr and an empty list are different answers, and the first-seen time outlasts a lost host link", async (context) => {
@@ -1132,5 +1355,5 @@ void test("a paid conversation with no way to stay paid is refused once, not tri
   made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "gateway-unreachable", true, false, false, false, true));
   await made.list([pane(1)]);
   await made.list([pane(1)]);
-  assert.deepEqual([made.reasons(), made.state.started.length], [["start refused"], 1]);
+  assert.deepEqual([made.reasons(), made.state.started.length], [["paid key"], 1]);
 });

@@ -102,3 +102,9 @@ void test("an observed launch whose dropped list carries a flag's value is refus
     assert.throws(() => parseServerMessage({ ...restarted, droppedFlags: [value] }), ZodError, value);
   }
 });
+
+void test("the feed carries a pane's paid key to the parsed agent", () => {
+  const listed = listWith(undefined) as { agents: Record<string, unknown>[] };
+  const event = parseRawFeedEvent({ ...listed, agents: [{ ...listed.agents[0], observed_launch: undefined, paid_key: "work" }] });
+  assert.equal(event.event === "agent.list" ? event.agents[0]?.paid_key : "not a list", "work");
+});

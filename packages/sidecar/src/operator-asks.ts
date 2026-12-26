@@ -12,6 +12,7 @@ import {
 import { TERMINAL_RUN_COMMAND_CHARACTERS } from "@cairn/contract/fleet";
 import { openAskOutputs, removeOutput } from "./ask-output.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
+import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
@@ -100,7 +101,7 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS directed_crews (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA +
+      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");
     migrateReviewClaims(db);
     return db;

@@ -5,7 +5,7 @@ import { isHerdrService, recordedSystemdHerdrRoot, type ServicePlan } from "./ho
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { redactCommandText } from "./command-redaction.ts";
-import { HERDR_RESTORE_UNAVAILABLE_CODE, type HerdrChangeCause, type HerdrResumeIssue, type InstallOutcome, type InstallRecord } from "./install-shared-types.ts";
+import { type HerdrChangeCause, type HerdrResumeIssue, type InstallOutcome, type InstallRecord } from "./install-shared-types.ts";
 import { herdrConsentCode, herdrConsentReason } from "./herdr-consent-text.ts";
 
 const SESSION_OPTION = "--session";
@@ -22,12 +22,6 @@ function restartsHerdr(plan: ServicePlan): boolean {
 /** A stopped Herdr that an install starts brings its panes back as shells too. */
 export function startsHerdr(plan: ServicePlan): boolean {
   return (plan.operation === "start" || plan.operation === "register") && isHerdrService(serviceName(plan.spec.target));
-}
-
-export function missingHerdrRestoreHandler(plans: readonly ServicePlan[], consent: boolean, hasHandler: boolean): Extract<InstallOutcome, { status: "refused" }> | undefined {
-  if (hasHandler || !consent || !plans.some(restartsHerdr)) return;
-  return { status: "refused", reasonCode: { code: HERDR_RESTORE_UNAVAILABLE_CODE, cause: "missing-restore-handler" },
-    reason: "Herdr replacement requires a restore handler." };
 }
 
 export function withHerdrResume(outcome: InstallOutcome, issues: readonly HerdrResumeIssue[] | undefined): InstallOutcome {

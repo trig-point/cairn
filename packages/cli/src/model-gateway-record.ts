@@ -131,7 +131,7 @@ function validGatewayMove(move: unknown): boolean {
   const ids = [move.oldId, ...(move.newId === undefined ? [] : [move.newId])];
   return ids.every((id) => typeof id === "string" && validContainerId(id))
     && [move.oldImage, move.oldDigest, move.newImage, move.newDigest].every((image) => typeof image === "string" && validImage(image))
-    && typeof move.keyRequired === "boolean" && Array.isArray(move.accounts) && move.accounts.length > 0 && move.accounts.every((account: unknown) => isRecord(account)
+    && typeof move.keyRequired === "boolean" && Array.isArray(move.accounts) && move.accounts.every((account: unknown) => isRecord(account)
       && typeof account.name === "string" && /^[0-9a-f]{64}$/u.test(account.name) && typeof account.state === "string" && typeof account.disabled === "boolean");
 }
 

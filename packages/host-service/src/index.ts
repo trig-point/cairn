@@ -23,7 +23,7 @@ export type {
   VerifiedAntigravityPaths,
 } from "./service.ts";
 export { serviceName, servicePathLead } from "./service.ts";
-export { AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY, definitionHasAntigravity, validAntigravityPaths } from "./antigravity-service.ts";
+export { AGY_ACP_FOLDER_NAME, AGY_PATH_KEY, AGY_LAUNCHER_PATH_KEY, agyAcpFolder, definitionHasAntigravity, validAntigravityPaths } from "./antigravity-service.ts";
 export { parseWindowsTaskName, windowsTaskHostPath, windowsTaskLauncherPath, type WindowsTaskName } from "./windows-task-name.ts";
 export { releaseLinkLines } from "./windows-task-startup.ts";
 export { sweepTunnelStrays, type TunnelCommand, type TunnelProcess, type TunnelStrayInput, type TunnelStraySweep } from "./windows-tunnel-strays.ts";

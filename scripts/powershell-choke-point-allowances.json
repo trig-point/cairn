@@ -502,14 +502,6 @@
       "arguments": "launch",
       "reason": "runProfileCommand: a parameter reaches localCodexProfile"
     },
-    "packages/cli/src/review-panel/approach.ts#prepareApproach": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "prepareApproach: a parameter reaches a PowerShell launch"
-    },
     "packages/cli/src/review-panel/command.ts#runCalibrationPanel": {
       "value": [
         ""
@@ -848,6 +840,14 @@
       "arguments": "launch",
       "reason": "runSetupPlaneCli: a parameter reaches checkSetupPlane"
     },
+    "packages/cli/src/setup-plane-client.ts#loadHostPlaneEndpoint": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "loadHostPlaneEndpoint: a parameter reaches readProtectedText"
+    },
     "packages/cli/src/setup-prerequisite-runtime.ts#checkSetupPrerequisites": {
       "value": [
         ""
@@ -1094,6 +1094,22 @@
       "result": [],
       "arguments": "launch",
       "reason": "setupCloudflareTunnel: a parameter reaches cloudflareTunnel"
+    },
+    "packages/cli/src/tracked-work-command.ts#runTrackedWorkCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runTrackedWorkCommand: a parameter reaches runTrackedWorkItems"
+    },
+    "packages/cli/src/tracked-work-items.ts#runTrackedWorkItems": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runTrackedWorkItems: a parameter reaches boardSetting"
     },
     "packages/cli/src/tunnel-strays.ts#applyThenClearTunnelStrays": {
       "value": [
@@ -1642,6 +1658,14 @@
       "arguments": "launch",
       "reason": "openTeamClaudeUsage: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/windows-command-lines.ts#readWindowsCommandLines": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readWindowsCommandLines: a parameter reaches runScript"
+    },
     "packages/connector/src/windows-gh-launcher.ts#installWindowsGitHubLauncher": {
       "value": [
         ""
@@ -1697,14 +1721,6 @@
       "result": [],
       "arguments": "data",
       "reason": "CONNECTOR_SUPERVISOR_EXECUTABLES: hands out a PowerShell value"
-    },
-    "packages/critic-harness/src/approach-seat.ts#approachLauncher": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "approachLauncher: a parameter reaches a PowerShell launch"
     },
     "packages/host-service/src/agent-cli-lookup.ts#createAgentCliResolver": {
       "value": [
@@ -2700,7 +2716,6 @@
     "packages/connector/src/index.ts#systemCollectorDependencies": "packages/connector/src/corpus/publication-collector.ts#systemCollectorDependencies",
     "packages/connector/src/spawn-relay.ts#loadSpawnRelayKey": "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey",
     "packages/contract/src/config.ts#CONNECTOR_SUPERVISOR_EXECUTABLES": "packages/contract/src/config-values.ts#CONNECTOR_SUPERVISOR_EXECUTABLES",
-    "packages/critic-harness/src/index.ts#approachLauncher": "packages/critic-harness/src/approach-seat.ts#approachLauncher",
     "packages/host-service/src/index.ts#checkWindowsTaskTimeLimits": "packages/host-service/src/windows-task.ts#checkWindowsTaskTimeLimits",
     "packages/host-service/src/index.ts#createAgentCliResolver": "packages/host-service/src/agent-cli-lookup.ts#createAgentCliResolver",
     "packages/host-service/src/index.ts#createWindowsAgentCliResolver": "packages/host-service/src/agent-cli-lookup.ts#createWindowsAgentCliResolver",
@@ -2809,8 +2824,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 38,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 39,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCloudflared in runCli; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2881,8 +2896,8 @@
       "reason": "loadSpawnRelayKey in loadRelayIdentity; loadSpawnRelayKey in runLocalResume; runLocalResume in runLaneStartCommand"
     },
     "packages/cli/src/machine-rename.ts": {
-      "count": 3,
-      "reason": "readProtectedText in renameFleetMachine (2); renameFleetMachine in runMachineRenameCommand"
+      "count": 2,
+      "reason": "loadHostPlaneEndpoint in renameFleetMachine; renameFleetMachine in runMachineRenameCommand"
     },
     "packages/cli/src/mcp-command.ts": {
       "count": 2,
@@ -2928,17 +2943,13 @@
       "count": 2,
       "reason": "localCodexProfile in runProfileCommand; manageCodexProfile in localCodexProfile"
     },
-    "packages/cli/src/review-panel/approach.ts": {
-      "count": 1,
-      "reason": "approachLauncher in prepareApproach"
-    },
     "packages/cli/src/review-panel/calibration-worker.ts": {
       "count": 1,
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 7,
-      "reason": "openSeatLogins in runReservedPanel; prepareApproach in prepareStart; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
+      "count": 6,
+      "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 2,
@@ -3036,6 +3047,10 @@
       "count": 5,
       "reason": "checkSetupPlane in runSetupPlaneCli; loadSetupHostEndpoint in checkSetupPlane; readProtectedText in loadSetupHostEndpoint (2); runSetupPlaneCli in module scope"
     },
+    "packages/cli/src/setup-plane-client.ts": {
+      "count": 2,
+      "reason": "readProtectedText in loadHostPlaneEndpoint (2)"
+    },
     "packages/cli/src/setup-prerequisite-runtime.ts": {
       "count": 12,
       "reason": "checkPrerequisites in checkSetupPrerequisites; createSetupCliResolver in checkPrerequisites; createSetupCommandRunner in checkSetupPrerequisites (2); createSetupCommandRunner in run; preflightLegacyCorpus in checkSetupPrerequisites; run in checkPrerequisites; run in runAgent; runResolvedAgentCli in runAgent; runToolPowerShell in checkPrerequisites (3)"
@@ -3100,6 +3115,14 @@
       "count": 28,
       "reason": "check in check; check in cloudflareTunnel; check in create; check in result; cloudflareTunnel in action (2); cloudflareTunnel in check (2); cloudflareTunnel in result; cloudflareTunnel in session; create in action; create in cloudflareTunnel; observe in check; observe in create (2); read in observe (2); result in cloudflareTunnel; tunnelFiles in cloudflareTunnel; tunnelFiles in read; tunnelFiles in write; write in beforeDispatch; write in create (6)"
     },
+    "packages/cli/src/tracked-work-command.ts": {
+      "count": 1,
+      "reason": "runTrackedWorkItems in runTrackedWorkCommand"
+    },
+    "packages/cli/src/tracked-work-items.ts": {
+      "count": 2,
+      "reason": "boardSetting in runTrackedWorkItems; loadHostPlaneEndpoint in boardSetting"
+    },
     "packages/cli/src/tunnel-strays.ts": {
       "count": 2,
       "reason": "clearTunnelStrays in applyThenClearTunnelStrays; sweepTunnelStrays in clearTunnelStrays"
@@ -3158,7 +3181,7 @@
     },
     "packages/connector/src/actions/executor.ts": {
       "count": 18,
-      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTable; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTable; terminalRunLine in executeTerminalRun (2)"
+      "reason": "a PowerShell string in isShellProcess; a PowerShell string in module scope (2); a PowerShell string in windowsPaneShell (2); endWindowsProcesses in constructor; endWindowsProcesses in endPaneTree; hasNonShellForeground in readPaneOccupancy; isShellAlone in readPaneOccupancy; isShellAlone in readShellAlone; isShellProcess in hasNonShellForeground; isShellProcess in isShellAlone; readProcessTable in readTableRows; readWindowsProcessStatuses in endPaneTree; readWindowsProcessStatuses in executeProcessStatus; readWindowsProcessTable in readTableRows; terminalRunLine in executeTerminalRun (2)"
     },
     "packages/connector/src/actions/launch-flags.ts": {
       "count": 2,
@@ -3185,8 +3208,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 20,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in readBirth; readWindowsProcessTable in readPaneShellTable"
+      "count": 22,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessTable in readPaneShellTable"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3280,6 +3303,10 @@
       "count": 2,
       "reason": "readPrivateClientKey in openTeamClaudeUsage (2)"
     },
+    "packages/connector/src/windows-command-lines.ts": {
+      "count": 4,
+      "reason": "a PowerShell string in module scope (2); a PowerShell string in readWindowsCommandLines; runScript in readWindowsCommandLines"
+    },
     "packages/connector/src/windows-gh-launcher.ts": {
       "count": 1,
       "reason": "runScript in installWindowsGitHubLauncher"
@@ -3295,10 +3322,6 @@
     "packages/contract/src/config-values.ts": {
       "count": 1,
       "reason": "a PowerShell string in module scope"
-    },
-    "packages/critic-harness/src/approach-seat.ts": {
-      "count": 1,
-      "reason": "createAgentCliResolver in approachLauncher"
     },
     "packages/host-service/src/agent-cli-lookup.ts": {
       "count": 11,

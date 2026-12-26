@@ -43,9 +43,48 @@ type Stream = {
   readonly requestId: string;
   readonly terminalId: string;
   readonly abort: AbortController;
+  readonly log: PaneStreamLog;
   acknowledged: boolean;
   released: boolean;
 };
+
+export type PaneStreamLog = Readonly<{ sent: () => void; end: (reason: string) => void }>;
+
+/** One line when a page's stream starts and one when it ends; neither carries terminal text or who asked. */
+export function createPaneStreamLog(diagnostics: (message: string) => void, now: MonotonicClock = monotonicNowMs) {
+  const connections = new WeakMap<RouterHandlerContext, Map<string, { sentAt: number | undefined }>>();
+  const write = (event: string, fields: object): void => {
+    try {
+      diagnostics(`${new Date().toISOString()} pane stream ${event} ${JSON.stringify(fields)}`);
+    } catch (error: unknown) {
+      // A log sink failure must leave the stream intact.
+      console.error(error);
+    }
+  };
+  return (context: RouterHandlerContext, machine: string, pane: string): PaneStreamLog => {
+    let panes = connections.get(context);
+    if (panes === undefined) connections.set(context, panes = new Map<string, { sentAt: number | undefined }>());
+    const key = JSON.stringify([machine, pane]);
+    const earlier = panes.get(key);
+    const output = { sentAt: earlier?.sentAt };
+    panes.set(key, output);
+    if (earlier === undefined) {
+      write("start", { machine, pane });
+    } else {
+      const secondsSinceOutput = output.sentAt === undefined ? null : Math.round((now() - output.sentAt) / 1_000);
+      write("attached again on this connection", { machine, pane, secondsSinceOutput });
+    }
+    let ended = false;
+    return {
+      sent: () => { output.sentAt = now(); },
+      end: (reason) => {
+        if (ended) return;
+        ended = true;
+        write("end", { machine, pane, reason });
+      },
+    };
+  };
+}
 
 const RETRY_ATTACH = "The pane stream reset before the attach completed. Attach again.";
 
@@ -65,6 +104,7 @@ const NOT_CONNECTED: Failure = { code: "machine-not-connected", message: "Machin
 export function createTerminalView(options: TerminalViewOptions) {
   const { record, authority, paneSources, diagnostics, readDeadlineMs, monotonicNow = monotonicNowMs } = options;
   const streams = new Map<RouterHandlerContext, Map<string, Stream>>();
+  const openLog = createPaneStreamLog(diagnostics, monotonicNow);
 
   const refuse = (context: RouterHandlerContext, requestId: string, failure: Failure): void => {
     context.send({ type: "error", requestId, ...failure });
@@ -78,28 +118,31 @@ export function createTerminalView(options: TerminalViewOptions) {
     return row.state === "open" ? row : { code: "not-sent", message: "Terminal is still opening" };
   };
 
-  const release = (stream: Stream | undefined): void => {
+  const release = (stream: Stream | undefined, reason: string): void => {
     if (stream === undefined || stream.released) return;
     stream.released = true;
+    stream.log.end(reason);
     const own = streams.get(stream.context);
     if (own?.get(stream.terminalId) === stream) own.delete(stream.terminalId);
     stream.abort.abort();
   };
 
   /** Says why the stream ended. Whether the terminal is gone is the terminal list's to say. */
-  const endWithSourceReason = (stream: Stream, reason: string): void => {
-    release(stream);
+  const endWithSourceReason = (stream: Stream, reason: string, logged = "source ended"): void => {
+    release(stream, logged);
     if (live(stream.context)) refuse(stream.context, stream.requestId, { code: "feed-unavailable", message: reason });
   };
 
   const push = async (stream: Stream, message: PaneStreamMessage, cause?: unknown): Promise<void> => {
     if (stream.released) return;
     if (!live(stream.context)) {
-      release(stream);
+      release(stream, "sign-in ended");
       return;
     }
     const reason = sourceReason(cause);
-    if (reason !== undefined) return endWithSourceReason(stream, reason);
+    // The source's own words stay out of the log; a resync names its cause from a fixed list.
+    const cut = message.type === "pane.resync-required" ? `resync required: ${message.reason}` : undefined;
+    if (reason !== undefined) return endWithSourceReason(stream, reason, cut);
     const { context, requestId, terminalId: operatorTerminalId } = stream;
     if (message.type === "pane.snapshot" && !stream.acknowledged) {
       stream.acknowledged = true;
@@ -109,8 +152,9 @@ export function createTerminalView(options: TerminalViewOptions) {
     const { paneId, ...frame } = message;
     void paneId;
     await context.sendWithCompletion({ ...frame, operatorTerminalId });
+    if (message.type === "pane.snapshot" || message.type === "pane.output") stream.log.sent();
     // Nothing follows a resync, and the pane is observed for as long as the stream is held.
-    if (message.type === "pane.resync-required") release(stream);
+    if (cut !== undefined) release(stream, cut);
   };
 
   const run = async (stream: Stream, opened: Extract<PaneSourceOpenResult, { kind: "opened" }>, paneId: string): Promise<void> => {
@@ -119,14 +163,14 @@ export function createTerminalView(options: TerminalViewOptions) {
       diagnostics(error);
       const reason = sourceReason(error);
       if (reason !== undefined) return endWithSourceReason(stream, reason);
-      release(stream);
+      release(stream, "stream failed");
       if (live(stream.context)) refuse(stream.context, stream.requestId, { code: "resync-required", message: RETRY_ATTACH });
     };
     try {
       await attachPane(opened.source, opened.ring, {
         send: (message, cause) => push(stream, message, cause),
         close: (reason) => {
-          release(stream);
+          release(stream, "connection terminated");
           stream.context.terminate(reason);
         },
       }, {
@@ -158,18 +202,20 @@ export function createTerminalView(options: TerminalViewOptions) {
     let own = streams.get(context);
     if (own === undefined) streams.set(context, own = new Map<string, Stream>());
     const predecessor = own.get(row.id);
+    // Its end is logged before the new stream says it was attached again.
+    predecessor?.log.end("replaced by a new attach");
     const stream: Stream = { context, requestId, terminalId: row.id, abort: new AbortController(),
-      acknowledged: false, released: false };
+      log: openLog(context, nodeId, paneId), acknowledged: false, released: false };
     own.set(row.id, stream);
     // attachPane joins the shared feed before its first await, so the observation stays open.
     void run(stream, opened, paneId);
-    release(predecessor);
+    release(predecessor, "replaced by a new attach");
   };
 
   const detach = ({ requestId, operatorTerminalId }: TerminalDetach, context: RouterHandlerContext): void => {
     const stream = streams.get(context)?.get(operatorTerminalId);
     // A detach ends this connection's own stream, whatever became of its sign-in.
-    release(stream);
+    release(stream, "detached");
     if (!live(context)) return refuse(context, requestId, SIGN_IN);
     if (stream === undefined) return refuse(context, requestId, { code: "not-found", message: "Terminal is not attached" });
     context.send({ type: "pane.detached", requestId, operatorTerminalId });
@@ -264,7 +310,7 @@ export function createTerminalView(options: TerminalViewOptions) {
     resize,
     dispositions,
     disconnect: (context: RouterHandlerContext): void => {
-      for (const stream of [...streams.get(context)?.values() ?? []]) release(stream);
+      for (const stream of [...streams.get(context)?.values() ?? []]) release(stream, "page disconnected");
       streams.delete(context);
     },
   };

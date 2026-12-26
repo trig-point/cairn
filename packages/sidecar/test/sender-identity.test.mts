@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { findSentIds, PROTOCOL_VERSION_MAX, type PromptSender, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 import { laneSenderSuffix, withLaneSender } from "@cairn/contract/fleet";
@@ -160,6 +161,13 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
 
   await input.handleClientMessage({ type: "session.prompt", requestId: "p-path", nodeId: "worker-a", sessionId: "session-neon", occurrenceId: neonOcc, epoch: autoClaim.epoch, prompt: "/opt/cairn/x.txt" }, "auto", undefined, undefined, undefined, "automation", undefined, undefined, undefined, { sender: { kind: "automation" } });
   assert.equal(writes.at(-1)?.prompt, "[cairn-sender: automation id=0000000000000004]\n/opt/cairn/x.txt");
+
+  const asker = store.resolvePromptSender({ isOperator: false, laneNodeId: "mac", senderRef: { kind: "cairn", value: orchId }, targetNodeId: "mac", targetSessionId: "session-dir" }, feed.getRoster());
+  const directorClaim = leases.claim({ nodeId: "mac", sessionId: "session-dir" }, "auto", "c3");
+  assert.equal(directorClaim.type, "lease.granted");
+  await input.handleClientMessage({ type: "session.prompt", requestId: "p-question", nodeId: "mac", sessionId: "session-dir", epoch: directorClaim.epoch, prompt: "Which one?", expectsReply: true }, "auto", undefined, undefined, undefined, "automation", undefined, undefined, undefined, { sender: asker });
+  const waiting = store.directorWait();
+  assert.equal(waiting.state === "read" && waiting.open, 1);
 });
 
 void test("SQLite failures degrade to unverified delivery and unchanged transcripts, and missing delivery rows stay unlabeled", { timeout: ceiling }, async (context) => {
@@ -210,6 +218,178 @@ void test("SQLite failures degrade to unverified delivery and unchanged transcri
   assert.deepEqual(written, ["still delivered"]);
   assert.deepEqual(broken.annotateTranscriptItems("worker-a", "session-neon", [missingRow], "after"), [missingRow]);
   assert.equal(diagnostics.length, 1);
+});
+
+/** A director, an orchestrator and an agent without a Cairn ID, with a clock the case steps in minutes. */
+async function directorFleet(context: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "director-wait-"));
+  const path = join(dir, "sender-identity.sqlite");
+  let designated: DirectorDesignation | null = null;
+  let minute = 0;
+  const store = new SenderIdentityStore({ path, readDesignatedDirector: () => designated, nowMs: () => minute * 60_000 });
+  const sources = { mac: new ScriptedFeedSource("mac"), worker: new ScriptedFeedSource("worker") };
+  const feed = new FeedConsumer(Object.values(sources), { heartbeatSilenceMs: ceiling });
+  sources.mac.open(1);
+  sources.worker.open(1);
+  const ids = { director: randomUUID(), orchestrator: randomUUID(), second: randomUUID() };
+  const listed = (session: string, orchestratorOn: "mac" | "worker" = "mac") => {
+    for (const node of ["mac", "worker"] as const) {
+      const bound = (["director", "orchestrator", "second"] as const).filter(name => (name === "orchestrator" ? orchestratorOn : "mac") === node);
+      sources[node].emit(agentList([
+        // Both askers go by one name, so a match by name would confuse them.
+        ...bound.map(name => rawAgent(name, { cairn_agent_id: ids[name], cairn_agent_id_status: "bound", name: name === "director" ? name : "orchestrator",
+          agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: `${session}-${name}` } })),
+        ...(node === "mac" ? [rawAgent("unbound")] : []),
+      ]));
+    }
+  };
+  listed("first");
+  designated = { ref: { kind: "cairn", node: "mac", value: ids.director }, label: "cairn-director", updatedAt: new Date(0).toISOString() };
+  context.after(async () => { store.close(); feed.close(); await rm(dir, { recursive: true, force: true }); });
+  type Agent = "director" | "orchestrator" | "second" | "unbound";
+  const send = (at: number, from: Agent, to: Agent, expectsReply?: boolean, targetOccurrenceId?: string) => {
+    minute = at;
+    const roster = feed.getRoster();
+    const entryOf = (name: Agent) => roster.find(entry => entry.message.paneId === `pane-${name}`)!;
+    const target = entryOf(to);
+    const sessionId = target.message.sessionId!;
+    const sender = store.resolvePromptSender({ isOperator: false, laneNodeId: entryOf(from).nodeId, senderRef: { kind: "pane", value: `pane-${from}` },
+      targetNodeId: target.nodeId, targetSessionId: sessionId, ...(targetOccurrenceId === undefined ? {} : { targetOccurrenceId }) }, roster)!;
+    const deliveryId = randomUUID();
+    assert.equal(store.recordDelivery({ deliveryId, nodeId: target.nodeId, sessionId, sender, expectsReply }), "recorded");
+    return deliveryId;
+  };
+  const read = (at: number) => {
+    minute = at;
+    const wait = store.directorWait();
+    if (wait.state !== "read") assert.fail("the records were not read");
+    const { answered, medianMs, longestMs, open, oldestOpenMs, notJudged } = wait;
+    assert.match(wait.detail, /may be about something else/u);
+    const counts = { answered, medianMs, longestMs, open, oldestOpenMs, notJudged };
+    return counts;
+  };
+  return { path, store, send, read, listed, ids };
+}
+
+void test("the director's next message answers each open question of that asker with its own wait", { timeout: ceiling }, async (context) => {
+  const { send, read } = await directorFleet(context);
+  send(0, "orchestrator", "director", true);
+  send(4, "orchestrator", "director", true);
+  send(5, "orchestrator", "director", false);
+  send(6, "second", "director", true);
+  assert.deepEqual(read(7), { answered: 0, medianMs: null, longestMs: null, open: 3, oldestOpenMs: 7 * 60_000, notJudged: 0 });
+  send(10, "director", "orchestrator");
+  send(20, "director", "orchestrator");
+  send(30, "orchestrator", "director", true);
+  assert.deepEqual(read(33), { answered: 2, medianMs: 8 * 60_000, longestMs: 10 * 60_000, open: 2, oldestOpenMs: 27 * 60_000, notJudged: 0 });
+  assert.deepEqual(read(8 * 24 * 60), { answered: 0, medianMs: null, longestMs: null, open: 2, oldestOpenMs: (8 * 24 * 60 - 6) * 60_000, notJudged: 0 });
+});
+
+void test("an answer counts after the director and the asker both start new sessions", { timeout: ceiling }, async (context) => {
+  const { send, read, listed } = await directorFleet(context);
+  send(0, "orchestrator", "director", true);
+  listed("second");
+  send(6, "director", "orchestrator");
+  send(7, "orchestrator", "director", true, "occurrence-before-a-reconnect");
+  listed("third", "worker");
+  send(9, "director", "orchestrator");
+  assert.deepEqual(read(9), { answered: 2, medianMs: 4 * 60_000, longestMs: 6 * 60_000, open: 0, oldestOpenMs: null, notJudged: 0 });
+});
+
+void test("a message the sender did not mark, or from an agent with no Cairn ID, is counted as not judged", { timeout: ceiling }, async (context) => {
+  const { send, read } = await directorFleet(context);
+  send(0, "orchestrator", "director");
+  send(1, "unbound", "director", true);
+  send(2, "director", "unbound");
+  assert.deepEqual(read(3), { answered: 0, medianMs: null, longestMs: null, open: 0, oldestOpenMs: null, notJudged: 2 });
+});
+
+void test("a question and its answer leave the count together, also where an image keeps the question", { timeout: ceiling }, async (context) => {
+  const { store, send, read } = await directorFleet(context);
+  send(0, "orchestrator", "director", true);
+  send(10, "director", "orchestrator");
+  assert.equal(store.recordImages(send(20, "orchestrator", "director", false), [{ number: 1, type: "image/png", sizeBytes: 1, state: "kept" }]), true);
+  send(31 * 24 * 60, "director", "second");
+  assert.deepEqual(read(31 * 24 * 60), { answered: 0, medianMs: null, longestMs: null, open: 0, oldestOpenMs: null, notJudged: 0 });
+});
+
+void test("with no director named the count says so instead of zero", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "director-wait-unnamed-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  store.setRole({ kind: "cairn", node: "mac", value: randomUUID() }, "director");
+  assert.deepEqual(store.directorWait(), { state: "no-director" });
+});
+
+void test("only the named director takes a question and answers it", { timeout: ceiling }, async (context) => {
+  const { store, send, read, ids } = await directorFleet(context);
+  store.setRole({ kind: "cairn", node: "mac", value: ids.second }, "director");
+  send(0, "orchestrator", "director", true);
+  send(1, "second", "orchestrator");
+  send(2, "orchestrator", "second", true);
+  assert.deepEqual(read(3), { answered: 0, medianMs: null, longestMs: null, open: 1, oldestOpenMs: 3 * 60_000, notJudged: 0 });
+});
+
+void test("the count says from when messages were marked, and that none was", { timeout: ceiling }, async (context) => {
+  const { store, send } = await directorFleet(context);
+  const since = () => { const wait = store.directorWait(); return wait.state === "read" ? wait.markedSince : assert.fail(wait.state); };
+  send(0, "orchestrator", "director");
+  assert.equal(since(), null);
+  send(5, "orchestrator", "director", false);
+  send(6, "orchestrator", "director", true);
+  assert.equal(since(), new Date(5 * 60_000).toISOString());
+});
+
+void test("a report proven untyped after its answer takes its delivery row back", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "director-wait-untyped-"));
+  const director: DirectorDesignation = { ref: { kind: "cairn", node: "worker-a", value: randomUUID() }, label: "cairn-director", updatedAt: new Date(0).toISOString() };
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite"), readDesignatedDirector: () => director });
+  const source = new ScriptedFeedSource("worker-a");
+  const feed = new FeedConsumer([source], { heartbeatSilenceMs: ceiling });
+  source.open(1);
+  source.emit(agentList([rawAgent("neon", { name: "neon", pane_id: "pane-neon", agent_status: "idle" })]));
+  context.after(async () => { feed.close(); store.close(); await rm(dir, { recursive: true, force: true }); });
+  const leases = new LeaseRegistry({ ttlMs: ceiling, schedule: () => () => undefined });
+  const late: (() => void)[] = [];
+  const port: DaemonInputPort = {
+    sendText: () => Promise.resolve(), sendKeys: () => Promise.resolve(),
+    submitPrompt: (_nodeId, _paneId, _prompt, admission) => {
+      late.push(() => admission.onLateNotTyped?.());
+      return Promise.resolve();
+    },
+  };
+  const input = new SessionInputHandler({
+    leases, locator: feed, occurrenceLocator: feed, promptSender: store, port, observer: { readRecent: () => Promise.resolve("") },
+    deliveryTimeoutMs: ceiling, pollIntervalMs: ceiling, observationLines: 40,
+    activity: { watchSession: () => () => undefined, watchAgent: () => () => undefined },
+  });
+  const claim = leases.claim({ nodeId: "worker-a", sessionId: "session-neon" }, "auto", "c1");
+  assert.equal(claim.type, "lease.granted");
+  await input.handleClientMessage({ type: "session.prompt", requestId: "p-late", nodeId: "worker-a", sessionId: "session-neon", epoch: claim.epoch, prompt: "report" }, "auto",
+    undefined, undefined, new AbortController().signal, "automation", undefined, undefined, undefined, { receiptOnly: true, sender: { kind: "automation" } });
+  const rows = () => {
+    const db = new DatabaseSync(join(dir, "sender-identity.sqlite"));
+    try { return db.prepare("SELECT count(*) AS total FROM prompt_deliveries").get()?.total; } finally { db.close(); }
+  };
+  assert.equal(rows(), 1);
+  late[0]!();
+  assert.equal(rows(), 0);
+});
+
+void test("a store of the earlier form keeps its rows, and one that cannot be read is not read", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "director-wait-store-"));
+  const path = join(dir, "sender-identity.sqlite");
+  const earlier = new DatabaseSync(path);
+  earlier.exec("CREATE TABLE prompt_deliveries (delivery_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, session_id TEXT NOT NULL, sender_json TEXT NOT NULL, recorded_at INTEGER NOT NULL);"
+    + `INSERT INTO prompt_deliveries VALUES ('${FIRST_ID}', 'mac', 'session-a', '{"kind":"operator","via":"web"}', 0);`);
+  earlier.close();
+  const director: DirectorDesignation = { ref: { kind: "cairn", node: "mac", value: randomUUID() }, label: "cairn-director", updatedAt: new Date(0).toISOString() };
+  const store = new SenderIdentityStore({ path, nowMs: () => 0, readDesignatedDirector: () => director });
+  const broken = new SenderIdentityStore({ path: join(path, "no-folder.sqlite") });
+  context.after(async () => { store.close(); broken.close(); await rm(dir, { recursive: true, force: true }); });
+  assert.equal(store.directorWait().state, "read");
+  assert.equal(store.recordDelivery({ deliveryId: FIRST_ID, nodeId: "mac", sessionId: "session-a", sender: OPERATOR }), "taken");
+  assert.deepEqual(broken.directorWait(), { state: "not-read" });
 });
 
 const FIRST_ID = "0123456789abcdef";

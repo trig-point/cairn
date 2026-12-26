@@ -8,6 +8,8 @@ import type { CommandAskPost } from "../operator-asks.ts";
 export type FailedSwitch = Readonly<{
   nodeId: string; paneId: string; terminalId: string; occurrenceId: string; cwd: string; name: string;
   kind: string; sessionId: string; permissionMode: AgentPermissionMode; reason: string;
+  /** On a paid key: no advice to resume by hand, which would bill the subscriptions. */
+  paid?: true;
 }>;
 
 type Options = Readonly<{
@@ -61,7 +63,8 @@ export class FailedSwitchAsks {
     const text = isValidAgentName(name) ? `cairn lane resume ${name} --kind ${failed.kind} --pane ${failed.paneId}`
       + ` --terminal ${failed.terminalId} --session ${sessionId} --permission-mode ${failed.permissionMode}` : undefined;
     const next = text === undefined
-      ? `Its name cannot go into a command: resume session ${sessionId} by hand in ${failed.cwd}.`
+      ? failed.paid === true ? "Paid conversation: resume it in Cairn Web."
+        : `Its name cannot go into a command: resume session ${sessionId} by hand in ${failed.cwd}.`
       : "Run the command to resume it.";
     let earlier: string[] = [];
     this.guard("read", () => { earlier = this.openWith(prefix); });

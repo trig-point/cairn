@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HERDR_CONFIG_BACKUP } from "@cairn/connector";
 import type { CairnConfigInput } from "@cairn/contract/config";
-import { herdrRestoreKept, herdrRestoreOffProblem, keepHerdrRestoreOff, putHerdrRestoreBack, type HerdrSettingPaths } from "./herdr-restore-setting.ts";
+import { herdrRestoreKept, herdrRestoreOffProblem, herdrRestoreReadsOff, keepHerdrRestoreOff, putHerdrRestoreBack, type HerdrSettingPaths } from "./herdr-restore-setting.ts";
 import type { ResolvedMemberContext } from "./member-install-types.ts";
 import { serviceName } from "@cairn/host-service";
 import type { ServicePlan } from "./host-install-record.ts";
@@ -20,12 +20,21 @@ type SwitchContext = Readonly<{
  */
 export async function setRestartResume(config: CairnConfigInput, paths: HerdrSettingPaths, executable: string, print?: SwitchContext["print"]): Promise<void> {
   if (config.connector === undefined) return;
+  const binding = { executable, configPath: join(paths.herdr, "config.toml"), installConfigDirectory: paths.herdr };
   const problem = await herdrRestoreOffProblem(paths);
-  if (problem !== undefined) {
-    print?.(`Herdr keeps restoring agents itself: ${problem}`);
+  if (problem === undefined) {
+    config.connector.restartResume = binding;
     return;
   }
-  config.connector.restartResume = { executable, configPath: join(paths.herdr, "config.toml"), installConfigDirectory: paths.herdr };
+  // An earlier install's switch stays: without it, a restore that is already off would have nobody restarting agents.
+  if (await restartSwitchWritten(paths.configPath) === true) {
+    config.connector.restartResume = binding;
+    if (await herdrRestoreReadsOff(paths) === true) {
+      print?.(`Herdr's config was not edited: ${problem} Its restore is off, so Cairn keeps restarting agents.`);
+      return;
+    }
+  }
+  print?.(`Herdr keeps restoring agents itself: ${problem}`);
 }
 
 /** Whether the config on disk carries the switch, or why it cannot be read. */
@@ -49,27 +58,26 @@ export async function putKeptBack(paths: HerdrSettingPaths, context: SwitchConte
   }
 }
 
-export async function returnHerdrRestore(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
-  await putKeptBack(paths, context);
-}
-
 /** Makes Herdr's setting agree with the config that the next connector start reads. */
 export async function settleRestartPair(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {
   const written = await restartSwitchWritten(paths.configPath);
   if (written instanceof Error) {
     // Nothing changes: which side the pair is on is unknown.
     const kept = await herdrRestoreKept(paths).catch((error: unknown) => error as Error);
-    const backup = kept === true ? `; the earlier value is in ${join(paths.herdr, HERDR_CONFIG_BACKUP)}` : kept === false ? "" : `; the kept value could not be read (${kept.name})`;
-    context.print?.(`Herdr's restore setting was left as it is: ${paths.configPath} cannot be read (${written.name}). Fix that file, or set resume_agents_on_restore in ${join(paths.herdr, "config.toml")} by hand${backup}.`);
+    // Only a kept value shows that Cairn ever managed the setting.
+    if (kept === false) return;
+    const backup = kept === true ? `; the earlier value is in ${join(paths.herdr, HERDR_CONFIG_BACKUP)}` : `; the kept value could not be read (${kept.name})`;
+    context.print?.(`Herdr's restore setting was left as it is: ${paths.configPath} cannot be read (${(written as NodeJS.ErrnoException).code ?? written.name}). Fix that file, or set resume_agents_on_restore in ${join(paths.herdr, "config.toml")} by hand${backup}.`);
     return;
   }
   if (!written) {
-    await returnHerdrRestore(paths, context);
+    await putKeptBack(paths, context);
     return;
   }
   const outcome = await keepHerdrRestoreOff(paths, context.platform, context.writeOperations);
-  if (outcome.state === "unchanged") context.print?.(`Herdr still restores agents itself: ${outcome.problem}`);
-  else if (outcome.changed) context.print?.("Turned off Herdr's own agent restore; Cairn restarts agents.");
+  if (outcome.state === "unchanged") {
+    if (await herdrRestoreReadsOff(paths) !== true) context.print?.(`Herdr still restores agents itself: ${outcome.problem.split("\n")[0]}`);
+  } else if (outcome.changed) context.print?.("Turned off Herdr's own agent restore. Cairn restarts the agents it started; others come back as a shell.");
 }
 
 export async function putRestartPairBack(paths: HerdrSettingPaths, context: SwitchContext): Promise<void> {

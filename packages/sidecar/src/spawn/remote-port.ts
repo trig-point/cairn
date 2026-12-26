@@ -1,4 +1,4 @@
-import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, type LaunchRoute } from "@cairn/contract";
+import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
@@ -275,7 +275,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
                 deadline: Deadline.after(canaryStartBudget(requester, this.#callDeadlineMs), this.#clock), mutation: true, onSent: () => { sent = true; },
                 beforeDispatch: () => {
                   requester.checkPlacement?.();
-                  this.requireManagedRoute(nodeId, requester.expectedRoute);
+                  this.requireManagedRoute(nodeId, requester);
                   const record = requester.launchRecord;
                   const target = this.#launchTracking?.target(nodeId);
                   if (target === null || (target?.management && (store === undefined || record === undefined))) {
@@ -448,7 +448,13 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     return result.result;
   }
 
-  private requireManagedRoute(nodeId: string, expected: SpawnRequester["expectedRoute"]): void {
+  private requireManagedRoute(nodeId: string, { expectedRoute: expected, paidCodexKey }: SpawnRequester): void {
+    // A paid route is not among those the machine reports, so its machine compares it.
+    if (paidCodexKey !== undefined) {
+      if (expected?.route.label === `${PAID_KEY_PREFIX}${paidCodexKey}`) return;
+      const line = expected === undefined ? "A paid Codex agent needs its launch route" : "Launch route changed";
+      throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
+    }
     if (expected !== undefined && !sameManagedRoute(this.#managedRouteFor?.(nodeId, expected.kind), expected.route)) {
       const line = expected.route.label === "Gemini gateway" ? GEMINI_GATEWAY_REFUSALS["route-changed"] : "Launch route changed";
       throw new SpawnAdapterFailure(line, { agentPresent: false, dispatch: "not dispatched" });
@@ -462,7 +468,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     requester: SpawnRequester,
   ): Promise<StartedAgent> {
     const entry = this.requireEntry(nodeId, pane, requester);
-    this.requireManagedRoute(nodeId, requester.expectedRoute);
+    this.requireManagedRoute(nodeId, requester);
     entry.lifecycle = "starting";
     const forbiddenOccurrences = new Set<string>();
     const candidates: RawRecordObservation[] = [];
@@ -500,6 +506,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           ...agentStartPayload(entry, options),
           ...laneTicketField(requester, nodeId, this.#protocolFor?.(nodeId) ?? 0),
           ...expectedRouteField(requester.expectedRoute?.route),
+          ...(requester.paidCodexKey === undefined ? {} : { paidKey: requester.paidCodexKey }),
           ...expectedRepositoryField(requester, nodeId, this.#protocolFor?.(nodeId)),
           ...(requester.reservation === undefined ? {} : { attempt: { id: requester.reservation.id, terminalId: entry.terminalId } }),
         },
@@ -509,7 +516,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         requester,
         () => {
           requester.checkPlacement?.();
-          this.requireManagedRoute(nodeId, requester.expectedRoute);
+          this.requireManagedRoute(nodeId, requester);
           requester.reservation?.beforeStart(options);
           launch?.arm(options.cairnAgentId);
         },
@@ -1417,6 +1424,7 @@ function agentStartPayload(entry: RemoteEntry, options: StartAgentOptions) {
     ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
     ...(options.resumeSessionId === undefined ? {} : { resumeSessionId: options.resumeSessionId }),
     ...(options.relayed === undefined ? {} : { relayed: options.relayed }),
+    ...(options.paidKey === undefined ? {} : { paidKey: options.paidKey }),
     ...(options.agentRole === undefined ? {} : { agentRole: options.agentRole }),
     ...(options.parentAgentId === undefined ? {} : { parentAgentId: options.parentAgentId }),
   };

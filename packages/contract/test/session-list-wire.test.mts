@@ -97,3 +97,10 @@ void test("a token question and its answer cross the uplink, and a malformed one
     assert.throws(() => parseConnectorFrame(JSON.stringify(reply([entry]))));
   }
 });
+
+void test("a paid key's name crosses both session list wires, and omission stays a subscription", () => {
+  const result = { ...listResult, entries: [{ ...listResult.entries[0]!, paidKey: "work" }, listResult.entries[0]!] };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...listReply, result })), { ...listReply, result });
+  const browser = { type: "agent.sessions.listed", requestId: "r1", nodeId: "node-a", kind: "claude", workingDirectory: "/p", ...result };
+  assert.deepEqual(agentSessionsListedSchema.parse(browser), browser);
+});

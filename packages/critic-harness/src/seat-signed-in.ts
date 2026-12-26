@@ -11,7 +11,7 @@ import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
 import { CommittedPathError, createReviewSnapshot, omittedNotice, quotedPath, ReviewContextOverflow, snapshotGitEnvironment } from "./seat-snapshot.ts";
 import { discoverSeatTools, trustedSeatPath, unofferedSeatTools, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
-import { processSignal } from "./review-admission/platform.ts";
+import { processSignal } from "@cairn/host-service/windows-job-tool";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
 import { committedToolSurface, prepareCli, qualifyCli, SeatQualificationError, SeatUnavailable, windowsReviewDirectory, type ClaudeGatewayRoute, type CodexGatewayRoute, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
 import type { ReviewProcessRows } from "./review-admission/calibration-processes.ts";
@@ -185,22 +185,21 @@ export function reviewSeatScratchRoot(home = homedir()): string {
   return process.platform === "win32" ? join(home, ".local", "state", "cairn", "review-scratch") : realpathSync.native("/tmp");
 }
 
+/** The scratch root, ready for a seat's own folder. It reads no checkout, so there is nothing to overlap. */
+export function reviewSeatTempRoot(home = realpathSync.native(homedir())): string {
+  const tempRoot = reviewSeatScratchRoot(home);
+  if (process.platform !== "win32") return tempRoot;
+  windowsReviewDirectory(dirname(tempRoot));
+  mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
+  return windowsReviewDirectory(tempRoot);
+}
+
 export function separateSeatRoots(repo: string): { home: string; tempRoot: string } {
   const home = realpathSync.native(homedir());
-  if (process.platform === "win32") {
-    const tempRoot = reviewSeatScratchRoot(home);
-    if (within(repo, home) || within(repo, tempRoot) || within(tempRoot, repo)) {
-      throw new Error("CLI home or scratch overlaps the checkout");
-    }
-    windowsReviewDirectory(dirname(tempRoot));
-    mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
-    return { home, tempRoot: windowsReviewDirectory(tempRoot) };
-  }
-  const tempRoot = reviewSeatScratchRoot(home);
-  if (within(repo, home) || within(repo, tempRoot) || within(home, tempRoot)) {
-    throw new Error("CLI home or scratch overlaps the checkout");
-  }
-  return { home, tempRoot };
+  const root = reviewSeatScratchRoot(home);
+  const nested = process.platform === "win32" ? within(root, repo) : within(home, root);
+  if (within(repo, home) || within(repo, root) || nested) throw new Error("CLI home or scratch overlaps the checkout");
+  return { home, tempRoot: reviewSeatTempRoot(home) };
 }
 
 // A seat folder holds a login copy and is named for its process. One whose process has ended, or with no name, is removed.

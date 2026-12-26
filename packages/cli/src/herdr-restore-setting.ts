@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "@cairn/connector";
@@ -92,4 +92,11 @@ export async function herdrRestoreOffProblem(paths: HerdrSettingPaths): Promise<
   } catch (error) {
     return (error instanceof Error ? error.message : String(error)).split("\n")[0];
   }
+}
+
+/** Whether the file Herdr loads turns its restore off, read through a link; the error where that cannot be told. */
+export async function herdrRestoreReadsOff(paths: HerdrSettingPaths): Promise<boolean | Error> {
+  try {
+    return sessionTable(parse(await readFile(join(paths.herdr, "config.toml"), "utf8"), TOML_READ))?.resume_agents_on_restore === false;
+  } catch (error) { return error as Error; }
 }

@@ -104,6 +104,7 @@ export type StartedAgent = Readonly<{
 
 export type StartAgentOptions = Readonly<{
   relayed?: true;
+  paidKey?: string;
   name: string;
   kind: string;
   args: readonly string[];
@@ -144,6 +145,8 @@ export type SpawnRequester = Readonly<{
   kickoffBytes?: (parent: ReadyParent) => number;
   admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
   expectedRoute?: { kind: string; route: ManagedRoute };
+  /** The paid key a Codex start runs on. Its expected route comes from the machine's paid model answer. */
+  paidCodexKey?: string;
   /** `owner/name` the lane's folder must hold; the machine refuses another one. */
   expectedRepository?: string;
   /** Claims a repository and its newest pull request number. For managed starts only: an unmanaged one may run unchecked. */
@@ -157,6 +160,8 @@ export type SpawnRequester = Readonly<{
   /** "unmanaged" covers a fresh direct Codex start or a fresh profile-less Claude or Codex relay start. */
   profileException?: "setup" | "resume" | "relay-resume" | "muse" | "gemini" | "unmanaged";
   fromLane?: true;
+  /** A live operator asked, which a paid start needs. */
+  operator?: true;
   claudeResume?: ClaudeResumeSelection;
   codexResumeSessionId?: string;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
@@ -468,6 +473,8 @@ export type SpawnHandlerOptions = Readonly<{
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Why a start on that paid key is refused; without it, every paid start is. */
+  paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
@@ -652,6 +659,12 @@ function isGeminiGatewayRoute(route: ManagedRoute | undefined): boolean {
   return route?.label === "Gemini gateway" && route.native === undefined;
 }
 
+/** The kinds that must use a route of their own. */
+function ownRouteRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined, requester: SpawnRequester): string | undefined {
+  if (message.kind === "muse" && route?.route === "configured") return "Muse requires its own login";
+  return message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute) ? "Gemini requires its own key" : undefined;
+}
+
 function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expectedRoute"]): boolean {
   return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
 }
@@ -679,6 +692,7 @@ export class SpawnHandler {
   readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
+  readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -726,6 +740,7 @@ export class SpawnHandler {
     this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
     this.#launchRouteFor = options.launchRouteFor;
     this.#accountRefusalFor = options.accountRefusalFor;
+    this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
     this.#bypassFor = options.bypassFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
@@ -1537,15 +1552,11 @@ export class SpawnHandler {
     }
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
-    if (message.kind === "muse" && route?.route === "configured") {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", "Muse requires its own login") };
-    }
-    if (message.kind === "gemini" && needsOwnGeminiKey(route, requester.expectedRoute)) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", "Gemini requires its own key") };
-    }
-    const routeRefusal = this.routeRefusal(message, route);
-    if (routeRefusal !== undefined) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", routeRefusal) };
+    // Only a paid start waits here: an await on every start would move the reservation's ordering.
+    const refusal = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
+      ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester));
+    if (refusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", refusal) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1584,6 +1595,15 @@ export class SpawnHandler {
     return route?.route === "unusable" && !(message.kind === "gemini" && message.resumeSessionId !== undefined)
       ? `The ${message.kind} launch route on machine ${message.nodeId} is unusable: ${routeReasonText(message.kind, route.reason)}`
       : this.#accountRefusalFor(message.nodeId, message.kind);
+  }
+
+  private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
+    // Lane automation may start agents, but money is the operator's.
+    if (requester.operator !== true) return "Only the operator can start on a paid key.";
+    if (message.kind !== "claude") return "A paid key starts Claude only.";
+    if (requester.profile != null) return "A pinned profile cannot use a paid key.";
+    if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
+    return await this.#paidKeyRefusalFor(message.nodeId, name);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */
@@ -1647,6 +1667,7 @@ export class SpawnHandler {
       ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
       ...(requester.fromLane === true ? { relayed: true as const } : {}),
+      ...(message.paidKey === undefined ? {} : { paidKey: message.paidKey }),
       ...(delivery === undefined ? {} : { onDelivered: delivery.markDelivered }),
       onSent: (requestId) => { dispatch = `request=${requestId}`; },
     }, requester);

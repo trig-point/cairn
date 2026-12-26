@@ -261,6 +261,10 @@
         "count": 1,
         "reason": "test \"a successor cannot overwrite retained keys while the old reconcile drains\": spawn(...) (child launch)."
       },
+      "packages/connector/test/gemini-lock.test.mts": {
+        "count": 1,
+        "reason": "test \"another process holding the lock counts, also while it is stopped\": spawn(...) (child launch).; the case needs a real second process holding a real file."
+      },
       "packages/connector/test/harness-versions.test.mts": {
         "count": 3,
         "reason": "test \"after the grace the whole process group is killed, even when the git stand-in itself has exited\": generated source: [ \"const { spawn } = require('node:child_process');\", `spawn(process.execPath, ['-e', ${JSON.stringify(grandchildScript)}], { stdio: 'inherit' });`, \"process.on('SIGTERM', () => process.exit(0));\", \"setInterval(() => undefined, 1000);\", ].join(\"\\n\") (unanalyzable reference); git: execFileSync(...) (child launch)."
@@ -413,6 +417,10 @@
         "count": 3,
         "reason": "test \"a supervisor whose pipe server is not the guardian it was started for ends before it creates a worker\": spawn(...) (child launch); test \"a supervisor whose pipe server is not the guardian it was started for ends before it creates a worker\": spawnSync(...) (child launch)."
       },
+      "packages/host-service/test/windows-job-tool.test.mts": {
+        "count": 1,
+        "reason": "test \"a guardian killed under a real job leaves a grandchild that is gone and a job shown gone\": spawn(...) (child launch)."
+      },
       "packages/host-service/test/windows-job-restart.test.mts": {
         "count": 4,
         "reason": "test \"the actual launcher job type recovers from captured AlreadyExists and bounds both waits on a stepped clock\": execFileSync(...) (child launch); module initializer dotnet: spawnSync(...) (child launch)."
@@ -446,7 +454,7 @@
         "reason": "child: spawn launches a child process in a unit test."
       },
       "packages/movement/test/movement.test.mts": {
-        "count": 6,
+        "count": 2,
         "reason": "test \"a publish crash cannot expose an incomplete transcript\": executeFile(...) (child launch); test \"CLI emits rewrite, hash, model, and resume output\": executeFile(...) (child launch)."
       },
       "packages/movement/test/pre-push-windows.test.mts": {

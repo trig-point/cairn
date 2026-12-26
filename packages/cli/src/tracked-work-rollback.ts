@@ -24,6 +24,10 @@ const ORIGINAL_SUFFIX = ".original";
 const RESTORE_CHANGED_EXIT_CODE = 2;
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
+  board_entries: "The host writes what the board would do next through saveBoardPass (tracked-work-store.ts) all the time. A restore puts back the backup's entries, and the next pass ends those that no longer hold.",
+  board_orders: "The same write keeps the order of each project's ready tickets when it changes. A restore puts back the backup's orders, and the next pass adds the one in force.",
+  board_recorded: "The same write keeps from when to when each project was looked at. A restore puts back the backup's times, and the next pass goes on from them or starts a new interval.",
   keel_notices: "Refresh records when each ticket was first seen outside its plan, and who was told of it, through KeelNotices (tracked-work-keel-notices.ts). A restore puts back the backup's times, so a crew can hear a notice again.",
   observations: "Refresh rewrites evidence through #settle (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts). The cache reset, clearMergeObservations (tracked-work-store.ts), clears re-fetchable merge evidence until the next read.",
   outside_tickets: "Refresh asks Linear again for the plan tickets that no tracked project holds in #askOutsideTickets (tracked-work-refresh.ts), and this table holds only those answers.",

@@ -10,7 +10,7 @@ import type { createLoginAlert } from "./login-alert.ts";
 import { normalizeModelListing } from "./request-body-policy.ts";
 import { HOST_PORTS } from "./ports.ts";
 
-export const LOOPBACK = "127.0.0.1";
+const LOOPBACK = "127.0.0.1";
 export const YO_PORT: number = HOST_PORTS.yo;
 export const RESPONSE_DEADLINES = { headerMilliseconds: 1_200_000, idleMilliseconds: 1_200_000, absoluteMilliseconds: 1_200_000 } as const;
 export const STOP_MILLISECONDS = 5_000;
