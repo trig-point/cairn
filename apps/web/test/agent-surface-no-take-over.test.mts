@@ -100,7 +100,10 @@ void test("Compact stands in the header for Claude and is on only while the agen
   assert.doesNotMatch(button({}) ?? "disabled", /disabled=""/u);
   assert.match(button({ agent: { ...idle, assignment: "working", liveness: "live" } }) ?? "", /disabled=""/u);
   assert.match(button({ question: surfaceStories.QuestionAnswerChanged.args.question ?? null }) ?? "", /disabled=""/u);
-  assert.match(button({ leaseState: surfaceStories.LeaseUnclaimed.args.leaseState }) ?? "", /disabled=""/u);
+  // A freshly opened page holds nothing, and sending takes control as a message does.
+  const unheld = surfaceStories.LeaseUnclaimed.args.leaseState;
+  assert.doesNotMatch(button({ leaseState: unheld, takeoverAvailable: true }) ?? "disabled", /disabled=""/u);
+  assert.match(button({ leaseState: unheld, takeoverAvailable: false }) ?? "", /disabled=""/u);
   assert.equal(button({ agent: { ...idle, agentKind: "codex" } }), undefined);
   assert.equal(button({ onCompact: undefined }), undefined);
 });

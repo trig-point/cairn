@@ -1513,7 +1513,20 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   noticeTarget={noticeTarget}
                 />
               ) : null}
-              <HeaderCompact agent={agent} actions={onCompact} inputSafe={canChangeEffort} noticeTarget={noticeTarget} />
+              <HeaderCompact
+                agent={agent}
+                actions={onCompact}
+                // The message box's own reading: sending takes control, so nobody need hold the agent first.
+                canSend={question === null && !promptComposerState({
+                  feed: effectiveFeedState,
+                  leaseOwner,
+                  currentUser,
+                  leaseState,
+                  unavailableReason: controlsUnavailableReason ?? promptUnavailableReason,
+                  takeoverAvailable,
+                }).inputDisabled}
+                noticeTarget={noticeTarget}
+              />
             </>}
             identity={identity}
             notices={phone ? null : notices}
@@ -1597,11 +1610,11 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
 
-/** Beside effort, under the same rules, and only for an idle Claude agent. */
-function HeaderCompact({ agent, actions, inputSafe, noticeTarget }: {
+/** Beside effort, for an idle Claude agent the message box could send to. */
+function HeaderCompact({ agent, actions, canSend, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
   actions: CompactActions | undefined;
-  inputSafe: boolean;
+  canSend: boolean;
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
   if (actions === undefined || agent.agentKind !== "claude") return null;
@@ -1610,7 +1623,7 @@ function HeaderCompact({ agent, actions, inputSafe, noticeTarget }: {
     <AgentCompactControl
       key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
       actions={actions}
-      disabled={!inputSafe || !idle}
+      disabled={!canSend || !idle}
       idle={idle}
       noticeTarget={noticeTarget}
     />
