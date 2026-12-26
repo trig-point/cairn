@@ -5485,6 +5485,7 @@ const stopCases = [
   { title: "Codex approval stays open", kind: "codex", screen: codexApproval, refusal: "stop-approval-open" },
   { title: "Codex question stays open", kind: "codex", screen: "Which option?\nEnter to submit answer", refusal: "stop-question-open" },
   { title: "Codex folded question stays open", kind: "codex", screen: codexFolded, refusal: "stop-question-open" },
+  { title: "Codex protects a folded question with no visible composer", kind: "codex", screen: codexFolded.slice(0, codexFolded.lastIndexOf("\n›")), refusal: "stop-question-open" },
   { title: "Codex stops with a queued message", kind: "codex", screen: codexFolded.replace(/  \? 1 question[^\n]*\n[^\n]+/u, "  A queued message"), writes: true },
   { title: "Codex protects two folded questions behind a queued message", kind: "codex", screen: codexFolded.replace("? 1 question", "A queued message\n  ? 2 questions"), refusal: "stop-question-open" },
   { title: "Codex stops with a clipped status", kind: "codex", screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, "$1…"), writes: true },

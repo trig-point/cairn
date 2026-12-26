@@ -18,14 +18,15 @@ export function readCodexStopScreen(lines: readonly string[]): "approval" | "que
   if (bottom === CODEX_APPROVAL_FOOTER) return "approval";
   if (CODEX_QUEUE_SUBMIT_PATTERN.test(bottom) || CODEX_WIDGET_SUBMIT_PATTERN.test(bottom)) return "question";
   const prompt = painted.findLastIndex((row) => row.startsWith("\u203a"));
-  if (prompt < 0) return "unclear";
   let abovePrompt = painted.slice(0, prompt);
-  const queue = abovePrompt.findLastIndex((row) => CODEX_QUEUE_HEADING_PATTERN.test(row));
-  const queueRows = abovePrompt.slice(queue + 1);
+  const queue = painted.findLastIndex((row) => CODEX_QUEUE_HEADING_PATTERN.test(row));
+  const queueRows = painted.slice(queue + 1, prompt > queue ? prompt : painted.length);
   if (queue >= 0 && queueRows.every((row) => row === "" || /^\s|^─{10,}$/u.test(row))) {
     if (queueRows.some((row) => /^\? \d+ questions?\b/u.test(row.trimStart()))) return "question";
+    if (prompt < queue) return "unclear";
     abovePrompt = abovePrompt.slice(0, queue);
   }
+  if (prompt < 0) return "unclear";
   const statusEnd = abovePrompt.findLastIndex((row) => row !== "" && !/^─{10,}$/u.test(row));
   const beforeStatus = abovePrompt.slice(0, statusEnd + 1).findLastIndex((row) => row === "");
   const status = beforeStatus + 1;
