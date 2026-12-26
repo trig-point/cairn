@@ -138,6 +138,11 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "claude-2.1.296-auto-pr-idle-plain.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-2.1.296-auto-shell-idle-ansi.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-2.1.296-auto-shell-idle-plain.txt", agentKind: "claude", emptyPrompt: true },
+  { fileName: "claude-2.1.354-windows-trust-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.354-windows-trust-plain.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.354-windows-worktree-exit-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.354-windows-worktree-exit-plain.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-background-exit-plain.txt", agentKind: "claude", emptyPrompt: false },
 ];
 
 
