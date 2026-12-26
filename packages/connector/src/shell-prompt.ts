@@ -11,7 +11,8 @@ const run: Run = async (file, args) => (await execute(file, [...args], { timeout
 
 /**
  * Whether the pane's shell stands at its own prompt: zsh or bash itself is in front of its terminal, and its line
- * editor has turned canonical input and echo off. Neither alone says it. A builtin, a sourced script, a prompt
+ * editor has turned canonical input and echo off. Neither alone says it, and a question a shell asks in its own
+ * line editor can pass too. A builtin, a sourced script, a prompt
  * hook and `read` leave canonical on.
  */
 export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platform, ask: Run = run,
@@ -33,6 +34,7 @@ export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platfor
     return flags.includes("-icanon") && flags.includes("-echo") ? "prompt" : "busy";
   } catch (error) {
     onDiagnostic?.("a pane shell's prompt could not be read", error);
-    return "unknown";
+    // A terminal that did not answer may answer the next time.
+    return "busy";
   }
 }

@@ -5,7 +5,8 @@ import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import { without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
-import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
+import type { SettingsBypass } from "./claude-settings-launch.ts";
+import { agentProcessId, claudeArgvPermissionMode, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
@@ -21,8 +22,10 @@ export type SwitchStartOptions = Readonly<{
   readPane(paneId: string): Promise<ListedPane | undefined>;
   /** Whether the shell of this pane reading stands at its prompt. */
   shellPrompt(processInfo: unknown): Promise<PromptState>;
-  /** The mode the session runs in now; undefined where it cannot be read. */
-  readMode(sessionId: string): Promise<string | undefined>;
+  /** The mode the session recorded since this process started; Claude records none before its first prompt. */
+  readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
+  /** Whether the settings these arguments and this folder give Claude start it in bypass. */
+  settingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass>;
 }>;
 
 /** What the sweep does for a switch with the checks and limits it has for any start. */
@@ -165,15 +168,27 @@ export class SwitchStarts {
     if ((bypassed ? "bypass" : claudeArgvPermissionMode(argv)) !== saved.permissionMode) return await this.close(saved, "other-mode");
     // Ready once Herdr lists it in the pane.
     if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) return;
-    // No flag asks for the default mode, so only the session itself says which one it runs in.
-    const mode = await this.sweep.switches.readMode(saved.sessionId);
-    if (mode === undefined) {
-      if (saved.state !== "stopped") await this.lookFor(saved, progress, "mode-unread");
-      return;
-    }
-    if ((mode === "bypass" ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
+    if (!await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id);
     this.sweep.log(`restart sweep: pane ${pane.paneId}: switched`);
+  }
+
+  /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */
+  private async runsInWantedMode(saved: SavedSwitch, progress: Progress, info: unknown, argv: readonly string[],
+    startedAtMs: number): Promise<boolean> {
+    const mode = await this.sweep.switches.readMode(saved.sessionId, startedAtMs);
+    let other = mode !== undefined && (mode === "bypass" ? "bypass" : "default") !== saved.permissionMode;
+    // Nothing recorded yet, and no flag asks for the default mode: the settings can still start it in bypass.
+    if (mode === undefined && saved.permissionMode === "default") {
+      const named = await this.sweep.switches.settingsBypass(argv, harnessCwd(info, process.platform) ?? saved.home.agentFolder ?? saved.home.cwd);
+      if (named === "unread") {
+        if (saved.state !== "stopped") await this.lookFor(saved, progress, "mode-unread");
+        return false;
+      }
+      other = named === "named";
+    }
+    if (other) await this.close(saved, "other-mode");
+    return !other;
   }
 
   private async lookFor(saved: SavedSwitch, progress: Progress, reason: "start-unconfirmed" | "mode-unread" = "start-unconfirmed"): Promise<void> {

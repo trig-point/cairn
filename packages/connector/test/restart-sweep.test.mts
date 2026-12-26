@@ -117,7 +117,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     /** What `pane.get` answers right before a switch's first key. */
     fresh: (paneId: string): ListedPane | undefined => ({ paneId, terminalId: paneId.replace("w1:p", "new-"), cwd: FOLDER }),
     prompt: (): Promise<PromptState> => Promise.resolve("prompt"),
-    mode: undefined as (() => Promise<string | undefined>) | undefined,
+    mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
+    settings: "none" as "named" | "none" | "unread",
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
@@ -163,9 +164,9 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       },
       readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
       shellPrompt: () => state.prompt(),
-      // Unless a case says otherwise, the session runs in what the arguments of the process in a pane ask for.
-      readMode: () => state.mode?.() ?? Promise.resolve([...state.processes.values()].some((info) =>
-        /skip-permissions|bypassPermissions/u.test(JSON.stringify(info))) ? "bypass" : "default"),
+      // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
+      readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
+      settingsBypass: () => Promise.resolve(state.settings),
     },
     ...changes,
   });
@@ -1738,7 +1739,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
-    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve("default"),
+    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
@@ -1852,16 +1853,18 @@ void test("a shell that is busy between two lines ends the switch with nothing m
 });
 
 void test("a switch is done only where the session itself runs in the wanted mode", async (context) => {
-  for (const [live, standing] of [["bypass", ["closed", "other-mode", undefined]], [undefined, ["stopped", "mode-unread", undefined]]] as const) {
+  for (const [live, settings, standing] of [["bypass", "none", ["closed", "other-mode", undefined]],
+    [undefined, "named", ["closed", "other-mode", undefined]], [undefined, "unread", ["stopped", "mode-unread", undefined]]] as const) {
     // No flag asks for the default mode, so Claude's own settings can start it in bypass.
     const made = await switchRig(context, goneSwitch({ state: "starting", written: true, permissionMode: "default" }),
       { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
     made.state.mode = () => Promise.resolve(live);
+    made.state.settings = settings;
     made.state.processes.set("w1:p1", inPane("default", sessionOf(1)));
     await made.list([shellPane()], [agent(1)]);
     made.state.now += LOCAL_RESUME_BUDGET_MS;
     await made.list([shellPane()], [agent(1)]);
-    assert.deepEqual(await made.standing(), standing, String(live));
+    assert.deepEqual(await made.standing(), standing, `${live} ${settings}`);
   }
 });
 
@@ -1885,10 +1888,29 @@ void test("a shell is at its prompt only in front of its terminal with canonical
     [front, "linux", tty("-icanon echo"), "busy"],
     [{ ...front, foreground_process_group_id: 11 }, "linux", tty("-icanon -echo"), "busy"],
     [front, "linux", tty(""), "unknown"],
-    [front, "linux", () => Promise.reject(new Error("no such process")), "unknown"],
+    [front, "linux", () => Promise.reject(new Error("timed out")), "busy"],
     [{}, "linux", tty("-icanon -echo"), "unknown"],
     [front, "win32", tty("-icanon -echo"), "unknown"],
     [{ ...front, foreground_processes: [{ pid: 10, name: "/bin/bash" }] }, "linux", tty("-icanon -echo"), "prompt"],
     [{ ...front, foreground_processes: [{ pid: 10, name: "fish" }] }, "linux", tty("-icanon -echo"), "unknown"],
   ] as const) assert.equal(await shellPrompt(info, platform, ask), expected, `${platform} ${expected}`);
+});
+
+/** The new process has recorded no mode, and the session file still holds the old one's. */
+async function doneDespiteTheOldMode(context: TestContext, old: "bypass" | "default", wanted: "bypass" | "default"): Promise<void> {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true, permissionMode: wanted }),
+    { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+  // Recorded before the new process started, so asked since that start the file says nothing.
+  made.state.mode = (startedAt) => Promise.resolve(startedAt === undefined || startedAt <= 100 ? old : undefined);
+  made.state.processes.set("w1:p1", inPane(wanted, sessionOf(1)));
+  await made.list([shellPane()], [agent(1)]);
+  assert.equal((await made.stored()).switch, undefined);
+}
+
+void test("a switch to bypass is done although the file holds only the old process's default mode", async (context) => {
+  await doneDespiteTheOldMode(context, "default", "bypass");
+});
+
+void test("a switch to default is done although the file holds only the old process's bypass mode", async (context) => {
+  await doneDespiteTheOldMode(context, "bypass", "default");
 });
