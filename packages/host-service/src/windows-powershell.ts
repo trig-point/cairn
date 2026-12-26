@@ -925,7 +925,7 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
   return operation === "protect" ? output : Buffer.from(output, "base64").toString("utf8");
 }
 
-/** Whether the clipboard now holds the text, read back from it, marked to stay out of clipboard history and cloud sync. */
+/** Whether the clipboard now holds the text, read back from it, marked to stay out of clipboard history and cloud sync. A copy that is not confirmed is emptied. */
 export async function copyPrivateText(value: string): Promise<boolean> {
   const script = `$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -934,10 +934,15 @@ $marks = 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardH
 $data = New-Object Windows.Forms.DataObject
 $data.SetText($text)
 foreach ($mark in $marks) { $data.SetData($mark, $false, (New-Object IO.MemoryStream (,[byte[]](0, 0, 0, 0)))) }
-[Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 100)
-$held = [Windows.Forms.Clipboard]::GetDataObject()
-if ($held.GetData([Windows.Forms.DataFormats]::UnicodeText) -cne $text) { exit 1 }
-foreach ($mark in $marks) { if (-not $held.GetDataPresent($mark)) { exit 1 } }`;
+try {
+  [Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 100)
+  $held = [Windows.Forms.Clipboard]::GetDataObject()
+  if ($held.GetData([Windows.Forms.DataFormats]::UnicodeText) -cne $text) { throw 'another text' }
+  foreach ($mark in $marks) { if (-not $held.GetDataPresent($mark)) { throw 'no mark' } }
+} catch {
+  try { [Windows.Forms.Clipboard]::Clear() } catch { }
+  exit 1
+}`;
   return await withPowerShellScript(script, args => new Promise<boolean>((resolve) => {
     const child = execFile(windowsScriptExecutable(POWERSHELL), ["-STA", ...args], {
       timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, windowsHide: true,

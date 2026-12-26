@@ -26,7 +26,7 @@ type Context = Readonly<{
 export async function runGeminiPageCommand(args: readonly string[], context: Context): Promise<number> {
   const [action, name] = args;
   if (args.length !== 2 || (action !== "open" && action !== "close") || name !== "gemini") {
-    context.print(`Usage: cairn model-gateway ${action === "close" ? "close" : "open"} gemini`);
+    context.print(`Usage: cairn model-gateway ${action === "open" || action === "close" ? action : "<open|close>"} gemini`);
     return 2;
   }
   const started = process.hrtime.bigint();

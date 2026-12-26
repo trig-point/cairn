@@ -25,11 +25,12 @@ function run([program, ...argumentsList]: readonly [string, ...string[]], input:
   });
 }
 
-/** Whether the clipboard now holds the text, read back from it. The text goes over stdin, so no process list shows it. */
+/** Whether the clipboard now holds the text, read back from it. A copy that is not confirmed is emptied, as far as its program can. The text goes over stdin, so no process list shows it. */
 export async function copyToClipboard(text: string, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): Promise<boolean> {
   if (platform === "win32") return await copyPrivateText(text);
   for (const { copy, paste } of platform === "darwin" ? DARWIN : LINUX) {
     if (await run(copy, text, environment) !== undefined && await run(paste, undefined, environment) === text) return true;
+    await run(copy, "", environment);
   }
   return false;
 }

@@ -56,6 +56,7 @@ import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../s
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
 import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
 import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
+import { runToolProcess, withPowerShellScript } from "@cairn/host-service/windows-powershell";
 import { copyToClipboard } from "../src/clipboard.ts";
 import { runGeminiPageCommand } from "../src/cliproxy-open-command.ts";
 import { turnOnGeminiPage } from "../src/cliproxy-page.ts";
@@ -2531,7 +2532,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   const docker = new FakeDockerAdapter();
-  const state = { page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
+  const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2593,6 +2594,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
       state.config = JSON.stringify(config);
       state.steps.push("setting");
     }
+    if (state.panelLostAfterWrite && state.steps.includes("setting")) return true;
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.management)}`);
     return true;
   }
@@ -3181,7 +3183,7 @@ for (const machine of ["a host", "a member"] as const) {
     assert.equal(await run(), true, output.join("\n"));
     assert.equal((await saved())?.unfinished, undefined);
     // This machine has no relay, so the Gemini page step after it adds its one line and changes nothing.
-    assert.deepEqual(output.slice(-2), ["Gateway sign-in complete.", "Gemini page is not on: The model relay did not answer. Retry: cairn model-gateway open gemini"]);
+    assert.deepEqual(output.slice(-2), ["Gateway sign-in complete.", "Gemini page is not on (Cairn works without it): The model relay did not answer. Retry: cairn model-gateway open gemini"]);
   }));
 }
 
@@ -5963,7 +5965,12 @@ void test("a page step that fails prints one line, keeps the settings and ends n
   const { state, settings, output, pageStep } = await geminiWithoutPage();
   await pageStep(() => Promise.reject(new Error("The running connector lets other machines reach the Gemini page.")));
   assert.deepEqual([settings(), state.steps], [PAGE_OFF, ["page"]]);
-  assert.deepEqual(output, ["Gemini page is not on: The running connector lets other machines reach the Gemini page. Retry: cairn model-gateway open gemini"]);
+  assert.deepEqual(output, ["Gemini page is not on (Cairn works without it): The running connector lets other machines reach the Gemini page. Retry: cairn model-gateway open gemini"]);
+  // The change is in, but its reply and the read after it are lost.
+  state.panelLostAfterWrite = true;
+  await pageStep();
+  assert.deepEqual([settings(), output.at(-1)], [PAGE_ON,
+    "Gemini page is not confirmed (Cairn works without it): CLIProxyAPI did not confirm the management page setting. Retry: cairn model-gateway open gemini"]);
 });
 
 void test("another changed setting stops Cairn's reads by its name, and the page still opens to put it back", async () => {
@@ -5972,7 +5979,7 @@ void test("another changed setting stops Cairn's reads by its name, and the page
   config.observability.logs["request-log"] = true;
   state.config = JSON.stringify(config);
   await pageStep();
-  assert.match(output.join(), /^Gemini page is not on: .*settings: observability\.logs\.request-log\. No machine key can be added or revoked until it is put back\./u);
+  assert.match(output.join(), /^Gemini page is not on \(Cairn works without it\): .*settings: observability\.logs\.request-log\. No machine key can be added or revoked until it is put back\./u);
   const open = () => turnOnGeminiPage(adapter, record.modelGateway, prove, undefined, undefined, verifyKeyOnly);
   assert.equal(await open() === state.secret, true);
   assert.deepEqual(settings(), PAGE_ON);
@@ -5991,11 +5998,14 @@ void test("open hands the key to the clipboard program on stdin and reads it bac
     await mkdir(environment.PATH);
     await writeInstallRecord(recordPath, record);
     const run = (action: string) => runGeminiPageCommand([action, "gemini"], { environment, platform: "linux", adapter, prove, print: line => output.push(line) });
-    // wl-copy fails here as it does without Wayland, and this xclip takes the text but does not keep it.
+    for (const args of [["close", "claude"], ["show", "gemini"]]) assert.equal(await runGeminiPageCommand(args, { environment, platform: "linux", adapter, prove, print: line => output.push(line) }), 2);
+    assert.deepEqual(output.splice(0), ["Usage: cairn model-gateway close gemini", "Usage: cairn model-gateway <open|close> gemini"]);
+    // wl-copy fails here as it does without Wayland, and this xclip keeps the text but does not give it back.
     await writeFile(join(environment.PATH, "wl-copy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-    await writeFile(join(environment.PATH, "xclip"), "#!/bin/sh\n[ $# = 2 ] || exit 0\nexec /bin/cat >/dev/null\n", { mode: 0o700 });
+    await writeFile(join(environment.PATH, "xclip"), '#!/bin/sh\n[ $# = 2 ] || exit 0\nexec /bin/cat > "$0.held"\n', { mode: 0o700 });
     assert.equal(await run("open"), 1);
     assert.deepEqual(output, ["Key not copied: no clipboard here."]);
+    assert.equal(await readFile(join(environment.PATH, "xclip.held"), "utf8") === "", true, "a copy that is not confirmed is emptied");
     await writeFile(join(environment.PATH, "xclip"), '#!/bin/sh\n[ $# = 2 ] || exec /bin/cat "$0.held"\necho "$@" > "$0.arguments"\nexec /bin/cat > "$0.held"\n', { mode: 0o700 });
     assert.equal(await run("open"), 0);
     assert.equal(await readFile(join(environment.PATH, "xclip.held"), "utf8") === state.secret, true);
@@ -6010,4 +6020,8 @@ void test("open hands the key to the clipboard program on stdin and reads it bac
 
 void test("the Windows clipboard holds a copied key and is told to keep it out of history and cloud sync", { skip: process.platform !== "win32" }, async () => {
   assert.equal(await copyToClipboard("made-up-key-0123456789", "win32", process.env), true);
+  // The clipboard cuts a text at its first NUL, so this one reads back shorter and is not confirmed.
+  assert.equal(await copyToClipboard("made-up-key\0-0123456789", "win32", process.env), false);
+  const held = await withPowerShellScript("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::ContainsText()", args => runToolProcess("powershell.exe", ["-STA", ...args]));
+  assert.equal(held.stdout.trim(), "False");
 });

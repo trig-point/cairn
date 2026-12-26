@@ -527,8 +527,9 @@ export async function addGeminiPage(inputs: Readonly<{ adapter: ModelGatewayDock
     await installWait({ progress, ...(signal === undefined ? {} : { signal }) }, "checking the Gemini page", admissionClock,
       () => turnOnGeminiPage(adapter, modelGateway, inputs.prove ?? relayFilterProof(inputs.environment), signal, name));
   } catch (error) {
-    const { cliproxyDiagnostic } = await import("./cliproxy-install.ts");
-    inputs.print?.(`Gemini page is not on: ${cliproxyDiagnostic(error, "CLIProxyAPI did not answer.")} Retry: cairn model-gateway open gemini`);
+    const [{ cliproxyDiagnostic }, { PANEL_UNCONFIRMED }] = await Promise.all([import("./cliproxy-install.ts"), import("@cairn/host-service/cliproxy-install")]);
+    const problem = cliproxyDiagnostic(error, "CLIProxyAPI did not answer.");
+    inputs.print?.(`Gemini page is not ${problem === PANEL_UNCONFIRMED ? "confirmed" : "on"} (Cairn works without it): ${problem} Retry: cairn model-gateway open gemini`);
   }
 }
 

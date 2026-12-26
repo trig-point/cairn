@@ -2,7 +2,6 @@ import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { probeGeminiFilter } from "@cairn/connector";
 import { openInstalledGemini, setPanel, verifyConfig, verifyKeyOnly, VOLUME_FAILURE, volumeCommand } from "@cairn/host-service/cliproxy-install";
-import { cliproxyDeadline } from "@cairn/host-service/cliproxy-management";
 import { GEMINI_PAGE_DAMAGED, GEMINI_PAGE_SHA256, readGeminiPage } from "@cairn/host-service/cliproxy-page-asset";
 import { readFile } from "node:fs/promises";
 import { admissionClock } from "./admission-probe.ts";
@@ -75,12 +74,12 @@ export async function turnOnGeminiPage(adapter: ModelGatewayDockerAdapter, recor
   signal?: AbortSignal, name?: string, check: typeof verifyConfig = verifyConfig): Promise<string> {
   const { target, secret, manage } = await openInstalledGemini(adapter, record, signal, name, undefined, check);
   await placeGeminiPage(adapter, target, signal);
-  await setPanel(manage, "on", () => cliproxyDeadline(signal), () => prove(signal));
+  await setPanel(manage, "on", signal, () => prove(signal));
   return secret;
 }
 
 /** Before a Cairn whose connector does not filter relay streams. */
 export async function turnOffGeminiPage(adapter: ModelGatewayDockerAdapter, record: ModelGatewayInstallRecord | undefined, signal?: AbortSignal, name?: string): Promise<void> {
   const { manage } = await openInstalledGemini(adapter, record, signal, name, undefined, verifyKeyOnly);
-  await setPanel(manage, "off", () => cliproxyDeadline(signal));
+  await setPanel(manage, "off", signal);
 }
