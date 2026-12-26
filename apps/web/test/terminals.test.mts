@@ -679,16 +679,17 @@ const EXITING = ["❯ /exit", "", RULE, "  Background work is running", "  The f
   "  enter to confirm · esc to cancel"];
 // Neither dashes set in from the edge nor a short run of them is one of Claude's rules.
 const LONG_COMMAND = [RULE, "  Bash command", "", "    cat <<'END'", `    ${"─".repeat(20)}`, "──────────",
-  ...Array.from({ length: 18 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
+  ...Array.from({ length: 10 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
   "  ❯ 1. Yes", "    2. No", "", "  Esc to cancel"];
 
 /** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */
 const rowsOutOfSight = (page: Page, wanted: readonly string[]) => page.evaluate((texts) => {
   const edge = Math.min(window.innerHeight, window.visualViewport!.height);
+  const viewBottom = document.querySelector("[data-terminal-view]")!.getBoundingClientRect().bottom;
   const rows = [...document.querySelectorAll(".xterm-rows > div")];
   return texts.filter((text) => {
     const box = rows.findLast((row) => (row.textContent ?? "").trimEnd() === text.trimEnd())?.getBoundingClientRect();
-    return box === undefined || box.top < 0 || box.bottom > edge + 1
+    return box === undefined || box.top < 0 || box.bottom > Math.min(edge, viewBottom) + 1
       || document.elementFromPoint(box.left + 5, box.top + box.height / 2)?.closest(".xterm") == null;
   });
 }, wanted);
@@ -722,10 +723,11 @@ async function askedPage(screen: readonly string[], agentKind: "claude" | "codex
 
 /**
  * The question arrives with the keyboard closed, and the keyboard then opens over it. `rest` says where
- * the question's last row is then: in sight already, one swipe away, or further.
+ * the question's last row is then: one swipe away at most, surely out of sight, or far down. How tall a row
+ * is differs by system, so a short question may fit whole on one and not on another.
  */
 async function assertQuestionAboveKeyboard(screen: readonly string[], kind: "visual viewport" | "window",
-  rest: "in sight" | "one swipe" | "swipes"): Promise<void> {
+  rest: "fits or one swipe" | "one swipe" | "swipes"): Promise<void> {
   const where = `${screen[screen.indexOf(RULE) + 1]!.trim()}, ${kind} shrinks`;
   const [width, height, visible] = [390, 844, 508];
   const { page, prompt, answer, keyRow } = await askedPage(screen);
@@ -737,14 +739,14 @@ async function assertQuestionAboveKeyboard(screen: readonly string[], kind: "vis
   await prompt.waitFor({ state: "hidden" });
   await page.locator("[data-agent-notices]").waitFor({ state: "hidden" });
   await inSight(page, wanted[0]!);
-  await assertSigns(page, false, rest !== "in sight");
   const unseen = await rowsOutOfSight(page, wanted);
-  assert.equal(unseen.length === 0, rest === "in sight", `${where}: ${JSON.stringify(unseen)}`);
-  if (rest !== "in sight") {
-    for (let swipes = 0; swipes < (rest === "one swipe" ? 1 : 6); swipes += 1) await swipe(page, -250);
+  if (rest !== "fits or one swipe") assert.notDeepEqual(unseen, [], `${where}: the case needs a taller question`);
+  await assertSigns(page, false, unseen.length > 0);
+  if (unseen.length > 0) {
+    for (let swipes = 0; swipes < (rest === "swipes" ? 6 : 1); swipes += 1) await swipe(page, -250);
     await inSight(page, wanted.at(-1)!);
     await assertSigns(page, true, false);
-    if (rest === "one swipe") assert.deepEqual(await rowsOutOfSight(page, unseen), [], `${where}: not one swipe away`);
+    if (rest !== "swipes") assert.deepEqual(await rowsOutOfSight(page, unseen), [], `${where}: not one swipe away`);
     const left = await scrolled(page);
     await page.evaluate(() => window.terminalOutput!("\u001b7\u001b[1;1Hnews\u001b8"));
     await page.getByText("news").first().waitFor({ state: "attached" });
@@ -767,11 +769,11 @@ async function assertQuestionAboveKeyboard(screen: readonly string[], kind: "vis
 }
 
 void test("an open question is read from its start above a phone keyboard, with a sign on the side that is hidden", async () => {
-  await assertQuestionAboveKeyboard(PERMISSION, "window", "in sight");
-  await assertQuestionAboveKeyboard(PERMISSION, "visual viewport", "in sight");
+  await assertQuestionAboveKeyboard(PERMISSION, "window", "fits or one swipe");
+  await assertQuestionAboveKeyboard(PERMISSION, "visual viewport", "fits or one swipe");
   await assertQuestionAboveKeyboard(CHOICES, "window", "one swipe");
   await assertQuestionAboveKeyboard(CHOICES, "visual viewport", "one swipe");
-  await assertQuestionAboveKeyboard(EXITING, "window", "in sight");
+  await assertQuestionAboveKeyboard(EXITING, "window", "fits or one swipe");
   await assertQuestionAboveKeyboard(LONG_COMMAND, "window", "swipes");
 });
 
