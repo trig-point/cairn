@@ -2786,6 +2786,7 @@ export class ActionExecutor {
     let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
     let baseline: PromptBaseline | undefined;
+    let imageDraft: ClaudeOccupant | undefined;
     try {
       const agent = payload.expectedAgent !== undefined || images !== undefined
         ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
@@ -2798,11 +2799,13 @@ export class ActionExecutor {
       }
       const checkGemini = this.unroutedGemini?.tracks(payload.paneId) === true;
       if (images !== undefined && classifyPaneAgent(agent) === "claude") {
+        const occupant = claudeOccupantOf(agent);
         baseline = await this.promptBaselineOf(entry, payload.paneId);
-        if (baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
-        if (!await this.pasteClaudeImages(entry, payload.paneId, images.result.attachmentPaths ?? [], baseline)) {
+        if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
+        if (!await this.pasteClaudeImages(entry, occupant, images.result.attachmentPaths ?? [], baseline)) {
           return { ...images.result, submission: "held" };
         }
+        imageDraft = occupant;
       }
       const text = baseline === undefined ? images?.text ?? payload.text
         : [payload.text, (images?.result.attachmentPaths ?? []).map(() => ATTACHMENT_LINE_PREFIX).join("\n")].filter(Boolean).join("\n\n");
@@ -2815,6 +2818,10 @@ export class ActionExecutor {
         checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId) } : undefined,
       );
     } catch (error: unknown) {
+      if (imageDraft !== undefined && images !== undefined && failureDisposition("agent.prompt", error).kind === "refused") {
+        if (!await this.clearClaudeImageDraft(entry, imageDraft)) return { ...images.result, submission: "held" };
+        entry.sent = false;
+      }
       await images?.afterFailure();
       throw error;
     }
@@ -2827,6 +2834,7 @@ export class ActionExecutor {
       return { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark };
     }
     if (images === undefined || asOptionalRecord(prompted.agent)?.agent !== "claude") {
+      if (imageDraft !== undefined && images !== undefined) return { ...images.result, submission: "unconfirmed" };
       return { ...images?.result ?? { accepted: true }, ...mark };
     }
     const submission = baseline === undefined
@@ -2838,7 +2846,8 @@ export class ActionExecutor {
     return { ...images.result, submission, ...mark };
   }
 
-  private async pasteClaudeImages(entry: PendingAction, paneId: string, paths: readonly string[], baseline: PromptBaseline): Promise<boolean> {
+  private async pasteClaudeImages(entry: PendingAction, occupant: ClaudeOccupant, paths: readonly string[], baseline: PromptBaseline): Promise<boolean> {
+    const { paneId } = occupant;
     try {
       // Claude turns a standalone pasted path into an image. A path pasted with words stays text.
       for (const path of paths) {
@@ -2852,14 +2861,16 @@ export class ActionExecutor {
       throw new Error("Claude did not show every pasted image");
     } catch (error) {
       this.onDiagnostic("Claude image paste stopped", failureCause(error));
-      if (entry.sent && !await this.clearClaudeImageDraft(entry, paneId)) return false;
+      if (entry.sent && !await this.clearClaudeImageDraft(entry, occupant)) return false;
       entry.sent = false;
       throw new ActionRefusalError("attachment-paste-failed", "Image message was not submitted");
     }
   }
 
-  private async clearClaudeImageDraft(entry: PendingAction, paneId: string): Promise<boolean> {
+  private async clearClaudeImageDraft(entry: PendingAction, occupant: ClaudeOccupant): Promise<boolean> {
+    const { paneId } = occupant;
     try {
+      if (!sameClaudeOccupant(await this.paneAgent(entry, paneId, { readOnly: true }), occupant)) return false;
       await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+u"] }, "ok");
       return (await this.promptBaselineOf(entry, paneId))?.composerEmpty === true;
     } catch (error) {
