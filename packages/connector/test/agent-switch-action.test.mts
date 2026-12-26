@@ -349,7 +349,9 @@ void test("a process that died after a list is called gone only once a later lis
   // The list still shows Claude, and by the time the process is read another one holds its number.
   made.state.startedAtMs = 999;
   await made.list([listedOn("session-1")], HOME);
-  assert.equal(await waitUntil(() => made.state.reads.length > 0, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  // The settling after this list has read the process and is done with it.
+  const settled = () => made.state.reads.length > 0 && !made.connector["actionExecutor"]!["settlingSwitches"];
+  assert.equal(await waitUntil(settled, CONNECTOR_TEST_HANG_CEILING_MS), true);
   await made.list([{ ...listedOn("x"), agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "other" } }], HOME);
   assert.deepEqual((await stored()).map((saved) => [saved?.state, saved?.reason, saved?.goneAtMs]), [["closed", "conversation-changed", undefined]]);
 });
