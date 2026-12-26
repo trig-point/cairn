@@ -56,6 +56,7 @@ import {
   type AccessAssertionVerifier,
   type VerifiedOperatorAccess,
 } from "./access/index.ts";
+import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, serveLoopbackReading } from "./lane-count-http.ts";
@@ -131,6 +132,7 @@ export type StartSidecarOptions = Readonly<{
   /** The real release this sidecar runs from; defaults to the folder above its own built module. */
   releaseRoot?: string;
   railGroupsHosted?: boolean;
+  sessionCommandsHosted?: boolean;
   transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   githubAccess?: GitHubAccessRoutes | undefined;
@@ -235,6 +237,7 @@ export async function startSidecar(
       accessRequired: accessVerifier !== undefined,
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
+      sessionCommandsHosted: options.sessionCommandsHosted === true,
       transportDropsHosted: options.transportDropsHosted === true,
       browserSocket: accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket",
       inputOrigin: setupHostCurrent === undefined
@@ -316,6 +319,7 @@ export type BrowserSocketOptions = Readonly<{
   inputOrigin: InputOrigin;
   browserSocket?: boolean;
   railGroupsHosted?: boolean;
+  sessionCommandsHosted?: boolean;
   transportDropsHosted?: boolean;
   operatorAuthenticated?: boolean;
   setupHostCurrent?: () => boolean;
@@ -354,6 +358,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.laneNodeId === undefined && options.setupHostCurrent === undefined
         && (options.accessRequired !== true || isLiveOperator(options))
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
+      if (options.sessionCommandsHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(SESSION_COMMAND_CAPABILITY);
       if (options.transportDropsHosted === true && canReportTransportDrop(options)
         && hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY)) supported.push(TRANSPORT_DROP_CAPABILITY);
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);

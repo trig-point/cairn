@@ -390,6 +390,7 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
     ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
     ...(settings?.effortAuto === true ? { effortAuto: true } : {}),
     ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),
+    ...(settings?.paidKey === undefined ? {} : { paidKey: settings.paidKey }),
     permissionMode: bypass ? "bypass" : "default",
   };
 }
