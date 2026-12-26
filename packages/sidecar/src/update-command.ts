@@ -46,18 +46,20 @@ export function updateCommandText(os: "darwin" | "win32", url: string): string {
 /** Answers for one machine what brings it to the host's build, or undefined when there is nothing to run on it. */
 export function updateCommands(options: MachineUpdateOptions): (nodeId: string) => MachineUpdate | undefined {
   const { hostNodeId, build, bootstrapUrl } = options;
-  const isBehind = (nodeId: string): boolean => {
+  /** An older machine, or one that reads as current while its last update failed before a hello named the host's build. */
+  const isOffered = (nodeId: string, reported: string | undefined): boolean => {
     // A refused connector sends no comparable report, so its protocol number says whether it is the older side.
     const mismatch = options.feed()?.versionMismatchOf(nodeId);
     if (mismatch !== undefined) return mismatch.connector.protocolVersion < mismatch.plane.protocolVersion;
-    // An unknown order is never behind: after a host restart, an offline machine's saved build may be the newer one.
-    return options.cairnDriftFor(nodeId)?.state === "behind";
+    // An unknown order offers nothing: after a host restart, an offline machine's saved build may be the newer one.
+    const state = options.cairnDriftFor(nodeId)?.state;
+    return state === "behind" || (state === "current" && reported !== build && options.lastUpdateFailed(nodeId));
   };
   return (nodeId) => {
     if (nodeId === hostNodeId || bootstrapUrl === undefined || build === undefined || !FULL_COMMIT.test(build)) return undefined;
-    const os = options.reportFor(nodeId)?.os;
+    const { os, build: reported } = options.reportFor(nodeId) ?? {};
     if (os !== "darwin" && os !== "win32") return undefined;
-    if (!options.lastUpdateFailed(nodeId) && !isBehind(nodeId)) return undefined;
+    if (!isOffered(nodeId, reported)) return undefined;
     return { command: updateCommandText(os, bootstrapUrl), build };
   };
 }

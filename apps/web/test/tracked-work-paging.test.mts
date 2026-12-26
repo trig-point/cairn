@@ -3,9 +3,9 @@ import test, { before } from "node:test";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ProjectDetail, SummaryDetail, TrackedWorkPageRequest } from "@cairn/contract/tracked-work-page";
+import type { ProjectDetail, SummaryDetail } from "@cairn/contract/tracked-work-page";
 
-import { answersSelection, completedPage, listQueryOptions, loadList, TRACKED_WORK_LIST_KEY, type ListControl, type Paging, type PullRequestRow } from "../src/features/tracked-work/pagedLists.ts";
+import { completedPage, listQueryOptions, loadList, TRACKED_WORK_LIST_KEY, type ListControl, type Paging, type PullRequestRow } from "../src/features/tracked-work/pagedLists.ts";
 import { requestFromSearch, ticketLookup, validateTrackedWorkSearch } from "../src/features/tracked-work/search.ts";
 import type { SliceReader, SliceReply } from "../src/features/transport/tracked-work.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -41,15 +41,14 @@ function completedList(replies: SliceReply[]) {
   return { asked, refreshes: () => refreshes, client, options, idle, watch };
 }
 
-void test("a failed switch to another project sends no read for the old project's lists, and selecting the old project again reads", async () => {
-  const shown: TrackedWorkPageRequest = { directors, project: "tracker" };
+void test("an open list of a kept page sends no read, and reads once its project's own read has answered", async () => {
   const { asked, options, idle, watch } = completedList([slice(null)]);
-  const { observer, stop } = watch(summary, { selected: answersSelection(shown, { directors, project: "installer" }) });
+  const { observer, stop } = watch(summary, { selected: false });
   await idle();
-  assert.equal(asked.length, 0, "More and Retry on the old project send nothing");
-  observer.setOptions(options(summary, { selected: answersSelection(shown, shown) }));
+  assert.equal(asked.length, 0, "the kept page may name an old revision");
+  observer.setOptions(options(summary));
   await idle();
-  assert.equal(asked.length, 1, "the old project reads again once it is selected");
+  assert.equal(asked.length, 1, "the answer names the current one");
   stop();
 });
 

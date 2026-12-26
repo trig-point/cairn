@@ -19,6 +19,8 @@ import { useDirectoryResolution, useDirectoryState, useDirectoryTransport } from
 import {
   DIRECTORY_PANEL_LABEL,
   directoryPickerReducer,
+  filterKeyAction,
+  folderFilterView,
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
   type DirectoryPickerAction,
@@ -59,7 +61,6 @@ export function WorkingDirectoryPicker({
   const directoryTransport = useDirectoryTransport();
   const [pickerState, dispatchPicker] = useReducer(directoryPickerReducer, initialDirectoryPickerState);
   const [resolveRequestId, setResolveRequestId] = useState<string | null>(null);
-  const [pickerRequestId, setPickerRequestId] = useState<string | null>(null);
   const [resolveIntent, setResolveIntent] = useState<ResolveIntent>("validate");
   const resolveState = useDirectoryResolution(resolveRequestId);
   const directoryState = useDirectoryState(machine, pickerState.currentPath);
@@ -67,15 +68,18 @@ export function WorkingDirectoryPicker({
     if (resolveState?.kind !== "resolved") return;
     const response = resolveState.response;
     const resolvedPath = "relativePath" in response ? response.relativePath : null;
-    if (resolveIntent === "open" && shouldOpenDirectoryPicker(resolveRequestId, pickerRequestId, response)) {
+    if (resolveIntent !== "validate" && pickerState.awaitedRequestId !== resolveRequestId) {
+      setResolveRequestId(null);
+      return;
+    }
+    if (resolveIntent === "open" && shouldOpenDirectoryPicker(resolveRequestId, pickerState.awaitedRequestId, response)) {
       dispatchPicker({ type: "open", path: response.relativePath });
     } else if (resolveIntent === "navigate" && resolvedPath !== null) {
       dispatchPicker({ type: "navigate", path: resolvedPath });
     }
-    setPickerRequestId(null);
     // A miss keeps its request because dropping it would unmount the message it just produced.
     if (resolvedPath !== null) setResolveRequestId(null);
-  }, [pickerRequestId, resolveIntent, resolveRequestId, resolveState]);
+  }, [pickerState.awaitedRequestId, resolveIntent, resolveRequestId, resolveState]);
 
   useEffect(() => {
     if (!pickerState.isOpen) return;
@@ -97,7 +101,7 @@ export function WorkingDirectoryPicker({
   const requestResolve = (path: string, intent: ResolveIntent): string | null => {
     const requestId = directoryTransport.resolveDirectory?.(machine, path) ?? null;
     setResolveIntent(intent);
-    setPickerRequestId(intent === "open" ? requestId : null);
+    dispatchPicker({ type: "await", requestId: intent === "validate" ? null : requestId });
     setResolveRequestId(requestId);
     return requestId;
   };
@@ -113,16 +117,15 @@ export function WorkingDirectoryPicker({
       dispatchPicker({ type: "open", path: DIRECTORY_TREE_ROOT_ID });
       return;
     }
-    requestResolve(value.trim(), "open");
+    // Opening is a move, so it has to come before the request it would otherwise drop.
     dispatchPicker({ type: "open", path: DIRECTORY_TREE_ROOT_ID });
+    requestResolve(value.trim(), "open");
   };
 
   const submitPathDraft = (): void => {
     const typedPath = pickerState.pathDraft.trim();
-    if (typedPath.length === 0) {
-      dispatchPicker({ type: "navigate", path: DIRECTORY_TREE_ROOT_ID });
-      return;
-    }
+    // Moving folders empties the box, so Enter on an empty box must not move anywhere.
+    if (typedPath.length === 0) return;
     requestResolve(typedPath, "navigate");
   };
 
@@ -149,6 +152,7 @@ export function WorkingDirectoryPicker({
       {error === null ? null : <span data-walk="spawn-working-directory-error" className="text-step--1 text-caution" role="alert">{error}</span>}
       {pickerState.isOpen ? (
         <DirectoryTreePanel
+          key={machine}
           machine={machine}
           disabled={disabled}
           pickerState={pickerState}
@@ -236,6 +240,27 @@ function DirectoryTreePanel({
 
   const parentPath = parentDirectoryPath(pickerState.currentPath);
   const loadFailure = listingError ?? loadFailures.get(pickerState.currentPath) ?? null;
+  const filter = folderFilterView({
+    draft: pickerState.pathDraft,
+    listing: currentListing,
+    unavailable: isListingPending || loadFailure !== null,
+  });
+  const highlightedRow = useRef<HTMLButtonElement>(null);
+  useEffect(() => highlightedRow.current?.scrollIntoView({ block: "nearest" }), [pickerState.highlighted]);
+
+  const handleBoxKey = (keyEvent: React.KeyboardEvent<HTMLInputElement>): void => {
+    const action = filterKeyAction({
+      key: keyEvent.key,
+      isComposing: keyEvent.nativeEvent.isComposing,
+      filter,
+      highlighted: pickerState.highlighted,
+      draft: pickerState.pathDraft,
+    });
+    if (action === null) return;
+    keyEvent.preventDefault();
+    if (action.type === "submit") onSubmitPathDraft();
+    else dispatchPicker(action);
+  };
 
   return (
     <section data-walk="spawn-working-directory-panel" className="grid gap-2 border border-border bg-bg p-3" aria-label={DIRECTORY_PANEL_LABEL}>
@@ -260,15 +285,15 @@ function DirectoryTreePanel({
         className="min-w-0 pointer-coarse:min-w-[44px] border border-border-strong bg-bg px-2 py-1 text-ink outline-accent"
         value={pickerState.pathDraft}
         disabled={disabled}
-        placeholder="type a path, then press Enter"
+        placeholder="type a name or a path"
         onChange={(changeEvent) => dispatchPicker({ type: "draft", text: changeEvent.currentTarget.value })}
-        onKeyDown={(keyEvent) => { if (keyEvent.key === "Enter") { keyEvent.preventDefault(); onSubmitPathDraft(); } }}
+        onKeyDown={handleBoxKey}
       />
       {tree.isSearchOpen() ? <input {...tree.getSearchInputElementProps()} aria-label="Find a directory by name" className="min-w-0 pointer-coarse:min-w-[44px] border border-border-strong bg-bg px-2 py-1 text-ink" /> : null}
       {isListingPending || currentListing === undefined ? <span role="status">Loading directories...</span> : null}
       {loadFailure === null ? null : <span role="alert" className="text-caution">{loadFailure}</span>}
       {currentListing?.truncated ? <span className="text-step--1 text-caution" role="status">This directory is truncated. Hidden children are not shown.</span> : null}
-      <div {...tree.getContainerProps("Directories")} className="grid max-h-64 gap-px overflow-auto">
+      {filter === null ? <div {...tree.getContainerProps("Directories")} className="grid max-h-64 gap-px overflow-auto">
         {tree.getItems().map((item) => (
           <button
             {...item.getProps()}
@@ -283,7 +308,27 @@ function DirectoryTreePanel({
             {item.isLoading() ? "loading..." : item.getItemName()}
           </button>
         ))}
-      </div>
+      </div> : filter.emptyNotice !== null ? <span role="status">{filter.emptyNotice}</span> : (
+        <div role="listbox" aria-label="Directories" className="grid max-h-64 gap-px overflow-auto">
+          {filter.matches.map((match) => (
+            <button
+              ref={match.relativePath === pickerState.highlighted ? highlightedRow : undefined}
+              role="option"
+              aria-selected={match.relativePath === pickerState.highlighted}
+              data-walk="spawn-working-directory-row"
+              key={match.relativePath}
+              type="button"
+              disabled={disabled}
+              className={`flex items-center gap-1 text-left text-ink-2 ${match.relativePath === pickerState.highlighted ? "border-accent! text-ink" : ""}`}
+              style={{ paddingInlineStart: "4px" }}
+              onClick={() => dispatchPicker({ type: "navigate", path: match.relativePath })}
+            >
+              <span aria-hidden="true" className="text-ink-3">{">"}</span>
+              {match.name}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span data-walk="spawn-working-directory-current" className="text-ink-3">{directoryPathLabel(pickerState.currentPath)}</span>
         <button data-walk="spawn-working-directory-choose" type="button" className="bg-accent px-3 py-2 text-surface" onClick={onChoose} disabled={disabled}>use this folder</button>

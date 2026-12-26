@@ -13,6 +13,8 @@ export type Wire = Readonly<{ type: string; requestId: string; [field: string]: 
 declare global {
   interface Window {
     terminalAskedRows?: number;
+    /** Sends the agent's pane more output, once a host answers it. */
+    terminalOutput?: (text: string) => void;
     terminalScreenOnlyReads?: number;
     terminalPage: Readonly<{
       sent: Wire[];
@@ -26,18 +28,21 @@ declare global {
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
       deny: () => void;
+      /** Opens a question of the invoice-retry agent, or closes it with null. */
+      ask: (questionId: string | null) => void;
     }>;
   }
 }
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 }, away = false }:
-    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number }; away?: boolean }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, away = false }:
+    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; away?: boolean }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, touch, away }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, away }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../../src/features/lease/index.ts").LeaseStateStore;
@@ -70,7 +75,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
       ...createFixtureSnapshot("allLive"),
       // Kill names the launch it ends, so the agent needs one.
-      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
+      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }) })),
     });
     const initialAgents = source.snapshot();
     const { createMemoryHistory } = await load("/session-replacement-browser-harness.js") as typeof import("@tanstack/react-router");
@@ -82,6 +87,11 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
           returned && row.sessionId === "session-invoice-retry" ? { ...row, occurrenceId: "occurrence-returned" } : row),
         feeds: initialAgents.feeds.map((feed) => feed.machine === "orbit" ? { ...feed, ...fields } : feed),
       }),
+      ask: (questionId) => {
+        const snapshot = createFixtureSnapshot("allLive");
+        source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }),
+          ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "working" as const : "question" as const, questionId } : {}) })) });
+      },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
@@ -128,7 +138,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         return true;
       } },
     })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, away });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null, away });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;
