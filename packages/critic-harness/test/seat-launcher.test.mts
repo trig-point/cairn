@@ -477,6 +477,44 @@ void test("a Claude review start may list only the account guard plugin", () => 
   assert.equal(reason([guard], ["review"]), refused("skill review"), "the guard is not a surprise");
 });
 
+void test("a Codex seat refused for an item names it", () => {
+  const refused = (found: string) => ({ status: "unavailable", reason: `CLI tool configuration is unqualified: ${found}` });
+  const outcome = (items: readonly object[], droppedRow = false) => {
+    const capture = captureSeatOutput("codex", "fixture-model", "", viewToolNames);
+    for (const item of items) for (const type of ["item.started", "item.completed"]) capture.record(JSON.stringify({ type, item }));
+    return capture.finish({ code: 0, diagnostic: "", droppedRow });
+  };
+  for (const [item, found] of [
+    [{ type: "command_execution" }, "item command_execution"],
+    [{ type: "file_change" }, "item file_change"],
+    [{ type: "web_search" }, "item web_search"],
+    [{ type: "collab_tool_call" }, "item collab_tool_call"],
+    [{ type: "error", message: "private model text" }, "item error"],
+    [{ type: "error", message: "model rerouted: fixture-model -> other (HighRiskCyberActivity)" }, "item error (another model answered)"],
+    [{ type: "an_unlisted_kind" }, "item an_unlisted_kind"],
+    [{ type: "tool_call", tool: "update_plan" }, "item tool_call update_plan"],
+    [{ type: "mcp_tool_call", server: "committed_view", tool: "write_file" }, "tool mcp__committed_view__write_file"],
+    [{ type: "mcp_tool_call", server: "other\u001b\n\u202eview", tool: "x".repeat(99) }, `tool mcp__otherview__${"x".repeat(48)}`],
+  ] as const) assert.deepEqual(outcome([item]), refused(found), found);
+  assert.deepEqual(outcome([], true), refused("a row was dropped"));
+  const claude = captureSeatOutput("claude", "fixture-model", "", true);
+  claude.record(JSON.stringify({ type: "system", subtype: "init", tools: [], mcp_servers: [], plugins: [], skills: [] }));
+  assert.deepEqual(claude.finish({ code: 0, diagnostic: "", droppedRow: true }),
+    { status: "unavailable", reason: "CLI tool configuration is unqualified" });
+});
+void test("a Codex plan item does not cost a seat its review", context => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-codex-plan-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const output = join(scratch, "review.json");
+  writeFileSync(output, JSON.stringify({ review: "A substantive review of the change, long enough to count as delivered." }));
+  const capture = captureSeatOutput("codex", "fixture-model", output, viewToolNames);
+  for (const type of ["item.started", "item.updated", "item.completed"]) {
+    capture.record(JSON.stringify({ type, item: { type: "todo_list", items: [] } }));
+  }
+  capture.record('{"type":"turn.completed","usage":{}}');
+  assert.equal(capture.finish({ code: 0, diagnostic: "", droppedRow: false }).status, "reviewed");
+});
+
 void test("CLI seats are offered exactly the five read-only tools and no write tool", { skip: process.platform === "win32" }, context => {
   const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-cli-tools-")));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -1113,7 +1151,7 @@ void test("gateway profile excludes credentials and still rejects command execut
   const capture = captureSeatOutput("codex", "fixture", "", []);
   capture.record(JSON.stringify({ type: "item.completed", item: { type: "command_execution" } }));
   assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }),
-    { status: "unavailable", reason: "CLI tool configuration is unqualified" });
+    { status: "unavailable", reason: "CLI tool configuration is unqualified: item command_execution" });
 });
 
 void test("signed-in Codex output retains its subscription pool", context => {

@@ -8,7 +8,7 @@ import { openJourneyBrowser } from "../test/support/browser.mts";
 type JourneyFixtures = {
   harness: JourneyHarness;
   journeyBrowser: Awaited<ReturnType<typeof openJourneyBrowser>>;
-  standInWaitsForPrompt: boolean; access: boolean; idleMembers: boolean; corpus: boolean; revokedCredential: boolean; passphrase: string | undefined; leaseTtlMilliseconds: number | undefined; webBuildDirectory: string | undefined;
+  standInWaitsForPrompt: boolean; access: boolean; idleMembers: boolean; corpus: boolean; revokedCredential: boolean; passphrase: string | undefined; leaseTtlMilliseconds: number | undefined; webBuildDirectory: string | undefined; publicOrigin: string | undefined;
 };
 
 async function closeHarness(harness: JourneyHarness): Promise<void> {
@@ -28,11 +28,12 @@ export const test = base.extend<JourneyFixtures>({
   access: [false, { option: true }], idleMembers: [true, { option: true }], corpus: [false, { option: true }],
   revokedCredential: [false, { option: true }], standInWaitsForPrompt: [false, { option: true }],
   passphrase: [undefined, { option: true }], leaseTtlMilliseconds: [undefined, { option: true }], webBuildDirectory: [undefined, { option: true }],
-  harness: async ({ standInWaitsForPrompt, access, idleMembers, corpus, revokedCredential, passphrase, leaseTtlMilliseconds, webBuildDirectory }, use, info) => {
+  publicOrigin: [undefined, { option: true }],
+  harness: async ({ publicOrigin, standInWaitsForPrompt, access, idleMembers, corpus, revokedCredential, passphrase, leaseTtlMilliseconds, webBuildDirectory }, use, info) => {
     const started = performance.now();
     const harness = new JourneyHarness(AbortSignal.timeout(WORK_CEILING_MS));
     try {
-      await harness.start({ standInWaitsForPrompt, access, idleMembers, corpus, revokedCredential, browserPlacement: true, ...(passphrase === undefined ? {} : { passphrase }), ...(leaseTtlMilliseconds === undefined ? {} : { leaseTtlMilliseconds }), ...(webBuildDirectory === undefined ? {} : { webBuildDirectory }) });
+      await harness.start({ ...(publicOrigin === undefined ? {} : { publicOrigin }), standInWaitsForPrompt, access, idleMembers, corpus, revokedCredential, browserPlacement: true, ...(passphrase === undefined ? {} : { passphrase }), ...(leaseTtlMilliseconds === undefined ? {} : { leaseTtlMilliseconds }), ...(webBuildDirectory === undefined ? {} : { webBuildDirectory }) });
       await use(harness);
     } finally {
       console.log(harness.processes.logs.join(""));
