@@ -302,7 +302,10 @@ void test("lists within a minute read the checked process's start time once, and
 });
 
 /** A connector that reads one agent, with the process read held where `held` is set. */
-async function wired(t: test.TestContext, over?: { agentSession?: string; paneSession?: string; screen?: string; infoPid?: number; refusedTrust?: boolean; argv?: readonly string[] }) {
+async function wired(t: test.TestContext, over?: {
+  agentSession?: string; paneSession?: string; paneAgent?: "codex"; screen?: string;
+  infoPid?: number; refusedTrust?: boolean; argv?: readonly string[];
+}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-wired-"));
   const path = join(directory, "agent-identities.json");
   const state = { now: 0, held: undefined as Promise<void> | undefined, reads: 0 };
@@ -343,7 +346,8 @@ async function wired(t: test.TestContext, over?: { agentSession?: string; paneSe
     daemonClient: { request: (_node, method) => {
       if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: [listed] });
       if (method === "agent.get") return Promise.resolve({ agent: {
-        ...listed, agent_session: { ...listed.agent_session, value: over?.paneSession ?? listed.agent_session.value },
+        ...listed, agent: over?.paneAgent ?? listed.agent,
+        agent_session: { ...listed.agent_session, value: over?.paneSession ?? listed.agent_session.value },
       } });
       if (method === "pane.get") return Promise.resolve({ pane: { pane_id: save.paneId, terminal_id: save.terminalId, cwd: directory } });
       if (method === "pane.read") return Promise.resolve({ read: { text: over?.screen ?? "──────────────\n❯\n──────────────" } });
@@ -394,6 +398,7 @@ void test("end refuses a changed pane conversation, a draft or unconfirmed trust
   const signal = context.mock.method(process, "kill", () => true);
   for (const [reading, cause] of [
     [{ paneSession: "another-conversation" }, "Conversation changed"],
+    [{ paneAgent: "codex" }, "Conversation changed"],
     [{ screen: "──────────────\n❯ A draft\n──────────────" }, "Input box is not empty"],
     [{ refusedTrust: true }, "Claude workspace trust unconfirmed"],
   ] as const) {
