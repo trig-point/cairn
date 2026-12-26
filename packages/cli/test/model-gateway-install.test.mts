@@ -2480,6 +2480,19 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     } else emit(state.secret + "\0" + (state.malformed && docker.containers.get(name)?.running ? "{" : state.config));
     return { exitCode: 0, stdout: "" };
   }
+  // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
+  function googleRequest(stdin: string, emit: (value: string) => void): boolean {
+    const path = /\/v8\/management([^"]*)"/u.exec(stdin)?.[1];
+    if (path !== "/credentials" && path !== "/config/oauth") return false;
+    const written = stdin.split("\n").find(line => line.startsWith("data-binary = "));
+    if (written !== undefined) {
+      state.oauth = JSON.parse(written.slice("data-binary = ".length)) as string;
+      state.oauthWrites++;
+    }
+    const accounts = JSON.stringify({ files: state.googleAccount ? [{ provider: "antigravity", name: "fixture-account" }] : [] });
+    emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${path === "/credentials" ? accounts : state.oauth}`);
+    return true;
+  }
   const withInput: typeof runDockerProgramWithInput = async (program, args, input, signal, output) => {
     assert.equal(program, expectedProgram);
     if (platform === "win32") assert.deepEqual(args.slice(0, 2), ["--exec", "docker"]);
@@ -2492,17 +2505,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     if (args.includes("python3")) return docker.runWithInput(args, () => Promise.resolve(stdin), signal, output);
     assert.equal(stdin.includes(state.secret.replace(/\r?\n$/u, "")), true);
     // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
-    const path = /\/v8\/management([^"]*)"/u.exec(stdin)?.[1];
-    if (path === "/credentials" || path === "/config/oauth") {
-      const written = stdin.split("\n").find(line => line.startsWith("data-binary = "));
-      if (written !== undefined) {
-        state.oauth = JSON.parse(written.slice("data-binary = ".length)) as string;
-        state.oauthWrites++;
-      }
-      const accounts = JSON.stringify({ files: state.googleAccount ? [{ provider: "antigravity", name: "fixture-account" }] : [] });
-      emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${path === "/credentials" ? accounts : state.oauth}`);
-      return { exitCode: 0, stdout: "" };
-    }
+    if (googleRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
     if (stdin.includes('request = "PUT"')) {
       if (state.conflicts > 0) {
