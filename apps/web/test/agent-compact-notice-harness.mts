@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 
-import { AgentCompactControl, type CompactActions } from "../src/features/agent/components/AgentCompactControl.tsx";
+import { AgentCompactControl } from "../src/features/agent/components/AgentCompactControl.tsx";
+import type { CompactActions } from "../src/features/agent/compactRun.ts";
 
 export interface CompactNoticeStory {
   /** The transcript has been read once. */
