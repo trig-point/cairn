@@ -18,6 +18,8 @@ type Context = Readonly<{
   signal?: AbortSignal;
   print: (line: string) => void;
   prove?: FilterProof;
+  /** Ends a clipboard program that hangs. */
+  clipboardLimit?: () => AbortSignal;
   /** A smoke run names its own container. */
   containerName?: string;
 }>;
@@ -65,8 +67,9 @@ async function run(action: "open" | "close", context: Context): Promise<number> 
     }
     const key = await installWait({ progress }, "checking the Gemini page", admissionClock,
       () => turnOnGeminiPage(adapter, modelGateway, prove, signal, containerName, verifyKeyOnly));
-    if (!await copyToClipboard(key, context.platform, context.environment)) {
-      context.print("Key not copied: no clipboard here.");
+    const copy = await copyToClipboard(key, context.platform, context.environment, context.clipboardLimit);
+    if (copy !== "copied") {
+      context.print(copy === "unconfirmed" ? "Copy not confirmed. Clear your clipboard." : "Key not copied: no clipboard here.");
       return 1;
     }
     context.print(`Key copied. Open http://127.0.0.1:${CLIPROXYAPI_HOST_PORT}/management.html and paste it.`);

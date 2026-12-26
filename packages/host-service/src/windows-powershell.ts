@@ -925,8 +925,11 @@ $result = [Security.Cryptography.ProtectedData]::${method}($bytes, $null, 'Curre
   return operation === "protect" ? output : Buffer.from(output, "base64").toString("utf8");
 }
 
-/** Whether the clipboard now holds the text, read back from it, marked to stay out of clipboard history and cloud sync. A copy that is not confirmed is emptied. */
-export async function copyPrivateText(value: string): Promise<boolean> {
+/** "unconfirmed" means that the text may still be on the clipboard. */
+export type ClipboardCopy = "copied" | "not-copied" | "unconfirmed";
+
+/** Puts the text on the clipboard, marked to stay out of clipboard history and cloud sync, and reads it back. A copy that does not match is emptied. */
+export async function copyPrivateText(value: string, limit: () => AbortSignal = () => AbortSignal.timeout(POWERSHELL_CALL_CEILING_SECONDS * 1000)): Promise<ClipboardCopy> {
   const script = `$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $text = [Console]::In.ReadToEnd()
@@ -940,13 +943,13 @@ try {
   if ($held.GetData([Windows.Forms.DataFormats]::UnicodeText) -cne $text) { throw 'another text' }
   foreach ($mark in $marks) { if (-not $held.GetDataPresent($mark)) { throw 'no mark' } }
 } catch {
-  try { [Windows.Forms.Clipboard]::Clear() } catch { }
+  try { [Windows.Forms.Clipboard]::Clear() } catch { exit 2 }
   exit 1
 }`;
-  return await withPowerShellScript(script, args => new Promise<boolean>((resolve) => {
+  return await withPowerShellScript(script, args => new Promise<ClipboardCopy>((resolve) => {
     const child = execFile(windowsScriptExecutable(POWERSHELL), ["-STA", ...args], {
-      timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, windowsHide: true,
-    }, (error) => { resolve(error === null); });
+      signal: limit(), windowsHide: true,
+    }, (error) => { resolve(error === null ? "copied" : error.name === "AbortError" || error.code === 2 ? "unconfirmed" : "not-copied"); });
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(value);
   }));

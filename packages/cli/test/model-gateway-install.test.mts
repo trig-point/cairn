@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -6018,10 +6019,39 @@ void test("open hands the key to the clipboard program on stdin and reads it bac
   });
 });
 
+void test("a copy that hangs after the write says that it is not confirmed, on every platform", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
+  await withTemporaryDirectory(async directory => {
+    const { adapter, state, record, output, prove } = await geminiWithoutPage();
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state"), PATH: join(directory, "bin") };
+    const { recordPath, cairnState } = resolveHostInstallPaths(environment, "");
+    await mkdir(cairnState, { recursive: true });
+    await mkdir(environment.PATH);
+    await writeInstallRecord(recordPath, record);
+    const inheritedPath = process.env.PATH;
+    try {
+      // Without an installed wl-copy, xclip is the one that runs. The Windows program is found on this process's own PATH.
+      process.env.PATH = environment.PATH;
+      for (const [platform, program] of [["linux", "xclip"], ["win32", "powershell.exe"]] as const) {
+        const standIn = join(environment.PATH, program);
+        // It takes the text and hangs; asked again, to empty the clipboard, it fails.
+        await writeFile(standIn, '#!/bin/sh\n[ ! -e "$0.written" ] || exit 1\n/bin/cat > "$0.held"\n: > "$0.written"\nexec /bin/sleep 1000\n', { mode: 0o700 });
+        const limits: AbortController[] = [];
+        const clipboardLimit = () => { limits.push(new AbortController()); return limits.at(-1)!.signal; };
+        const opened = runGeminiPageCommand(["open", "gemini"], { environment, platform, adapter, prove, clipboardLimit, print: line => output.push(line) });
+        while (!existsSync(standIn + ".written")) await new Promise(resolve => setImmediate(resolve));
+        for (const limit of limits) limit.abort();
+        assert.equal(await opened, 1);
+        assert.deepEqual(output.splice(0), ["Copy not confirmed. Clear your clipboard."], platform);
+        assert.equal(await readFile(standIn + ".held", "utf8") === state.secret, true);
+      }
+    } finally { process.env.PATH = inheritedPath; }
+  });
+});
+
 void test("the Windows clipboard holds a copied key and is told to keep it out of history and cloud sync", { skip: process.platform !== "win32" }, async () => {
-  assert.equal(await copyToClipboard("made-up-key-0123456789", "win32", process.env), true);
+  assert.equal(await copyToClipboard("made-up-key-0123456789", "win32", process.env), "copied");
   // The clipboard cuts a text at its first NUL, so this one reads back shorter and is not confirmed.
-  assert.equal(await copyToClipboard("made-up-key\0-0123456789", "win32", process.env), false);
+  assert.equal(await copyToClipboard("made-up-key\0-0123456789", "win32", process.env), "not-copied");
   const held = await withPowerShellScript("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::ContainsText()", args => runToolProcess("powershell.exe", ["-STA", ...args]));
   assert.equal(held.stdout.trim(), "False");
 });
