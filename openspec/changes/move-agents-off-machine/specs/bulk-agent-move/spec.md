@@ -22,15 +22,19 @@ The host SHALL keep one mode per machine, normal, light or off, with its setter,
 
 ### Requirement: One plane command covers the source inventory
 
-Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. A move that is confirmed complete, or whose cancel is reconciled, MUST free its source for a next move, and a replay of its first request MUST still return the finished operation. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way: until its owner is confirmed, the source MUST refuse every start that names the lane's session or thread, whichever path sends it, except the move's own restore. Lanes whose repository is configured to stay, Credit Genie's among them, and lanes whose repository cannot be read MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
+Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. A move whose lanes are all settled, each moved with its owner confirmed or left in place by rule, or whose cancel is reconciled, MUST free its source for a next move, whatever the offline verdict says, and a replay of its first request MUST still return the finished operation. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way: until its owner is confirmed, the source MUST refuse every start that names the lane's session or thread, whichever path sends it, except the move's own restore. Lanes whose repository is configured to stay, Credit Genie's among them, and lanes whose repository cannot be read MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
 
 #### Scenario: Resume of a lane that is being moved
 - **WHEN** the source is on again and somebody resumes a lane there, from the web, the CLI or a saved record, while its move is under way
 - **THEN** the source refuses that start and the move goes on
 
 #### Scenario: Second move from the same machine
-- **WHEN** a move from a source is confirmed complete and the operator asks for another one from it
+- **WHEN** every lane of a move from a source is settled and the operator asks for another one from it
 - **THEN** the second move starts, and the first request sent again returns the first operation
+
+#### Scenario: Second move after a lane was left in place
+- **WHEN** a move ended with "Keep source online." because a protected lane or a required service stays on the source, and the operator asks for another one from it
+- **THEN** the second move starts
 
 #### Scenario: Several lanes on one machine
 - **WHEN** the operator requests a move from a connected source with Claude and Codex lanes
@@ -174,7 +178,7 @@ Cairn SHALL persist recoverable per-lane progress and verify each uncertain step
 
 ### Requirement: The result states whether the source can go offline
 
-Cairn SHALL show one result for every inventoried lane, with its identity, source, destination when assigned, last confirmed step and the reason or next action when unresolved. The operation MUST report success only when all lanes are confirmed, a fresh complete inventory shows no agents remaining while the source is off, and the source hosts no service required by the remaining fleet or the resumed lanes. It MUST return a nonzero CLI result when interrupted or unresolved and expose the operation ID for retry. A confirmed empty source satisfies the inventory requirement. Reopening source admission invalidates any prior offline verdict for that source.
+Cairn SHALL show one result for every inventoried lane, with its identity, source, destination when assigned, last confirmed step and the reason or next action when unresolved. The operation MUST report success only when all lanes are confirmed, a fresh complete inventory shows no agents and no saved lane that Cairn would still restore there while the source is off, and the source hosts no service required by the remaining fleet or the resumed lanes. It MUST return a nonzero CLI result when interrupted or unresolved and expose the operation ID for retry. A source confirmed empty, saved lanes included, satisfies the inventory requirement. Reopening source admission invalidates any prior offline verdict for that source.
 
 #### Scenario: Complete move
 - **WHEN** all destination lanes and links are confirmed, the inventory of the source, which is off, is empty and required services remain available
@@ -183,6 +187,10 @@ Cairn SHALL show one result for every inventoried lane, with its identity, sourc
 #### Scenario: Empty source hosts a required service
 - **WHEN** the source has no lanes but hosts the configured host-local corpus or another required fleet service
 - **THEN** the command names the dependency and withholds the offline verdict
+
+#### Scenario: Saved lane still to be restored
+- **WHEN** no agent runs on the source and Cairn still holds a saved lane that it would restore there
+- **THEN** the command names that lane and withholds the offline verdict
 
 #### Scenario: Partial result or stale inventory
 - **WHEN** any lane is unresolved, a required service remains on the source, or the final inventory is unreadable

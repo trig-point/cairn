@@ -47,7 +47,7 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
   - The saved permission switch comes with CAI-7069. Whichever of the two merges second brings the shared check and a test of a switch followed by a move.
   - Settle or cancel an open permission switch first.
   - The move's own claim blocks the permission switch whose stop it uses (`packages/sidecar/src/bulk-moves.ts:173`). The move gets its own admission by operation, lane and attempt; ordinary switches stay refused.
-  - Record the process's children before the end and end them after it. Export only when every writer is gone. A lane whose worktree another running lane also uses waits.
+  - Record the process's children before the end and end them after it. Export only when every writer is gone. A lane waits when a running lane that is not part of the move uses its worktree; lanes of one move that share a worktree are stopped together (3.1b).
   - Try the cut in the middle of a turn on a throwaway conversation before building on it. CAI-7063 covers Claude at rest only.
   - A lane that was stopped and cannot move is restored by exactly this move, checked, and only then its hold is lifted.
 - [ ] 2.1a CAI-7107 Stop a Codex lane for a move and prove nothing writes any more (depends on: 2.1)
@@ -92,7 +92,7 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
 
 - [ ] 3.1a CAI-7111 A move turns its source off, claims it once and lists every agent on it (depends on: 1.1, 1.3, 1.3a)
   - Turning the source off and claiming it is one step. `BulkMoves.begin` has no caller today, and its digest leaves the duration out (`packages/sidecar/src/bulk-moves.ts:61`): put the requested duration in, not the computed end.
-  - The claim and the connector's machine-wide hold have no release today and refuse every start, also after the end time (`bulk-moves.ts:133`). From now on only the mode refuses starts on the machine, and the holds per lane protect the lanes. The active claim ends when the move is confirmed complete or its cancel is reconciled (3.1b calls that release); the operation record stays as history. Prove a second move from the same source and a replay of the first request.
+  - The claim and the connector's machine-wide hold have no release today and refuse every start, also after the end time (`bulk-moves.ts:133`). From now on only the mode refuses starts on the machine, and the holds per lane protect the lanes. The active claim ends once every lane is settled, moved with its owner confirmed or left in place by rule, or once a cancel is reconciled (3.1b calls that release). It does not wait for the offline verdict; the operation record stays as history. Prove a second move from the same source, also after a protected lane stayed there, and a replay of the first request.
   - The inventory can only say "unknown" today (`packages/contract/src/fleet/uplink-wire.ts:1363`): build one that is complete, fresh and tied to the present "off". A saved lane that the restart sweep would still restore counts, also when Herdr lists no agent.
   - Lanes whose repository is on a configured list stay where they are, and so does a lane whose repository cannot be read. Credit Genie's repositories are on that list.
 - [ ] 3.1 CAI-4169 Move one lane from the stop to the verified agent on the target, with retry (depends on: 1.2, 2.1, 2.1a, 2.2, 2.3, 2.4, 2.5, 2.6, 3.1a)
@@ -101,7 +101,7 @@ Provider and connector helpers can be tested locally using disposable inputs. Ta
   - Pass along: session ID, worktree, launch route, name, agent ID, role, parent, ticket, permission mode, model, effort, the one-shot flag and the record of a paid key.
   - If the move stops before the source was committed, only its own restore passes the mode and the holds.
 - [ ] 3.1b CAI-7112 Move every lane of a machine, cancel cleanly and say when the machine can go offline (depends on: 2.2a, 2.4a, 3.1)
-  - All lanes one after the other, the director last. Cancel reconciles first and restores what was not committed. The end of both releases the source's active claim.
+  - All lanes one after the other, the director last. Cancel reconciles first and restores what was not committed. When every lane is settled, or the cancel is reconciled, the source's active claim is released, also when the answer is "Keep source online." Lanes of the move that share a worktree are stopped together.
   - "Source can go offline" needs a fresh complete inventory with zero agents and zero pending restores while the source is off, and no service on it that the fleet needs, also when there were no lanes at all. Turning the machine on again ends the verdict.
 - [ ] 3.2 CAI-4170 Move all lanes off a machine with one command, in the CLI and as the director's MCP tool (depends on: 3.1b)
   - `cairn lane move-all <source> --for <duration> [--to <target>]`, with status, retry and cancel by operation ID. One row per lane, the offline verdict and what was cut off or left out. Exercise the built command and the tool across managed nodes with Claude and Codex lanes, a partial result, a protected lane and a verified empty source. The real try uses throwaway members and a throwaway repository, and each moved agent answers with a word from before its move.
