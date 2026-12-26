@@ -5711,8 +5711,11 @@ const stopCases: readonly StopCase[] = [
     says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 137).", "Running again: teamclaude, cliproxyapi.", "Did not come back: codex-lb.", "Data may be damaged: codex-lb."] },
   { label: "names a server that ran out of memory", arrange: ({ adapter }) => { adapter.endings.set("teamclaude", { outOfMemory: true }); }, code: 1,
     says: [INTERRUPT_HINT, "teamclaude ran out of memory.", ...ALL_AGAIN, "Data may be damaged: teamclaude."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
-  { label: "does not call an unreadable server clean", arrange: ({ adapter, codex }) => { failDocker(adapter, (args) => args[1] === "inspect" && args.at(-1) === codex.containerId && !codex.running); },
-    code: 1, says: [INTERRUPT_HINT, "codex-lb could not be checked.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "does not call an unreadable server clean", arrange: ({ adapter, codex }) => {
+    const readable = failDocker(adapter, (args) => args[1] === "inspect" && args.at(-1) === codex.containerId && !codex.running);
+    // A later read that works says nothing about how it closed.
+    adapter.syncWsl = () => { readable(); return Promise.resolve({ exitCode: 0, stdout: "" }); };
+  }, code: 1, says: [INTERRUPT_HINT, "codex-lb could not be checked.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
   { label: "leaves a server that is still closing at the deadline", arrange: ({ stopTakes }) => stopTakes(MODEL_GATEWAY_STOP_SECONDS.codex * 1000), code: 1,
     says: [INTERRUPT_HINT, "codex-lb: Still closing. Do not stop WSL. Run cairn model-gateway start once it has ended.", "Running again: teamclaude, cliproxyapi."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
   { label: "starts again when WSL cannot save its files", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve({ exitCode: 1, stdout: "" }); }, code: 1,
