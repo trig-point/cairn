@@ -2274,10 +2274,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals"> {
+  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals" | "guardedStop"> {
     const actionCapabilities = this.options.actionCapabilitiesFor?.(nodeId);
     const corpusApprovalEpoch = this.options.corpusApprovalEpochFor?.(nodeId);
     return {
+      ...(this.options.guardedStopFor?.(nodeId) === true ? { guardedStop: true } : {}),
       ...(corpusApprovalEpoch === undefined ? {} : { corpusApprovalEpoch }),
       // The list is read-only, so a fence change never withdraws it as it does terminal.open.
       ...(actionCapabilities?.includes("terminal.list") === true ? { terminals: true } : {}),
@@ -2309,7 +2310,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           status: "feed-available",
           rosterComplete: machine.rosterComplete,
           ...this.offerFields(machine.source.nodeId),
-          ...(this.options.guardedStopFor?.(machine.source.nodeId) === true ? { guardedStop: true } : {}),
           ...(this.options.sessionCommandsFor?.(machine.source.nodeId) === true ? { sessionCommands: true } : {}),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
