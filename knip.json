@@ -148,6 +148,7 @@
         "src/inbox/corpus-replace.testing.ts",
         "src/corpus-write-lock-child.ts",
         "src/publication.ts",
+        "src/secret-shapes.ts",
         "src/**/*.test.{ts,mts}"
       ],
       "project": [

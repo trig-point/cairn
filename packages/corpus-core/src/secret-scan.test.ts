@@ -17,6 +17,21 @@ describe("scanForSecrets", () => {
 		expect(scanForSecrets("aws id AK" + "IAIOSFODNN7EXAMPLE").length).toBeGreaterThan(0);
 	});
 
+	it("flags the newer GitHub, Linear, Google and private key shapes", () => {
+		const made = "aB3dE6gH9k".repeat(8);
+		const jwt = `${"ey"}J${made}.${"ey"}J${made}.${made}`;
+		for (const [kind, text] of [
+			["GitHub refresh token", `gh${"r_"}${made}`],
+			["GitHub installation token", `gh${"s_"}123456_${jwt}`],
+			["Linear API key", `lin${"_api_"}${made.slice(0, 40)}`],
+			["Google API key", `AI${"za"}${made.slice(0, 34)}-`],
+			["PEM private key block", "-----BEGIN ENCRYPTED PRIVATE " + "KEY-----"],
+			["PEM private key block", "-----BEGIN PGP PRIVATE " + "KEY BLOCK-----"],
+		] as const) {
+			expect(scanForSecrets(`key ${text} end`).map((hit) => hit.kind)).toContain(kind);
+		}
+	});
+
 	it("flags a PEM private key header", () => {
 		const hits = scanForSecrets("-----BEGIN OPENSSH PRIVATE KEY-----\nstuff");
 		expect(hits.some((h) => h.kind.includes("PEM"))).toBe(true);

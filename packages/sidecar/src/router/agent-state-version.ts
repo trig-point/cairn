@@ -4,11 +4,13 @@ export function serverMessageForPeer(
   message: ServerMessage,
   operator = false,
   knowsGemini = false,
+  liveOperator = operator,
 ): ServerMessage {
-  if (message.type === "agent.feed.status" && message.corpusApprovalEpoch !== undefined && !operator) {
-    const withoutApproval = { ...message };
-    delete withoutApproval.corpusApprovalEpoch;
-    return withoutApproval;
+  if (message.type === "agent.feed.status") {
+    const visible = { ...message };
+    if (!operator) delete visible.corpusApprovalEpoch;
+    if (!liveOperator) delete visible.updateCommand;
+    return visible;
   }
   if (message.type === "agent.state" && agentKindForPeer(message.agentKind, knowsGemini, undefined) !== message.agentKind) {
     const compatible = { ...message };
