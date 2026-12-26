@@ -5486,7 +5486,7 @@ const stopCases = [
   { title: "Codex question stays open", kind: "codex", screen: "Which option?\nEnter to submit answer", refusal: "stop-question-open" },
   { title: "Codex folded question stays open", kind: "codex", screen: codexFolded, refusal: "stop-question-open" },
   { title: "Codex protects a folded question with no visible composer", kind: "codex", screen: codexFolded.slice(0, codexFolded.lastIndexOf("\n›")), refusal: "stop-question-open" },
-  { title: "Codex stops with a queued message", kind: "codex", screen: codexFolded.replace(/  \? 1 question[^\n]*\n[^\n]+/u, "  A queued message"), writes: true },
+  { title: "Codex stops with a queued message", kind: "codex", screen: codexFolded.replace(/ {2}\? 1 question[^\n]*\n[^\n]+/u, "  A queued message"), writes: true },
   { title: "Codex protects two folded questions behind a queued message", kind: "codex", screen: codexFolded.replace("? 1 question", "A queued message\n  ? 2 questions"), refusal: "stop-question-open" },
   { title: "Codex stops with a clipped status", kind: "codex", screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, "$1…"), writes: true },
   { title: "Stop refuses a replacement session on the same pane", kind: "claude", screen: claudeWorking, session: "session-new", refusal: "daemon-refused" },
