@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Browser, Page } from "playwright";
+import type { Browser, FileChooser, Page } from "playwright";
 import type { ComponentType, createElement as CreateElement } from "react";
 
 import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
@@ -313,7 +313,7 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
 
 const PHOTO = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64") };
 
-async function openCamera(page: Page): Promise<Awaited<ReturnType<Page["waitForEvent"]>>> {
+async function openCamera(page: Page): Promise<FileChooser> {
   await page.getByRole("button", { name: "Attach image" }).tap();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Take photo" }).tap();
