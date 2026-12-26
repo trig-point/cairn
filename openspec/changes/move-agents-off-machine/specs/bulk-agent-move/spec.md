@@ -2,10 +2,10 @@
 
 ### Requirement: A machine has a mode that every start obeys
 
-The host SHALL keep one share per machine from 0 to 100 percent with its setter, the time it was set and an optional end time, and it MUST survive a restart. At the end time the share MUST count as 100 without further action. At 0 percent the host MUST refuse every new managed start, resume and restart on that machine before anything is created there, whoever asks. Between 1 and 99 percent the share MUST scale the machine's lane limit and its heavy-command limit. A machine without a measured limit MUST allow at most two lanes and no heavy command while it is light. An agent that Cairn restores after its own update keeps its place.
+The host SHALL keep one mode per machine, normal, light or off, with its setter, the time it was set and an optional end time, and it MUST survive a restart. At the end time the mode MUST count as normal without further action. When a machine is off the host MUST refuse every new managed start, resume and restart on that machine before anything is created there, whoever asks. A light machine MUST allow at most two lanes, or its configured limit if that is lower, and no heavy command, and it MUST refuse when its count is unknown. Both MUST hold without any configured lane limit. The relaunch of an admitted permission restart MUST NOT be refused. An agent that Cairn restores after an update or a reboot keeps its place, unless a move holds that lane.
 
 #### Scenario: Start on a machine that is off
-- **WHEN** a lane start names a machine at 0 percent
+- **WHEN** a lane start names a machine that is off
 - **THEN** it is refused with the end time and the name of an eligible machine that has room, or with the statement that none has confirmed room
 
 #### Scenario: End time passes
@@ -14,7 +14,7 @@ The host SHALL keep one share per machine from 0 to 100 percent with its setter,
 
 #### Scenario: Automatic choice
 - **WHEN** Cairn chooses a machine for a lane
-- **THEN** a machine at 0 percent is left out and the others count only their allowed share
+- **THEN** a machine that is off is left out, and a light one is taken only when no normal one is eligible
 
 #### Scenario: Mode set on the machine that runs the host
 - **WHEN** the operator or the director turns that machine off
@@ -22,7 +22,7 @@ The host SHALL keep one share per machine from 0 to 100 percent with its setter,
 
 ### Requirement: One plane command covers the source inventory
 
-Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way. Credit Genie's lanes MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
+Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way. Lanes whose repository is configured to stay, Credit Genie's among them, and lanes whose repository cannot be read MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
 
 #### Scenario: Several lanes on one machine
 - **WHEN** the operator requests a move from a connected source with Claude and Codex lanes
@@ -50,7 +50,7 @@ Cairn SHALL accept one authenticated command to move every Cairn-managed agent o
 
 ### Requirement: Placement respects destination choice and capacity
 
-Cairn SHALL assign each lane to the eligible destination with the most remaining lane capacity, read again for each lane, or to the destination the operator names. A destination is eligible when it has the repository, the provider's sign-in and the permission mode. The source and any machine that is off are ineligible. Until measured-capacity enforcement is enabled under fleet-capacity-admission, the operator's per-machine cap supplies capacity. Where no cap is configured at all, the machine with the fewest running lanes per processor and an acceptable fresh load reading MUST be chosen. Publishing measurements does not enable enforcement. Once enabled, placement MUST use verified measured capacity through the shared guard and an operator cap can only lower a valid measured limit. Operator caps and destination load admission MUST still apply. The start on the destination MUST pass the ordinary admission. A move holds no reservation of its own. A missing required capacity, count or load reading MUST be treated as unknown. A lane MUST have a named reason if placement cannot proceed.
+Cairn SHALL assign each lane to the eligible destination with the most remaining lane capacity, read again for each lane, or to the destination the operator names. A destination is eligible when it has the repository, the provider's sign-in and the permission mode. The source and any machine that is off are ineligible. Until measured-capacity enforcement is enabled under fleet-capacity-admission, the operator's per-machine cap supplies capacity. Where no cap is configured at all, the machine with the fewest occupied start slots per processor and an acceptable fresh load reading MUST be chosen. Publishing measurements does not enable enforcement. Once enabled, placement MUST use verified measured capacity through the shared guard and an operator cap can only lower a valid measured limit. Operator caps and destination load admission MUST still apply. Cairn MUST hold an ordinary start slot on the destination before it commits the source, keep it over a restart of the host, and release it when the move stops earlier. No slots are set aside for moves. A missing required capacity, count or load reading MUST be treated as unknown. A lane MUST have a named reason if placement cannot proceed.
 
 #### Scenario: Operator places a lane explicitly
 - **WHEN** a lane names a destination that is at capacity
