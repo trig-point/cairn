@@ -1,9 +1,12 @@
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import assert from "node:assert/strict";
+import filesystem from "node:fs/promises";
 import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { gatewayCleanupPaths } from "@cairn/contract/fleet";
 import { waitForRevokeCleanup } from "../src/revoke-cleanup.ts";
@@ -149,5 +152,34 @@ void test("budget lets the gateway reconnect, finish queued work and make a key 
     assert.equal(reads, 2);
     assert.equal(outcome.confirmed, false);
     assert.equal(setup.clock.waits, 0);
+  });
+
+  await context.test("cleanup returns at the deadline while the receipt read is still pending", async (pendingTest) => {
+    await publish(statePath, status());
+    const setup = inputs(statePath);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const statusPath = gatewayCleanupPaths(statePath).status;
+    const open = filesystem.open;
+    const paused = pendingTest.mock.method(filesystem, "open", async (...args: Parameters<typeof open>) => {
+      if (args[0] !== statusPath) return open(...args);
+      started.resolve();
+      await release.promise;
+      throw Object.assign(new Error("Receipt unavailable"), { code: "ENOENT" });
+    });
+    syncBuiltinESMExports();
+    const result = waitForRevokeCleanup(setup);
+    try {
+      await started.promise;
+      setup.clock.step(setup.clock.budget);
+      // Give the cancellation microtasks a turn while the file read stays paused.
+      const outcome = await Promise.race([result, nextTurn(undefined)]);
+      assert.equal(outcome?.confirmed, false);
+    } finally {
+      release.resolve();
+      await result;
+      paused.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 }));

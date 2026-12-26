@@ -283,10 +283,12 @@ After the host verifies the sidecar restart, it waits for a key pass. With an of
 gateway, the wait can take up to 2 minutes 40 seconds plus 50 seconds per remaining
 admitted machine. The host holds the install lock during this wait.
 
-If the output says to use `--restart-sidecar`, follow that instruction to verify teardown.
-For unconfirmed balancer cleanup, fix the named cause, wait a minute, then run plain
-`cairn revoke <node>` on the host. If the gateway was removed, restore it first.
-`Balancer cleanup confirmed` means cleanup is done, even if the plain retry exits 1.
+If registry revocation and teardown are confirmed and the gateway stayed the same,
+fix the named cleanup issue, wait a minute, then run plain `cairn revoke <node>` on
+the host. In that case, `Balancer cleanup confirmed` means cleanup is done, even
+if the plain retry exits 1. A plain retry checks balancer cleanup. Use
+`cairn revoke <node> --restart-sidecar` to verify teardown. If you only see the
+restart command, follow it. Restore the gateway first if it was removed.
 
 If cleanup reports no observed gateway key, check the gateway machine:
 
@@ -307,6 +309,6 @@ For a member gateway:
 cairn install --role member --node-id <gateway node> --model-gateway
 ```
 
-Restart its connector, wait a minute, then run plain `cairn revoke <node>` on the host.
+Restart its connector, wait a minute, then follow the retry command shown on the host.
 Don't open balancer account stores or run `teamclaude accounts`; these can expose keys.
 The registry revocation stays committed even if cleanup can't be confirmed.

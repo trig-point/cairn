@@ -34,7 +34,7 @@ type Host = { config: CairnConfig; text: string; record: InstallRecord; paths: R
   release: { root: string; digest: string } | { problem: string } };
 type Selection = { state: Host; hash: string; baseline: number; rowless: boolean };
 type VerifiedRestart = { pid: number; generation: number };
-type Observe = (reason?: string, teardown?: boolean, cleanupConfirmed?: boolean) => Promise<RevokeOutcome>;
+type Observe = (reason?: string, teardown?: boolean, cleanupConfirmed?: boolean, plainRetry?: boolean) => Promise<RevokeOutcome>;
 class RevokeRefusal extends Error {}
 
 export async function revokeMachine(nodeId: string, supplied: RevokeContext, options: { restartSidecar?: boolean } = {}): Promise<RevokeOutcome> {
@@ -75,8 +75,8 @@ export async function revokeMachine(nodeId: string, supplied: RevokeContext, opt
     const reason = errorMessage(error);
     return publicationFailure(nodeId, cleanup, error) ?? (observable ? await observed(`${reason}; rerun cairn revoke ${nodeId} --restart-sidecar`) : refused(reason));
   }
-  async function observed(reason?: string, teardown = false, cleanupConfirmed = false): Promise<RevokeOutcome> {
-    return observeRevocation(nodeId, context, selected!, cleanup, reason, teardown, cleanupConfirmed);
+  async function observed(reason?: string, teardown = false, cleanupConfirmed = false, plainRetry = false): Promise<RevokeOutcome> {
+    return observeRevocation(nodeId, context, selected!, cleanup, reason, teardown, cleanupConfirmed, plainRetry);
   }
 }
 // Neither outcome reloads: a refused write kept the old config, and an unconfirmed one may not match the registry.
@@ -87,7 +87,7 @@ function publicationFailure(nodeId: string, cleanup: RevokeOutcome["cleanup"], e
 }
 async function observeRowless(nodeId: string, context: RevokeContext, state: Host, hash: string, observed: Observe): Promise<RevokeOutcome> {
   const cleanup = await readCleanup(nodeId, context, state, hash);
-  return observed(cleanup.reason, false, cleanup.confirmed);
+  return observed(cleanup.reason, false, cleanup.confirmed, true);
 }
 function qualifyEnvironment(nodeId: string, context: RevokeContext, config: CairnConfig): void {
   if (config.daemon.nodeId === nodeId) throw new RevokeRefusal("The host cannot revoke itself");
@@ -108,7 +108,7 @@ async function finishRevoke(nodeId: string, context: RevokeContext, selected: Se
   if (outcome === "validation" || outcome === "commit") return observed(`Fix registry ${outcome}; run cairn revoke ${nodeId} --restart-sidecar`);
   const current = await readConfig(nodeId, context);
   const committed = await snapshotFor(context, state);
-  if (membershipChanged(current.config, committed, nodeId, hash)) return observed(`Membership changed; select it with cairn revoke ${nodeId}`);
+  if (membershipChanged(current.config, committed, nodeId, hash)) return observed("Membership changed");
   if (!revoked(committed, nodeId, hash)) {
     const validation = validateMachineRegistry(await Promise.all(current.config.sidecar.fleet!.machines.map(async (row) => ({ nodeId: row.nodeId, credential: await readCredential(context, row.credentialPath) }))), committed);
     if (typeof validation === "string") return observed(`Fix registry validation: ${validation}; run cairn revoke ${nodeId} --restart-sidecar`);
@@ -142,28 +142,43 @@ function gatewayChanged(before: CairnConfig["modelRelay"], after: CairnConfig["m
   return before.gatewayNodeId !== after.gatewayNodeId || before.balancers.length !== after.balancers.length
     || before.balancers.some((balancer) => !after.balancers.includes(balancer));
 }
-async function observeRevocation(nodeId: string, context: RevokeContext, selected: Selection, cleanup: RevokeOutcome["cleanup"], reason?: string, teardown = false, cleanupConfirmed = false): Promise<RevokeOutcome> {
+async function observeRevocation(nodeId: string, context: RevokeContext, selected: Selection, cleanup: RevokeOutcome["cleanup"], reason: string | undefined, teardown: boolean, cleanupConfirmed: boolean, plainRetry: boolean): Promise<RevokeOutcome> {
   const { state, hash, baseline, rowless } = selected;
   const restartAdvice = `run cairn revoke ${nodeId} --restart-sidecar`;
   try {
     const snapshot = await snapshotFor(context, state);
     const current = await readConfig(nodeId, context);
     const gatewayDiffers = gatewayChanged(state.config.modelRelay, current.config.modelRelay);
-    cleanup = gatewayDiffers ? "unconfirmed" : cleanupConfirmed ? "confirmed" : current.config.modelRelay === undefined ? "not-configured" : "unconfirmed";
+    cleanup = observedCleanup(current.config.modelRelay, gatewayDiffers, cleanupConfirmed);
     const changed = membershipChanged(current.config, snapshot, nodeId, hash);
     const unchanged = current.text === state.text && snapshot.admitted.some((entry) => entry.nodeId === nodeId && entry.secretHash === hash) && !snapshot.admitted.some((entry) => entry.nodeId === nodeId && entry.secretHash !== hash);
     const confirmed = snapshot.generation >= baseline && revoked(snapshot, nodeId, hash) && !changed;
-    if (changed && !unchanged && !reason?.startsWith("Membership changed;")) reason = `Membership changed; select it with cairn revoke ${nodeId}`;
+    if (changed && !unchanged && !reason?.startsWith("Membership changed")) reason = "Membership changed";
     if (!confirmed && reason === undefined) reason = "Registry revocation unconfirmed";
-    if (gatewayDiffers) reason = [reason, current.config.modelRelay === undefined ? "Gateway configuration removed; restore it first" : "Gateway configuration changed"].filter(Boolean).join("; ");
-    if (cleanup === "unconfirmed" && (teardown || gatewayDiffers || reason !== undefined)) {
-      const retry = `fix the named cause, wait a minute, then run plain cairn revoke ${nodeId}; Balancer cleanup confirmed means done`;
-      reason = [reason, retry].filter(Boolean).join("; ");
-    }
-    if (!(confirmed && teardown && !gatewayDiffers) && !reason?.includes(restartAdvice)) reason = [reason, restartAdvice].filter(Boolean).join("; ");
-    return { ...observation(nodeId, cleanup, confirmed ? rowless ? "already-revoked" : "revoked" : "unconfirmed", reason),
+    const gatewayReason = gatewayDiffers ? describeGatewayChange(current.config.modelRelay) : undefined;
+    const advice = retryAdvice(nodeId, cleanup, confirmed && !gatewayDiffers, teardown, plainRetry, reason, restartAdvice);
+    const registry = confirmed ? (rowless ? "already-revoked" : "revoked") : "unconfirmed";
+    const messages = [reason, gatewayReason, advice].filter(Boolean);
+    return { ...observation(nodeId, cleanup, registry, messages.length > 0 ? messages.join("; ") : undefined),
       teardown: confirmed && teardown ? "confirmed" : "unconfirmed", complete: confirmed && teardown && cleanup !== "unconfirmed", generation: snapshot.generation };
   } catch (error) { return observation(nodeId, cleanup, "unconfirmed", [errorMessage(error), reason, reason?.includes(restartAdvice) ? undefined : restartAdvice].filter(Boolean).join("; ")); }
+}
+function observedCleanup(gateway: CairnConfig["modelRelay"], gatewayDiffers: boolean, confirmed: boolean): RevokeOutcome["cleanup"] {
+  if (gatewayDiffers) return "unconfirmed";
+  if (confirmed) return "confirmed";
+  return gateway === undefined ? "not-configured" : "unconfirmed";
+}
+function describeGatewayChange(gateway: CairnConfig["modelRelay"]): string {
+  return gateway === undefined ? "Gateway configuration removed; restore it first" : "Gateway configuration changed";
+}
+function retryAdvice(nodeId: string, cleanup: RevokeOutcome["cleanup"], registryAndGatewayConfirmed: boolean, teardown: boolean, plainRetry: boolean, reason: string | undefined, restartAdvice: string): string | undefined {
+  if (registryAndGatewayConfirmed && teardown) {
+    return cleanup === "unconfirmed" ? `Fix the named cause, wait a minute, then run plain cairn revoke ${nodeId}. Balancer cleanup confirmed means done` : undefined;
+  }
+  if (plainRetry && registryAndGatewayConfirmed && cleanup !== "not-configured") {
+    return `For balancer cleanup, run plain cairn revoke ${nodeId}. To verify teardown, ${restartAdvice}`;
+  }
+  return reason?.includes(restartAdvice) ? undefined : restartAdvice;
 }
 function observation(nodeId: string, cleanup: RevokeOutcome["cleanup"], registry: RevokeOutcome["registry"], reason?: string): RevokeOutcome {
   if (registry === "unconfirmed" && cleanup === "confirmed") cleanup = "unconfirmed";
