@@ -275,3 +275,89 @@ void test("a photo is attached like a picked image, and a camera closed without 
     await previews.nth(1).waitFor({ state: "detached" });
   });
 });
+
+type SurfaceState = "ready" | "noImages" | "asked" | "stale";
+
+/** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
+async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  await page.goto(sharedWebTestServerUrl() + "/", { waitUntil: "load" });
+  const show = (state: SurfaceState): Promise<void> => page.evaluate(async ({ origin, next }) => {
+    const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
+    const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
+    const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"LiveNoQuestion" | "LiveQuestionWithTextField", { args: AgentSurfaceProps }>;
+    await import(`${origin}/src/styles.css`);
+    const held = window as unknown as { surfaceRoot?: ReturnType<typeof createRoot>; surfaceSent: string[] };
+    if (held.surfaceRoot === undefined) {
+      const host = document.createElement("div");
+      host.style.height = "100vh";
+      document.body.replaceChildren(host);
+      held.surfaceRoot = createRoot(host);
+      held.surfaceSent = [];
+    }
+    const record = (kind: string) => (text: string): boolean => held.surfaceSent.push(`${kind}:${text}`) > 0;
+    const changes = {
+      ready: {},
+      noImages: { attachmentsAvailable: false },
+      asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question },
+      stale: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "stale" as const } },
+    }[next];
+    await act(() => held.surfaceRoot!.render(createElement(AgentSurface, {
+      ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: record("answer"), ...changes,
+    })));
+  }, { origin: sharedWebTestServerUrl(), next: state });
+  await show("ready");
+  return { page, show, sent: () => page.evaluate(() => (window as unknown as { surfaceSent: string[] }).surfaceSent) };
+}
+
+const PHOTO = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64") };
+
+async function openCamera(page: Page): Promise<Awaited<ReturnType<Page["waitForEvent"]>>> {
+  await page.getByRole("button", { name: "Attach image" }).tap();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Take photo" }).tap();
+  return chooser;
+}
+
+void test("a photo still arrives when image support drops and returns while the camera is open", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const camera = await openCamera(page);
+    await show("noImages");
+    await show("ready");
+    await camera.setFiles(PHOTO);
+    await page.getByRole("img", { name: "photo.png" }).waitFor();
+  });
+});
+
+void test("a photo that arrives under a text question is refused and leaves where the typed text goes", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show, sent } = await openChangingSurface(browser);
+    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+    const camera = await openCamera(page);
+    await show("asked");
+    await camera.setFiles(PHOTO);
+    await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
+    await page.getByRole("combobox", { name: "Message to the agent" }).press("Enter");
+    assert.deepEqual(await sent(), [], "the prompt text does not become the answer");
+    await show("ready");
+    await page.getByRole("combobox", { name: "Message to the agent" }).press("Enter");
+    assert.deepEqual(await sent(), ["prompt:Look."]);
+  });
+});
+
+void test("the choice stays closed after image support returns, and its lines are disabled with the composer", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    const take = page.getByRole("button", { name: "Take photo" });
+    await page.getByRole("button", { name: "Attach image" }).tap();
+    await take.waitFor();
+    await show("stale");
+    assert.deepEqual([await take.isDisabled(), await page.getByRole("button", { name: "Choose photo" }).isDisabled()], [true, true]);
+    await show("noImages");
+    await show("ready");
+    assert.equal(await take.count(), 0);
+  });
+});

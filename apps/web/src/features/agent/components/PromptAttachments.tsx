@@ -123,6 +123,11 @@ export function useComposerImages(options: Readonly<{
     if (files.length === 0) {
       return;
     }
+    // A camera can return after support dropped or a question opened; adding then would reroute the typed text.
+    if (!options.attachmentsAvailable) {
+      options.onNotice("Photo not added");
+      return;
+    }
     // Adding an image is choosing where the draft goes, as typing is.
     options.onRouteChosen();
     void addFiles(files).then(options.onNotice);
@@ -204,8 +209,9 @@ export function AttachImageButton({
   const cameraRef = useRef<HTMLInputElement>(null);
   const touch = useCoarsePointer();
   const [choosing, setChoosing] = useState(false);
-  if (!visible) {
-    return null;
+  // A menu left open when support dropped must not reappear when it returns.
+  if (!visible && choosing) {
+    setChoosing(false);
   }
   const picked = (changeEvent: ChangeEvent<HTMLInputElement>): void => {
     const files = Array.from(changeEvent.currentTarget.files ?? []);
@@ -238,37 +244,38 @@ export function AttachImageButton({
         tabIndex={-1}
         type="file"
       />
+      {/* Mounted without the button too, so a photo from an already open camera is not lost. */}
       {touch ? (
-        <>
-          <input
-            accept={ACCEPTED_IMAGES}
-            aria-hidden="true"
-            capture="environment"
-            className="hidden"
-            data-prompt-camera-input
-            onChange={picked}
-            ref={cameraRef}
-            tabIndex={-1}
-            type="file"
-          />
-          <Popover open={choosing} onOpenChange={setChoosing}>
-            <PopoverTrigger asChild>
-              <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach">
-                <ImageIcon aria-hidden className="size-5!" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" aria-label="Attach image" className="flex w-auto min-w-44 flex-col p-1" side="top">
-              <Button className="min-h-11 justify-start" onClick={() => open(cameraRef)} type="button" variant="ghost">
-                <Camera aria-hidden />
-                Take photo
-              </Button>
-              <Button className="min-h-11 justify-start" onClick={() => open(inputRef)} type="button" variant="ghost">
-                <ImageIcon aria-hidden />
-                Choose photo
-              </Button>
-            </PopoverContent>
-          </Popover>
-        </>
+        <input
+          accept={ACCEPTED_IMAGES}
+          aria-hidden="true"
+          capture="environment"
+          className="hidden"
+          data-prompt-camera-input
+          onChange={picked}
+          ref={cameraRef}
+          tabIndex={-1}
+          type="file"
+        />
+      ) : null}
+      {!visible ? null : touch ? (
+        <Popover open={choosing} onOpenChange={setChoosing}>
+          <PopoverTrigger asChild>
+            <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach">
+              <ImageIcon aria-hidden className="size-5!" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" aria-label="Attach image" className="flex w-auto min-w-44 flex-col p-1" side="top">
+            <Button className="min-h-11 justify-start" disabled={disabled} onClick={() => open(cameraRef)} type="button" variant="ghost">
+              <Camera aria-hidden />
+              Take photo
+            </Button>
+            <Button className="min-h-11 justify-start" disabled={disabled} onClick={() => open(inputRef)} type="button" variant="ghost">
+              <ImageIcon aria-hidden />
+              Choose photo
+            </Button>
+          </PopoverContent>
+        </Popover>
       ) : (
         <Button {...buttonProps} aria-label="Attach image" data-walk="agent-attach" onClick={() => open(inputRef)}>
           <ImageIcon aria-hidden className="size-5!" />
