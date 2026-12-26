@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 
-import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency, testEnvironment, vitestShard } from "./run-package-tests.mts";
+import { ciTestBudget, defaultTestConcurrency, main, packageTestOptions, readTestConcurrency, testEnvironment, testsWereGreen, vitestShard } from "./run-package-tests.mts";
 
 const webVariables = ["CAIRN_WEB_TEST_CONCURRENCY", "CAIRN_TEST_CONCURRENCY"];
 
@@ -229,4 +229,87 @@ void test("a test script or Vitest config that skips the shard helpers is report
   writeFileSync(join(root, "sharded.config.mjs"), `import { vitestShard } from "${helpers}";\nexport default { test: vitestShard(["src/**/*.test.ts"]) };\n`);
   assert.equal(await shardSplitProblem(context, root, "sharded.config.mjs"), undefined);
   assert.equal(process.env.CAIRN_TEST_SHARD?.includes("2/2") ?? false, false);
+});
+
+const cutOff = 'writeFileSync(join(process.env.NODE_V8_COVERAGE, "coverage-1-1700000000000-0.json"), "{\\"result\\":[");';
+
+/** Runs one probe file through main() with coverage on; returns what the run left behind. */
+function coverageRun(context: TestContext, body: string, runnerModule?: string) {
+  const root = mkdtempSync(join(tmpdir(), "run-package-tests-coverage-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = ['import { writeFileSync } from "node:fs";', 'import { join } from "node:path";', 'import { after, describe, test } from "node:test";', body];
+  writeFileSync(join(root, "probe.test.mts"), `${source.join("\n")}\n`);
+  const environment: NodeJS.ProcessEnv = { ...process.env, CAIRN_COVERAGE_DIR: join(root, "coverage"), RUNNER_TEMP: join(root, "runner"), npm_package_name: "@cairn/coverage-probe" };
+  for (const name of ["NODE_TEST_CONTEXT", "CAIRN_NIGHTLY_FAILURES_FILE", "CAIRN_TEST_SHARD"]) delete environment[name];
+  context.mock.property(process, "env", environment);
+  const written: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { written.push(String(chunk)); return write(chunk); });
+  const reporter = new URL("./test-file-progress.mts", import.meta.url).href;
+  // --import does not reach the node --test runner, but a reporter is loaded in it.
+  const extra = runnerModule === undefined ? [] : [`--test-reporter=${pathToFileURL(join(root, "runner.mjs")).href}`, "--test-reporter-destination=stdout"];
+  if (runnerModule !== undefined) writeFileSync(join(root, "runner.mjs"), runnerModule);
+  const exit = main(["--test", `--test-reporter=${reporter}`, "--test-reporter-destination=stdout", ...extra, `${root.replaceAll("\\", "/")}/*.test.mts`], environment);
+  const left = globSync("**/node-test.*", { cwd: join(root, "coverage") }).map((file) => basename(file)).sort();
+  return { exit, left, printed: written.join("") };
+}
+
+void test("a cut-off coverage file leaves a green run green and says coverage was not measured", (context) => {
+  const run = coverageRun(context, `void test("green", () => { ${cutOff} });`);
+  assert.deepEqual([run.exit, run.left], [0, ["node-test.not-measured"]]);
+  assert.match(run.printed, /^Coverage not measured: the tests passed, but the V8 coverage file coverage-1-1700000000000-0\.json was cut off/mu);
+});
+
+for (const [name, body] of [
+  ["a failed test", `void test("cut", () => { ${cutOff} }); void test("red", () => { throw new Error("red"); });`],
+  ["a crashed test file", `${cutOff} process.exit(3);`],
+  ["a failed suite hook that no count shows", `describe("suite", () => { after(() => { throw new Error("hook"); }); test("cut", () => { ${cutOff} }); });`],
+] as const) {
+  void test(`a cut-off coverage file does not excuse ${name}`, (context) => {
+    const run = coverageRun(context, body);
+    assert.equal(run.exit, 1);
+    assert.doesNotMatch(run.printed, /Coverage not measured/u);
+    assert.ok(!run.left.includes("node-test.not-measured"));
+  });
+}
+
+void test("a green run whose lcov file is empty with no cut-off coverage file stays red", (context) => {
+  const run = coverageRun(context, 'void test("green", () => { writeFileSync(join(process.env.NODE_V8_COVERAGE, "coverage-1-1700000000000-0.json"), "{}"); });');
+  assert.equal(run.exit, 1);
+  assert.ok(!run.left.includes("node-test.not-measured"));
+});
+
+const guardUrl = new URL("./test-process-guard.mts", import.meta.url).href;
+/** A runner module that loads the guard with its own folder, then fails it as `failure` says. */
+const guardedRunner = (failure: string) => [
+  'import { writeFileSync } from "node:fs";',
+  'import { join } from "node:path";',
+  "delete process.env.CAIRN_TEST_PROCESS_GUARD_DIR;",
+  `const { failRun } = await import(${JSON.stringify(guardUrl)});`,
+  failure,
+  "export default async function* (source) { for await (const event of source) void event; }",
+].join("\n");
+
+for (const [name, failure] of [
+  ["from its exit listener, after the verdict", 'writeFileSync(join(process.env.CAIRN_TEST_PROCESS_GUARD_DIR, "unowned.log"), "docker info\\n");'],
+  ["before the verdict is written", "failRun();"],
+] as const) {
+  void test(`a cut-off coverage file does not excuse a guard failure in the runner ${name}`, (context) => {
+    const run = coverageRun(context, `void test("green", () => { ${cutOff} });`, guardedRunner(failure));
+    assert.deepEqual([run.exit, run.left.includes("node-test.not-measured")], [1, false]);
+    assert.doesNotMatch(run.printed, /Coverage not measured/u);
+  });
+}
+
+void test("a guard failure signed by a test child leaves the cut-off run excused", (context) => {
+  const run = coverageRun(context, `void test("green", async () => { ${cutOff} (await import(${JSON.stringify(guardUrl)})).failRun(); process.exitCode = 0; });`);
+  assert.deepEqual([run.exit, run.left], [0, ["node-test.not-measured"]]);
+});
+
+void test("a green verdict another process wrote is not green", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "run-package-tests-verdict-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const verdict = join(directory, "verdict.json");
+  writeFileSync(verdict, JSON.stringify({ pid: 41, green: true }));
+  assert.deepEqual([testsWereGreen(verdict, 41), testsWereGreen(verdict, 42)], [true, false]);
 });
