@@ -477,25 +477,12 @@ export async function saveAgentSwitch(path: string, candidate: AgentIdentityReco
   { hadRecord = false, assertWanted = () => undefined }: SaveSwitchChecks = {}): Promise<SaveSwitchOutcome> {
   let outcome: SaveSwitchOutcome = { kind: "saved", switch: candidate.switch };
   await mutateAgentIdentities(path, (records) => {
-    const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
-    if (same?.switch !== undefined) {
-      outcome = { kind: "saved", switch: same.switch };
+    const found = saveTarget(records, candidate, hadRecord);
+    if ("kind" in found) {
+      outcome = found;
       return false;
     }
-    const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
-    if (owners.length > 1) {
-      outcome = { kind: "session-held-twice" };
-      return false;
-    }
-    if (owners.length === 0 && hadRecord) {
-      outcome = { kind: "conversation-changed" };
-      return false;
-    }
-    const [id, owner] = owners[0] ?? [candidate.cairnAgentId, storedOf(candidate)];
-    if (owner.switch !== undefined && owner.switch.state !== "closed" && owners.length > 0) {
-      outcome = { kind: "another-open" };
-      return false;
-    }
+    const [id, owner] = found;
     const { lastName, lastBoundTerminalId, lastBoundPaneId, launchSettings, permissionMode } = candidate;
     assertWanted();
     records.set(id, { ...owner, switch: candidate.switch,
@@ -509,6 +496,18 @@ export async function saveAgentSwitch(path: string, candidate: AgentIdentityReco
     outcome = { kind: "store-unreadable", reason };
   });
   return outcome;
+}
+
+/** The record the switch goes on, or why it goes on none. */
+function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>,
+  hadRecord: boolean): SaveSwitchOutcome | readonly [string, StoredRecord] {
+  const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
+  if (same?.switch !== undefined) return { kind: "saved", switch: same.switch };
+  const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
+  if (owners.length > 1) return { kind: "session-held-twice" };
+  const [owner] = owners;
+  if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
+  return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
 }
 
 /** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */

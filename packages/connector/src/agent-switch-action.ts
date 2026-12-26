@@ -1,5 +1,5 @@
 import {
-  AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitchActionPayload, type AgentSwitchActionResult, type RawAgentSnapshot,
+  AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
 import {
@@ -49,21 +49,7 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   const stored = await identities.read();
   if (stored.kind !== "ok") throw refuse("launch-precondition-failed", WORDS.unreadable);
   const owner = stored.records.find((record) => record.switch?.id === payload.switchId);
-  if (payload.step === "cancel") {
-    const saved = owner?.switch;
-    if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
-    const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
-    if (missing === "waiting") throw refuse("busy", WORDS.waiting);
-    if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
-    if (missing === "cancelled") {
-      return { switch: shownSwitch(saved.state === "closed" ? saved : { ...saved, state: "closed", reason: "cancelled" }) };
-    }
-    const outcome = await cancelSwitch(payload.switchId, assertWanted);
-    if (outcome.kind === "cancelled") return { switch: shownSwitch(outcome.switch) };
-    if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
-    if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
-    throw refuse("launch-precondition-failed", WORDS.unreadable);
-  }
+  if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps) };
   if (payload.step !== "save") throw refuse("unsupported-action", WORDS.notBuilt);
   // Answered before anything is read from the pane: the agent may be gone by the time the request is repeated.
   if (owner?.switch !== undefined) return { switch: shownSwitch(owner.switch) };
@@ -74,6 +60,22 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   if (outcome.kind === "another-open") throw refuse("busy", WORDS.open);
   if (outcome.kind === "conversation-changed") throw refuse("launch-precondition-failed", WORDS.changed);
   throw refuse("launch-precondition-failed", outcome.kind === "session-held-twice" ? WORDS.twice : WORDS.unreadable);
+}
+
+async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
+  cancelSwitch: NonNullable<SwitchStore["cancelSwitch"]>, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
+  const { refuse, assertWanted = () => undefined } = deps;
+  const saved = owner?.switch;
+  if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
+  const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
+  if (missing === "waiting") throw refuse("busy", WORDS.waiting);
+  if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
+  if (missing === "cancelled") return shownSwitch(saved.state === "closed" ? saved : { ...saved, state: "closed", reason: "cancelled" });
+  const outcome = await cancelSwitch(switchId, assertWanted);
+  if (outcome.kind === "cancelled") return shownSwitch(outcome.switch);
+  if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
+  if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
+  throw refuse("launch-precondition-failed", WORDS.unreadable);
 }
 
 function sameConversation(record: AgentIdentityRecord, sessionId: string): boolean {
@@ -131,6 +133,17 @@ export type SwitchSettleDependencies = Readonly<{
 /** A start-time read starts PowerShell on Windows; it is only there to notice a PID used again. */
 const BIRTH_READ_EVERY_MS = 60_000;
 
+/** Undefined where the process was not read this time, or could not be. */
+async function checkedBirth(saved: SavedSwitch, deps: SwitchSettleDependencies): Promise<ProcessIdentity | "gone" | undefined> {
+  if (!deps.processExists(saved.process.pid)) return "gone";
+  const now = deps.nowMs();
+  const last = deps.lastReads.get(saved.id) ?? -Infinity;
+  // Once more as the deadline passes, which only a confirmed process may end the switch at.
+  if (now - last < BIRTH_READ_EVERY_MS && !(now >= saved.deadlineAtMs && last < saved.deadlineAtMs)) return undefined;
+  deps.lastReads.set(saved.id, now);
+  return await deps.readBirth(saved.process.pid);
+}
+
 /** A process that cannot be read is neither alive nor gone, so its switch waits. */
 export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promise<void> {
   const { identities } = deps;
@@ -142,15 +155,7 @@ export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promi
   for (const id of deps.lastReads.keys()) if (!open.has(id)) deps.lastReads.delete(id);
   for (const saved of stored.records.map((record) => record.switch)) {
     if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
-    let birth: ProcessIdentity | "gone" | undefined = "gone";
-    if (deps.processExists(saved.process.pid)) {
-      const now = deps.nowMs();
-      const last = deps.lastReads.get(saved.id) ?? -Infinity;
-      // Once more as the deadline passes, which only a confirmed process may end the switch at.
-      if (now - last < BIRTH_READ_EVERY_MS && !(now >= saved.deadlineAtMs && last < saved.deadlineAtMs)) continue;
-      deps.lastReads.set(saved.id, now);
-      birth = await deps.readBirth(saved.process.pid);
-    }
+    const birth = await checkedBirth(saved, deps);
     if (birth === undefined) continue;
     const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
     if (alive && deps.nowMs() < saved.deadlineAtMs) continue;

@@ -1358,13 +1358,13 @@ void test("a paid conversation with no way to stay paid is refused once, not tri
   assert.deepEqual([made.reasons(), made.state.started.length], [["paid key"], 1]);
 });
 
-const SWITCHES = {
+const SWITCHES = new Map<string, object | undefined>(Object.entries({
   none: undefined,
   waiting: {},
   "waiting, process gone": { goneAtMs: 5 },
   stopped: { state: "stopped", reason: "start-unconfirmed", goneAtMs: 5 },
   closed: { state: "closed", reason: "not-stopped" },
-} as const;
+}));
 
 const switched = (changes: object) => ({ id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: sessionOf(1),
   home: { paneId: "w1:p1", terminalId: "old-1", cwd: FOLDER }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 900_000,
@@ -1384,7 +1384,7 @@ async function bindList(path: string, agents: readonly RawAgentSnapshot[], count
  */
 void test("an open switch, a Herdr restart, a left conversation, cancel and dismiss leave every other agent's restore alone", async (context) => {
   const second = agent(2, "old-2");
-  const table: Record<keyof typeof SWITCHES, Record<string, string>> = {
+  const table: Record<string, Record<string, string>> = {
     none: {
       restart: "1,2 none tried", "ended by hand": "2 none unmarked", clear: "2 none marked", "resume of another record": "3,2 none unmarked",
       "another agent": "1,2 none tried", dismiss: "2 none unmarked",
@@ -1410,21 +1410,29 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       cancel: "2 none unmarked", dismiss: "2 none unmarked",
     },
   };
-  const got: Record<string, Record<string, string>> = {};
+  const got = new Map<string, Map<string, string>>();
   for (const [state, cells] of Object.entries(table)) {
+    const row = new Map<string, string>();
+    got.set(state, row);
     for (const event of Object.keys(cells)) {
-      const changes = SWITCHES[state as keyof typeof SWITCHES];
+      row.set(event, await cell(state, event));
+    }
+  }
+  assert.deepEqual(Object.fromEntries([...got].map(([state, row]) => [state, Object.fromEntries(row)])), table);
+
+  async function cell(state: string, event: string): Promise<string> {
+      const changes = SWITCHES.get(state);
       const first = record(1, changes === undefined ? {} : { switch: switched(changes) });
       const other = event === "resume of another record" ? [record(3, { attached: undefined as never, lastBoundTerminalId: "gone-3", lastBoundPaneId: "w9:p9" })] : [];
       const made = await rig(context, [first, record(2, { lastBoundTerminalId: "old-2" }), ...other]);
       const counts = { since: new Map<string, number>() };
-      const lists: Record<string, readonly RawAgentSnapshot[]> = {
+      const lists = new Map<string, readonly RawAgentSnapshot[]>(Object.entries({
         "ended by hand": [second],
         clear: [agent(1, "old-1", "w1:p1", sessionOf(9)), second],
         "resume of another record": [{ ...agent(1, "old-1", "w1:p1", sessionOf(3)), cwd: FOLDER }, second],
         "another agent": [{ ...newCodex, terminal_id: "old-1" }, second],
-      };
-      const before = lists[event];
+      }));
+      const before = lists.get(event);
       if (before !== undefined) await bindList(made.path, before, counts, 0);
       if (event === "ended by hand") await bindList(made.path, before!, counts, 60_000);
       // Herdr restores a pane with the conversation it last held.
@@ -1443,10 +1451,8 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       const started = made.state.started.map((target) => Number(target.sessionId.slice(-2))).sort((a, b) => (a === 2 ? 1 : b === 2 ? -1 : a - b));
       const shown = after.switch === undefined ? "none" : [after.switch.state, after.switch.reason].filter(Boolean).join(":");
       const mark = after.attached === undefined ? "unmarked" : after.attached.tried === undefined ? "marked" : "tried";
-      (got[state] ??= {})[event] = `${started.join(",")} ${shown} ${mark}`;
-    }
+      return `${started.join(",")} ${shown} ${mark}`;
   }
-  assert.deepEqual(got, table);
 });
 
 void test("the not-back entry carries the open switch, and neither the paid key's name nor the route", async (context) => {
