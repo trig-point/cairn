@@ -39,8 +39,8 @@ void test("SavedLaneTemplates makes a template with a type and folder one click,
 });
 
 void test("draftFromTemplate fills the form with the template's exact name; templateFromDraft needs a type and folder", () => {
-  const draft = draftFromTemplate({ id: "M5 Dev", machine: "m5", kind: "claude", folder: "/dev", model: "opus", effort: "xhigh" });
-  assert.deepEqual(draft, { ...emptySpawnDraft, machine: "m5", name: "m5-dev", kind: "claude", workingDirectory: "/dev", model: "opus", effort: "xhigh", numberTakenName: true });
+  const draft = draftFromTemplate({ id: "Box Dev", machine: "box", kind: "claude", folder: "/dev", model: "opus", effort: "xhigh" });
+  assert.deepEqual(draft, { ...emptySpawnDraft, machine: "box", name: "box-dev", kind: "claude", workingDirectory: "/dev", model: "opus", effort: "xhigh", numberTakenName: true });
   assert.equal(draftFromTemplate({ id: "x", kind: "codex", folder: "/dev" }).name, "x");
   assert.equal(draftFromTemplate({ id: "9", kind: "codex", folder: "/dev" }).name, "lane");
   assert.equal(draftFromTemplate({ id: "x".repeat(200), kind: "codex", folder: "/dev" }).name, "x".repeat(AGENT_NAME_MAX_LENGTH));
