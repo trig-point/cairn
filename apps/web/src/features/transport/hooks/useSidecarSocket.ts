@@ -17,7 +17,8 @@ import {
   isOpaqueTransportFailure,
   isUnauthenticatedFailure,
   isNamedHelloRefusal,
-  parseServerMessageFrame,
+  decodeServerMessageFrame,
+  parseDecodedServerMessageFrame,
   probeSidecarReachability,
   type ClientHelloFailure,
   type OpaquePreHelloGate,
@@ -25,6 +26,7 @@ import {
   type SignInExpiryGuard,
 } from "../hello.ts";
 import { readResumeToken } from "../ownerIdentity.ts";
+import { isTransportReportReply } from "../transport-report-queue.ts";
 import { createSidecarSocketProtocols } from "../sidecar.ts";
 
 import {
@@ -167,7 +169,7 @@ export function useSidecarSocket(
   }, []);
 
   opaquePreHelloGateRef.current ??= createOpaquePreHelloGate({
-    probe: () => probeSidecarReachability(socketUrlRef.current, undefined, undefined, signInExpiry !== undefined),
+    probe: async () => (await probeSidecarReachability(socketUrlRef.current, undefined, undefined, signInExpiry !== undefined)).reading,
     signInExpiry,
     onRefused: (failureCount) => {
       reportFailure({
@@ -242,10 +244,12 @@ export function useSidecarSocket(
     cancelCurrentHelloExchange();
   }, [cancelCurrentHelloExchange]);
 
-  const handleMessage = useCallback((messageEvent: MessageEvent): void => {
+  const handleMessage = useCallback((messageEvent: MessageEvent, hostAnswered?: () => void): void => {
     let message: ServerMessage;
     try {
-      message = parseServerMessageFrame(messageEvent.data, negotiatedVersionRef.current);
+      const frame = decodeServerMessageFrame(messageEvent.data);
+      if (isTransportReportReply(frame)) return;
+      message = parseDecodedServerMessageFrame(frame, negotiatedVersionRef.current);
     } catch (error: unknown) {
       const parseFailure: ClientHelloFailure = {
         type: "parse-failed",
@@ -265,6 +269,7 @@ export function useSidecarSocket(
       return;
     }
 
+    if ("requestId" in message && message.requestId !== undefined) hostAnswered?.();
     const exchange = helloExchangeRef.current;
     if (exchange === null) {
       reportFailure({
@@ -330,6 +335,7 @@ export function useSidecarSocket(
   const socketOptions: UseAgentSocketOptions = {
     ...agentSocketOptions,
     protocols: socketProtocols,
+    reportTransport: "terminal",
     callbacks,
   };
   const {
