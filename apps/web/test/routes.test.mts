@@ -27,16 +27,18 @@ interface ProductionRouterModule {
 
 let productionRouterModule!: ProductionRouterModule;
 let markdownModule!: typeof import("@cairn/chat-view/AgentMarkdown");
+let corpusView!: typeof import("../src/features/corpus/markdown-view.tsx");
 let architectureLevels!: typeof import("../src/features/architecture/levels.ts");
 let architectureModel!: typeof import("../src/features/architecture/cairnArchitecture.ts");
 
 before(async function setupProductionRouterModule() {
-  [productionRouterModule, markdownModule, architectureLevels, architectureModel] = await loadWebSsrModules([
+  [productionRouterModule, markdownModule, architectureLevels, architectureModel, corpusView] = await loadWebSsrModules([
     "/src/app/router.tsx",
     "@cairn/chat-view/AgentMarkdown",
     "/src/features/architecture/levels.ts",
     "/src/features/architecture/cairnArchitecture.ts",
-  ]) as [ProductionRouterModule, typeof markdownModule, typeof architectureLevels, typeof architectureModel];
+    "/src/features/corpus/markdown-view.tsx",
+  ]) as [ProductionRouterModule, typeof markdownModule, typeof architectureLevels, typeof architectureModel, typeof corpusView];
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 function matchRouteIds(initialEntry: string): string[] {
@@ -150,4 +152,50 @@ void test("unclosed raw chat markup leaves later Corpus links and local path mar
     assert.equal((markup.match(/data-chat-path="reports\/local.md"/gu) ?? []).length, 2, text);
     assert.equal((markup.match(/data-chat-local-link=/gu) ?? []).length, 1, text);
   }
+});
+
+/** The text a reader sees and copies, read back from static markup. */
+function shownText(element: ReturnType<typeof createElement>): string {
+  return renderToStaticMarkup(element)
+    .replace(/<[^>]*>/gu, "")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&quot;/gu, "\"")
+    .replace(/&#x27;/gu, "'")
+    .replace(/&amp;/gu, "&")
+    .trim();
+}
+
+const WINDOWS_PATH_MESSAGES: ReadonlyArray<readonly [message: string, shown: string]> = [
+  [String.raw`Saved to C:\work\.cache\_old\(1)\[a]\#2\-b.mp4.`, String.raw`Saved to C:\work\.cache\_old\(1)\[a]\#2\-b.mp4.`],
+  [String.raw`- C:\work\.cache\_old\[a]`, String.raw`C:\work\.cache\_old\[a]`],
+  [String.raw`## Output in C:\work\.cache`, String.raw`Output in C:\work\.cache`],
+  [`| File |\n|---|\n| ${String.raw`C:\work\.cache\_a\(b)`}|`, `File${String.raw`C:\work\.cache\_a\(b)`}`],
+  [`| ${String.raw`C:\work\|`} next |\n|---|`, String.raw`C:\work| next`],
+  [String.raw`[C:\work\.cache](https://docs.invalid)`, String.raw`C:\work\.cache`],
+  [String.raw`Share \\server\share\.hidden\_x is up`, String.raw`Share \\server\share\.hidden\_x is up`],
+  [String.raw`In C:\Program Files\My App\.config now`, String.raw`In C:\Program Files\My App\.config now`],
+  [String.raw`\*not bold\* C:\work\.cache and \*not bold\*`, String.raw`*not bold* C:\work\.cache and *not bold*`],
+  [String.raw`**C:\work\.cache** (C:\work\_a).`, String.raw`C:\work\.cache (C:\work\_a).`],
+  ["Run `C:\\work\\.cache` now", "Run C:\\work\\.cache now"],
+  [`${String.raw`C:\work\.cache` + "\\"}\nnext`, `${String.raw`C:\work\.cache` + "\\"}\nnext`],
+];
+
+void test("a Windows path in an agent's message is shown with every backslash the agent wrote", () => {
+  for (const [message, shown] of WINDOWS_PATH_MESSAGES) {
+    assert.equal(shownText(createElement(markdownModule.AgentMarkdown, { text: message })), shown, message);
+  }
+});
+
+void test("a local document path keeps its backslashes, bare or as a link's target", () => {
+  const path = String.raw`C:\work\.notes\_plan.md`;
+  for (const text of [`Read ${path} first`, `[plan](${path})`]) {
+    const markup = renderToStaticMarkup(createElement(markdownModule.AgentMarkdown, { text }));
+    assert.equal(/data-chat-path="([^"]*)"/u.exec(markup)?.[1], path, text);
+  }
+});
+
+void test("the corpus reader shows a Windows path with every backslash", () => {
+  const path = String.raw`C:\work\.cache\_old`;
+  assert.equal(shownText(createElement(corpusView.MarkdownView, { markdown: `Saved to ${path}` })), `Saved to ${path}`);
 });

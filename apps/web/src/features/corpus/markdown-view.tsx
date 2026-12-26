@@ -15,6 +15,7 @@ import {
 import {useReaderAlign} from "./adapters/use-reader-align.ts";
 import {isSameOriginAddress, rehypeImagesAsLinks, type ImagePolicy} from "@cairn/chat-view/markdownImages";
 import {MermaidDiagram} from "./mermaid-diagram.tsx";
+import {remarkWindowsPaths} from "@cairn/chat-view/windowsPaths";
 import {remarkWikilink, WIKILINK_INTERNAL_SCHEME} from "./remark-wikilink.ts";
 import type {WikiResolution} from "./core/index.ts";
 
@@ -90,7 +91,7 @@ export function MarkdownView({
 
 	const rehypePlugins = useMemo(() => rehypePluginsFor(imageBaseDir), [imageBaseDir]);
 	const remarkPlugins = useMemo(
-		() => (wikilinkResolver ? [remarkGfm, remarkWikilink(wikilinkResolver)] : [remarkGfm]),
+		() => (wikilinkResolver ? [remarkGfm, remarkWindowsPaths, remarkWikilink(wikilinkResolver)] : [remarkGfm, remarkWindowsPaths]),
 		[wikilinkResolver],
 	);
 	const scrollToHeading = useCallback((slug: string) => {

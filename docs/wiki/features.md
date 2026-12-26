@@ -27,6 +27,8 @@ shows the departure page.
   `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
   `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
+- A Windows path in a message, one that starts with a drive such as `C:\` or with `\\server\share`,
+  shows every backslash the agent wrote. Markdown's backslash escapes work everywhere else.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
   (`Rewound here · messages above were abandoned`).
