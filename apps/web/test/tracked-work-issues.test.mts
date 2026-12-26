@@ -572,19 +572,6 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
       { ticket: "CAI-2", step: "clean-up", about: "head abc", firstSeen: "T4", until: "T5", untilAtLatest: true, seen: [{ at: "T6", what: "merged", about: "abc" }], notRead: [] },
     ] },
   };
-  const fellBack = "Board setting fields that fell back: limit";
-  const view = boardTabView(list, "muse", (time) => time);
-  assert.deepEqual(view.notes, [fellBack, "Recorded 1 h of the last 7 days (0%)", "2 more left out", "Entries that cannot be read: CAI-9 and 1 more"]);
-  assert.deepEqual(view.rows?.map(({ ticket, what, clear, since }) => [ticket, what, clear, since]), [
-    [null, "Stop: Plan not read", "To clear: Get the plan read again", "since T1"],
-    ["CAI-1", "Step: Start the build", null, "since T2"],
-  ]);
-  assert.ok(view.after !== null && view.after !== "not-read");
-  assert.deepEqual([view.after.summary, view.after.note, view.after.leftOut], ["2 steps shown (under 1% recorded, 5 cannot be read, 3 left out, setting fell back)", "Note.", ["3 more steps left out", "Recorded steps that cannot be read: 1", "Commits that cannot be read: 2"]]);
-  assert.deepEqual(view.after.steps.map(({ ticket, what, seen, notRead }) => [ticket, what, seen, notRead]), [
-    ["CAI-1", "Start the build, first seen T2, until now", ["Nothing new seen (1 source not read)"], ["Lanes of m2 not read since T3"]],
-    ["CAI-2", "Clean up after the merge (head abc), first seen T4, until T5 at the latest", ["T6  Merged: abc"], []],
-  ]);
   const [muse] = list.projects;
   assert.ok(muse?.named && list.after !== "not-read" && list.after !== undefined);
   const step = list.after.steps[1]!;
@@ -618,6 +605,19 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
     assert.deepEqual([some[0], some[2]], [`Stops, 7 days: Lane is blocked 4 (${stops})`, `1 step shown (${after})`], `${name}, something found`);
     for (const line of [...empty, ...some]) if (line !== null) assert.doesNotMatch(line, /(?:^|: )(?:none|0)[^(]*$/u, name);
   }
+  const fellBack = "Board setting fields that fell back: limit";
+  const view = boardTabView(list, "muse", (time) => time);
+  assert.deepEqual(view.notes, [fellBack, "Recorded 1 h of the last 7 days (0%)", "2 more left out", "Entries that cannot be read: CAI-9 and 1 more"]);
+  assert.deepEqual(view.rows?.map(({ ticket, what, clear, since }) => [ticket, what, clear, since]), [
+    [null, "Stop: Plan not read", "To clear: Get the plan read again", "since T1"],
+    ["CAI-1", "Step: Start the build", null, "since T2"],
+  ]);
+  assert.ok(view.after !== null && view.after !== "not-read");
+  assert.deepEqual([view.after.summary, view.after.note, view.after.leftOut], ["2 steps shown (under 1% recorded, 5 cannot be read, 3 left out, setting fell back)", "Note.", ["3 more steps left out", "Recorded steps that cannot be read: 1", "Commits that cannot be read: 2"]]);
+  assert.deepEqual(view.after.steps.map(({ ticket, what, seen, notRead }) => [ticket, what, seen, notRead]), [
+    ["CAI-1", "Start the build, first seen T2, until now", ["Nothing new seen (1 source not read)"], ["Lanes of m2 not read since T3"]],
+    ["CAI-2", "Clean up after the merge (head abc), first seen T4, until T5 at the latest", ["T6  Merged: abc"], []],
+  ]);
   assert.equal(boardTabView({ ...list, unreadable: ["projects"] }, "muse", String).retry, true);
   assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String).after, "not-read");
   assert.equal(boardTabView({ ...list, after: undefined }, "muse", String).after, null);
