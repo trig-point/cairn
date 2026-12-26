@@ -1754,3 +1754,34 @@ void test("a starting switch is not stopped by an agent listed without a session
   await made.list([shellPane({ agent: "claude" })]);
   assert.deepEqual(await made.standing(), ["starting", undefined, undefined]);
 });
+
+void test("a start after a Herdr restart is completed once the agent is proved back and its home forgotten", async (context) => {
+  for (const connectorRestarted of [false, true]) {
+    const live = new Set<string>();
+    const made = await switchRig(context, goneSwitch({ home: { paneId: "w1:p1", terminalId: "old-1", cwd: FOLDER } }),
+      { liveClaudeSessions: () => Promise.resolve(live) }, [record(1)]);
+    await made.list([shellPane()]);
+    assert.equal((await made.stored()).switch?.home.terminalId, "new-1");
+    live.add(sessionOf(1));
+    made.state.processes.set("w1:p1", inPane("bypass"));
+    // The agent is proved back before Herdr lists its session.
+    await made.list([shellPane()]);
+    if (connectorRestarted) made.sweep.reset();
+    made.run.forget(idOf(1));
+    await made.list([shellPane()], [agent(1, "new-1")]);
+    const { switch: now, launchSettings } = await made.stored();
+    assert.deepEqual([now, launchSettings?.permissionMode], [undefined, "bypass"], String(connectorRestarted));
+  }
+});
+
+void test("an unknown home proves no other process, and a conversation shown in another pane does", async (context) => {
+  for (const [listed, expected] of [[[], ["stopped", "start-unconfirmed", undefined]],
+    [[agent(1, "new-2", "w1:p2", sessionOf(1))], ["closed", "other-process", undefined]]] as const) {
+    const made = await switchRig(context, goneSwitch({ state: "starting", home: { paneId: "w9:p9", terminalId: "gone-9", cwd: FOLDER } }),
+      { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+    await made.list([shellPane(), pane(2)], listed);
+    made.state.now += LOCAL_RESUME_BUDGET_MS;
+    await made.list([shellPane(), pane(2)], listed);
+    assert.deepEqual(await made.standing(), expected);
+  }
+});

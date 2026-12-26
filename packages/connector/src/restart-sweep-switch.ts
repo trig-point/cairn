@@ -85,16 +85,14 @@ export class SwitchStarts {
     const home = this.sweep.home(record, saved, lists);
     const live = await this.sweep.runningElsewhere(record);
     if (!this.sweep.current(epoch) || live === undefined) return;
-    if (live) return await this.found(record, saved, home?.pane, lists);
+    if (live) return await this.found(record, saved, home?.pane, lists, progress);
     if (saved.state === "stopped") return;
     const other = home === undefined ? undefined : otherInPane(home.pane, lists.agents, saved.sessionId);
     // A Claude that has just started is listed for a moment without its session.
     if (other !== undefined && !(saved.state === "starting" && other === "other-process")) return await this.stop(saved, other);
     if (saved.state === "starting") {
       // A start may still be on its way, so nothing is typed again: it is only looked for.
-      progress.lookingSince ??= this.sweep.now();
-      if (this.sweep.now() - progress.lookingSince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, "start-unconfirmed");
-      return;
+      return await this.lookFor(saved, progress);
     }
     if (home === undefined) return await this.stop(saved, "no-home-pane");
     const { pane, restored } = home;
@@ -116,11 +114,19 @@ export class SwitchStarts {
   }
 
   /** A process is on the conversation: the switch is done, or it ends here. */
-  private async found(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane | undefined, lists: RestartLists): Promise<void> {
-    const here = pane === undefined ? false : await this.sweep.holds(record, pane.paneId);
+  private async found(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane | undefined, lists: RestartLists,
+    progress: Progress): Promise<void> {
+    // A home that is not known is not proof of another process; a list showing the conversation in a pane is.
+    if (pane === undefined) {
+      const shown = [...lists.agents.map((agent) => listedTuple(agent)?.value), ...lists.panes.map((other) => other.session?.value)];
+      if (shown.includes(saved.sessionId)) return await this.close(saved, "other-process");
+      if (saved.state === "starting") await this.lookFor(saved, progress);
+      return;
+    }
+    const here = await this.sweep.holds(record, pane.paneId);
     if (here === undefined) return;
     if (!here) return await this.close(saved, "other-process");
-    const info = await this.sweep.processInfo(pane!.paneId);
+    const info = await this.sweep.processInfo(pane.paneId);
     const pid = agentProcessId(info);
     const birth = pid === undefined ? undefined : await this.sweep.switches.readBirth(pid);
     // The process the switch was asked for is still ending.
@@ -130,15 +136,20 @@ export class SwitchStarts {
     const bypassed = (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag));
     if ((bypassed ? "bypass" : claudeArgvPermissionMode(argv)) !== saved.permissionMode) return await this.close(saved, "other-mode");
     // Ready once Herdr lists it in the pane.
-    if (!lists.agents.some((agent) => agent.pane_id === pane!.paneId && listedTuple(agent)?.value === saved.sessionId)) return;
+    if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) return;
     await this.sweep.switches.complete(saved.id);
-    this.sweep.log(`restart sweep: pane ${pane!.paneId}: switched`);
+    this.sweep.log(`restart sweep: pane ${pane.paneId}: switched`);
+  }
+
+  private async lookFor(saved: SavedSwitch, progress: Progress): Promise<void> {
+    progress.lookingSince ??= this.sweep.now();
+    if (this.sweep.now() - progress.lookingSince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, "start-unconfirmed");
   }
 
   private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
     epoch: number): Promise<void> {
     const { paneId, terminalId } = pane;
-    if (!await this.mark(saved)) return this.pause(progress);
+    if (!await this.mark(saved, pane)) return this.pause(progress);
     // Nothing is typed after a changed connection.
     if (!this.sweep.current(epoch)) return await this.takeBack(saved);
     delete progress.lookingSince;
@@ -176,11 +187,14 @@ export class SwitchStarts {
     }
   }
 
-  /** True only once the store reads back the mark. */
-  private async mark(saved: SavedSwitch): Promise<boolean> {
+  /**
+   * True only once the store reads back the mark. The pane typed into becomes the switch's home in the same write,
+   * because a Herdr run forgets the home of an agent that is back.
+   */
+  private async mark(saved: SavedSwitch, { paneId, terminalId }: ListedPane): Promise<boolean> {
     await this.sweep.switches.update(saved.id, (current) => {
       if (current.state !== "waiting") return undefined;
-      return { ...without(current, "detail"), state: "starting", written: true };
+      return { ...without(current, "detail"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
     });
     const stored = await this.sweep.switches.read(saved.id);
     return stored?.state === "starting" && stored.written === true;
