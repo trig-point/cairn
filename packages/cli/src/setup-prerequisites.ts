@@ -18,7 +18,7 @@ type Runtime = Readonly<{
 }>;
 
 export function wslDockerPermissionHint(output: string): string | undefined {
-  if (/execvpe\(docker\) failed: permission denied|permission denied while trying to connect to the Docker[^\r\n]*unix:\/\/\/var\/run\/docker\.sock\b/iu.test(output)) {
+  if (/permission denied while trying to connect to the Docker[^\r\n]*unix:\/\/\/var\/run\/docker\.sock\b/iu.test(output)) {
     return `Docker in WSL: Join the docker group. ${WINDOWS_DOCKER_GUIDE}`;
   }
   return undefined;
@@ -35,7 +35,7 @@ function wslDockerPrerequisiteHint(result: Result): string | undefined {
   if (/execvpe\(docker\) failed: no such file or directory|the command ['"]docker['"] could not be found in this WSL 2 distro/iu.test(output)) {
     return `Docker in WSL: Install Docker. ${WINDOWS_DOCKER_GUIDE}`;
   }
-  return wslDockerPermissionHint(output);
+  return undefined;
 }
 
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {

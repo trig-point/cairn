@@ -8,8 +8,10 @@ The installer supports Windows x64. Windows ARM64 is unsupported. Stay signed in
 
 Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and leave it running on the machine that will run the model gateway. You can also use Docker Engine in WSL.
 
-1. In your Windows desktop session, open PowerShell as administrator and run `wsl --install`.
-2. Restart Windows.
+Use these steps on a PC without Docker Desktop.
+
+1. In your Windows desktop session, open PowerShell as administrator and run `wsl --install -d Ubuntu`.
+2. Restart Windows if you just installed WSL or Windows prompts you to restart.
 3. Open Ubuntu, create your Linux username and password, and make Ubuntu the default WSL distribution. If another distribution is the default, run `wsl --set-default Ubuntu` in PowerShell.
 4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Then install Docker Engine and enable its service:
 
@@ -18,7 +20,7 @@ Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and le
    sudo systemctl enable --now docker.service
    ```
 
-5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. Back in PowerShell, run `wsl --shutdown` to pick up the group change.
+5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. Back in PowerShell, run `wsl --terminate Ubuntu` to pick up the group change.
 6. In PowerShell, run `wsl.exe --exec docker run --rm hello-world`. Once it prints `Hello from Docker!`, you can run Cairn setup.
 
 ## Get the bootstrap

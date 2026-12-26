@@ -82,9 +82,10 @@ void test("Windows prerequisites accept Docker in WSL with its daemon stopped", 
 for (const [reason, result, hint] of [
   ["WSL missing", { code: 127, output: "", missing: true }, "Docker: Install Docker Desktop or Docker in WSL"],
   ["distribution missing", { code: 4294967295, output: Buffer.from("Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND", "utf16le").toString("utf8") }, "Docker: Install Docker Desktop or Docker in WSL"],
+  ["no installed distributions", { code: 4294967295, output: "Windows Subsystem for Linux has no installed distributions." }, "Docker: Install Docker Desktop or Docker in WSL"],
   ["Docker missing", { code: 1, output: "execvpe(docker) failed: No such file or directory" }, "Docker in WSL: Install Docker"],
-  ["permission denied", { code: 1, output: "execvpe(docker) failed: Permission denied" }, "Docker in WSL: Join the docker group"],
-  ["cannot tell", { code: 127, output: "", missing: false }, undefined],
+  ["permission denied", { code: 1, output: "execvpe(docker) failed: Permission denied" }, undefined],
+  ["cannot tell", { code: 4294967295, output: "An unexpected error occurred." }, undefined],
 ] as const) {
   void test(`Windows Docker prerequisites report ${reason}`, async () => {
     const missing = await missingPrerequisites({ resolveAgentCli, platform: "win32", selection: { agents: [], gateway: true },

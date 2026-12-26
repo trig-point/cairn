@@ -1,13 +1,34 @@
 import assert from "node:assert/strict";
 import { tmpdir, userInfo } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import type { ServiceInspection, ServiceManager, ServiceSpec } from "@cairn/host-service";
-import { checkSetupReadiness, createSetupReadinessSteps } from "../src/setup-readiness.ts";
-import { captureReadinessProgram, createSetupReadinessRuntime, createWslHolderRuntime, dockerServerCheck, wslHolderSpec } from "../src/setup-readiness-runtime.ts";
 import type { SetupToolContext } from "../src/setup-tool-spec.ts";
 import { legacyTaskText } from "./support/windows-task-definitions.mts";
+
+const toolProcess = await import("../src/setup-tool-process.ts");
+let dockerInfoError: string | undefined;
+mock.module("../src/setup-tool-process.ts", { namedExports: {
+  ...toolProcess,
+  captureLoggedToolProcess: (...parameters: Parameters<typeof toolProcess.captureLoggedToolProcess>) => {
+    if (dockerInfoError === undefined) return toolProcess.captureLoggedToolProcess(...parameters);
+    const [, program, args] = parameters;
+    if (program === "docker") {
+      assert.deepEqual(args, ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
+      return Promise.resolve({ exitCode: 127, stdout: "", stderr: "" });
+    }
+    assert.equal(program, "wsl.exe");
+    if (args[2] === "context") {
+      assert.deepEqual(args, ["--exec", "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
+      return Promise.resolve({ exitCode: 0, stdout: "unix:///var/run/docker.sock", stderr: "" });
+    }
+    assert.deepEqual(args, ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"]);
+    return Promise.resolve({ exitCode: 1, stdout: "", stderr: dockerInfoError });
+  },
+} });
+const { checkSetupReadiness, createSetupReadinessSteps } = await import("../src/setup-readiness.ts");
+const { captureReadinessProgram, createSetupReadinessRuntime, createWslHolderRuntime, dockerServerCheck, wslHolderSpec } = await import("../src/setup-readiness-runtime.ts");
 
 const context: SetupToolContext = { platform: "darwin", architecture: "arm64", environment: process.env, signal: new AbortController().signal };
 const windows: SetupToolContext = { ...context, platform: "win32", architecture: "x64", environment: { USERPROFILE: "C:\\fixture\\user", LOCALAPPDATA: "C:\\fixture\\user\\AppData\\Local", SystemRoot: "C:\\Windows" } };
@@ -28,6 +49,31 @@ void test("Docker requires a server version and Windows OpenSSH requires an abso
     assert.deepEqual(await checkSetupReadiness("openssh", local, createSetupReadinessRuntime(local)), { state: "unknown", reason: "Windows directory missing" });
   }
 });
+
+for (const [title, stderr, state, reason] of [
+  ["WSL Docker readiness names the docker group when the socket refuses access",
+    "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+    "conflicting", "Docker in WSL: Join the docker group. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"],
+  ["WSL Docker readiness asks to start a stopped engine",
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+    "absent", "Start Docker with a running server"],
+] as const) {
+  void test(title, async (testContext) => {
+    dockerInfoError = stderr;
+    testContext.after(() => { dockerInfoError = undefined; });
+    const runtime = createSetupReadinessRuntime(windows);
+    assert.deepEqual(await checkSetupReadiness("docker", windows, runtime), { state, reason });
+    const dockerStep = createSetupReadinessSteps(() => ({ gateway: true }), "x64", () => runtime)[1]!;
+    const handoffs: string[] = [];
+    await assert.rejects(dockerStep.action({ ...windows, answers: {} }, {
+      human: async (label, check) => {
+        handoffs.push(label);
+        assert.deepEqual(await check(), { state, reason });
+      },
+    }, windows.signal), { message: reason });
+    assert.deepEqual(handoffs, state === "absent" ? [reason] : []);
+  });
+}
 
 function holderManager() {
   const definitions = [{ path: "windows-task:\\cairn-wsl-holder", text: legacyTaskText("C:\\fixture\\holder.ps1") }, { path: "C:\\fixture\\holder.ps1", text: "owned-launcher" }];
