@@ -473,5 +473,9 @@ void test("a Windows approach round ends Claude and Codex with the reason the sh
   context.mock.method(process, "cwd", () => home);
   const round = await run("approach-refused", "codex,claude-opus", []);
   assert.equal(round.exitCode, 2, round.answers.join("\n"));
-  for (const answer of round.answers) assert.match(answer, /^SEAT_STATUS: UNAVAILABLE The pool route is unusable: /mu);
+  assert.deepEqual(round.answers.map(answer => answer.split("\n", 1)[0]), ["SEAT: codex", "SEAT: claude-opus"]);
+  for (const answer of round.answers) {
+    assert.match(answer, /^SEAT_STATUS: UNAVAILABLE The pool route is unusable: /mu);
+    assert.match(answer, /^BILLING_PATH: none$/mu);
+  }
 });

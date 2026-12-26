@@ -182,14 +182,14 @@ interface Artifact {
   sha256: string;
 }
 
-/** Which sign-in the reviewer was given, never whose. */
-function billingPath(seat: ApproachSeat, login: SeatLogin): string {
-  if (login.kind === "own" || !usesLogin(seat)) return seat.billing;
-  return login.kind === "pool" ? `${seat.billing}, gateway shared accounts` : "none";
+/** Which sign-in the reviewer was given, never whose; a refused one was given none. */
+function billingPath(seat: ApproachSeat, login: SeatLogin, refused: boolean): string {
+  if (refused) return "none";
+  return login.kind === "pool" && usesLogin(seat) ? `${seat.billing}, gateway shared accounts` : seat.billing;
 }
 
-function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean }, round: ApproachRound,
-  login: SeatLogin) {
+function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean; refused?: boolean },
+  round: ApproachRound, login: SeatLogin) {
   const { exitCode, text, reason, reasoningTokens } = answer;
   const observedModel = answer.observedModel ?? null;
   const verdict = exitCode === 0 && text ? approachVerdict(text, round) ?? null : null;
@@ -201,7 +201,7 @@ function persistSeat(runDir: string, seat: typeof approachSeats[number], answer:
     `OBSERVED_EFFORT: ${reasoningTokens === undefined ? "unobserved" : `reasoning_tokens=${reasoningTokens}`}`,
     `PROVIDER: ${api ? "unreported (provider does not send this field)" : seat.kind + " CLI"}`,
     `AUTONOMY_PIN: ${autonomy}`,
-    `BILLING_PATH: ${billingPath(seat, login)}`, `REPO_ACCESS: ${answer.repoAccess ?? "none"}`, "",
+    `BILLING_PATH: ${billingPath(seat, login, answer.refused === true)}`, `REPO_ACCESS: ${answer.repoAccess ?? "none"}`, "",
     ...(text ? [text, ""] : []),
     ...(exitCode !== 0 ? [`SEAT_STATUS: ${exitCode === 4 ? "INCOMPLETE" : "UNAVAILABLE"} ${reason}`] : []),
   ].join("\n").trimEnd() + "\n";
@@ -343,10 +343,10 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const opened = openSeatLogins(prepared.login, options.seats, signal);
     logins = opened;
     const answers = await Promise.all(prepared.entries.map(async entry => {
-      const launch = async (): Promise<ApproachAnswer> => {
+      const launch = async (): Promise<ApproachAnswer & { refused?: true }> => {
         const { refusal, ...signIn } = await opened.for(entry.seat);
         // A refused reviewer never starts, so it cannot fall back to the machine's own sign-in.
-        if (refusal !== undefined) return { exitCode: 3, reason: refusal };
+        if (refusal !== undefined) return { exitCode: 3, reason: refusal, refused: true };
         return launchApproachSeat({ ...entry, ...signIn, cwd: prepared.cwd, prompt, round: options.round,
           signal, ...gates.forSeat(entry.seat.id), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline });
       };

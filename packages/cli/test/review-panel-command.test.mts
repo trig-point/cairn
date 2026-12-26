@@ -1538,8 +1538,8 @@ void test("an approach reviewer the shared accounts cannot take ends with that r
   state.status = "407 Proxy Authentication Required";
   state.catalogStatus = "401 Unauthorized";
   const refused = await run("approach-refused");
-  assert.deepEqual(refused.seats, [[3, codexShared, "The Codex gateway refused this machine's key"],
-    [3, claudeShared, "The gateway answered HTTP 407"], [0, "yo gateway", undefined]]);
+  assert.deepEqual(refused.seats, [[3, "none", "The Codex gateway refused this machine's key"],
+    [3, "none", "The gateway answered HTTP 407"], [0, "yo gateway", undefined]]);
   assert.equal(refused.exitCode, 0);
   assert.deepEqual([launched("codex-launches"), launched("launches")], [[], []]);
   configure("broken", "{");
