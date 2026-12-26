@@ -178,7 +178,7 @@ function crewRow(name: string, over: Partial<AgentRow> = {}): AgentRow {
 }
 
 function crewFleet(agents: AgentRow[], feed: "live" | "dropped" | "unreachable" = "live"): FleetSnapshot {
-  return { ...storyFleet(() => agents), feeds: [{ machine: "mac", feed, since: null }] };
+  return { ...storyFleet(() => agents), feeds: [{ machine: "mac", feed, since: null, rosterComplete: true }] };
 }
 
 const unsetDirector: DirectorSnapshot = { kind: "director", state: "Not set", designation: null, canSet: false, candidates: [], directed: [] };
@@ -234,6 +234,7 @@ void test("only a complete, empty list says no orchestrators are open", () => {
   const loading = [
     undefined,
     { ...crewFleet([]), feeds: [] },
+    { ...crewFleet([]), feeds: [{ machine: "mac", feed: "live" as const, since: null }] },
     crewFleet([crewRow("open-orch", { rosterPending: true })]),
     crewFleet([crewRow("open-orch")], "dropped"),
     crewFleet([], "unreachable"),

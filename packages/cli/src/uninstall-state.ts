@@ -200,7 +200,7 @@ export async function planState(layout: StateLayout): Promise<StatePlan> {
       removing.add(key(path));
       plan.folders.push(path);
     } else if (remaining.some((child) => !plan.kept.some((kept) => overlaps(kept.path, child)))) {
-      plan.kept.push({ path, reason: "it also holds files Cairn did not write" });
+      plan.kept.push({ path, reason: "files remain there" });
     }
   }
   if (retained !== undefined) await protectKeptNotices(plan.kept, retained);

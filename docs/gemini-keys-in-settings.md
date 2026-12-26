@@ -40,4 +40,4 @@ The Codex row adds an OpenAI API key, billed per use. It needs a gateway set up 
 - "Name already used" means another prefix in the gateway is `paid-<name>`. "Already added" means the gateway holds this key.
 - "Not confirmed" means the list did not show the change. Check it before you try again.
 
-A paid key is not a Codex account, and usage leaves it out. Removing Gemini from the gateway, or uninstalling it, deletes the key and names it first.
+A paid key is not a Codex account, and usage leaves it out. Taking Gemini out in setup keeps the key. [Deleting Gemini](wiki/install/reference.md#gemini-on-the-gateway), or uninstalling the gateway, deletes the key and names it first.
