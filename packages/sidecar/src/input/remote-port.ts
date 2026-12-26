@@ -9,6 +9,7 @@ import type {
   ConnectorActionRequestFrame,
   UplinkActionName,
   UplinkRefusalCode,
+  PromptActionResult,
 } from "@cairn/contract/fleet";
 import {
   Deadline,
@@ -60,6 +61,7 @@ export type RemoteInputPortOptions = Readonly<{
   capabilitiesFor: InputCapabilitiesFor;
   /** Whether the machine's current connector hello offered prompt images; absent means none do. */
   promptAttachmentsFor?: (nodeId: string) => boolean;
+  sessionCommandsFor?: (nodeId: string) => boolean;
   isConnectedFor?: InputConnectionFor;
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
   transitAllowanceFor?: (nodeId: string) => number | undefined;
@@ -99,6 +101,7 @@ export function inputCallDeadlineMs(callDeadlineMs: number, transitAllowanceMs: 
 export class RemoteInputPort implements DaemonInputPort {
   readonly #authority: InputAuthority;
   readonly #capabilitiesFor: InputCapabilitiesFor;
+  readonly #sessionCommandsFor: (nodeId: string) => boolean;
   readonly #promptAttachmentsFor: (nodeId: string) => boolean;
   readonly #isConnectedFor: InputConnectionFor | undefined;
   readonly #transitAllowanceFor: (nodeId: string) => number | undefined;
@@ -112,6 +115,7 @@ export class RemoteInputPort implements DaemonInputPort {
     }
     this.#authority = options.authority;
     this.#capabilitiesFor = options.capabilitiesFor;
+    this.#sessionCommandsFor = options.sessionCommandsFor ?? (() => false);
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
     this.#isConnectedFor = options.isConnectedFor;
     this.#transitAllowanceFor = options.transitAllowanceFor ?? (() => undefined);
@@ -151,12 +155,12 @@ export class RemoteInputPort implements DaemonInputPort {
     options?: Readonly<{
       composerGuard?: boolean; requestId?: string;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
-      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }>;
+      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
     }>,
   ): Promise<void> {
     const idleEmpty = options?.requireIdleEmpty;
     // An older connector would drop the field and type over whatever the box holds.
-    if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
+    if (idleEmpty !== undefined && idleEmpty.sessionCommand !== true && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
       throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
     }
     if (attachments !== undefined && !this.#promptAttachmentsFor(nodeId)) {
@@ -181,7 +185,7 @@ export class RemoteInputPort implements DaemonInputPort {
           } : {}),
           ...(attachments === undefined ? {} : { attachments: [...attachments] }),
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
-          ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
+          ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId, ...(idleEmpty.sessionCommand === true ? { sessionCommand: true as const } : {}) } }),
           ...(attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt)
             ? { verifySubmission: true as const } : {}),
         },
@@ -198,8 +202,13 @@ export class RemoteInputPort implements DaemonInputPort {
     if (!writesEveryImage(result)) {
       throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
     }
-    const mark = (result as { transcriptMark?: unknown } | undefined)?.transcriptMark;
-    if (idleEmpty !== undefined && typeof mark === "number") idleEmpty.onMark(mark);
+    const receipt = result as PromptActionResult | undefined;
+    if (idleEmpty?.sessionCommand === true && receipt?.sessionCommand !== "delivered") {
+      throw receipt?.sessionCommand === "menu-open"
+        ? new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open")
+        : new RemoteInputPortError("Command delivery unknown", "delivery-unconfirmed");
+    }
+    if (typeof receipt?.transcriptMark === "number") idleEmpty?.onMark?.(receipt.transcriptMark);
     const unsubmitted = unsubmittedText(result, attachments !== undefined);
     if (unsubmitted !== undefined) {
       throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
@@ -263,6 +272,7 @@ export class RemoteInputPort implements DaemonInputPort {
           ? settlement.settlement.cause
           : settlement.settlement.reason,
         admission,
+        "requireIdleEmpty" in payload && payload.requireIdleEmpty?.sessionCommand === true,
       );
     }
     if (attachmentCall === undefined && !settlement.settlement.result.accepted) {
@@ -358,6 +368,9 @@ export class RemoteInputPort implements DaemonInputPort {
       epoch: inputAdmission.epoch,
     };
     admission.beforeDispatch?.();
+    if ("requireIdleEmpty" in payload && payload.requireIdleEmpty?.sessionCommand === true && !this.#sessionCommandsFor(nodeId)) {
+      throw new PromptAttachmentRefusal("Not supported", "validation-failed");
+    }
     const outcome = this.#authority.dispatch(
       nodeId,
       caller,
@@ -441,8 +454,10 @@ export class RemoteInputPort implements DaemonInputPort {
     outcome: "refused" | "unsupported" | "unknown",
     reason: unknown,
     admission: InputAdmissionValidator,
+    sessionCommand: boolean,
   ): RemoteInputPortError {
     const reasonText = describeReason(reason);
+    if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {
       return new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
@@ -561,6 +576,22 @@ function attachmentFailure(failure: unknown): unknown {
 export function createRemoteInputPort(options: RemoteInputPortOptions): RemoteInputPort {
   return new RemoteInputPort(options);
 }
+
+function sessionCommandError(outcome: "refused" | "unsupported" | "unknown", reason: string): RemoteInputPortError {
+  if (outcome === "unknown") return new RemoteInputPortError("Command delivery unknown", "delivery-unconfirmed");
+  const message = SESSION_COMMAND_REFUSALS.get(reason) ?? "Command refused";
+  return new RemoteInputPortError(message, "validation-failed", undefined, true);
+}
+
+const SESSION_COMMAND_REFUSALS = new Map([
+  ["prompt-menu-open", "A menu, approval, or question is open"],
+  ["daemon-refused", "The agent is waiting for input"],
+  ["prompt-draft-present", "Input line has text"],
+  ["prompt-messages-queued", "Messages are queued"],
+  ["busy", "Agent is busy"],
+  ["not-found", "Agent session changed"],
+  ["unsupported-action", "Not supported"],
+]);
 
 /** The connector's refusals of a prompt made before anything was typed; daemon-refused is herdr's agent_blocked. */
 const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([

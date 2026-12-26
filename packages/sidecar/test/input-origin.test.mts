@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
@@ -33,7 +36,8 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
 import { MessageRouter } from "../src/router/router.ts";
 import { serveBrowserSocket, type SidecarHandle } from "../src/sidecar.ts";
-import { createQuestionHarness } from "./feed-question-harness.mts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { agentList, createQuestionHarness, rawAgent } from "./feed-question-harness.mts";
 import {
   ACCESS_AUDIENCE_TAG,
   ACCESS_TEAM_DOMAIN,
@@ -590,3 +594,63 @@ void test(`${upgrade.name} ${upgrade.expected === "refused" ? "cannot" : "can"} 
   }
 });
 }
+
+void test("only a live operator can send one text command to the listed launch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-session-command-"));
+  const records = new SenderIdentityStore({ path: join(root, "sender.sqlite") });
+  const harness = createQuestionHarness();
+  harness.source.open(1);
+  harness.source.emit(agentList([rawAgent("a", { agent_status: "idle" })]));
+  const target = harness.consumer.getRoster().find(({ message }) => message.sessionId === SESSION_ID)?.message;
+  assert.ok(target);
+  const leases = new LeaseRegistry({ ttlMs: 20_000, schedule: () => () => undefined });
+  const port = new FencedPort();
+  const inputHandler = new SessionInputHandler({ leases, port, occurrenceLocator: harness.consumer,
+    locator: { locate: (nodeId, sessionId) => harness.consumer.locateSession(nodeId, sessionId) },
+    observer: { readRecent: () => Promise.resolve("") }, deliveryTimeoutMs: 20, pollIntervalMs: 1, observationLines: 40 });
+  const controller = new FeedLeaseRouterController(harness.consumer, leases, () => undefined, { inputHandler, sessionCommandRecords: records });
+  const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: NODE_ID,
+    onConnectionOpen: (connection) => controller.openConnection(connection), onConnectionClose: (connection) => controller.closeConnection(connection) });
+  const keys = await buildAssertionKeys();
+  const handle = await startHandshakeTestSidecar({ ...sidecarConfig({ authToken: VALID_TOKEN }),
+    access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: OPERATOR_EMAIL } },
+  { accessKeySet: keys.keySet, onConnection: (connection) => router.onConnection(connection) });
+  const clients: Client[] = [];
+  try {
+    const operator = await connect(handle, { assertion: await signOperatorAssertion(keys) });
+    clients.push(operator);
+    const service = await connect(handle, { token: VALID_TOKEN });
+    clients.push(service);
+    const command = { type: "session.prompt", requestId: "command-a", nodeId: NODE_ID, sessionId: SESSION_ID,
+      occurrenceId: target.occurrenceId, epoch: 1, prompt: "/model  haiku ", sessionCommand: true, takeover: true };
+    assert.partialDeepStrictEqual(await service.request({ ...command, requestId: "service-command" }), { type: "error", code: "unauthorized" });
+    for (const [index, invalid] of [ { prompt: " /model" }, { prompt: "/model\n/clear" }, { prompt: "/model\x1b" },
+      { attachments: [{ data: "AA==" }] }, { occurrenceId: "old-launch" } ].entries()) {
+      assert.equal((await operator.request({ ...command, ...invalid, requestId: `invalid-${String(index)}` })).type, "error");
+    }
+    assert.deepEqual(port.writes, []);
+    const firstInput = Promise.withResolvers<void>();
+    const previous = inputHandler.runInAgentOrder(NODE_ID, undefined, target.occurrenceId, async () => {
+      await firstInput.promise;
+      port.writes.push("prior input");
+    });
+    try {
+      operator.socket.send(JSON.stringify(command));
+      await operator.request({ type: "hello", requestId: "while-prior-input", capabilities: [],
+        protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX } });
+      assert.deepEqual(port.writes, []);
+    } finally { firstInput.resolve(); }
+    await previous;
+    await operator.replyTo(command.requestId, "prompt.delivered");
+    operator.socket.send(JSON.stringify(command));
+    operator.socket.send(JSON.stringify({ ...command, requestId: "command-b", prompt: "/clear" }));
+    await operator.replyTo("command-b", "prompt.delivered");
+    assert.deepEqual(port.writes, ["prior input", "prompt:/model  haiku ", "prompt:/clear"]);
+    assert.equal(operator.framesOfType("prompt.delivered", "prompt.pending", "prompt.accepted").length, 2);
+  } finally {
+    await Promise.all(clients.map((client) => closeWebSocket(client.socket)));
+    await closeTestSidecar(handle);
+    router.close(); controller.close(); harness.close(); records.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

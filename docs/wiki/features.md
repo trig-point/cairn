@@ -61,6 +61,11 @@ the images.
   shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
   The row sits above the phone's keyboard while it is open.
 
+Agent-page session command controls require a connected machine that supports them. A command is sent
+only when Claude Code is idle with an empty input line. If an approval or question opens as the
+command is sent, check the terminal to see whether it received the command. Check the terminal as
+well if the delivery result is unknown. Cairn never retries a session command automatically.
+
 ## Operator asks and answers
 
 An agent that needs a decision from you posts an **ask**. You answer it in the browser, and the

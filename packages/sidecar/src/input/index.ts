@@ -177,7 +177,7 @@ export interface DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string;
-      requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> }>,
+      requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
 
@@ -298,6 +298,8 @@ class PromptStartWatch {
   }
 }
 
+type IdleEmptyPrompt = Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
+
 type SessionPromptContext = Readonly<{
   reconnectDeadline: number;
   sequence: number | undefined;
@@ -315,7 +317,7 @@ type SessionPromptContext = Readonly<{
   onWriteSent?: (() => void) | undefined;
   sender?: PromptSender | undefined;
   /** An approved slash command from another agent: typed only over an idle, empty composer, and no turn follows. */
-  idleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> | undefined;
+  idleEmpty?: IdleEmptyPrompt | undefined;
 }>;
 
 type OccurrencePromptContext = Readonly<{
@@ -805,6 +807,7 @@ function routerCodeFromFailure(failure: unknown): ErrorMessage["code"] | undefin
     || failure.routerCode === "not-found"
     || failure.routerCode === "validation-failed"
     || failure.routerCode === "machine-not-connected"
+    || failure.routerCode === "session-command-menu-open"
     || failure.routerCode === "delivery-unconfirmed"
     || failure.routerCode === "operator-session-required"
     ? failure.routerCode
@@ -1011,26 +1014,25 @@ export class SessionInputHandler {
 
     const sequence = message.type === "session.prompt" ? this.#reservePromptSequence() : undefined;
     const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
-    const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
-    return this.#enqueueSessionFrame(
-      sessionChainKey,
-      message.requestId,
-      () => {
-        if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
-        const outcome = takenOver(message, takeover);
-        return "refused" in outcome
-          ? Promise.resolve(outcome.refused)
-          : this.#handleValidatedMessage(
-              outcome.deliver,
-              ownerId,
-              deliveryText,
-              { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
-                onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
-                onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
-              origin,
-            );
-      },
-    );
+    const send = (): Promise<ServerMessage> => {
+      if (current?.() === false) return Promise.resolve(createError(message.requestId, "unauthorized", "Operator sign-in required"));
+      const outcome = takenOver(message, takeover);
+      return "refused" in outcome
+        ? Promise.resolve(outcome.refused)
+        : this.#handleValidatedMessage(
+            outcome.deliver,
+            ownerId,
+            deliveryText,
+            { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
+              onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
+              onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
+            origin,
+          );
+    };
+    if (dispatch.idleEmpty?.sessionCommand === true && message.occurrenceId !== undefined) {
+      return this.runInAgentOrder(message.nodeId, message.sessionId, message.occurrenceId, send);
+    }
+    return this.#enqueueSessionFrame(JSON.stringify([message.nodeId, message.sessionId]), message.requestId, send);
   }
 
   public async deliverKeys(
@@ -1847,10 +1849,10 @@ export class SessionInputHandler {
     const noLongerAuthorized = this.#authorizeSessionInput(message, ownerId, prompt.current);
     if (noLongerAuthorized !== undefined) return noLongerAuthorized;
 
-    message = this.#promptAfterReconnect(message, prompt.sender);
+    if (prompt.idleEmpty?.sessionCommand !== true) message = this.#promptAfterReconnect(message, prompt.sender);
     const session = this.#locateSessionPane(message.nodeId, message.sessionId, message.occurrenceId);
     if (session === undefined) {
-      return sessionPaneNotFound(message);
+      return prompt.idleEmpty?.sessionCommand === true ? createError(message.requestId, "not-found", "Agent session changed") : sessionPaneNotFound(message);
     }
 
     const operationName = message.type === "session.input" ? "input" : "prompt";
@@ -2067,11 +2069,14 @@ export class SessionInputHandler {
         if (rejectedAdmission !== undefined) {
           return createAdmissionError(message.requestId, admission, rejectedAdmission);
         }
-        return createError(
-          message.requestId,
-          routerCodeFromFailure(failure) ?? "internal",
-          `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`,
-        );
+        const code = routerCodeFromFailure(failure);
+        if (idleEmpty?.sessionCommand === true) {
+          return code === "session-command-menu-open" || provesNothingTyped(failure)
+            ? createError(message.requestId, code ?? "internal", describeFailure(failure))
+            : createError(message.requestId, "delivery-unconfirmed", "Command delivery unknown");
+        }
+        return createError(message.requestId, code ?? "internal",
+          `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`);
       }
       confirmWrite();
       const deliveredAt = this.#now();

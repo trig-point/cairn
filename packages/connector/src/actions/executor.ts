@@ -135,6 +135,7 @@ import {
   type PaneReadActionResult,
   type PaneResizeActionResult,
   type PaneReadinessActionResult,
+  isSessionCommandText,
   type PromptActionResult,
   type PromptSubmission,
   type PromptInputActionPayload,
@@ -2764,6 +2765,7 @@ export class ActionExecutor {
   }
 
   private async executePrompt(entry: PendingAction, payload: PromptInputActionPayload): Promise<PromptActionResult> {
+    if (payload.requireIdleEmpty?.sessionCommand === true) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty.claudeSessionId);
     const images = payload.attachments === undefined
       ? undefined
       : await this.writePromptImages(entry, payload);
@@ -2816,29 +2818,56 @@ export class ActionExecutor {
     return { ...images.result, submission, ...mark };
   }
 
+  private async executeSessionCommand(entry: PendingAction, payload: PromptInputActionPayload, sessionId: string): Promise<PromptActionResult> {
+    const { paneId, text, expectedAgent } = payload;
+    if (expectedAgent?.sessionId !== sessionId || !isSessionCommandText(text)) {
+      throw new ActionRefusalError("invalid-payload", "Invalid session command");
+    }
+    await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
+      beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
+    });
+    try {
+      const screen = await this.visibleScreen(entry, paneId, { readOnly: true });
+      return { accepted: true, sessionCommand: readComposer(screen) === "menu" ? "menu-open" : "delivered" };
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read pane after session command", error);
+      return { accepted: true, sessionCommand: "unknown" };
+    }
+  }
+
   /**
    * The strict form of the composer guard: the named Claude session, idle, over an empty box, read once
    * right before the send. Returns where its transcript ends.
    */
-  private async refuseUnlessIdleAndEmpty(entry: PendingAction, paneId: string, sessionId: string): Promise<number> {
-    const refuse = (reading: string, why: string): never => {
+  private async refuseUnlessIdleAndEmpty(entry: PendingAction, paneId: string, sessionId: string, terminalId?: string): Promise<number | undefined> {
+    const refuse = (reading: string, why: string, code: UplinkRefusalCode = "prompt-composer-unconfirmed"): never => {
       entry.composerReading = reading;
-      throw new ActionRefusalError(reading === "menu" ? "prompt-menu-open" : "prompt-composer-unconfirmed", why);
+      throw new ActionRefusalError(reading === "menu" ? "prompt-menu-open" : code, why);
     };
     if (this.commandProof === undefined) refuse("unsupported", "this connector cannot check an idle empty composer");
     await this.resizesSettled(entry, paneId);
     const agent = await this.paneAgent(entry, paneId, { readOnly: true });
-    if (classifyPaneAgent(agent) !== "claude" || claudeOccupantOf(agent)?.sessionId !== sessionId) {
-      refuse("not-claude", "the pane does not hold that Claude session");
+    const kind = classifyPaneAgent(agent);
+    const occupant = claudeOccupantOf(agent);
+    if (kind !== "claude" || occupant?.sessionId !== sessionId || (terminalId !== undefined &&
+        (occupant.paneId !== paneId || occupant.terminalId !== terminalId))) {
+      refuse("not-claude", "the pane does not hold that Claude session", terminalId === undefined
+        ? "prompt-composer-unconfirmed" : kind === "other" ? "unsupported-action" : "not-found");
     }
     const status = asOptionalRecord(agent)?.agent_status;
-    if (status !== "idle" && status !== "done") refuse("busy", "the agent is not idle");
-    const mark = await this.commandProof!.mark(sessionId);
+    const idle = status === "idle" || status === "done";
+    if (!idle && terminalId === undefined) refuse("busy", "the agent is not idle");
+    const mark = terminalId === undefined ? await this.commandProof!.mark(sessionId) : undefined;
     const screen = await this.requestDaemon(entry, "pane.read",
       { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
     const reading = readIdleEmptyComposer(requireText(requireRecord(screen.read, "pane.read read"), "text", "pane.read read"));
     entry.composerReads += 1;
-    if (reading !== "ready") refuse(reading, `the composer reads ${reading}`);
+    if (reading !== "ready") {
+      const code = terminalId === undefined ? undefined : reading === "draft" ? "prompt-draft-present"
+        : reading === "queued" ? "prompt-messages-queued" : reading === "busy" ? "busy" : undefined;
+      refuse(reading, `the composer reads ${reading}`, code);
+    }
+    if (!idle) refuse("busy", "the agent is not idle", "busy");
     entry.composerReading = reading;
     return mark;
   }
@@ -7006,7 +7035,7 @@ export class ActionExecutor {
   }
 
   private sendLatePromptOk(entry: PendingAction, result: ActionResult): void {
-    if (entry.request.action !== "agent.prompt") {
+    if (entry.request.action !== "agent.prompt" || entry.request.payload.requireIdleEmpty?.sessionCommand === true) {
       return;
     }
     const reply: ConnectorActionReplyFrame = {
@@ -7530,7 +7559,8 @@ function decodedPromptImages(attachments: readonly Readonly<{ data: string }>[])
 
 function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusalCode | undefined {
   if (request.action === "agent.prompt") {
-    const attachments = request.payload.attachments;
+    const { attachments, requireIdleEmpty } = request.payload;
+    if (requireIdleEmpty?.sessionCommand === true && attachments !== undefined) return "invalid-payload";
     return attachments !== undefined && checkEncodedPromptAttachments(attachments) !== undefined
       ? "invalid-payload"
       : undefined;

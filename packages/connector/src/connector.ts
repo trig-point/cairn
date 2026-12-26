@@ -2253,8 +2253,8 @@ export class FleetConnector {
     return this.options.daemonClient === undefined || this.options.sessionTokens === undefined ? {} : { agentSessionsTokens: true };
   }
 
-  private commandProofHello(): Readonly<{ agentCommandProof?: true }> {
-    return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true };
+  private commandProofHello(): Readonly<{ agentCommandProof?: true; sessionCommands?: true }> {
+    return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true, sessionCommands: true };
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {

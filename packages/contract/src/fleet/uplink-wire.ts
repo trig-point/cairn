@@ -473,6 +473,8 @@ export const UPLINK_REFUSAL_CODES = [
   "resume-model-unknown",
   // A guarded prompt refused before typing: a menu or question is on the Claude screen,
   "prompt-menu-open",
+  "prompt-draft-present",
+  "prompt-messages-queued",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
   // or the pane's agent or screen could not be read.
@@ -1139,7 +1141,7 @@ export type PromptInputActionPayload = Readonly<{
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
-  requireIdleEmpty?: Readonly<{ claudeSessionId: string }>;
+  requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   firstClaudeBrief?: Readonly<{ sessionId: string; terminalId: string }>;
@@ -1523,12 +1525,19 @@ const PROMPT_SUBMISSIONS = ["confirmed", "held", "unconfirmed"] as const;
 export type PromptSubmission = (typeof PROMPT_SUBMISSIONS)[number];
 
 /** Present only for a prompt that carried images: the absolute path of each, in batch order. */
+export const SESSION_COMMAND_CAPABILITY = "agent.session-command";
+
+export function isSessionCommandText(text: string): boolean {
+  return /^\/[^\s/]+(?=\s|$)/u.test(text) && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text);
+}
+
 export type PromptActionResult = AcceptedActionResult & Readonly<{
   attachmentPaths?: readonly string[];
   /** Submission evidence for a Claude Code image prompt or a requested text check. */
   submission?: PromptSubmission;
   /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
   transcriptMark?: number;
+  sessionCommand?: "delivered" | "menu-open" | "unknown";
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -1983,6 +1992,7 @@ export type ConnectorHelloFrame = Readonly<{
   agentSessionsTokens?: true;
   /** Present when agent.command.proof and agent.prompt's requireIdleEmpty are served. */
   agentCommandProof?: true;
+  sessionCommands?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -3187,12 +3197,14 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   }
   const first = promptIdentity(payload.firstClaudeBrief, "firstClaudeBrief");
   const expected = promptIdentity(payload.expectedAgent, "expectedAgent");
+  const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
   const base = {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
-    ...(payload.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: {
-      claudeSessionId: requiredString(asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty"), "claudeSessionId"),
+    ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
+      claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),
+      ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
@@ -4337,12 +4349,14 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
     : {};
   const submission = result.submission;
   const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
+  const command = result.sessionCommand;
+  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" ? { sessionCommand: command } as const : {};
   if (submission === undefined) {
-    return { accepted, ...attachmentPaths, ...mark };
+    return { accepted, ...attachmentPaths, ...mark, ...commandReceipt };
   }
   // An outcome this build does not know proves nothing, so it reads as unconfirmed.
   const known = PROMPT_SUBMISSIONS.find((candidate) => candidate === submission) ?? "unconfirmed";
-  return { accepted, ...attachmentPaths, submission: known };
+  return { accepted, ...attachmentPaths, ...commandReceipt, submission: known };
 }
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
@@ -5703,6 +5717,7 @@ function parseHelloFrame(
     ...offeredFlag(record, "agentSettingsRead"),
     ...offeredFlag(record, "agentSessionsTokens"),
     ...offeredFlag(record, "agentCommandProof"),
+    ...offeredFlag(record, "sessionCommands"),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),

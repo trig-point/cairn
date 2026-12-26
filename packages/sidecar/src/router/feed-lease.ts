@@ -89,7 +89,9 @@ import {
   type OwnerIdentity,
   type OwnerIdentityScheduler,
 } from "../handshake/owner-identity.ts";
+import { isSessionCommandText } from "@cairn/contract/fleet";
 import type { SessionInputHandler, TakeoverStep } from "../input/index.ts";
+import type { SenderIdentityStore } from "../sender-identity.ts";
 import type { DirectoryListingPort } from "../directory/index.ts";
 import {
   type PaneRecentReader,
@@ -138,6 +140,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   paneAttachOptions?: PaneAttachRuntimeOptions;
   monotonicNow?: MonotonicClock | undefined;
   inputHandler?: SessionInputHandler;
+  sessionCommandRecords?: Pick<SenderIdentityStore, "beginAgentCommand">;
   reportPrompts?: ReportPrompts;
   resolvePromptSender?: (message: SessionPromptMessage, context: RouterHandlerContext) => PromptSender | undefined;
   resizeHandler?: PaneResizeHandler;
@@ -244,6 +247,7 @@ export class FeedLeaseRouterController {
   private readonly paneSources: PaneSourceProvider;
   private readonly paneAttachOptions: PaneAttachRuntimeOptions | undefined;
   private readonly inputHandler: SessionInputHandler | undefined;
+  private readonly sessionCommandRecords: FeedLeaseRouterControllerOptions["sessionCommandRecords"];
   private readonly reportPrompts: ReportPrompts | undefined;
   private readonly resolvePromptSender: FeedLeaseRouterControllerOptions["resolvePromptSender"];
   private readonly resizeHandler: PaneResizeHandler | undefined;
@@ -300,6 +304,7 @@ export class FeedLeaseRouterController {
     this.paneSources = options.paneSources ?? new UnavailablePaneSourceProvider();
     this.paneAttachOptions = options.paneAttachOptions;
     this.inputHandler = options.inputHandler;
+    this.sessionCommandRecords = options.sessionCommandRecords;
     this.reportPrompts = options.reportPrompts;
     this.resolvePromptSender = options.resolvePromptSender;
     this.resizeHandler = options.resizeHandler;
@@ -468,6 +473,7 @@ export class FeedLeaseRouterController {
         : {
             kind: "handler",
             handle: (message, context, receivedAt) => {
+              if (message.sessionCommand === true) return this.deliverSessionCommand(message, context);
               if (this.reportPrompts !== undefined && context.laneNodeId !== undefined
                 && message.takeover === true) {
                 return this.reportPrompts.submit(message, context, receivedAt);
@@ -1220,6 +1226,50 @@ export class FeedLeaseRouterController {
     return holder.operatorAccess !== undefined || holder.operatorAuthenticated === true
       ? "Open or restarting in Cairn Web. Retry a minute after that ends."
       : "Session held by a browser";
+  }
+
+  private async deliverSessionCommand(message: SessionPromptMessage, context: RouterHandlerContext): Promise<void> {
+    const current = () => this.isLiveConnection(context) && isLiveOperator(context) && !isAutomationConnection(context);
+    const { requestId, nodeId, sessionId, occurrenceId, prompt } = message;
+    if (!this.requireCurrent(requestId, context, current())) return;
+    const refuse = (code: ErrorMessage["code"], text: string) => context.send({ type: "error", requestId, code, message: text });
+    if (occurrenceId === undefined || message.attachments !== undefined || message.senderRef !== undefined
+      || message.expectsReply !== undefined || !isSessionCommandText(prompt)) {
+      refuse("validation-failed", "Send one slash command without images");
+      return;
+    }
+    if (this.sessionCommandRecords === undefined) { refuse("validation-failed", "Not supported"); return; }
+    try {
+      const recorded = this.sessionCommandRecords.beginAgentCommand({ requestId: `web:${requestId}`, nodeId, occurrenceId, command: "session-command",
+        caller: { nodeId, paneId: context.ownerId, sender: { kind: "operator", via: "web" } } });
+      if (recorded !== "new") return;
+    } catch (error: unknown) {
+      this.diagnostics(error);
+      refuse("internal", "Could not record command");
+      return;
+    }
+    const locate = () => {
+      const occurrence = this.feedConsumer.locateOccurrence(nodeId, occurrenceId);
+      return occurrence === undefined ? undefined : this.feedConsumer.lookupKillTarget(nodeId, occurrence.agentId);
+    };
+    const target = locate();
+    if (target?.occurrenceId !== occurrenceId || target.sessionId !== sessionId || target.terminalId === undefined) {
+      refuse("not-found", "Agent session changed");
+      return;
+    }
+    if (target.agentKind !== "claude") {
+      refuse("validation-failed", "Not supported");
+      return;
+    }
+    const canDispatch = () => {
+      const active = locate();
+      return active?.occurrenceId === occurrenceId && active.paneId === target.paneId
+        && active.terminalId === target.terminalId && active.sessionId === sessionId;
+    };
+    const reply = await this.inputHandler!.handleClientMessage(message, context.ownerId, undefined, undefined,
+      this.connectionSignal(context), "operator", this.takeoverStep(message, { nodeId, sessionId }, context), undefined, undefined,
+      { current, canDispatch, expectedTerminalId: target.terminalId, receiptOnly: true, idleEmpty: { claudeSessionId: sessionId, sessionCommand: true } });
+    if (this.isLiveConnection(context)) context.send(reply);
   }
 
   private async deliverSessionInput(
