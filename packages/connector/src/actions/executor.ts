@@ -2788,16 +2788,10 @@ export class ActionExecutor {
     let prompted: Readonly<Record<string, unknown>>;
     let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
-    let baseline: PromptBaseline | undefined;
-    let imageDraft: ClaudeOccupant | undefined;
-    let imageNumbers: readonly number[] | undefined;
     try {
       const agent = payload.expectedAgent !== undefined || images !== undefined
         ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
-      if (images === undefined && (classifyPaneAgent(agent) === "claude" || textBaseline !== undefined)
-        && (await this.promptBaselineOf(entry, payload.paneId))?.composerHasImages === true) {
-        throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
-      }
+      if (images === undefined) await this.refuseHeldImageDraft(entry, payload.paneId, claudeOccupantOf(agent) ?? textBaseline?.occupant);
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
         transcriptMark = await this.refuseUnlessIdleAndEmpty(entry, payload.paneId, payload.requireIdleEmpty.claudeSessionId);
@@ -2805,33 +2799,12 @@ export class ActionExecutor {
         const first = this.platform === "win32" && images === undefined ? payload.firstClaudeBrief : undefined;
         firstBriefTarget = await this.refuseUnlessComposerReady(entry, payload.paneId, first);
       }
-      const checkGemini = this.unroutedGemini?.tracks(payload.paneId) === true;
       if (images !== undefined && classifyPaneAgent(agent) === "claude") {
-        const occupant = claudeOccupantOf(agent);
-        baseline = await this.promptBaselineOf(entry, payload.paneId);
-        if (baseline?.composerHasImages) throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
-        if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
-        imageNumbers = await this.pasteClaudeImages(entry, occupant, images.result.attachmentPaths ?? [], baseline);
-        if (imageNumbers === undefined) {
-          return { ...images.result, submission: "held" };
-        }
-        imageDraft = occupant;
+        const result = await this.executeClaudeImagePrompt(entry, payload, images.result, claudeOccupantOf(agent));
+        return transcriptMark === undefined ? result : { ...result, transcriptMark };
       }
-      const text = baseline === undefined ? images?.text ?? payload.text
-        : [payload.text, (images?.result.attachmentPaths ?? []).map(() => ATTACHMENT_LINE_PREFIX).join("\n")].filter(Boolean).join("\n\n");
-      prompted = await this.requestDaemon(
-        entry,
-        "agent.prompt",
-        { target: payload.paneId, text },
-        "agent_prompted",
-        undefined,
-        checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId) } : undefined,
-      );
+      prompted = await this.writeAgentPrompt(entry, payload.paneId, images?.text ?? payload.text);
     } catch (error: unknown) {
-      if (imageDraft !== undefined && images !== undefined && failureDisposition("agent.prompt", error).kind === "refused") {
-        if (!await this.clearClaudeImageDraft(entry, imageDraft)) return { ...images.result, submission: "held" };
-        entry.sent = false;
-      }
       await images?.afterFailure();
       throw error;
     }
@@ -2843,18 +2816,43 @@ export class ActionExecutor {
     if (images === undefined && payload.verifySubmission === true) {
       return { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark };
     }
-    if (images === undefined || asOptionalRecord(prompted.agent)?.agent !== "claude") {
-      if (imageDraft !== undefined && images !== undefined) return { ...images.result, submission: "unconfirmed" };
-      return { ...images?.result ?? { accepted: true }, ...mark };
+    return { ...images?.result ?? { accepted: true }, ...mark };
+  }
+
+  private writeAgentPrompt(entry: PendingAction, paneId: string, text: string) {
+    const hooks = this.unroutedGemini?.tracks(paneId) === true ? { beforeWrite: () => this.requireRoutedGemini(entry, paneId) } : undefined;
+    return this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, hooks);
+  }
+
+  private async refuseHeldImageDraft(entry: PendingAction, paneId: string, occupant: ClaudeOccupant | undefined): Promise<void> {
+    if (occupant !== undefined && (await this.promptBaselineOf(entry, paneId))?.composerHasImages === true) {
+      throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
     }
-    const submission = baseline === undefined
-      ? "unconfirmed"
-      : await this.confirmClaudeImagePrompt(entry, payload.paneId, claudeOccupantOf(prompted.agent), baseline, {
-        text: payload.text,
-        imagePaths: images.result.attachmentPaths ?? [],
-        ...(imageNumbers === undefined ? {} : { imageNumbers }),
-      });
-    return { ...images.result, submission, ...mark };
+  }
+
+  private async executeClaudeImagePrompt(entry: PendingAction, payload: PromptInputActionPayload, result: PromptActionResult,
+    occupant: ClaudeOccupant | undefined): Promise<PromptActionResult> {
+    const { paneId } = payload;
+    const baseline = await this.promptBaselineOf(entry, paneId);
+    if (baseline?.composerHasImages) throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
+    if (occupant === undefined || baseline?.composerEmpty !== true) throw new ActionRefusalError("prompt-composer-unconfirmed", "Claude input line is occupied");
+    const imagePaths = result.attachmentPaths ?? [];
+    const imageNumbers = await this.pasteClaudeImages(entry, occupant, imagePaths, baseline);
+    if (imageNumbers === undefined) return { ...result, submission: "held" };
+    const text = [payload.text, imagePaths.map(() => ATTACHMENT_LINE_PREFIX).join("\n")].filter(Boolean).join("\n\n");
+    let prompted: Readonly<Record<string, unknown>>;
+    try {
+      prompted = await this.writeAgentPrompt(entry, paneId, text);
+    } catch (error: unknown) {
+      if (failureDisposition("agent.prompt", error).kind !== "refused") throw error;
+      if (!await this.clearClaudeImageDraft(entry, occupant)) return { ...result, submission: "held" };
+      entry.sent = false;
+      throw error;
+    }
+    const submission = sameClaudeOccupant(prompted.agent, occupant)
+      ? await this.confirmClaudeImagePrompt(entry, paneId, occupant, baseline, { text: payload.text, imagePaths, imageNumbers })
+      : "unconfirmed";
+    return { ...result, submission };
   }
 
   private async pasteClaudeImages(entry: PendingAction, occupant: ClaudeOccupant, paths: readonly string[], baseline: PromptBaseline): Promise<readonly number[] | undefined> {
@@ -6899,6 +6897,12 @@ export class ActionExecutor {
     throw new HerdrDaemonClientError("malformed-response", "directory.resolve returned an unsupported response");
   }
 
+  private conflictsWithImagePrompt(entry: PendingAction, method: string, pane: unknown): boolean {
+    if (MANAGED_LAUNCH_READS.has(method) || typeof pane !== "string") return false;
+    const imagePrompt = this.imagePromptPanes.get(pane);
+    return imagePrompt !== undefined && imagePrompt !== entry;
+  }
+
   private async requestDaemon(
     entry: PendingAction,
     method: string,
@@ -6932,10 +6936,7 @@ export class ActionExecutor {
           const verdict = this.admit(entry);
           if (verdict.kind !== "ok") return verdict;
           const pane = params.pane_id ?? params.target;
-          if (!MANAGED_LAUNCH_READS.has(method) && hooks?.readOnly !== true && typeof pane === "string") {
-            const imagePrompt = this.imagePromptPanes.get(pane);
-            if (imagePrompt !== undefined && imagePrompt !== entry) return { kind: "busy" };
-          }
+          if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
           try {
             if (!MANAGED_LAUNCH_READS.has(method)
               && this.conflictsWithManagedLaunch(entry, params)) {

@@ -82,7 +82,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",
-  "packages/connector/src/actions/executor.ts :: executePrompt :: this.requestDaemon :: agent.prompt":
+  "packages/connector/src/actions/executor.ts :: writeAgentPrompt :: this.requestDaemon :: agent.prompt":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: execute :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",

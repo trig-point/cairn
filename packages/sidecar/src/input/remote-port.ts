@@ -197,10 +197,7 @@ export class RemoteInputPort implements DaemonInputPort {
         options?.requestId,
       );
     } catch (failure: unknown) {
-      if (failure instanceof RemoteInputPortError && failure.message.includes("prompt-image-draft-held")) {
-        throw new PromptAttachmentRefusal(PROMPT_HELD_TEXT, "operator-session-required");
-      }
-      throw attachments === undefined ? failure : attachmentFailure(failure);
+      throw attachmentFailure(failure, attachments !== undefined);
     }
     if (!writesEveryImage(result)) {
       throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
@@ -549,10 +546,14 @@ function markedNothingTyped(failure: unknown): unknown {
  * A refusal the connector proved before typing keeps its own short line; an unknown settlement
  * means the prompt may have been typed, so it reads as delivery unconfirmed. Others pass through.
  */
-function attachmentFailure(failure: unknown): unknown {
+function attachmentFailure(failure: unknown, withImages: boolean): unknown {
   if (!(failure instanceof RemoteInputPortError)) {
     return failure;
   }
+  if (failure.message.includes("prompt-image-draft-held")) {
+    return new PromptAttachmentRefusal(PROMPT_HELD_TEXT, "operator-session-required");
+  }
+  if (!withImages) return failure;
   if (failure.routerCode === "delivery-unconfirmed") {
     return new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
   }
