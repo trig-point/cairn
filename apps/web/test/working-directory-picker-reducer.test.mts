@@ -76,8 +76,9 @@ void test("a backslash or a drive is a path on a Windows machine only", () => {
   assert.equal(viewOf("c:", windows), null);
   assert.notEqual(viewOf("Developer\\cairn"), null);
   assert.notEqual(viewOf("c:"), null);
-  const { absolutePath: _unsaid, ...named } = windows;
-  assert.equal(folderFilterView({ draft: "c:", listing: { ...named, displayName: "op" }, unavailable: false }), null);
+  const { type, requestId, nodeId, relativePath, directories, truncated } = windows;
+  const named = { type, requestId, nodeId, relativePath, directories, truncated, displayName: "op" };
+  assert.equal(folderFilterView({ draft: "c:", listing: named, unavailable: false }), null);
 });
 
 void test("a folder still loading or unread keeps today's list", () => {
