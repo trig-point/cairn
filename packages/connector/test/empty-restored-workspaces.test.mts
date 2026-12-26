@@ -28,15 +28,19 @@ const savedSwitch = {
 async function world(context: test.TestContext, dead = false, two = false) {
   const root = await mkdtemp(join(tmpdir(), "restored-workspaces-"));
   const path = join(root, "identities.json");
-  const changes = { text: "hello$ ", children: false, tableUnread: false, processMissing: dead, finalPane: wirePane,
-    finalWorkspace: { workspace_id: pane.workspaceId, label, pane_count: 1 }, finalAgent: false };
+  const changes = { text: "hello$ ", children: false, tableUnread: false, processMissing: dead, finalPane: wirePane, lastPane: undefined as typeof wirePane | undefined,
+    shellOffset: 1000, parentName: "herdr", finalWorkspace: { workspace_id: pane.workspaceId, label, pane_count: 1 }, finalAgent: false };
   const wallStart = Date.now();
   let wallNow = wallStart;
   context.mock.method(Date, "now", () => wallNow);
   const close: string[] = [];
   const diagnostics: string[] = [];
   let firstTexts = 0;
+  let tables = 0;
+  let startGate: { entered: () => void; release: Promise<void> } | undefined;
   let finalChecks = 0;
+  let finalFinished = 0;
+  let checkedPanes = 0;
   let inFinalCheck = false;
   let readGate: { final: boolean; entered: () => void; release: Promise<void> } | undefined;
   const decided = Promise.withResolvers<string>();
@@ -45,12 +49,18 @@ async function world(context: test.TestContext, dead = false, two = false) {
   const work = connectorLists(path, {
     startAttemptStateRoot: root,
     githubLaneReady: () => true,
+    agentCliPresence: () => ({ claude: "present" }),
+    corpusMcpFlags: async () => {
+      if (startGate !== undefined) { startGate.entered(); await startGate.release; }
+      return { accepted: false, reason: "Fixture stops before writing the launch" };
+    },
     processTable: { platform: "posix", identityPlatform: "mac", maxBufferBytes: 100_000,
       read: (): Promise<ProcessTableRead> => {
+        tables += 1;
         if (changes.tableUnread) return Promise.resolve({ kind: "failed", reason: "spawn", detail: "unread", durationMs: 0 });
         const row = (pid: number, parentPid: number, offset: number, basename: string): ProcessTableRow =>
           ({ kind: "valid", pid, parentPid, startedAtMs: wallStart + offset, state: "S", basename });
-        return Promise.resolve({ kind: "ok", durationMs: 0, rows: [row(70, 60, 0, "herdr"), row(71, 70, 1000, "zsh"),
+        return Promise.resolve({ kind: "ok", durationMs: 0, rows: [row(70, 60, 0, changes.parentName), row(71, 70, changes.shellOffset, "zsh"),
           ...(two ? [row(81, 70, 1000, "zsh")] : []),
           ...(changes.children ? [row(72, 71, 2000, "sleep")] : [])] });
       } },
@@ -73,6 +83,7 @@ async function world(context: test.TestContext, dead = false, two = false) {
           if (readGate?.final === inFinalCheck) { readGate.entered(); await readGate.release; }
           if (params.pane_id === other.paneId) return { pane: { pane_id: other.paneId, terminal_id: other.terminalId,
             workspace_id: other.workspaceId, focused: false } };
+          if (inFinalCheck && ++checkedPanes > 1 && changes.lastPane !== undefined) return { pane: changes.lastPane };
           return { pane: { ...changes.finalPane, ...(dead ? { restore_error: source.restoreError, focused: true } : {}) } };
         case "agent.list": return { agents: changes.finalAgent ? [{ ...wirePane, agent: "claude", agent_status: "working" }] : [] };
         case "pane.process_info":
@@ -85,8 +96,9 @@ async function world(context: test.TestContext, dead = false, two = false) {
           return { read: { text: changes.text } };
         case "pane.close":
           finalChecks += 1;
+          checkedPanes = 0;
           inFinalCheck = true;
-          try { await options?.beforeWrite?.(); } finally { inFinalCheck = false; }
+          try { await options?.beforeWrite?.(); } finally { inFinalCheck = false; finalFinished += 1; }
           assert.equal(options?.admission?.admit().kind, "ok");
           close.push(String(params.pane_id));
           return {};
@@ -103,8 +115,8 @@ async function world(context: test.TestContext, dead = false, two = false) {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   async function baseline() {
-    await tick(2_000);
-    await tick(4_000);
+    await tick(32_000);
+    await tick(34_000);
     assert.equal(firstTexts, two ? 4 : 2, "two separate lists read the same first text");
   }
   async function saveRecord(fields: Partial<AgentIdentityRecord>) {
@@ -133,7 +145,19 @@ async function world(context: test.TestContext, dead = false, two = false) {
     readGate = { final, entered: entered.resolve, release: release.promise };
     return { entered: entered.promise, release: release.resolve };
   }
-  return { changes, close, diagnostics, get finalChecks() { return finalChecks; }, decided: decided.promise, closed: closed.promise, path, tick, baseline, saveRecord, action, resume, pausePaneRead };
+  function pauseStart() {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    startGate = { entered: entered.resolve, release: release.promise };
+    return { entered: entered.promise, release: release.resolve };
+  }
+  async function waitForFinal(count: number) {
+    while (finalFinished < count) {
+      context.signal.throwIfAborted();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  return { changes, close, diagnostics, waitForFinal, get tables() { return tables; }, get firstTexts() { return firstTexts; }, pauseStart, get finalChecks() { return finalChecks; }, decided: decided.promise, closed: closed.promise, path, tick, baseline, saveRecord, action, resume, pausePaneRead };
 }
 
 void test("a fresh connector list closes an unchanged restored shell once", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
@@ -155,9 +179,15 @@ const holds = [
   ["an unreadable process table", "process table unreadable", (run) => { run.changes.tableUnread = true; }],
   ["a replaced terminal", "pane changed", (run) => { run.changes.finalPane = { ...wirePane, terminal_id: "replaced" }; }],
   ["a changed workspace label", "workspace changed", (run) => { run.changes.finalWorkspace.label = `cairn-spawn ${"8".repeat(32)}`; }],
+  ["focus acquired during the check", "pane focused", (run) => { run.changes.lastPane = { ...wirePane, focused: true }; }],
   ["a split workspace", "workspace changed", (run) => { run.changes.finalWorkspace.pane_count = 2; }],
   ["a live agent", "agent present", (run) => { run.changes.finalAgent = true; }],
   ["a saved switch home", "saved permission switch", (run) => run.saveRecord({ switch: savedSwitch })],
+  ["a saved switch pane ID and a new terminal", "saved permission switch", (run) => run.saveRecord({
+    switch: { ...savedSwitch, home: { ...savedSwitch.home, paneId: pane.paneId, terminalId: "old-terminal" } },
+  })],
+  ["a shell born over ten seconds after Herdr", "shell not restored", (run) => { run.changes.shellOffset = 10_001; }],
+  ["a shell whose parent is another program", "shell not restored", (run) => { run.changes.parentName = "other"; }],
   ["a restore mark", "restore mark", (run) => run.saveRecord({ lastBoundPaneId: pane.paneId, attached: { cwd: "/work" } })],
   ["a Muse launch pane", "Muse launch pane", (run) => run.saveRecord({ agentKind: "muse", launchPaneId: pane.paneId })],
   ["an unreadable identity store", "identity store unreadable", async (run) => { await writeFile(run.path, "{"); }],
@@ -179,8 +209,10 @@ void test("a focused pane keeps a draft that was typed before the reference", { 
   run.changes.text += "draft before first list";
   run.changes.finalPane = { ...wirePane, focused: true };
   await run.baseline();
+  const tables = run.tables;
   await run.tick(11 * 60_000);
   assert.ok((await run.decided).endsWith("kept (pane focused)"));
+  assert.equal(run.tables, tables, "focused pane does not read a process table");
   assert.deepEqual(run.close, []);
   await new Promise<void>((resolve) => setImmediate(resolve));
   run.changes.finalPane = wirePane;
@@ -230,15 +262,36 @@ void test("a start or resume cannot enter a pane during the final cleanup check"
   assert.match(await run.decided, /closed \(unchanged restored shell\)/u);
 });
 
-void test("a restored shell stays without two equal early readings", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+void test("later matching readings cannot replace the first text after a command", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const run = await world(context);
-  await run.tick(2_000);
-  run.changes.text += "typing";
-  await run.tick(4_000);
+  await run.tick(35_000);
+  assert.equal(run.firstTexts, 1);
+  run.changes.text += "\ncommand\nhello$ ";
+  await run.tick(40_000);
+  await run.tick(42_000);
+  await run.tick(44_000);
   await run.tick(11 * 60_000);
-  assert.equal(run.finalChecks, 1);
-  assert.ok((await run.decided).endsWith("kept (no first text)"));
+  assert.equal(run.finalChecks, 0);
+  assert.ok(run.diagnostics.some(line => line.endsWith("kept (text changed)")));
   assert.deepEqual(run.close, []);
+});
+
+void test("the first text is read no earlier than thirty seconds", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  await run.tick(29_999);
+  assert.equal(run.firstTexts, 0);
+  await run.tick(30_000);
+  assert.equal(run.firstTexts, 1);
+});
+
+void test("a shell without a reading by two minutes takes no final process table", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  await run.tick(120_001);
+  assert.equal(run.firstTexts, 0);
+  const tables = run.tables;
+  await run.tick(11 * 60_000);
+  assert.equal(run.finalChecks, 0);
+  assert.equal(run.tables, tables);
 });
 
 void test("an unchanged restored shell stays after the hour expires", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
@@ -282,4 +335,47 @@ void test("a resume reading its folder holds the workspace before the cleanup ch
     preflight.release();
     await refused;
   }
+});
+
+void test("a running agent start holds a restored workspace before the cleanup check", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  await run.baseline();
+  const start = run.pauseStart();
+  const action = run.action("agent.start", { kind: "claude", name: "worker", paneId: pane.paneId, args: [] });
+  try {
+    await Promise.race([start.entered, action.then(reply => assert.fail(`Start refused before the gate: ${JSON.stringify(reply)}`))]);
+    await run.tick(11 * 60_000);
+    assert.ok((await run.decided).endsWith("kept (start or resume running)"));
+    assert.deepEqual(run.close, []);
+  } finally {
+    start.release();
+    await action;
+  }
+});
+
+void test("an unreadable process table is retried only while the reference is under an hour old", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  await run.baseline();
+  run.changes.tableUnread = true;
+  await run.tick(11 * 60_000);
+  assert.ok((await run.decided).endsWith("kept (process table unreadable)"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await run.tick(59 * 60_000);
+  await run.waitForFinal(2);
+  const tables = run.tables;
+  await run.tick(61 * 60_000);
+  assert.equal(run.finalChecks, 2);
+  assert.equal(run.tables, tables);
+  assert.deepEqual(run.close, []);
+});
+
+void test("one early reading alone cannot make a live pane due", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context);
+  await run.tick(35_000);
+  assert.equal(run.firstTexts, 1);
+  const tables = run.tables;
+  await run.tick(11 * 60_000);
+  assert.equal(run.finalChecks, 0);
+  assert.equal(run.tables, tables);
+  assert.deepEqual(run.close, []);
 });

@@ -5,6 +5,7 @@ import type { AgentIdentityRecord, AgentIdentityStoreRead } from "./agent-identi
 import { classifyPaneCliShell } from "./pane-cli-probe.ts";
 import type { ProcessTableRead, ProcessTableRow } from "./process-table.ts";
 
+const FIRST_TEXT_FROM_MS = 30_000;
 const FIRST_TEXT_UNTIL_MS = 120_000;
 const CLOSE_FROM_MS = 10 * 60_000;
 const CLOSE_UNTIL_MS = 60 * 60_000;
@@ -14,7 +15,7 @@ const SPAWN_LABEL = /^cairn-spawn [a-fA-F0-9]{32}$/u;
 
 type Pane = ListedPane & Readonly<{ workspaceId: string }>;
 type Candidate = Pane & Readonly<{ label: string }>;
-type Baseline = { startedAtMs: number; text?: string; list?: number; ready: boolean };
+type Baseline = Readonly<{ startedAtMs: number; text: string; ready: boolean }>;
 type Read = (method: string, params: Record<string, unknown>, result: string, options?: DaemonRequestOptions) =>
   Promise<Readonly<Record<string, unknown>>>;
 
@@ -46,7 +47,6 @@ export class RestoredWorkspaces {
   private workspaces: readonly Workspace[] = [];
   private listError: string | undefined;
   private busy = false;
-  private list = 0;
   private readonly baselines = new Map<string, Baseline>();
   private readonly kept = new Set<string>();
   private readonly decided = new Set<string>();
@@ -82,7 +82,6 @@ export class RestoredWorkspaces {
     const listed = panes.filter((pane): pane is Pane => pane.workspaceId !== undefined && !this.decided.has(pane.terminalId));
     if (listed.length === 0) return;
     this.busy = true;
-    const list = ++this.list;
     try {
       const key = JSON.stringify(listed.map(pane => [pane.workspaceId, pane.paneId, pane.terminalId]));
       // Selection can use earlier labels because the close reads the workspace again.
@@ -100,11 +99,10 @@ export class RestoredWorkspaces {
       });
       const now = this.ports.wallClock();
       const age = this.ports.clock() - this.seenAtMs;
-      const due = candidates.filter(pane => pane.restoreError !== undefined ? age >= CLOSE_FROM_MS
-        : now >= (this.baselines.get(pane.terminalId)?.startedAtMs ?? Infinity) + CLOSE_FROM_MS || age >= CLOSE_FROM_MS);
+      const due = candidates.filter(pane => this.due(pane, age, now));
       const candidate = due.length === 0 ? undefined : due[this.cursor++ % due.length];
       if (candidate !== undefined && current()) await this.close(candidate, generation, request, current);
-      else await this.firstTexts(candidates, request, current, list);
+      else await this.firstTexts(candidates, request, current);
     } catch (error) {
       const reason = error instanceof KeepPane ? error.message : "reading failed";
       if (this.listError !== reason) this.ports.log(`restored workspace list kept (${reason})`, error);
@@ -114,39 +112,50 @@ export class RestoredWorkspaces {
     }
   }
 
-  private async firstTexts(panes: readonly Pane[], request: Read, current: () => boolean, list: number): Promise<void> {
-    const now = this.ports.wallClock();
+  private due(pane: Pane, generationAge: number, now: number): boolean {
+    if (pane.restoreError !== undefined) return generationAge >= CLOSE_FROM_MS;
+    const saved = this.baselines.get(pane.terminalId);
+    if (saved?.ready !== true) {
+      if (generationAge > FIRST_TEXT_UNTIL_MS) this.finish(pane, "kept", "no first text", false);
+      return false;
+    }
+    const age = now - saved.startedAtMs;
+    if (age > CLOSE_UNTIL_MS) {
+      this.finish(pane, "kept", "outside cleanup window", false);
+      return false;
+    }
+    return age >= CLOSE_FROM_MS;
+  }
+
+  private async firstTexts(panes: readonly Pane[], request: Read, current: () => boolean): Promise<void> {
     if (this.ports.clock() - this.seenAtMs > FIRST_TEXT_UNTIL_MS) return;
-    const pending = panes.filter(pane => {
-      if (pane.restoreError !== undefined || pane.agent !== undefined) return false;
-      const saved = this.baselines.get(pane.terminalId);
-      return saved === undefined || (!saved.ready && now - saved.startedAtMs <= FIRST_TEXT_UNTIL_MS);
-    });
+    const pending = panes.filter(pane => pane.restoreError === undefined && pane.agent === undefined
+      && !this.decided.has(pane.terminalId) && this.baselines.get(pane.terminalId)?.ready !== true);
     if (pending.length === 0 || !current()) return;
     const table = await this.readTable();
-    const second = pending.filter(pane => this.baselines.get(pane.terminalId)?.list === list - 1);
-    const others = pending.filter(pane => !second.includes(pane));
+    const second = pending.filter(pane => this.baselines.has(pane.terminalId));
+    const others = pending.filter(pane => !this.baselines.has(pane.terminalId));
     const start = others.length === 0 ? 0 : this.firstTextCursor % others.length;
     const batch = [...second, ...others.slice(start), ...others.slice(0, start)].slice(0, FIRST_TEXTS_PER_LIST);
-    this.firstTextCursor += batch.length - second.length;
+    this.firstTextCursor += Math.max(0, batch.length - second.length);
     for (const pane of batch) {
       if (!current()) return;
       try {
-        const startedAtMs = this.shellStart(await readProcess(request, pane), table);
+        const info = await readProcess(request, pane);
+        if (info === undefined) continue;
+        const startedAtMs = this.shellStart(info, table);
         const age = this.ports.wallClock() - startedAtMs;
-        if (age < 0 || age > FIRST_TEXT_UNTIL_MS) {
-          this.baselines.set(pane.terminalId, { startedAtMs, ready: false });
-          continue;
-        }
+        if (age < FIRST_TEXT_FROM_MS || age > FIRST_TEXT_UNTIL_MS) continue;
         const text = await readText(request, pane);
-        if (current() && this.ports.wallClock() - startedAtMs <= FIRST_TEXT_UNTIL_MS) {
-          const previous = this.baselines.get(pane.terminalId);
-          this.baselines.set(pane.terminalId, { startedAtMs, text, list,
-            ready: previous?.startedAtMs === startedAtMs && previous.list === list - 1 && previous.text === text });
-        }
+        if (!current() || this.ports.wallClock() - startedAtMs > FIRST_TEXT_UNTIL_MS) continue;
+        const first = this.baselines.get(pane.terminalId);
+        if (first === undefined) this.baselines.set(pane.terminalId, { startedAtMs, text, ready: false });
+        else if (first.startedAtMs !== startedAtMs) this.finish(pane, "kept", "shell changed", false);
+        else if (first.text !== text) this.finish(pane, "kept", "text changed", false);
+        else this.baselines.set(pane.terminalId, { ...first, ready: true });
       } catch (error) {
-        this.baselines.delete(pane.terminalId);
         if (!(error instanceof KeepPane)) throw error;
+        if (!error.retry) this.finish(pane, "kept", error.message, false);
       }
     }
   }
@@ -176,6 +185,7 @@ export class RestoredWorkspaces {
   }
 
   private async finalCheck(pane: Candidate, generation: number, request: Read): Promise<string> {
+    await this.checkPane(pane, request);
     const store = await this.ports.identities();
     if (store.kind !== "ok") throw new KeepPane("identity store unreadable", true);
     for (const record of store.records) {
@@ -192,12 +202,16 @@ export class RestoredWorkspaces {
     if (agents.some(agent => agent.pane_id === pane.paneId || agent.terminal_id === pane.terminalId)) throw new KeepPane("agent present");
     const dead = pane.restoreError !== undefined;
     const reason = dead ? this.checkDead(info) : await this.checkShell(pane, info, table, request);
+    await this.checkPane(pane, request);
+    return reason;
+  }
+
+  private async checkPane(pane: Pane, request: Read): Promise<void> {
     const fresh = (await request("pane.get", { pane_id: pane.paneId }, "pane_info")).pane as Record<string, unknown> | undefined;
     if (fresh?.pane_id !== pane.paneId || fresh.terminal_id !== pane.terminalId || fresh.workspace_id !== pane.workspaceId
       || fresh.restore_error !== pane.restoreError) throw new KeepPane("pane changed");
     if (fresh.agent != null) throw new KeepPane("agent present");
-    if (!dead && fresh.focused !== false) throw new KeepPane(fresh.focused === true ? "pane focused" : "focus unreadable", true);
-    return reason;
+    if (pane.restoreError === undefined && fresh.focused !== false) throw new KeepPane(fresh.focused === true ? "pane focused" : "focus unreadable", true);
   }
 
   private checkDead(info: Record<string, unknown> | undefined): string {
@@ -211,7 +225,7 @@ export class RestoredWorkspaces {
     const age = this.ports.wallClock() - startedAtMs;
     if (age < CLOSE_FROM_MS || age > CLOSE_UNTIL_MS) throw new KeepPane("outside cleanup window", age < CLOSE_FROM_MS);
     const baseline = this.baselines.get(pane.terminalId);
-    if (baseline?.ready !== true || baseline.text === undefined || baseline.startedAtMs !== startedAtMs) throw new KeepPane("no first text");
+    if (baseline?.ready !== true || baseline.startedAtMs !== startedAtMs) throw new KeepPane("no first text");
     if (await readText(request, pane) !== baseline.text) throw new KeepPane("text changed");
     if (this.ports.wallClock() - startedAtMs > CLOSE_UNTIL_MS) throw new KeepPane("outside cleanup window");
     return "unchanged restored shell";
