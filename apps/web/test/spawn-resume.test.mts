@@ -7,7 +7,8 @@ import type { AgentSessionsListedMessage, AgentSpawnManagedMessage } from "@cair
 import { chromium } from "playwright";
 import { offeredLaunchRoute } from "../src/features/spawn/launchRoute.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
-import { pastConversationsView, savedChoiceReading, type PastConversationsState } from "../src/features/spawn/pastConversations.ts";
+import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
+import { pastConversationsView, savedChoiceReading, type PastConversationsState, type PastConversationsStore } from "../src/features/spawn/pastConversations.ts";
 import {
   agentSpawnMessage,
   emptySpawnDraft,
@@ -33,6 +34,18 @@ type ListProps = Readonly<{
   onChange: (sessionId: string | null) => void;
 }>;
 let selectModule!: { PastConversationsList: ComponentType<ListProps> };
+
+/** What the browser harness exports to the form's page. */
+type FormHarness = Readonly<{
+  act: (callback: () => void) => void;
+  createElement: (component: unknown, props: unknown) => unknown;
+  createRoot: (container: Element) => { render(element: unknown): void };
+  SpawnForm: unknown;
+  DirectoryProvider: unknown;
+  DirectoryListingStore: new () => unknown;
+  PastConversationsStore: new () => PastConversationsStore;
+  Filled: { args: Omit<SpawnFormProps, "initialDraft"> & { initialDraft: SpawnDraft } };
+}>;
 
 type FieldProps = Readonly<{
   paidKeys: readonly string[];
@@ -199,15 +212,15 @@ void test("the form resumes on the listed row's key, on the chosen one with no r
       await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
       await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
       await page.evaluate(async ({ origin, row, capability, listing }) => {
-        const harness = await import(`${origin}/spawn-name-browser-harness.js`);
+        const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
         const { args } = harness.Filled;
         const resumeSessionId = listing.entries[0]!.sessionId;
         const initialDraft = { ...args.initialDraft, kind: "claude", model: "", effort: "", resumeSessionId };
         const store = new harness.PastConversationsStore();
         store.begin("sessions-1", initialDraft.machine, "claude", initialDraft.workingDirectory);
         if (row !== "being read") store.receive({ ...listing, nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory,
-          entries: row === "listed on a key" ? [{ ...listing.entries[0], paidKey: "work" }] : [] });
-        const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed: { actionCapabilities?: readonly string[] }) =>
+          entries: row === "listed on a key" ? [{ ...listing.entries[0]!, paidKey: "work" }] : [] });
+        const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) =>
           ({ ...feed, actionCapabilities: [...feed.actionCapabilities ?? [], capability] })) };
         const container = document.createElement("div");
         document.body.append(container);
