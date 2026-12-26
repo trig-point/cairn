@@ -37,6 +37,8 @@ async function world(context: test.TestContext, dead = false, two = false) {
   const diagnostics: string[] = [];
   let firstTexts = 0;
   let tables = 0;
+  let processReads = 0;
+  let textReplyAt: number | undefined;
   let startGate: { entered: () => void; release: Promise<void> } | undefined;
   let finalChecks = 0;
   let finalFinished = 0;
@@ -87,12 +89,14 @@ async function world(context: test.TestContext, dead = false, two = false) {
           return { pane: { ...changes.finalPane, ...(dead ? { restore_error: source.restoreError, focused: true } : {}) } };
         case "agent.list": return { agents: changes.finalAgent ? [{ ...wirePane, agent: "claude", agent_status: "working" }] : [] };
         case "pane.process_info":
+          processReads += 1;
           if (changes.processMissing) throw new HerdrDaemonResponseError("pane_not_found", "gone");
           return { process_info: params.pane_id === other.paneId
             ? { shell_pid: 81, foreground_process_group_id: 81, foreground_processes: [{ pid: 81, name: "zsh" }] } : shell };
         case "pane.read":
           assert.equal(params.source, "recent_unwrapped");
           if (!inFinalCheck) firstTexts += 1;
+          if (textReplyAt !== undefined) wallNow = wallStart + textReplyAt;
           return { read: { text: changes.text } };
         case "pane.close":
           finalChecks += 1;
@@ -108,10 +112,10 @@ async function world(context: test.TestContext, dead = false, two = false) {
   });
   work.sockets.latest().receive(serializeFrame({ type: "connector.fence", nodeId: "gateway", fence: 0 }));
   context.after(async () => { await work.connector.stop(); await rm(root, { recursive: true, force: true }); });
-  async function tick(age: number) {
+  async function tick(age: number, visible = true) {
     work.state.now = age;
     wallNow = wallStart + age;
-    await work.list([], two ? [source, other] : [source]);
+    await work.list([], visible ? two ? [source, other] : [source] : []);
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   async function baseline() {
@@ -157,7 +161,9 @@ async function world(context: test.TestContext, dead = false, two = false) {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
-  return { changes, close, diagnostics, waitForFinal, get tables() { return tables; }, get firstTexts() { return firstTexts; }, pauseStart, get finalChecks() { return finalChecks; }, decided: decided.promise, closed: closed.promise, path, tick, baseline, saveRecord, action, resume, pausePaneRead };
+  return { changes, close, diagnostics, waitForFinal, get tables() { return tables; }, get processReads() { return processReads; },
+    get firstTexts() { return firstTexts; }, set textReplyAt(age: number) { textReplyAt = age; }, pauseStart,
+    get finalChecks() { return finalChecks; }, decided: decided.promise, closed: closed.promise, path, tick, baseline, saveRecord, action, resume, pausePaneRead };
 }
 
 void test("a fresh connector list closes an unchanged restored shell once", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
@@ -329,14 +335,41 @@ void test("one process table tells the server age until the reading window opens
   assert.equal(run.firstTexts, 1);
 });
 
-void test("a shell without a reading by two minutes takes no final process table", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+for (const [title, alreadyConnected] of [
+  ["a pane first seen at sixty seconds cannot establish a reference", true],
+  ["a fresh connector at sixty seconds cannot establish a reference", false],
+] as const) {
+  void test(title, { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+    const run = await world(context);
+    if (alreadyConnected) await run.tick(35_000, false);
+    run.changes.text += "\ncommand ran\nhello$ ";
+    await run.tick(60_000);
+    await run.tick(62_000);
+    await run.tick(11 * 60_000);
+    assert.equal(run.finalChecks, 0);
+    assert.equal(run.firstTexts, 0);
+  });
+}
+
+void test("a confirmation received after two minutes cannot make a pane due", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const run = await world(context);
-  await run.tick(120_001);
-  assert.equal(run.firstTexts, 0);
-  const tables = run.tables;
+  await run.tick(45_000);
+  assert.equal(run.firstTexts, 1);
+  run.textReplyAt = 120_001;
+  await run.tick(119_999);
+  assert.equal(run.firstTexts, 2);
   await run.tick(11 * 60_000);
   assert.equal(run.finalChecks, 0);
-  assert.equal(run.tables, tables);
+});
+
+void test("a connector discovering an old server reads just one process table", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const run = await world(context, false, true);
+  await run.tick(130_000);
+  await run.tick(132_000);
+  await run.tick(11 * 60_000);
+  assert.equal(run.tables, 1);
+  assert.equal(run.processReads, 1);
+  assert.equal(run.firstTexts, 0);
 });
 
 void test("an unchanged restored shell stays after the hour expires", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
