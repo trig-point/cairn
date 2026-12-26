@@ -307,9 +307,12 @@ including `--template` for saved spawn templates.
   open one. With nothing highlighted, Enter opens the folder with exactly the typed name, or the only
   folder left. Text with a slash or backslash, or starting with a drive such as `C:`, is a path:
   press Enter to go there.
-- **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
-  **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
-  and `cairn lane start --template <id>` uses one.
+- **Templates** lists saved forms. Select one, then **Confirm and start**, to start a lane from it (a
+  Gemini template that names a machine starts on the click),
+  or fill the form and use **Save this form as** with **Save template**. When the template name is
+  in use, the lane gets the next free one, such as `misc-2`. **Rename** and
+  **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
+  templates, and `cairn lane start --template <id>` uses one.
 - Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to check it and fill the working directory. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.

@@ -23,7 +23,7 @@ If the form is empty or incomplete, choose **Create Custom Token** and add any m
 
 Create the token and copy it. Cloudflare only shows it once.
 
-Setup then opens a private file in Notepad on Windows or TextEdit on macOS and prints `Paste the token into <file>, then save.` Paste the token, save, and close the editor. Setup prints `Read the token (<n> characters).` and deletes the file. If the file is empty or Cloudflare rejects the token, setup prints one line saying why and reopens the file. Over SSH or on Linux, setup asks for the token at a hidden terminal prompt instead. Setup keeps the token in memory for this run, never between runs.
+On Windows, paste the token into the setup window and select **Continue**. On macOS, paste the token into the private file that opens in TextEdit, save, and close the editor. Setup deletes the file after reading it. If the token is missing or rejected, setup asks again. Over SSH or on Linux, setup asks for the token at a hidden terminal prompt. Setup keeps the token in memory for the current run.
 
 ## Domain and hostnames
 
@@ -58,7 +58,7 @@ Setup asks `Zero Trust team name?`, which becomes part of your Cloudflare Access
 
 It adds the One-time PIN login method, creates the tunnel and its credentials, adds the DNS records for your hostnames, and creates the Access application for the browser hostname. It hands those values to the host install and saves your answer to **Allowed sign-in email?** as the operator email. For a manual install or an older host missing the setting, see [Operator access](operator-access.md).
 
-When setup finishes it prints `Delete the cairn-setup token.`, with the link to Cloudflare's token page on its own line. Do that, because Cairn doesn't need the token once the host is set up, and on Windows, Notepad can keep a copy of it.
+When setup finishes, it prints `Delete the cairn-setup token.` and links to the Cloudflare token page. Follow the link and delete the token.
 
 If setup stops after using an active or unchecked token, it says `Keep the cairn-setup token; paste it again when you rerun setup.` Paste the same token when the next run asks for it. If you deleted it or Cloudflare rejects it or reports it disabled or expired, create a new token before rerunning setup.
 
