@@ -3,9 +3,10 @@ import { PROVIDER_KEYS_REASON_TEXT } from "@cairn/contract";
 import { randomBytes } from "node:crypto";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
+import { PAGE_PROBLEMS } from "./cliproxy-page.ts";
 import { createCliproxyGeminiPool, GEMINI_ACCOUNT_PRESENT, GEMINI_POOL_CHANGED, GeminiWriteUnanswered, validateCliproxyGeminiEntries, type GeminiPoolChange } from "@cairn/host-service/cliproxy-gemini-pool";
 import { readCliproxyGeminiUsage } from "@cairn/host-service/cliproxy-gemini-usage";
-import { CONFIG_PROBLEM, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
+import { CONFIG_DRIFT, CONFIG_PROBLEM, PANEL_UNCONFIRMED, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { GeminiNoRetry } from "@cairn/host-service/gemini-key-errors";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
@@ -72,13 +73,13 @@ const GOOGLE_DIAGNOSTIC = /^(?:Invalid (?:Google account list|CLIProxyAPI OAuth 
 
 export function cliproxyDiagnostic(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";
-  return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, GEMINI_POOL_CHANGED].includes(message)
+  return [CLIPROXY_DEBUG_REFUSAL, SECRET_PROBLEM, CONFIG_PROBLEM, CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, STOPPED, GEMINI_POOL_CHANGED, PANEL_UNCONFIRMED, ...PAGE_PROBLEMS].includes(message)
     || message === GEMINI_ACCOUNT_PRESENT || message === PROVIDER_KEYS_REASON_TEXT["not-google-key"]
-    || SAFE_DIAGNOSTIC.test(message) || GOOGLE_DIAGNOSTIC.test(message) ? message : fallback;
+    || CONFIG_DRIFT.test(message) || SAFE_DIAGNOSTIC.test(message) || GOOGLE_DIAGNOSTIC.test(message) ? message : fallback;
 }
 
 export function retryCliproxyReadiness(error: unknown): boolean {
-  return error instanceof Error && [CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, CONFIG_PROBLEM].includes(error.message);
+  return error instanceof Error && ([CLIPROXY_HELPER_FAILURE, VOLUME_FAILURE, CONFIG_PROBLEM].includes(error.message) || CONFIG_DRIFT.test(error.message));
 }
 
 type GeminiPool = Awaited<ReturnType<typeof openInstalledGeminiPool>>;

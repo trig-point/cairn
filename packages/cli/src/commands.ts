@@ -8,7 +8,7 @@ import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts"
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { configuredCodexGatewayImage, GatewayImageUnreadable } from "./gateway-docker-endpoint.ts";
-import { installModelGateway } from "./model-gateway-install.ts";
+import { addGeminiPage, installModelGateway } from "./model-gateway-install.ts";
 import { WindowsPasteCancelled } from "./setup-handoffs.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -78,7 +78,8 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
       return 1;
     }
     if (keyChange !== undefined) return await changeInstalledGeminiKey(keyChange, record.modelGateway, context, progress);
-    if (variant === "gemini") return await loginGemini(record.modelGateway, context, progress);
+    const addPage = () => addGeminiPage({ adapter: context.adapter, record, environment: context.environment, print: context.print, progress, signal: context.signal });
+    if (variant === "gemini") return await loginGemini(record.modelGateway, context, progress, addPage);
     if (record.modelGateway === undefined) {
       context.print(record.member === undefined ? "Model gateway install record unavailable." : `Retry: ${memberGatewayRerunCommand(record.member.nodeId)}`);
       return 1;
@@ -98,7 +99,10 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
       ...(context.dashboardSessionTransport === undefined ? {} : { dashboardSessionTransport: context.dashboardSessionTransport }),
       ...(context.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.dashboardBrowser }),
     });
-    if (problem === undefined) return 0;
+    if (problem === undefined) {
+      await addPage();
+      return 0;
+    }
     context.print(problem);
     context.print(retryLine);
     return 1;
@@ -220,12 +224,13 @@ async function withHiddenGeminiKey(context: Parameters<typeof runModelGatewayLog
 }
 
 async function loginGemini(record: Awaited<ReturnType<typeof readInstallRecord>>["modelGateway"],
-  context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>): Promise<number> {
+  context: Parameters<typeof runModelGatewayLoginCommand>[1], progress: ReturnType<typeof bindInstallProgress>, addPage: () => Promise<void>): Promise<number> {
   const pool = await openGeminiPool(record, context, progress);
   if (pool === undefined || await refusedForAccount(pool, context, progress)) return 1;
   const { addGeminiLoginKey } = await import("./cliproxy-install.ts");
   const fingerprint = await withHiddenGeminiKey(context,
     key => installWait({ progress }, "saving Gemini API key", admissionClock, () => addGeminiLoginKey(pool, key)));
   context.print(`Gemini key saved: ${fingerprint}`);
+  await addPage();
   return 0;
 }

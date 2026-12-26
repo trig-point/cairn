@@ -16,11 +16,13 @@ import { windowsChildVariables } from "@cairn/host-service/windows-child-environ
 let attempt: LockAttempt = { kind: "held", lock: { release: () => undefined } };
 let installerCalls = 0;
 let installerPersists = false;
+let pageSteps = 0;
 mock.module("../src/backup/run-lock.ts", { namedExports: { tryTakeRunLock: () => Promise.resolve(attempt) } });
 mock.module("../src/command-telemetry.ts", { namedExports: {
   emitCommandRun: () => Promise.resolve(),
 } });
 mock.module("../src/model-gateway-install.ts", { namedExports: {
+  addGeminiPage: () => { pageSteps += 1; return Promise.resolve(); },
   createModelGatewayDockerAdapter: () => { throw new Error("Unexpected adapter creation"); },
   installModelGateway: async (inputs: { persist: () => Promise<void> }) => {
     installerCalls += 1;
@@ -85,10 +87,10 @@ void test("CAI-6887 the sign-in command runs on a member that has the gateways",
       member: { nodeId: "member-node", reviewResearchHostNodeId: "research-node", uplinkUrl: "ws://fixture", credentialPath: "/fixture", adopted: false },
       modelGateway: { publicCaPath: "/fixture/ca.pem", resources: [{ kind: "volume", name: "fixture-data", created: true }] } });
     const output: string[] = [];
-    installerCalls = 0; installerPersists = true;
+    installerCalls = 0; pageSteps = 0; installerPersists = true;
     assert.equal(await runModelGatewayLoginCommand(["login"], { environment, platform: "darwin", print: (line) => output.push(line), warn: () => undefined, adapter: ABSENT_DOCKER }), 0);
     installerPersists = false;
-    assert.deepEqual([installerCalls, output], [1, []]);
+    assert.deepEqual([installerCalls, pageSteps, output], [1, 1, []]);
     assert.equal(await runModelGatewayLoginCommand(["login", "gemini"], { environment, platform: "darwin",
       print: line => output.push(line), adapter: ABSENT_DOCKER }), 1);
     assert.deepEqual(output, ["Gemini gateway is not installed."]);
@@ -128,11 +130,12 @@ void test("gateway login stops on a refused or unconfirmed install record write"
       modelGateway: { publicCaPath: join(directory, "ca.pem"), resources: [{ kind: "volume", name: "previous-volume", created: true }] } });
     const prior = await readFile(recordPath, "utf8");
     const output: string[] = [];
-    installerPersists = true;
+    installerPersists = true; pageSteps = 0;
     try {
       assert.equal(await runModelGatewayLoginCommand(["login"], { environment, platform: process.platform, print: line => output.push(line),
         adapter: ABSENT_DOCKER, writeOperations: refusePublication(recordPath, outcome) }), 1);
     } finally { installerPersists = false; }
+    assert.equal(pageSteps, 0);
     const failure = outcome + ": move at " + recordPath;
     assert.deepEqual(output, outcome === "confirmed-refused" ? [failure, "Retry: cairn model-gateway login"] : [failure]);
     if (outcome === "confirmed-refused") assert.equal(await readFile(recordPath, "utf8"), prior);

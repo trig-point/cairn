@@ -604,6 +604,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   await page.waitForFunction(() => window.terminalPage.agentRoute().includes("occurrence=occurrence-returned"));
   assert.equal(await picker.count(), 0);
   assert.equal(await draft.inputValue(), "/");
+  assert.equal(await stop.isEnabled(), true);
   await stop.click();
   await nthSent(page, "agent.keys", 2);
   await send.click();

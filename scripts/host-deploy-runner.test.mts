@@ -883,7 +883,7 @@ const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) 
 type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string };
   installChecks?: { rollback: unknown }; installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
   herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[]; herdrResumeIssues?: unknown; herdrResumeProblems?: unknown;
-  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string } };
+  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown };
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 
@@ -1149,15 +1149,18 @@ void test("a failed stop or backup starts the tasks again, and only a host back 
 void test("the runner never stops or starts Herdr during rollback", async (context) => {
   for (const track of ["cairn", "herdr"] as const) {
     const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(track));
-    const fake = fakeIo({ code: 0 }, { unhealthy: target });
+    // Without Gemini, turning the page off fails, and the rollback continues.
+    const fake = fakeIo({ code: 0 }, { unhealthy: target, child: (args) => args[2] === "close" ? { code: 1, stdout: "Gemini gateway is not installed.\n", timedOut: false } : undefined });
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1, track);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.reason], ["ROLLED-BACK", "served stamp or health is wrong"], track);
+    assert.deepEqual(receipt.geminiPageOff, { code: 1, timedOut: false, line: "Gemini gateway is not installed." });
+    assert.deepEqual(fake.children.find((args) => args[2] === "close"), ["bin.js", "model-gateway", "close", "gemini"], `${track}: the older release has no such command`);
     const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
     const afterInstall = fake.events.slice(fake.events.indexOf("install --role") + 2);
     const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
-    assert.deepEqual(afterInstall, [`stop ${cairnTasks}`, "tracked-work restore", "install --role", `start ${cairnTasks}`], track);
+    assert.deepEqual(afterInstall, ["model-gateway close", `stop ${cairnTasks}`, "tracked-work restore", "install --role", `start ${cairnTasks}`], track);
     assert.deepEqual(fake.children.find((args) => args[2] === "restore"), ["bin.js", "tracked-work", "restore", backup, "--if-unchanged"], `${track}: the target's bin guards the restore`);
     const reinstall = fake.children.at(-1)!;
     assert.deepEqual(reinstall, [win32.join(neighbour, "packages", "cli", "dist", "bin.js"), "install", "--role", "host", "--herdr", "herdr", "--overwrite"], track);
@@ -1467,7 +1470,7 @@ void test("install's coded Herdr refusal rolls back with the coded line first, r
   assert.equal(receipt.reason?.startsWith(`${coded}; install exited 1; a release that changes Herdr needs --track herdr`), true, receipt.reason);
   assert.deepEqual(receipt.installRefusal, { code: "herdr-change-needs-herdr-track", cause: "definition-changed" });
   assert.equal(restoredWithTarget, true, "the restore runs while the target release is still there");
-  assert.deepEqual(fake.events.slice(fake.events.indexOf("install --role") + 1), ["stop cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel", "tracked-work restore", "install --role",
+  assert.deepEqual(fake.events.slice(fake.events.indexOf("install --role") + 1), ["model-gateway close", "stop cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel", "tracked-work restore", "install --role",
     "start cairn.relay,cairn.sidecar,cairn.connector,cairn.tunnel"], "the only start after the refused install is the rollback's");
   assert.deepEqual(receipt.refusedRelease, { path: releaseDir, removed: true });
   assert.equal(existsSync(releaseDir), false);

@@ -44,8 +44,19 @@
   cursor: auto;
 }
 
-.fleet-rail__restart-question {
+.fleet-rail__restart-question,
+.fleet-rail__restart-cost,
+.fleet-rail__switch {
   color: var(--color-caution);
+}
+
+.fleet-rail__restart-cost,
+.fleet-rail__switch {
+  font-size: var(--step--1);
+}
+
+.fleet-rail__switch {
+  padding: 0 var(--spacing-2);
 }
 
 .fleet-rail__restart-button {

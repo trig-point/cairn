@@ -64,9 +64,7 @@ Clear line yet, and for agents other than Claude Code.
 A starting agent's page shows the rows without **Clear line**.
 
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
-the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
-and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
-the images.
+the oldest message go first.
 
 - Type `/` at the start of an empty composer to open a command picker headed `<kind> commands`. It
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and

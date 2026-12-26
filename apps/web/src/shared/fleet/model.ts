@@ -102,6 +102,9 @@ export interface FleetTransport {
   reason: string | null;
 }
 
+/** A saved permission switch as the feed and the not-back list carry it. */
+export type RowSwitch = NonNullable<AgentStateMessage["agentSwitch"]>;
+
 export interface AgentRow {
   id: string;
   name: string;
@@ -189,6 +192,8 @@ export interface AgentRow {
   /** Launch-time fallback for restart controls; livePermissionMode supplies the rail label and restart direction. */
   permissionMode?: "bypass";
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
+  /** A permission switch saved on the agent's machine: open, or closed with its reason. */
+  agentSwitch?: RowSwitch | undefined;
   /** A Gemini lane on the gateway, which offers no permission switch. */
   geminiRoute?: AgentStateMessage["geminiRoute"];
   /** The name of the paid key the agent bills; absent for a subscription. */

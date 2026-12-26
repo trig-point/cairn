@@ -1369,6 +1369,8 @@ export type AgentRestartsRequestMessage = {
   requestId: string;
   nodeId?: string | undefined;
   dismiss?: string | undefined;
+  switchId?: string | undefined;
+  switchStep?: "start" | "cancel" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -2557,6 +2559,7 @@ export type AgentRestartsResultMessage = {
     since?: string | undefined;
     reason?: string | undefined;
     refused?: string | undefined;
+    unconfirmed?: boolean | undefined;
     entries?: Array<{
       cairnAgentId: string;
       name?: string | undefined;

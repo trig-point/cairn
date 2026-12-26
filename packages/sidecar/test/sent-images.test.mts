@@ -30,13 +30,13 @@ async function world(context: TestContext) {
   const stores: SentImageStore[] = [];
   context.after(async () => { for (const store of stores) await store.close(); index.close(); await rm(root, { recursive: true, force: true }); });
   const start = (options: Partial<SentImageStoreOptions> = {}) => {
-    const store = new SentImageStore({ directory, index, notKeptOn: [], onDiagnostic: () => undefined, privateDirectory: { platform: "linux" }, ...options });
+    const store = new SentImageStore({ directory, index, onDiagnostic: () => undefined, privateDirectory: { platform: "linux" }, ...options });
     stores.push(store);
     return store;
   };
   /** Saves and records one message; it stays "being sent" until it is settled. */
   const send = async (store: SentImageStore, deliveryId: string, count = 1) => {
-    const images = await store.save(deliveryId, NODE_ID, Array.from({ length: count }, (_, position) => png(position)));
+    const images = await store.save(deliveryId, Array.from({ length: count }, (_, position) => png(position)));
     index.recordDelivery({ deliveryId, nodeId: NODE_ID, sessionId: "session-a", sender: { kind: "operator", via: "web" } });
     index.recordImages(deliveryId, images);
     return images.map(image => image.state);
