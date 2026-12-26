@@ -72,12 +72,16 @@ const PAID_LISTS: Record<PaidKeyKind, Readonly<{ queryKey: readonly string[]; re
     read: (signal) => requestProviderAccounts({ balancer: "claude", op: "list" }, signal) },
   codex: { queryKey: providerKeysQueryKey("codex"),
     // With no Gemini balancer there can be no paid OpenAI key, which is most machines: nothing to say.
-    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": null },
+    reasons: { ...PROVIDER_KEYS_REASON_TEXT, "not-configured": null, unsupported: "Gateway machine can't take a key" },
     read: (signal) => requestProviderKeys({ balancer: "codex", op: "list" }, signal) },
 };
 
-/** The list that Settings reads for the chosen kind, which only a signed-in operator is given. */
-function usePaidKeys(operator: boolean) {
+/**
+ * The list that Settings reads for the chosen kind, which only a signed-in operator is given.
+ * Exported for its test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
+export function usePaidKeys(operator: boolean) {
   const [kind, setKind] = useState<PaidKeyKind>();
   const list = PAID_LISTS[kind ?? "claude"];
   const read = useQuery({
@@ -87,7 +91,7 @@ function usePaidKeys(operator: boolean) {
     retry: false,
     gcTime: 0,
   });
-  return { ...paidKeyChoices(read.data, read.isError, kind), readPaidKeys: setKind };
+  return { ...paidKeyChoices(read.data, read.isError, kind), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
 export function SpawnPage(): React.JSX.Element {
@@ -115,7 +119,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const { paidKeys, switchedOn, paidKeysUnread, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
+  const { paidKeys, switchedOn, paidKeysUnread, paidKeysKind, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
@@ -266,6 +270,7 @@ export function SpawnPage(): React.JSX.Element {
                 onDelete: (id) => editTemplate.mutate({ id }),
               }}
               paidKeys={paidKeys}
+              paidKeysKind={paidKeysKind}
               paidKeysSwitchedOn={switchedOn}
               paidKeysUnread={paidKeysUnread}
               onPaidKindChosen={readPaidKeys}

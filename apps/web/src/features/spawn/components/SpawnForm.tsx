@@ -79,6 +79,8 @@ export interface SpawnFormProps {
   /** The paid keys in Settings of the chosen kind; empty where the page cannot read them. */
   readonly paidKeys?: readonly string[] | undefined;
   readonly paidKeysUnread?: string | null | undefined;
+  /** The kind the names, the unread line and the switched-on keys were read for. */
+  readonly paidKeysKind?: PaidKeyKind | undefined;
   /** The paid keys in the rotation, which a start on the subscriptions can be billed to. */
   readonly paidKeysSwitchedOn?: readonly string[] | undefined;
   /** Called with a chosen kind that has paid keys, so that its list is read. */
@@ -639,14 +641,16 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
 }
 
 /** Shown for the kinds that have paid keys. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
-function AccountField({ kind, held, saved, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
+function AccountField({ kind, held, saved, listKind, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
   kind: string;
   held: boolean;
   saved: Readonly<{ paidRecord?: unknown }> | undefined;
+  listKind: PaidKeyKind | undefined;
 }> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "switchedOn" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
   if (!isPaidKeyKind(kind)) return null;
+  // Another kind's list is one not read yet: the page changes its query a drawing after the kind changes.
   return (
-    <PaidKeyField paidKeys={paidKeys} switchedOn={switchedOn} unread={unread} value={value} disabled={disabled} onChange={onChange}
+    <PaidKeyField {...listKind === kind ? { paidKeys, switchedOn, unread } : { paidKeys: [], unread: null }} value={value} disabled={disabled} onChange={onChange}
       locked={held || saved !== undefined} recordUnreadable={!held && saved?.paidRecord !== undefined} />
   );
 }
@@ -676,6 +680,7 @@ export function SpawnForm({
   onSaveTemplate,
   paidKeys = [],
   paidKeysUnread = null,
+  paidKeysKind,
   paidKeysSwitchedOn,
   onPaidKindChosen,
 }: SpawnFormProps): React.JSX.Element {
@@ -930,7 +935,7 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
-        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn}
+        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn} listKind={paidKeysKind}
           saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending || readingSavedChoice} onChange={(name) => updateDraft("paidKey", name)} />
 
         <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">

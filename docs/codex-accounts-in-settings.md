@@ -122,6 +122,7 @@ Press Add account below the list, or Sign in again on a row. The second shows on
 - A resume of a listed conversation shows its saved key and can't change it.
 - Codex's memories don't work on a paid agent.
 - To change a paid agent to a conversation of another key, resume it in Cairn Web, not with `/resume` inside the pane.
+- A conversation made with `/new` or `/fork` and closed before its first turn ended can be listed without its key, and can't be resumed from the list. Start an agent on its key in the same folder, and pick it with `/resume` inside that pane.
 - After `/new`, `/clear` or `/fork`, the agent shows its paid key again from the first turn.
 
 ## Before you go back to an older release

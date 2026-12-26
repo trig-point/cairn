@@ -191,8 +191,9 @@ void test("a paid choice survives the route confirmation, and an offer without i
   const confirmed = offered.store.prepareRequest(draft, "request-2", "request-1") as AgentSpawnManagedMessage;
   assert.deepEqual([offered.status, confirmed.paidKey, confirmed.placement.confirmation?.paidKey], ["confirm", "work", "work"]);
   assert.equal(answer("work", "codex").status, "confirm");
+  assert.equal(answer(undefined, "codex").status, "unknown");
   assert.equal(answer(undefined).status, "unknown");
-  assert.equal(errors.length, 1);
+  assert.equal(errors.length, 2);
 });
 
 void test("the account field offers the subscriptions and each paid key, and locks a listed resume on its saved choice", () => {
@@ -230,7 +231,7 @@ void test("the form resumes on the listed row's key, on the chosen one with no r
           ({ ...feed, actionCapabilities: [...feed.actionCapabilities ?? [], capability] })) };
         const container = document.createElement("div");
         document.body.append(container);
-        const form = harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"],
+        const form = harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"], paidKeysKind: kind,
           onPaidKindChosen: (chosen: string) => { container.dataset.paidList = chosen; },
           onSubmit: (draft: { paidKey?: string }) => { document.title = `sent on ${draft.paidKey ?? "subscriptions"}`; } });
         harness.act(() => harness.createRoot(container).render(harness.createElement(harness.DirectoryProvider,
@@ -289,7 +290,7 @@ void test("the account field shows what the next press sends while a start is he
         const root = harness.createRoot(container);
         const show = (pendingRecord: unknown) => harness.act(() => root.render(harness.createElement(harness.DirectoryProvider,
           { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store },
-            children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"], pendingRecord, templates,
+            children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft, paidKeys: ["work"], paidKeysKind: "claude", pendingRecord, templates,
               onSubmit: (draft: { paidKey?: string }) => { document.title = `sent on ${draft.paidKey ?? "subscriptions"}`; } }) })));
         show(undefined);
         (window as unknown as { change: () => void }).change = () => {
@@ -339,6 +340,7 @@ void test("the start page offers only the paid keys of the list, and says why a 
   const unread = (reason: string) => pageModule.paidKeyChoices({ status: "unavailable", reason }, false, "codex").paidKeysUnread;
   assert.equal(unread("not-configured"), null, "no Gemini balancer, so no key to miss");
   assert.match(unread("unreachable") ?? "", /\S/u);
+  assert.doesNotMatch(unread("unsupported") ?? "", /gemini/iu);
 });
 
 void test("a refusal is not carried into the next start", () => {
@@ -366,4 +368,62 @@ void test("a resume waits for the list that holds its saved key", () => {
     savedChoiceReading(undefined, true, { ...resume, workingDirectory: "" }),
     savedChoiceReading(undefined, true, { ...resume, kind: "codex" }), savedChoiceReading(undefined, true, { ...resume, kind: "muse" })],
   [true, true, false, false, false, false, false, true, false]);
+});
+
+type PageHarness = FormHarness & Readonly<{
+  useEffect: (effect: () => void, inputs: readonly unknown[]) => void;
+  usePaidKeys: (operator: boolean) => { paidKeys: readonly string[] | undefined; paidKeysKind: string | undefined; readPaidKeys: (kind: string) => void };
+  QueryClient: new () => unknown;
+  QueryClientProvider: unknown;
+}>;
+
+void test("the chosen kind's paid keys come from its own list in Settings, and another kind's are never offered", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const [kind, expected] of [["claude", "from-claude"], ["codex", "from-openai"]] as const) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+      await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+      await page.route("**/settings/provider-accounts", (route) => route.fulfill({ json: { status: "available", observedAt: "2026-10-07T12:00:00.000Z",
+        accounts: [{ handle: "h".repeat(43), accountState: "active", displayLabel: "key: from-claude", fiveHour: { status: "unavailable" },
+          weekly: { status: "unavailable" }, paidKey: { switchedOn: false } }] } }));
+      await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "paid", names: ["from-openai"] } }));
+      await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+      await page.evaluate(async ({ origin, kind }) => {
+        const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as PageHarness;
+        const container = document.createElement("div");
+        document.body.append(container);
+        function Keys() {
+          const { paidKeys, paidKeysKind, readPaidKeys } = harness.usePaidKeys(true);
+          harness.useEffect(() => readPaidKeys(kind), [readPaidKeys]);
+          if (paidKeys !== undefined) document.title = `${String(paidKeysKind)}: ${paidKeys.join()}`;
+          return null;
+        }
+        harness.act(() => harness.createRoot(container).render(harness.createElement(harness.QueryClientProvider,
+          { client: new harness.QueryClient(), children: harness.createElement(Keys, {}) })));
+      }, { origin: sharedWebTestServerUrl(), kind });
+      await page.waitForFunction(() => document.title.includes(": "));
+      assert.equal(await page.title(), `${kind}: ${expected}`);
+      await page.close();
+    }
+    // The first drawing after a change of kind: the page still holds the other provider's list.
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
+      const { args } = harness.Filled;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const form = harness.createElement(harness.SpawnForm, { ...args, initialDraft: { ...args.initialDraft, kind: "codex", model: "", effort: "" },
+        paidKeys: ["work"], paidKeysKind: "claude", paidKeysSwitchedOn: ["work"], paidKeysUnread: "request refused" });
+      harness.act(() => harness.createRoot(container).render(harness.createElement(harness.DirectoryProvider,
+        { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null }, children: form })));
+    }, sharedWebTestServerUrl());
+    assert.deepEqual(await page.locator("#spawn-paid-key option").allTextContents(), ["Subscriptions"]);
+    assert.equal(await page.getByText("Paid keys unavailable").count(), 0);
+  } finally {
+    await browser.close();
+  }
 });
