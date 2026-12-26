@@ -578,6 +578,10 @@ function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed,
   return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
+function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop"> {
+  return message.guardedStop === true ? { guardedStop: true } : {};
+}
+
 function reduceFeedStatus(
   snapshot: FleetSnapshot,
   message: AgentFeedStatusMessage,
@@ -610,6 +614,7 @@ function reduceFeedStatus(
     ...(message.actionCapabilities === undefined
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
+    ...guardedStopField(message),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...(message.terminals === true ? { terminals: true } : {}),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),

@@ -9,14 +9,16 @@ export interface KeyboardSessionKey {
 interface PendingKeyboardRequest {
   readonly key: KeyboardSessionKey;
   readonly onDelivery: KeyboardDeliveryListener | undefined;
+  readonly guardedStop: boolean;
   cancelDeadline: () => void;
 }
 
 /** What a failed send of the operator's input shows. */
 export const NOT_SENT_NOTICE = "Not sent";
+export const STOP_UNCONFIRMED_NOTICE = "Stop unconfirmed";
 
 export type KeyboardOutcome =
-  | { readonly kind: "accepted"; readonly at: string }
+  | { readonly kind: "accepted"; readonly at: string; readonly notice?: string }
   | { readonly kind: "refused"; readonly at: string; readonly reason: string };
 
 export type KeyboardDeliveryListener = (delivery: "sent" | "not-sent" | "unknown") => void;
@@ -118,12 +120,12 @@ export class KeyboardStateStore {
     this.publish(key);
   }
 
-  public begin(requestId: string, key: KeyboardSessionKey, onDelivery?: KeyboardDeliveryListener): boolean {
+  public begin(requestId: string, key: KeyboardSessionKey, onDelivery?: KeyboardDeliveryListener, guardedStop = false): boolean {
     if (this.pendingRequests.has(requestId)) {
       this.onProtocolError(new Error(`Keyboard request ${requestId} was already tracked`));
       return false;
     }
-    const pendingRequest: PendingKeyboardRequest = { key, onDelivery, cancelDeadline: () => undefined };
+    const pendingRequest: PendingKeyboardRequest = { key, onDelivery, guardedStop, cancelDeadline: () => undefined };
     this.pendingRequests.set(requestId, pendingRequest);
     this.changePendingCount(pendingRequest, 1);
     this.publish(key);
@@ -134,7 +136,9 @@ export class KeyboardStateStore {
         }
         this.pendingRequests.delete(requestId);
         this.changePendingCount(pendingRequest, -1);
-        if (onDelivery === undefined) {
+        if (guardedStop) {
+          this.markInputDropped(key, STOP_UNCONFIRMED_NOTICE);
+        } else if (onDelivery === undefined) {
           this.markRefused(key, `keyboard request deadline exceeded after ${String(this.requestDeadlineMs)}ms`);
         } else {
           onDelivery("unknown");
@@ -181,6 +185,7 @@ export class KeyboardStateStore {
       this.outcomes.set(keyboardStateKey(pendingRequest.key), {
         kind: "accepted",
         at: this.now(),
+        ...(pendingRequest.guardedStop && message.deliveryNote !== undefined ? { notice: message.deliveryNote } : {}),
       });
       this.publish(pendingRequest.key);
       return true;
@@ -202,12 +207,20 @@ export class KeyboardStateStore {
       return false;
     }
     this.settlePendingRequest(requestId, pendingRequest);
-    if (pendingRequest.onDelivery === undefined) {
+    if (pendingRequest.guardedStop && delivery === "unknown") {
+      this.markInputDropped(pendingRequest.key, STOP_UNCONFIRMED_NOTICE);
+    } else if (pendingRequest.onDelivery === undefined) {
       this.markRefused(pendingRequest.key, reason);
     } else {
       pendingRequest.onDelivery(delivery);
     }
     return true;
+  }
+
+  public markStopsUnconfirmed(): void {
+    for (const [requestId, request] of this.pendingRequests) {
+      if (request.guardedStop) this.markRequestRefused(requestId, STOP_UNCONFIRMED_NOTICE, "unknown");
+    }
   }
 
   public markRefused(key: KeyboardSessionKey, reason: string): void {

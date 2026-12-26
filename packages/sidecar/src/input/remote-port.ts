@@ -29,7 +29,7 @@ import type {
   InputAdmissionVerdict,
   InputTimer,
 } from "./index.ts";
-import { admissionErrorCode } from "./index.ts";
+import { STOP_REFUSAL_NOTICES, admissionErrorCode } from "./index.ts";
 import {
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
   ATTACHMENT_PASTE_FAILED_TEXT,
@@ -65,6 +65,7 @@ export type RemoteInputPortOptions = Readonly<{
   capabilitiesFor: InputCapabilitiesFor;
   /** Whether the machine's current connector hello offered prompt images; absent means none do. */
   promptAttachmentsFor?: (nodeId: string) => boolean;
+  guardedStopFor?: (nodeId: string) => boolean;
   sessionCommandsFor?: (nodeId: string) => boolean;
   isConnectedFor?: InputConnectionFor;
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
@@ -103,6 +104,7 @@ export function inputCallDeadlineMs(callDeadlineMs: number, transitAllowanceMs: 
 }
 
 export class RemoteInputPort implements DaemonInputPort {
+  readonly #guardedStopFor: (nodeId: string) => boolean;
   readonly #authority: InputAuthority;
   readonly #capabilitiesFor: InputCapabilitiesFor;
   readonly #sessionCommandsFor: (nodeId: string) => boolean;
@@ -121,6 +123,7 @@ export class RemoteInputPort implements DaemonInputPort {
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#sessionCommandsFor = options.sessionCommandsFor ?? (() => false);
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
+    this.#guardedStopFor = options.guardedStopFor ?? (() => false);
     this.#isConnectedFor = options.isConnectedFor;
     this.#transitAllowanceFor = options.transitAllowanceFor ?? (() => undefined);
     this.#callDeadlineMs = options.callDeadlineMs;
@@ -145,8 +148,12 @@ export class RemoteInputPort implements DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void> {
-    await this.#dispatch(nodeId, paneId, "pane.keys", { paneId, keys: [...keys] }, admission);
+  ): Promise<void | string> {
+    const payload = { paneId, keys: [...keys],
+      ...(admission.guardedStop ? { stopSessionId: admission.inputAdmission.sessionId } : {}) };
+    const result = await this.#dispatch(nodeId, paneId, "pane.keys", payload, admission);
+    return admission.guardedStop && typeof result === "object" && result !== null && "stopNotice" in result
+      && typeof result.stopNotice === "string" ? result.stopNotice : undefined;
   }
 
   public async submitPrompt(
@@ -357,6 +364,9 @@ export class RemoteInputPort implements DaemonInputPort {
     correlationId?: string,
   ): AuthorityOutcome<TAction> {
     this.#assertActionAvailable(nodeId, action);
+    if (admission.guardedStop && !this.#guardedStopFor(nodeId)) {
+      throw new RemoteInputPortError("Not sent", "validation-failed", undefined, true);
+    }
     // The fence wait may have yielded the machine to a connector that drops images.
     if (attachmentCall !== undefined && !this.#promptAttachmentsFor(nodeId)) {
       throw new PromptAttachmentRefusal(NO_ATTACHMENT_SUPPORT_TEXT, "validation-failed");
@@ -474,6 +484,10 @@ export class RemoteInputPort implements DaemonInputPort {
     imageAnswer: boolean | undefined,
   ): RemoteInputPortError | PromptAttachmentRefusal {
     const reasonText = describeReason(reason);
+    if (outcome === "refused" && admission.guardedStop) {
+      const notice = STOP_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
+      return new RemoteInputPortError(notice, "validation-failed", undefined, true);
+    }
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {

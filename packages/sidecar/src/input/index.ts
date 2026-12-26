@@ -145,7 +145,14 @@ export type InputAdmissionVerdict =
   | { readonly kind: "operator-session-required" }
   | { readonly kind: "unauthorized" };
 
+export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
+  ["stop-approval-open", "An approval is open"],
+  ["stop-question-open", "A question is open"],
+  ["stop-menu-open", "A menu is open"],
+]);
+
 export type InputAdmissionValidator = Readonly<{
+  guardedStop?: true;
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;
   expectedTerminalId?: string;
@@ -167,7 +174,7 @@ export interface DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void>;
+  ): Promise<void | string>;
   /**
    * With attachments, resolves only once the machine reports a path for every image. composerGuard
    * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
@@ -1147,6 +1154,9 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     current?: () => boolean,
   ): Promise<ServerMessage> {
+    if (message.guardedStop === true && (origin !== "operator" || message.effort === true || message.data !== "\x1b")) {
+      return createError(message.requestId, "validation-failed", "Not sent");
+    }
     if (message.effort === true) {
       if (origin !== "operator") {
         return createError(message.requestId, "operator-session-required", "Effort requires an operator session");
@@ -1355,6 +1365,7 @@ export class SessionInputHandler {
       inputAdmission: admission,
       admit,
     };
+    if (message.guardedStop === true) return await this.#deliverStop(message.requestId, admissionValidator);
     const pasteText = terminalPasteText(message.data);
     const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
     if (keyBatches === undefined) {
@@ -1407,6 +1418,23 @@ export class SessionInputHandler {
       sessionId: message.sessionId,
     });
     return acceptedMessage;
+  }
+
+  async #deliverStop(requestId: string, validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const deliveryNote = await this.#port.sendKeys(nodeId, paneId, ["escape"], { ...validator, guardedStop: true });
+      return keysAcceptedSchema.parse({
+        type: "keys.accepted", requestId, nodeId, sessionId,
+        ...(typeof deliveryNote === "string" ? { deliveryNote } : {}),
+      });
+    } catch (failure: unknown) {
+      const code = routerCodeFromFailure(failure);
+      if (code === "delivery-unconfirmed") return createError(requestId, code, "Stop unconfirmed");
+      const notice = failure instanceof Error && [...STOP_REFUSAL_NOTICES.values()].includes(failure.message)
+        ? failure.message : "Not sent";
+      return createError(requestId, code ?? "internal", notice);
+    }
   }
 
   async #deliverOccurrenceKeys(
