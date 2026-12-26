@@ -20,7 +20,7 @@ Version 1, as the operator approved it on Dec 25, 2026. Nothing here is built be
   - The start-only canary asks too. `cairn lane direct start` goes to Herdr without the host: the documentation and the answer of "off" name it as not covered.
   - Until automatic choice can name a machine with room, the refusal says that none has confirmed room.
 - [ ] 1.3a CAI-7104 Resuming a lane on its own machine and the restore after an update ask the host about the mode (depends on: 1.3)
-  - `cairn lane resume` asks the host before `agent.start` is sent (`packages/connector/src/actions/executor.ts`, `resumeInPane`).
+  - `cairn lane resume` asks the host before it sends the start to Herdr (`packages/connector/src/actions/executor.ts`, `resumeInPane`).
   - The restore after an update or a reboot passes, but only for the exact lane in the connector's saved launch record and only after the hold of a move on that lane was checked. `unasked` alone is not proof: it marks every restart sweep (`packages/connector/src/restart-sweep.ts:567`).
   - When the host does not answer, a person's resume is refused with that reason; the restore after an update still runs.
 - [ ] 1.4 CAI-7085 A menu on a machine in the bottom bar sets its mode (depends on: 1.3)
