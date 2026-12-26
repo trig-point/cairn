@@ -173,6 +173,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public execExitCode = 0;
   public accountFileExists = true;
   public accountConfig = TEAMCLAUDE_CONFIG_FIXTURE;
+  public appendLoginAccount = false;
   public quotaConfig: Record<string, unknown> = {};
   public prepareExitCode = 0;
   public bootstrapLog = BOOTSTRAP_BANNER_FIXTURE;
@@ -429,7 +430,14 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (argumentsList.includes("python3")) return this.readCodexAccounts(argumentsList.at(-1)!);
     if (argumentsList.includes("login")) {
       if (this.loginResult instanceof Error) throw this.loginResult;
-      if (this.loginResult.exitCode === 0) { this.accountFileExists = true; this.accountConfig = TEAMCLAUDE_CONFIG_FIXTURE; this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS; }
+      if (this.loginResult.exitCode === 0) {
+        this.accountFileExists = true;
+        const signedIn = JSON.parse(TEAMCLAUDE_CONFIG_FIXTURE) as { accounts: FakeRow[] };
+        this.accountConfig = this.appendLoginAccount
+          ? JSON.stringify({ accounts: [...accountRows(this), ...signedIn.accounts] })
+          : TEAMCLAUDE_CONFIG_FIXTURE;
+        this.teamClaudeStatus = TEAMCLAUDE_SERVING_STATUS;
+      }
       return this.loginResult;
     }
     if (argumentsList.at(-2)?.includes("/teamclaude/")) return this.controlTeamClaude(argumentsList[3]!, argumentsList.at(-1)!);
@@ -4534,10 +4542,16 @@ void test("CAI-6884 the company account's name cannot be the placeholder's", asy
   assert.deepEqual(answers, ["Company account input is invalid.", "Could not save the company account."]);
 });
 
+const PAID_LOGIN_ROW = { name: "paid-fixture-account", type: "apikey", apiKey: "fixture-paid-credential", disabled: true };
+
 const earlierClaudeSignIns: readonly Readonly<{ label: string; change: (gateway: EarlierClaude) => void; signIn: boolean; atConsent?: (adapter: FakeDockerAdapter) => void;
   outcome?: string; server: readonly string[] }>[] = [
   { label: "without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: true, server: ["stop", "start"] },
   { label: "restarting without an account", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restarting = true; }, signIn: true, server: ["stop", "start", "stop", "start"] },
+  { label: "restarting with only a paid key", change: ({ adapter, server }) => {
+    adapter.accountConfig = JSON.stringify({ accounts: [PAID_LOGIN_ROW] });
+    server.restarting = true;
+  }, signIn: true, server: [] },
   { label: "whose account is rejected", change: ({ adapter }) => { adapter.teamClaudeStatus = TEAMCLAUDE_REJECTED_STATUS; }, signIn: true, server: ["stop", "start"] },
   { label: "whose sign-in is declined", change: ({ adapter, server }) => { adapter.accountFileExists = false; server.restart = "unless-stopped"; }, signIn: false,
     outcome: "TeamClaude login incomplete.", server: [] },
@@ -5538,21 +5552,67 @@ async function hostInstallAsksNothing(testContext: TestContext): Promise<void> {
   assert.deepEqual([output.at(-1), adapter.containers.get("teamclaude")?.running], ["Gateways running. Add accounts with: cairn model-gateway login", true]);
 }
 
-void test("a rerun on a gateway with only a paid key, or only the placeholder, leaves the server running", async () => {
-  for (const name of ["paid-work", "cairn-placeholder"]) {
-    await withTemporaryDirectory(async directory => {
-      const gateway = expectedContainer(MODEL_GATEWAY_CONTAINER_NAMES.claude, TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
-      const adapter = Object.assign(new FakeDockerAdapter(),
-        { accountConfig: JSON.stringify({ accounts: [{ name, type: "apikey", apiKey: "fixture-made-up", disabled: true }] }) });
-      adapter.containers.set(gateway.name, gateway);
-      adapter.volumes.add(gateway.volume);
-      const record: InstallRecord = { ...emptyRecord(), modelGateway: { publicCaPath: join(directory, "model-gateway", "teamclaude-ca.pem"),
-        resources: [{ kind: "container", name: gateway.name, image: gateway.image, volume: gateway.volume, ports: [3456], containerId: gateway.containerId, created: true }] } };
-      const refused = await installModelGateway({ adapter, record, balancers: ["claude"], stateDirectory: directory, platform: "darwin",
-        rerunCommand: "unused", persist: () => Promise.resolve(), print: () => undefined });
-      assert.equal(refused, name === "cairn-placeholder" ? "TeamClaude login incomplete." : undefined, name);
-      assert.equal(gateway.running, true, name);
-      assert.equal(adapter.calls.some(call => call.argumentsList[0] === "stop" || call.argumentsList[1] === "stop"), false, name);
+void test("a rerun on a gateway with only a paid key, or only the placeholder, leaves the server running", async (testContext) => {
+  const paid = PAID_LOGIN_ROW;
+  const company = { ...paid, apiKey: "fixture-company-credential", upstream: "http://127.0.0.1:4141" };
+  const subscription = { name: "fixture-subscription", type: "oauth", accessToken: SECRET_SENTINEL };
+  for (const { label, accounts, offersSignIn, keepsRunning, owned, stopped } of [
+    { label: "none", accounts: [], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "placeholder", accounts: [PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key", accounts: [paid], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key and placeholder", accounts: [paid, PLACEHOLDER_ROW], offersSignIn: true, keepsRunning: true, owned: true },
+    { label: "paid key on a stopped unowned server", accounts: [paid], offersSignIn: false, keepsRunning: true, owned: false, stopped: true },
+    { label: "paid key on an unowned server", accounts: [paid], offersSignIn: false, keepsRunning: true, owned: false },
+    { label: "switched-off company account", accounts: [company], offersSignIn: false, keepsRunning: true, owned: true },
+    { label: "subscription", accounts: [subscription], offersSignIn: false, keepsRunning: true, owned: true },
+  ]) await testContext.test(label, async () => withTemporaryDirectory(async directory => {
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
+    const paths = resolveHostInstallPaths(environment, "");
+    const gateway = expectedContainer(MODEL_GATEWAY_CONTAINER_NAMES.claude, TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
+    const adapter = Object.assign(new FakeDockerAdapter(), { accountConfig: JSON.stringify({ accounts }) });
+    adapter.containers.set(gateway.name, gateway);
+    adapter.volumes.add(gateway.volume);
+    const record: InstallRecord = { ...emptyRecord(), modelGateway: { balancers: ["claude"], publicCaPath: teamClaudeCaPath(paths.cairnState),
+      resources: [{ kind: "volume", name: gateway.volume, created: owned },
+        { kind: "container", name: gateway.name, image: gateway.image, volume: gateway.volume, ports: [3456], containerId: gateway.containerId, created: owned }] } };
+    await writeInstallRecord(paths.recordPath, record);
+    const output: string[] = [];
+    const print = (line: string) => { output.push(line); };
+    let offeredWhileRunning: boolean | undefined;
+    const login = (confirmTeamClaudeLogin: () => Promise<boolean>) => runModelGatewayLoginCommand(["login"],
+      { adapter, environment, platform: "darwin", print, loginPrompt: () => Promise.resolve("no"), confirmTeamClaudeLogin });
+    const exit = await login(() => {
+      offeredWhileRunning = gateway.running;
+      return Promise.resolve(false);
     });
-  }
+    assert.equal(offeredWhileRunning, offersSignIn ? keepsRunning : undefined);
+    assert.equal(exit, offersSignIn ? 1 : 0);
+    if (!owned) {
+      let companyOffered = false;
+      await installModelGatewayProduction({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState, platform: "darwin",
+        askForSignIn: true, rerunCommand: "unused", persist: () => Promise.resolve(), print,
+        confirmTeamClaudeCompany: () => { companyOffered = true; return Promise.resolve(false); } });
+      assert.equal(companyOffered, true, "company sign-in is still offered");
+      assert.ok(output.includes("Sign in to Claude inside your TeamClaude server."));
+      assert.equal((await readInstallRecord(paths.recordPath, [])).modelGateway?.unfinished, undefined);
+    }
+    if (accounts.some(account => account === paid)) assert.ok(output.includes("TeamClaude is running with paid keys."));
+    if (stopped) gateway.running = false;
+    assert.equal(await installModelGatewayProduction({ adapter, record, balancers: ["claude"], stateDirectory: paths.cairnState, platform: "darwin",
+      askForSignIn: false, rerunCommand: "unused", persist: () => Promise.resolve(), print }), undefined);
+    assert.equal(adapter.containers.get(gateway.name), gateway);
+    assert.equal(gateway.running, keepsRunning);
+    assert.deepEqual(serverChanges(adapter), stopped ? ["start"] : []);
+    if (owned && accounts.some(account => account === paid)) {
+      adapter.calls.length = 0;
+      adapter.appendLoginAccount = true;
+      assert.equal(await login(() => Promise.resolve(true)), 0);
+      assert.deepEqual(accountRows(adapter).slice(0, accounts.length), accounts);
+      assert.ok(adapter.calls.some(({ argumentsList }) => argumentsList.includes("login")));
+      assert.equal(adapter.containers.get(gateway.name), gateway);
+      assert.equal(gateway.running, keepsRunning);
+    }
+    assert.equal(output.some(line => accounts.some(account =>
+      [account.name, "accessToken" in account ? account.accessToken : account.apiKey].some(value => value !== undefined && line.includes(value)))), false);
+  }));
 });

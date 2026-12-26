@@ -27,6 +27,10 @@ shows the departure page.
   `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
   `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
+- A Windows path in a message, one that starts with a drive such as `C:\` or with `\\server\share`,
+  keeps its backslashes and the underscores in its names. It ends at the first space: after a space in
+  `C:\Program Files\App\.config`, Markdown applies again and hides a backslash before punctuation. A path in
+  code is always shown whole.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
   (`Rewound here · messages above were abandoned`).
@@ -148,6 +152,12 @@ cairn answer get <id>
 `--command-file` holds the one command line, with LF line endings. `--machine` names the machine
 that runs it and `--folder` the folder it starts in; the three go together. From Git Bash, set
 `MSYS_NO_PATHCONV=1` for a folder on a Mac.
+
+When that machine is connected, the post looks up the folder there, as **Run** does. A folder that is
+not found, is a file or is outside the machine's root refuses the post with `Folder is invalid: <folder>`, showing the folder as the host got
+it, so a path your shell rewrote is visible. Nothing is stored and you get no alert. When the machine
+is not connected, cannot look the folder up or does not answer within 3 seconds, the ask is posted and the command prints
+`folder not checked on <machine>`. `cairn ask get` prints the machine, folder and command.
 
 `--id` makes a retried post safe: the same id never posts twice. A review-round ask adds
 `--review-round <owner/repo>#<pr>:<round>` and three `--review-answer` values. `cairn ask receipt`
