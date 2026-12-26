@@ -17,7 +17,6 @@ import { askTransaction } from "./ask-transaction.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import type { FolderCheck } from "./terminal-operator.ts";
 
 const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
 const targetSchema = askSchema.pick({}).extend({ paneId: askSchema.shape.machine, sessionId: askSchema.shape.machine,
@@ -334,11 +333,14 @@ type AskDisposition = AskHandler & {
   rewordStartupAsk(id: string, body: string): void;
 };
 
+// The answers of the terminal operator's check; an import of its type would close a dependency cycle.
+type CheckFolder = (nodeId: string, folder: string, requestId: string) => Promise<"resolved" | "invalid" | "unchecked">;
+
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
 
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
   knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
-  checkFolder?: (nodeId: string, folder: string, requestId: string) => Promise<FolderCheck>): AskDisposition {
+  checkFolder?: CheckFolder): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -499,16 +501,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       if (result !== undefined && "code" in result) return fail(result.code, result.message);
       verified = result;
     }
-    let folderUnchecked = false;
-    if (operation.action === "post" && operation.command !== undefined && checkFolder !== undefined && machine !== undefined
-      && !hasAsk(store(), operation.id) && commandRefusal(operation.command, knowsMachine) === undefined) {
-      const { nodeId, folder } = operation.command;
-      const check = await checkFolder(nodeId, folder, requestId);
-      if (!current()) return fail("unauthorized", "Ask access denied");
-      // The same post may have been stored during the wait, and it then replays whatever this check says.
-      if (check === "invalid" && !hasAsk(store(), operation.id)) return fail("validation-failed", `Folder is invalid: ${folder}`);
-      folderUnchecked = check === "unchecked";
-    }
+    // Only a post with a command waits, so every other request is still handled at once.
+    const folder = operation.action === "post" && operation.command !== undefined
+      ? await checkPostFolder(operation, operation.command, { store, knowsMachine, checkFolder, requestId, current }) : undefined;
+    if (typeof folder === "object") return fail(folder.code, folder.message);
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
@@ -526,7 +522,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
       detail.directorDelivery.retryableDelivery = false;
     }
-    send({ kind: "detail", link, ask: detail, ...(folderUnchecked ? { folderUnchecked } : {}) });
+    send({ kind: "detail", link, ask: detail, ...(folder === "unchecked" ? { folderUnchecked: true } : {}) });
   }
 
   function postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined {
@@ -674,6 +670,18 @@ function changeStartupAsk(db: DatabaseSync, id: string,
 
 function hasAsk(db: DatabaseSync, id: string): boolean {
   return db.prepare("SELECT 1 FROM asks WHERE id = ?").get(id) !== undefined;
+}
+
+/** Asks a new post's machine for its command folder, so a wrong one reaches the poster and not the operator. */
+async function checkPostFolder({ id }: { id: string }, command: NonNullable<OperatorAsk["command"]>,
+  { store, knowsMachine, checkFolder, requestId, current }: Readonly<{ store: () => DatabaseSync; knowsMachine: KnowsMachine;
+    checkFolder: CheckFolder | undefined; requestId: string; current: () => boolean }>): Promise<AskFailure | "unchecked" | undefined> {
+  if (checkFolder === undefined || hasAsk(store(), id) || commandRefusal(command, knowsMachine) !== undefined) return undefined;
+  const check = await checkFolder(command.nodeId, command.folder, requestId);
+  if (!current()) return { code: "unauthorized", message: "Ask access denied" };
+  // The same post may have been stored during the wait, and it then replays whatever this check says.
+  if (check === "invalid" && !hasAsk(store(), id)) return { code: "validation-failed", message: `Folder is invalid: ${command.folder}` };
+  return check === "unchecked" ? check : undefined;
 }
 
 function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>): AskOutcome {
