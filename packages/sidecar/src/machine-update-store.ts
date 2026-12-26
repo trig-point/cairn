@@ -4,18 +4,16 @@ import { runEnded, type CommandRun } from "./ask-run-store.ts";
 /** One click on a machine's update. `reportedBuild` is what the machine's newest hello since that click named. */
 export type UpdateRun = CommandRun & Readonly<{ wantedBuild: string; reportedBuild?: string | undefined }>;
 
-// The reported build has a column of its own: a hello can come while the runner holds a copy of the record.
 export const UPDATE_RUNS_SCHEMA = "CREATE TABLE IF NOT EXISTS update_runs (node_id TEXT NOT NULL, run_id TEXT NOT NULL,"
-  + " terminal_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL, reported_build TEXT, PRIMARY KEY (node_id, run_id));";
+  + " terminal_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL, PRIMARY KEY (node_id, run_id));";
 /** In the output file, because an installer's output can hold secrets. */
 export const UPDATE_OUTPUTS_SCHEMA = "CREATE TABLE IF NOT EXISTS update_outputs"
   + " (node_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, output TEXT NOT NULL);";
 
-const SELECT = "SELECT record, reported_build AS reported FROM update_runs";
+const SELECT = "SELECT record FROM update_runs";
 type Row = Record<string, SQLOutputValue>;
 
-const parse = (row: Row | undefined): UpdateRun | undefined => row === undefined ? undefined
-  : { ...JSON.parse(String(row.record)) as UpdateRun, ...(row.reported === null ? {} : { reportedBuild: String(row.reported) }) };
+const parse = (row: Row | undefined): UpdateRun | undefined => row === undefined ? undefined : JSON.parse(String(row.record)) as UpdateRun;
 const parseAll = (rows: Row[]): UpdateRun[] => rows.flatMap(row => parse(row) ?? []);
 
 export const findUpdate = (db: DatabaseSync, nodeId: string, runId: string): UpdateRun | undefined =>
@@ -37,17 +35,13 @@ export const unfinishedUpdates = (db: DatabaseSync): UpdateRun[] =>
 /** Replaces the machine's earlier runs, except one whose terminal is still to be closed. */
 export function insertUpdate(db: DatabaseSync, run: UpdateRun): void {
   db.prepare("DELETE FROM update_runs WHERE node_id = ? AND json_extract(record, '$.close') = 'done'").run(run.nodeId);
-  db.prepare("INSERT INTO update_runs VALUES (?, ?, ?, ?, NULL)").run(run.nodeId, run.runId, run.terminalId, JSON.stringify(run));
+  db.prepare("INSERT INTO update_runs VALUES (?, ?, ?, ?)").run(run.nodeId, run.runId, run.terminalId, JSON.stringify(run));
 }
 
-/** Never an insert: the runner may still hold a run that went with its machine. */
+/** Never an insert: a run that went with its machine stays gone. */
 export function saveUpdate(db: DatabaseSync, run: UpdateRun): void {
   db.prepare("UPDATE update_runs SET record = ? WHERE node_id = ? AND run_id = ?")
-    .run(JSON.stringify({ ...run, reportedBuild: undefined }), run.nodeId, run.runId);
-}
-
-export function saveReportedBuild(db: DatabaseSync, { nodeId, runId }: UpdateRun, build: string): void {
-  db.prepare("UPDATE update_runs SET reported_build = ? WHERE node_id = ? AND run_id = ?").run(build, nodeId, runId);
+    .run(JSON.stringify(run), run.nodeId, run.runId);
 }
 
 export function removeUpdates(db: DatabaseSync, nodeId: string): void {

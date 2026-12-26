@@ -4,7 +4,7 @@ import { machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type Se
 import { createCommandRuns, type AskRunOptions } from "./ask-run.ts";
 import { runEnded, runView } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
-import { findUpdate, insertUpdate, latestUpdate, latestUpdates, readUpdateOutput, removeUpdateOutput, removeUpdates, saveReportedBuild,
+import { findUpdate, insertUpdate, latestUpdate, latestUpdates, readUpdateOutput, removeUpdateOutput, removeUpdates,
   saveUpdate, saveUpdateOutput, terminalUpdate, unfinishedUpdates, updateOutputNodes, type UpdateRun } from "./machine-update-store.ts";
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
@@ -158,7 +158,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       guarded(undefined, db => {
         const run = latestUpdate(db, nodeId);
         if (run === undefined || run.reportedBuild === build || machineUpdateOutcome(run) === "updated") return;
-        saveReportedBuild(db, run, build);
+        saveUpdate(db, { ...run, reportedBuild: build });
         changed(db, nodeId);
       });
     },
