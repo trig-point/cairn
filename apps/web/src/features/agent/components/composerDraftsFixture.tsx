@@ -5,7 +5,7 @@ import { ComposerDraftReleaser } from "../composerDrafts.ts";
 import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.ts";
 import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
 import type { LeaseState } from "../../lease/index.ts";
-import { SendStateStore } from "../../send/state.ts";
+import { SendStateStore } from "../../send/index.ts";
 
 /**
  * The composer's drafts across agent switches and feed events, with the app's own draft releaser

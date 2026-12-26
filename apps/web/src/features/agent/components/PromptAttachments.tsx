@@ -7,7 +7,7 @@ import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome } from "../surfaceState.ts";
 import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
-import type { SendStateStore } from "../../send/state.ts";
+import type { SendStateStore } from "../../send/index.ts";
 import {
   ATTACHMENT_HINT_TEXT,
   type DraftAttachment,
