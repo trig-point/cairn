@@ -755,24 +755,32 @@ export function createLiveFleetSocketBridge(
     wakeProbe.receive(frame)
     || (typeof text === "string" && (usage.receive(frame, text) || trackedWork.receive(frame, text) || glossary.receive(frame, text)));
 
+  const receiveTransportReportReply = (frame: unknown, hostAnswered?: () => void): boolean => {
+    if (!isTransportReportReply(frame)) return false;
+    protectReporting(() => {
+      const reply = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
+      hostAnswered?.();
+      transportReporter.receive(reply);
+    });
+    return true;
+  };
+
+  const readUnconsumedMessage = (text: unknown, hostAnswered?: () => void): ServerMessage | undefined => {
+    const frame = decodeServerMessageFrame(text);
+    if (receiveTransportReportReply(frame, hostAnswered)) return undefined;
+    if (authenticatedSocket && (receiveCappedReply(frame, text) || fleetHealth.receive(frame, negotiatedProtocolVersion))) {
+      hostAnswered?.();
+      return undefined;
+    }
+    const message = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
+    if ("requestId" in message && message.requestId !== undefined) hostAnswered?.();
+    return message;
+  };
+
   const handleSocketMessage: NonNullable<AgentSocketCallbacks["onMessage"]> = (event, hostAnswered): void => {
     try {
-      const text: unknown = event.data;
-      const frame = decodeServerMessageFrame(text);
-      if (isTransportReportReply(frame)) {
-        protectReporting(() => {
-          const reply = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
-          hostAnswered?.();
-          transportReporter.receive(reply);
-        });
-        return;
-      }
-      if (authenticatedSocket && (receiveCappedReply(frame, text) || fleetHealth.receive(frame, negotiatedProtocolVersion))) {
-        hostAnswered?.();
-        return;
-      }
-      const message = parseDecodedServerMessageFrame(frame, negotiatedProtocolVersion);
-      if ("requestId" in message && message.requestId !== undefined) hostAnswered?.();
+      const message = readUnconsumedMessage(event.data, hostAnswered);
+      if (message === undefined) return;
       if (helloExchange?.handleMessage(message) === true || receiveMachineNameReply(message) || receiveApprovalMessage(message)) return;
       const listingTransportSettled = listingTransport.receive(message, true);
       let corpusMessageReceived = false;
