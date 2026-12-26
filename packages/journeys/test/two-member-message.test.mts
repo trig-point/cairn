@@ -14,11 +14,11 @@ import { PlaneClient } from "../support/client.mts";
 import { overrideStandInScript, type JourneyHarness } from "../support/harness.mts";
 import { WORK_CEILING_MS } from "../support/processes.mts";
 
-const publicOrigin = "https://journey.example.invalid";
+const publicOrigin = `https://${randomUUID()}.invalid`;
 const postTrigger = "Post the journey asks";
 const answerText = "First reply line\nSecond reply line\n\nLast reply line";
 const askSetupFile = "operator-asks-journey.json";
-type AskSetup = { configHome: string; nodeId: string; ids: string[] };
+type AskSetup = { configHome: string; nodeId: string; publicOrigin: string; ids: string[] };
 
 const firstMessage = "Journey hello A to B";
 const replyMessage = "Journey reply B to A";
@@ -236,7 +236,7 @@ async function postJourneyAsks(root: string, setup: AskSetup): Promise<void> {
       env: { ...process.env, XDG_CONFIG_HOME: setup.configHome }, encoding: "utf8", windowsHide: true,
     });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
-    assert.equal(result.stdout.trim(), `${publicOrigin}${OPERATOR_ASKS_PATH}/${id}`);
+    assert.equal(result.stdout.trim(), `${setup.publicOrigin}${OPERATOR_ASKS_PATH}/${id}`);
     console.log(`Posted ask ${id}`);
   }
 }
@@ -360,7 +360,7 @@ if (process.argv.includes("--version")) {
       const id = randomUUID();
       const goneId = randomUUID();
       await writeFile(join(harness.root, askSetupFile), JSON.stringify({
-        configHome: connector.XDG_CONFIG_HOME, nodeId, ids: [id, goneId],
+        configHome: connector.XDG_CONFIG_HOME, nodeId, publicOrigin, ids: [id, goneId],
       } satisfies AskSetup));
       await overrideStandInScript(harness.root, new URL(import.meta.url));
       const lane = await spawnLane(harness, operator, nodeId, "ask-lane", "asking-lane");
