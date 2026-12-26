@@ -14,7 +14,7 @@ with it, the architecture map wins.
 |---|---|
 | `working`, `idle`, `question`, `blocked`, `starting`, `input unknown` | [Agent states](agent-states.md#the-words-on-a-row) (`apps/web/src/shared/fleet/statusWord.ts`) |
 | `no orchestrator`, `orphaned: <name>`, `started, not grouped: <reason>` | [Fleet grouping](fleet-grouping.md) (`apps/web/src/features/fleet/rowReadings.ts`) |
-| `Connecting`, `Reconnecting`, `Disconnected`, `Terminal stream unavailable`, `Terminal not connected`, `Screen reset` | [Pane stream](pane-stream.md#the-five-connection-states) (`apps/web/src/features/agent/surfaceState.ts`) |
+| `Connecting`, `Reconnecting`, `Disconnected`, terminal failure messages, `Screen reset` | [Pane stream](pane-stream.md#the-five-connection-states) (`apps/web/src/features/agent/surfaceState.ts`) |
 | `Older rows not shown`, `Back to live` | [Terminal frame and history](terminal-view.md#what-history-you-have) (`apps/web/src/features/terminal/scrollback.ts`) |
 | `Chat · unavailable` | [Features: Chat view](features.md#chat-view) (`apps/web/src/features/chat/availability.ts`) |
 | `waiting on run`, `frozen`, `N lanes working` | [Agent states](agent-states.md#the-words-on-a-row), [Fleet grouping](fleet-grouping.md#reading-a-group-in-the-rail) |

@@ -85,6 +85,7 @@ import {
 
 const PANE_STREAM_STALL_WINDOW_MS = 60_000;
 const PANE_RESIZE_REPLY_TIMEOUT_MS = 5_000;
+const DISPLAY_FAILURE = formatMachineFailure("terminal-creation-failed");
 const CONNECTOR_WAIT_NOTICE = "Waiting for this machine's connector to reconnect.";
 const CONNECTOR_WAIT_OVERDUE_NOTICE = `Connector not back after ${String(
   CLIENT_HELLO_TIMEOUT_MILLISECONDS / 1_000,
@@ -494,6 +495,9 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     terminalAdapterRef.current?.setFontSize(terminalFontSizeStore.getSize());
   }), [terminalFontSizeStore]);
   const [protocolError, setProtocolError] = useState<TerminalConnectionFailure | null>(null);
+  const reportConnectionFailure = useCallback((failure: TerminalConnectionFailure | null): void => {
+    setProtocolError((previous) => previous === DISPLAY_FAILURE ? previous : failure);
+  }, []);
 
   // Passive like the controller's retarget below, so both move in one flush and no keystroke falls between them.
   useEffect(() => {
@@ -661,6 +665,10 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         && transition.frame?.outcome === "applied")) {
       quietStreamCheckStartedRef.current = false;
     }
+    if (previousState.attachCount !== currentState.attachCount || event.type === "config-changed"
+      || event.type === "retry") {
+      reportConnectionFailure(null);
+    }
     if (transition.frame?.outcome === "applied") {
       if (event.type === "server-message" && event.message.type === "pane.snapshot") {
         if (watchdogOwnsWakeProbeRef.current) resetWakeProbe();
@@ -668,27 +676,21 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         wakeProbe.noteLiveFrame();
       }
       restartStallTimerRef.current?.();
-      if (transition.frame.reset) setProtocolError(null);
+      if (transition.frame.reset) reportConnectionFailure(null);
     }
     if (currentState.note === "frame-too-large"
       || currentState.note === "reconnect-exhausted"
       || currentState.note === "reconnect-disabled") {
-      setProtocolError(formatMachineFailure(currentState.note));
-    }
-    if (
-      event.type === "socket-authenticated"
-      || (event.type === "socket-status" && event.status === "authenticated")
-    ) {
-      setProtocolError(null);
+      reportConnectionFailure(formatMachineFailure(currentState.note));
     }
 
     const sendFailure = visiblePaneSendFailure(currentState);
-    if (sendFailure !== undefined) setProtocolError(formatMachineFailure(sendFailure));
+    if (sendFailure !== undefined) reportConnectionFailure(formatMachineFailure(sendFailure));
 
     if (previousState !== currentState) {
       setMachineState(currentState);
     }
-  }, [resetWakeProbe, wakeProbe]);
+  }, [reportConnectionFailure, resetWakeProbe, wakeProbe]);
 
   // A page whose window kept the focus is told by nothing else that the operator is back at it. An
   // unanswered size waits, and a "reverted" one is not sent again against the window that holds the shell.
@@ -801,7 +803,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (failure.type !== "server-error" || currentState === undefined
       || (!holderResizePending(currentState, failure.requestId)
         && !watchdogDetachNotFound(currentState, failure.code, failure.requestId))) {
-      setProtocolError(formatSocketFailure(failure));
+      reportConnectionFailure(formatSocketFailure(failure));
     }
     const nativeGeometry = nativeGeometryRef.current;
     handleMachineEvent({
@@ -815,7 +817,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
           }
         : {}),
     });
-  }, [handleMachineEvent, wakeProbe]);
+  }, [handleMachineEvent, reportConnectionFailure, wakeProbe]);
 
   const resizeRequestId = machineState.latestResizeSend?.requestId;
   const awaitingResize = holderResizePending(machineState, resizeRequestId);
@@ -863,7 +865,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const handleTerminalCreationFailure = useCallback((): void => {
     pendingFramesRef.current = [];
     pendingTerminalResetRef.current = false;
-    setProtocolError(formatMachineFailure("terminal-creation-failed"));
+    setProtocolError(DISPLAY_FAILURE);
     handleMachineEvent({ type: "terminal-creation-failed" });
   }, [handleMachineEvent]);
 
@@ -982,6 +984,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     }
     if (wireRef.current !== undefined) terminalAdapter.shrinkToFrames();
     terminalAdapterRef.current = terminalAdapter;
+    setProtocolError((previous) => previous === DISPLAY_FAILURE ? null : previous);
     createdTerminalRef.current = createdTerminal;
     composedInputRef.current = trackComposedInput(createdTerminal?.textarea, stickyCtrl);
     terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
@@ -1084,6 +1087,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     onAuthenticated: handleSocketAuthenticated,
     onFailure: handleSocketFailure,
     onMessage: handleSocketMessage,
+    onOpen: () => reportConnectionFailure(null),
     onReconnectAttempt: setSocketAttempts,
     signInExpiry,
     ...(enabled === undefined && machineReady === undefined
@@ -1237,7 +1241,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     }
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
-  const currentFrameState = machineState.connectionState;
+  const currentFrameState = protocolError === DISPLAY_FAILURE ? "detached" : machineState.connectionState;
   const keyRow = touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey);
   const paneContent = (
     <TerminalPaneContent
@@ -1260,7 +1264,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     scrollbackLabel,
     paneContent,
     keyRow,
-    protocolError: waitingForConnector
+    protocolError: protocolError === DISPLAY_FAILURE ? DISPLAY_FAILURE : waitingForConnector
       ? connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE
       : protocolError,
     notConnected: !waitingForConnector && paneNotConnected(machineState, socketAttempts),

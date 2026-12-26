@@ -67,8 +67,11 @@ void test("a background page whose shell changed its size sends nothing", async 
 void test("a focus that has ended by the time the page attaches puts no size on the wire", async () => {
   const { page, size } = await sizedPage();
   await unfocus(page);
-  await page.evaluate(() => window.terminalPage.drop());
-  await nthSent(page, "pane.attach", 2);
+  await page.evaluate(() => {
+    window.terminalPage.holdHello();
+    window.terminalPage.drop();
+  });
+  await nthSent(page, "hello", 1);
   await focus(page);
   await unfocus(page);
   await answerAttach(page, 2, "missed", size.width, size.height);
@@ -82,8 +85,11 @@ void test("a focus that has ended by the time the page attaches puts no size on 
 void test("a page that gets the focus during its re-attach sends once, after the first frame", async () => {
   const { page, size } = await sizedPage();
   await unfocus(page);
-  await page.evaluate(() => window.terminalPage.drop());
-  await nthSent(page, "pane.attach", 2);
+  await page.evaluate(() => {
+    window.terminalPage.holdHello();
+    window.terminalPage.drop();
+  });
+  await nthSent(page, "hello", 1);
   await focus(page);
   assert.equal((await sentOf(page, "pane.resize")).length, 1);
   await answerAttach(page, 2, "unlocked", 200, 50);
@@ -134,15 +140,17 @@ void test("a stream that ends after the attach stops the page and keeps the reas
   const details = page.getByRole("dialog", { name: "Terminal error details" });
   await notice.click();
   assert.equal(await notice.getAttribute("aria-expanded"), "true");
-  assert.equal(await details.innerText(), "Server error (feed-unavailable): The terminal's pane is gone");
+  await details.getByText("Server error (feed-unavailable): The terminal's pane is gone", { exact: true }).waitFor();
   await notice.press("Escape");
   await page.waitForFunction(() => window.terminalPage.closed() > 0);
   await page.getByRole("button", { name: "Retry" }).waitFor();
   await page.evaluate(() => window.terminalPage.list());
   await page.getByRole("button", { name: "Retry" }).waitFor({ state: "detached" });
-  await notice.click();
-  assert.equal(await notice.getAttribute("aria-expanded"), "true");
-  assert.equal(await details.innerText(), "Server error (feed-unavailable): The terminal's pane is gone");
+  const goneNotice = page.getByRole("button", { name: "Terminal is gone" });
+  assert.equal(await goneNotice.count(), 1);
+  await goneNotice.click();
+  assert.equal(await goneNotice.getAttribute("aria-expanded"), "true");
+  await details.getByText("Server error (feed-unavailable): The terminal's pane is gone", { exact: true }).waitFor();
   assert.equal((await sentOf(page, "pane.attach")).length, 1);
   await page.close();
   const signedOut = await attachedPage();
@@ -305,5 +313,29 @@ void test("a machine not yet back ends nothing, and saying so takes no rows from
   assert.equal(await height(), before);
   await retry.click();
   await nthSent(page, "pane.attach", 3);
+  await page.close();
+});
+
+void test("socket sign-in keeps a terminal display failure visible", async () => {
+  const page = await mountTerminalPage(undefined, { failDisplay: true });
+  await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  await page.waitForFunction(() => window.terminalPage.helloAcknowledged());
+  assert.equal(await page.getByRole("button", { name: "Could not open the terminal display." }).count(), 1);
+  assert.equal((await sentOf(page, "pane.attach")).length, 0);
+  await page.close();
+});
+
+void test("another attach attempt clears the previous terminal error", async () => {
+  const page = await attachedPage();
+  await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 1, sequence: 2,
+    epochReason: "frame-too-large", reason: "frame-too-large" });
+  const failure = page.getByRole("button", { name: /Reload to reconnect/ });
+  await failure.waitFor();
+  await page.evaluate(() => {
+    window.terminalPage.holdHello();
+    window.terminalPage.drop();
+  });
+  await nthSent(page, "hello", 1);
+  assert.equal(await failure.count(), 0);
   await page.close();
 });

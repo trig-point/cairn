@@ -955,17 +955,20 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
 });
 
 void test("a terminal server error opens its details by touch and keyboard", async () => {
-  const page = await mountTerminalPage(undefined, { touch: true });
+  const page = await mountTerminalPage(undefined, { touch: true, viewport: { width: 390, height: 844 } });
   await page.evaluate((row) => window.terminalPage.list(row), ROW);
   const attach = await nthSent(page, "pane.attach", 1);
-  await emit(page, { type: "error", requestId: attach.requestId, code: "not-found", message: "Shell session expired" });
+  await emit(page, { type: "error", requestId: attach.requestId, code: "feed-unavailable", message: "Shell session expired" });
   const trigger = page.getByRole("button", { name: "The host reported a terminal error." });
-  const details = page.getByText("Server error (not-found): Shell session expired");
+  const details = page.getByText("Server error (feed-unavailable): Shell session expired");
   await trigger.waitFor();
+  assert.equal(await trigger.evaluate((element) => getComputedStyle(element).whiteSpace), "normal");
+  assert.ok((await trigger.boundingBox())!.height >= 44);
   assert.equal(await details.isVisible(), false);
   await trigger.tap();
   assert.equal(await trigger.getAttribute("aria-expanded"), "true");
   await details.waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "Terminal error details" }).getByText("The host reported a terminal error.").count(), 1);
   await trigger.press("Escape");
   await details.waitFor({ state: "hidden" });
   await trigger.press("Enter");

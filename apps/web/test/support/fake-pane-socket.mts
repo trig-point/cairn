@@ -3,6 +3,8 @@ export function installFakePaneSocket() {
   type Frame = { type: string; requestId: string; [field: string]: unknown };
   const sent: Frame[] = [];
   let closed = 0;
+  let holdHello = false;
+  let helloAcknowledged = false;
   const sockets: FakeSocket[] = [];
   class FakeSocket {
     static readonly OPEN = 1;
@@ -17,9 +19,13 @@ export function installFakePaneSocket() {
     send(payload: string): void {
       const message = JSON.parse(payload) as Frame;
       if (message.type !== "hello") { sent.push(message); return; }
+      if (holdHello) { sent.push(message); return; }
       const versions = message.protocolVersions as { max: number };
-      queueMicrotask(() => this.deliver({ type: "hello.ack", requestId: message.requestId, protocolVersion: versions.max,
-        protocolVersions: versions, capabilities: [], ownerId: "fixture-owner" }));
+      queueMicrotask(() => {
+        this.deliver({ type: "hello.ack", requestId: message.requestId, protocolVersion: versions.max,
+          protocolVersions: versions, capabilities: [], ownerId: "fixture-owner" });
+        helloAcknowledged = true;
+      });
     }
     deliver(message: Record<string, unknown>): void { this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent); }
     close(): void { closed += 1; this.readyState = 3; }
@@ -30,6 +36,8 @@ export function installFakePaneSocket() {
   return {
     sent,
     closed: () => closed,
+    holdHello: (): void => { holdHello = true; },
+    helloAcknowledged: () => helloAcknowledged,
     drop: (): void => {
       const socket = sockets.at(-1);
       if (socket === undefined) return;

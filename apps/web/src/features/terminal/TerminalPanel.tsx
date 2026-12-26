@@ -42,6 +42,7 @@ export function TerminalPanel({ id, frame, waiting }: TerminalPanelProps): React
 }
 
 const SIGN_IN_AGAIN = "Sign in again";
+const TERMINAL_GONE = "Terminal is gone";
 
 function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
   if (feed?.unavailable === "version-mismatch") {
@@ -59,7 +60,7 @@ function machineBlocker(feed: MachineFeed | undefined, machine: string): string 
 function attachBlocker(view: TerminalView, row: Terminal | undefined, feed: MachineFeed | undefined): string | undefined {
   if (view === undefined) return "Loading";
   if (view.denied) return SIGN_IN_AGAIN;
-  if (row === undefined) return view.problem ?? "Terminal is gone";
+  if (row === undefined) return view.problem ?? TERMINAL_GONE;
   const machine = machineBlocker(feed, feed?.machineName ?? row.nodeId);
   if (machine !== undefined) return machine;
   if (row.state === "pending") return "Terminal is still opening";
@@ -75,7 +76,7 @@ function TerminalNotice({ line, onRetry }: Readonly<{
   return (
     <div className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 border-b border-border bg-surface px-2 py-0.5">
       <div className="min-w-0 flex-1 text-step--1 text-caution">
-        {typeof line === "object" ? <TerminalFailureNotice failure={line} />
+        {typeof line === "object" ? <TerminalFailureNotice failure={line} wrap />
           : <p className="m-0" role={line === "Loading" ? "status" : "alert"}>{line}</p>}
       </div>
       {onRetry === undefined ? null
@@ -89,7 +90,8 @@ function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined
   const [stop, setStop] = useState<Readonly<{ reason: TerminalConnectionFailure | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
   const [inputProblem, setInputProblem] = useState<string | undefined>(undefined);
   const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
-    setStop({ reason: formatSocketFailure({ type: "server-error", code, message: reason }), signedOut: code === "unauthorized", away: false });
+    const failure = formatSocketFailure({ type: "server-error", code, message: reason });
+    setStop({ reason: code === "not-found" ? { ...failure, line: TERMINAL_GONE } : failure, signedOut: code === "unauthorized", away: false });
   }, setInputProblem), [id]);
   // Only the list says that a terminal is gone, and it stays gone while the list is read again.
   const missing = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
@@ -114,7 +116,7 @@ function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
 }>): TerminalConnectionFailure | string | undefined {
   if (signedOut) return SIGN_IN_AGAIN;
   // A gone terminal keeps the reason of its end; while it is listed, what the machine is doing comes first.
-  if (gone) return reason ?? "Terminal is gone";
+  if (gone) return reason === undefined ? TERMINAL_GONE : { ...reason, line: TERMINAL_GONE };
   return current ?? reason ?? paneError ?? undefined;
 }
 
