@@ -5,13 +5,20 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { test } from "../support/fixtures.mts";
-import { JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, type AgentStateMessage } from "@cairn/contract";
+import { JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, OPERATOR_ASKS_PATH, type AgentStateMessage, type ClientMessage, type OperatorAskRequestMessage } from "@cairn/contract";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { PlaneClient } from "../support/client.mts";
 import { overrideStandInScript, type JourneyHarness } from "../support/harness.mts";
 import { WORK_CEILING_MS } from "../support/processes.mts";
+
+const publicOrigin = "https://journey.example.invalid";
+const postTrigger = "Post the journey asks";
+const answerText = "First reply line\nSecond reply line\n\nLast reply line";
+const askSetupFile = "operator-asks-journey.json";
+type AskSetup = { configHome: string; nodeId: string; ids: string[] };
 
 const firstMessage = "Journey hello A to B";
 const replyMessage = "Journey reply B to A";
@@ -65,14 +72,33 @@ async function runStandIn(): Promise<void> {
     { env: process.env, windowsHide: true });
     assert.equal(result.status, 0, `Stand-in report failed: ${result.stderr.toString()}`);
   };
+  const root = dirname(dirname(herdr));
+  const askSetup = join(root, askSetupFile);
+  const askJourney = existsSync(askSetup);
   const respond = async (text: string): Promise<void> => {
     await appendFile(transcript, `${JSON.stringify({ type: "assistant", uuid: randomUUID(), parentUuid: null,
       isSidechain: false, sessionId, timestamp: new Date().toISOString(),
       message: { id: randomUUID(), role: "assistant", content: [{ type: "text", text }] } })}\n`);
-    console.log(`${text}\n${"\u2500".repeat(20)}\n\u276f \n${"\u2500".repeat(20)}\n\u23f5\u23f5 bypass permissions on`);
+    console.log(`${text}\n${"\u2500".repeat(20)}\n\u276f${askJourney ? "\u00a0" : " "}\n${"\u2500".repeat(20)}\n\u23f5\u23f5 bypass permissions on`);
     report("idle");
   };
   report("working");
+  if (askJourney) {
+    process.stdin.setRawMode(true);
+    process.stdout.write("\x1b[?2004h");
+    await respond("Journey ask agent ready");
+    await readSubmittedPrompts(async (prompt) => {
+      report("working");
+      if (prompt.includes(postTrigger)) {
+        await postJourneyAsks(root, JSON.parse(await readFile(askSetup, "utf8")) as AskSetup);
+      } else {
+        // Draw the whole pasted turn, including blank lines, as Claude does above its composer.
+        console.log(`❯ ${prompt.replaceAll("\n", "\n  ")}`);
+      }
+      await respond("Journey ask agent ready");
+    });
+    return;
+  }
   await respond("Journey messenger ready");
   for await (const line of createInterface({ input: process.stdin })) {
     if (line.trim().length === 0) continue;
@@ -181,6 +207,82 @@ async function sendLegacyBrief(harness: JourneyHarness, legacy: PlaneClient, obs
   console.log("LEASE legacy brief used its own grant and released the epoch");
 }
 
+async function readSubmittedPrompts(receive: (prompt: string) => Promise<void>): Promise<void> {
+  const pasteStart = "\x1b[200~";
+  const submitted = "\x1b[201~\r";
+  process.stdin.setEncoding("utf8");
+  let pending = "";
+  for await (const chunk of process.stdin) {
+    pending += String(chunk);
+    // Herdr sends bracketed paste and Enter separately, and either read can split a frame.
+    for (let end = pending.indexOf(submitted); end !== -1; end = pending.indexOf(submitted)) {
+      assert.ok(pending.startsWith(pasteStart), "Expected a bracketed paste in the journey pane");
+      const prompt = pending.slice(pasteStart.length, end);
+      pending = pending.slice(end + submitted.length);
+      await receive(prompt);
+    }
+  }
+}
+
+async function postJourneyAsks(root: string, setup: AskSetup): Promise<void> {
+  const body = join(root, "ask-body.txt");
+  const command = join(root, "ask-command.txt");
+  await writeFile(body, "Which option should this journey take?");
+  await writeFile(command, "echo Journey command ran");
+  for (const id of setup.ids) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)),
+      "ask", "post", "--id", id, "--crew", "journey", "--title", "Choose", "--body-file", body,
+      "--command-file", command, "--machine", setup.nodeId, "--folder", process.cwd()], {
+      env: { ...process.env, XDG_CONFIG_HOME: setup.configHome }, encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    assert.equal(result.stdout.trim(), `${publicOrigin}${OPERATOR_ASKS_PATH}/${id}`);
+    console.log(`Posted ask ${id}`);
+  }
+}
+
+async function exchange(client: PlaneClient, message: ClientMessage) {
+  client.send(message);
+  return await client.wait(reply => "requestId" in reply && reply.requestId === message.requestId,
+    `Missing reply to ${message.type}`);
+}
+
+async function askRequest(client: PlaneClient, operation: OperatorAskRequestMessage["operation"]) {
+  return exchange(client, { type: "operator.ask.request", requestId: randomUUID(), operation });
+}
+
+async function askDetail(client: PlaneClient, operation: OperatorAskRequestMessage["operation"]) {
+  const reply = await askRequest(client, operation);
+  assert.ok(reply.type === "operator.ask.result" && reply.result.kind === "detail", JSON.stringify(reply));
+  return reply.result.ask;
+}
+
+async function settledAsk(client: PlaneClient, id: string) {
+  for (;;) {
+    const ask = await askDetail(client, { action: "get", id });
+    if (ask.delivery !== "sending") return ask;
+  }
+}
+
+async function paneText(client: PlaneClient, { nodeId, paneId }: Lane): Promise<string> {
+  const reply = await exchange(client, { type: "pane.recent.read", requestId: randomUUID(), nodeId, paneId });
+  assert.ok(reply.type === "pane.recent" && reply.nodeId === nodeId && reply.paneId === paneId, JSON.stringify(reply));
+  return reply.text.replace(/^ {2}/gmu, "");
+}
+
+async function refuseAskActions(client: PlaneClient, id: string, updatedAt: string, runRefusal: string) {
+  const answer = await askRequest(client, { action: "answer", id, updatedAt, answer: answerText });
+  assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: "Ask access denied" });
+  const run = await exchange(client, { type: "operator.ask.run", requestId: randomUUID(), askId: id, runId: randomUUID(), updatedAt });
+  assert.partialDeepStrictEqual(run, { type: "error", code: "unauthorized", message: runRefusal });
+}
+
+async function terminals(client: PlaneClient) {
+  const reply = await exchange(client, { type: "terminal.list.subscribe", requestId: randomUUID() });
+  assert.ok(reply.type === "terminal.list", JSON.stringify(reply));
+  return reply.terminals;
+}
+
 if (process.argv.includes("--version")) {
   console.log("2.1.0 (Claude Code)");
 } else if (process.env.HERDR_PANE_ID !== undefined && process.env.JOURNEY_HERDR !== undefined) {
@@ -243,5 +345,76 @@ if (process.argv.includes("--version")) {
         sessionId: laneB.sessionId, occurrenceId: laneB.occurrenceId, epoch: 1, takeover: true, prompt: replyTrigger });
       await paneReceives(harness, laneA, `${replyMessage} [from ${memberB}]`, "Missing B-to-A reply in member A's pane");
     } finally { machine.close(); legacy.close(); }
+  });
+
+  test.describe("operator ask delivery", () => {
+    test.use({ access: true, passphrase: undefined, publicOrigin });
+    void test("a signed-in operator reply reaches the posting pane once @regression", async ({ harness }) => {
+      const { client: operator, plane, serviceAssertion } = harness;
+      assert.ok(operator !== undefined && plane !== undefined && serviceAssertion !== undefined);
+      assert.equal(harness.passphrase, undefined, "The service must use its assertion alone");
+      const [nodeId, controlNode] = plane.members;
+      assert.ok(nodeId !== undefined && controlNode !== undefined);
+      const connector = harness.environments.find(env => basename(env.HOME ?? "").startsWith(`${nodeId}-connector-`));
+      assert.ok(connector?.XDG_CONFIG_HOME !== undefined);
+      const id = randomUUID();
+      const goneId = randomUUID();
+      await writeFile(join(harness.root, askSetupFile), JSON.stringify({
+        configHome: connector.XDG_CONFIG_HOME, nodeId, ids: [id, goneId],
+      } satisfies AskSetup));
+      await overrideStandInScript(harness.root, new URL(import.meta.url));
+      const lane = await spawnLane(harness, operator, nodeId, "ask-lane", "asking-lane");
+      const control = await spawnLane(harness, operator, controlNode, "ask-control", "control-lane");
+      operator.send({ type: "session.prompt", requestId: "post-journey-asks", nodeId, sessionId: lane.sessionId,
+        occurrenceId: lane.occurrenceId, epoch: 1, takeover: true, prompt: postTrigger });
+      for (const askId of [id, goneId]) {
+        while (!(await paneText(operator, lane)).includes(`Posted ask ${askId}`)) harness.signal.throwIfAborted();
+      }
+      const open = await askDetail(operator, { action: "get", id });
+      assert.equal(open.deliveryPane, lane.paneId);
+      assert.equal(open.status, "open");
+      assert.equal(open.command?.nodeId, nodeId);
+      assert.deepEqual(await terminals(operator), []);
+      const laneClient = await memberClient(connector, harness.signal);
+      const service = new PlaneClient(plane.address, harness.signal, serviceAssertion, { origin: publicOrigin });
+      try {
+        await Promise.all([laneClient.connect(), service.connect()]);
+        await refuseAskActions(laneClient, id, open.updatedAt, "A lane connection cannot send operator.ask.run");
+        await refuseAskActions(service, id, open.updatedAt, "Operator sign-in required");
+      } finally {
+        laneClient.close();
+        service.close();
+      }
+      const stillOpen = await askDetail(operator, { action: "get", id });
+      assert.equal(stillOpen.status, "open");
+      assert.equal(stillOpen.answer, null);
+      assert.equal(stillOpen.run, undefined);
+      assert.deepEqual(await terminals(operator), []);
+      assert.ok(operator.messages.every(message => message.type !== "terminal.list" || message.terminals.length === 0),
+        "A refused run opened a terminal");
+      console.log("ASK lane and service refused for answer and run, ask open, terminal list empty");
+      await askDetail(operator, { action: "answer", id, updatedAt: open.updatedAt, answer: answerText });
+      const delivered = await settledAsk(operator, id);
+      const receivedText = await paneText(operator, lane);
+      const exactCount = receivedText.split(answerText).length - 1;
+      const controlText = await paneText(operator, control);
+      assert.ok(answerText.split("\n").filter(Boolean).every(line => !controlText.includes(line)), "Reply text reached the control pane");
+      console.log(`ASK receipt posting-pane=${lane.nodeId}/${lane.paneId} matches=${exactCount} control-pane=${control.nodeId}/${control.paneId} delivery=${delivered.delivery ?? "missing"}`);
+      assert.deepEqual({ exactCount, delivery: delivered.delivery }, { exactCount: 1, delivery: "delivered" },
+        `Posting pane:\n${receivedText.split("\n").slice(-20).join("\n")}`);
+      assert.equal(delivered.status, "answered");
+      assert.equal(delivered.answer, answerText);
+
+      const gone = await askDetail(operator, { action: "get", id: goneId });
+      assert.equal(gone.deliveryPane, lane.paneId);
+      operator.send({ type: "agent.kill", requestId: "kill-asking-lane", nodeId, agentId: lane.agentId, paneId: lane.paneId,
+        sessionId: lane.sessionId, occurrenceId: lane.occurrenceId, epoch: 1, takeover: true });
+      await operator.wait(message => message.type === "agent.gone" && message.nodeId === nodeId
+        && message.occurrenceId === lane.occurrenceId, "The asking lane did not leave");
+      await askDetail(operator, { action: "answer", id: goneId, updatedAt: gone.updatedAt, answer: answerText });
+      const undelivered = await settledAsk(operator, goneId);
+      assert.equal(undelivered.delivery, "not-delivered");
+      assert.equal(undelivered.deliveryReason, "Posting agent is gone");
+    });
   });
 }

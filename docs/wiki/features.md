@@ -64,7 +64,8 @@ the images.
 ## Operator asks and answers
 
 An agent that needs a decision from you posts an **ask**. You answer it in the browser, and the
-reply goes back to the agent's pane.
+reply goes back to the pane that posted the ask. If the agent has closed, the ask keeps your
+reply and reports **Not delivered**.
 
 - The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
@@ -122,6 +123,9 @@ Before you select **Run**:
 - A file that the command runs can change after the ask is posted.
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
+
+Run `cairn ask post` in the asking pane to receive the reply there. Cairn uses the current pane
+when you omit `--pane`.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
