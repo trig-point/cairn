@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { unescape } from "node:querystring";
 import { parseEnv } from "node:util";
 import type { TransportDropMessage } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
@@ -50,7 +51,7 @@ async function exporterSettings(environment: NodeJS.ProcessEnv): Promise<NodeJS.
 // The collector answers these for a record it will never accept, so sending it again cannot help.
 const REJECTED_FOR_GOOD: ReadonlySet<number> = new Set([400, 413, 422]);
 
-// Checked without calls that throw, because Node's own messages quote the setting, credentials included.
+// No error here may quote a setting: Node's own messages do, credentials included.
 function parseSettings(endpoint: string, configuredHeaders: string): { url: URL; headers: Record<string, string> } {
   const invalid = "Telemetry export settings are invalid";
   const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
@@ -61,8 +62,9 @@ function parseSettings(endpoint: string, configuredHeaders: string): { url: URL;
     const separator = entry.indexOf("=");
     const name = entry.slice(0, separator).trim().toLowerCase();
     const encoded = entry.slice(separator + 1).trim();
-    if (separator < 1 || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/u.test(name) || /%(?![0-9a-f]{2})/iu.test(encoded)) throw new Error(invalid);
-    const value = decodeURIComponent(encoded);
+    if (separator < 1 || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/u.test(name)) throw new Error(invalid);
+    // Never throws: a bad byte such as %ff becomes U+FFFD, which the check below refuses.
+    const value = unescape(encoded);
     if (!/^[\t\x20-\x7e\x80-\xff]*$/u.test(value)) throw new Error(invalid);
     headers.set(name, value);
   }

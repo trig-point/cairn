@@ -526,10 +526,12 @@ void test("an outage ID repeated after a sidecar restart records nothing", async
 
 void test("an acknowledged report is exported after a restart when its first export fails", async (context) => {
   const collector = await transportCollector(context, true);
-  const world = await startWorld(context);
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, { diagnostics });
   await sendOutage(await openReporter(world), outageReport.requestId);
   const response = await withTestDeadline(collector.firstResponse, "collector holding the first attempt");
   response.writeHead(503).end();
+  await waitFor(() => transportLines(diagnostics).length > 0, "the retry line");
   await world.sidecar.close();
   const sidecar = await composeSidecar(world.config, { onDiagnostic: () => undefined });
   world.register(() => sidecar.close());
@@ -558,7 +560,13 @@ void test("unreadable exporter settings are reported without any value from them
   process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://user:c2VjcmV0@[collector";
   const restarted = await restartSidecar(started.world);
   await waitFor(() => transportLines(restarted.diagnostics).length > 0, "the endpoint diagnostic");
-  assert.doesNotMatch(inspect([started.diagnostics, restarted.diagnostics], { depth: 6 }), /c2vjcmv0/iu);
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:1";
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=c2VjcmV0%ff";
+  const escaped = await restartSidecar(restarted.world);
+  await waitFor(() => transportLines(escaped.diagnostics).length > 0, "the escape diagnostic");
+  const everything = inspect([started.diagnostics, restarted.diagnostics, escaped.diagnostics], { depth: 6 });
+  assert.doesNotMatch(everything, /c2vjcmv0|URI malformed/iu);
+  assert.match(inspect(escaped.diagnostics, { depth: 6 }), /Telemetry export settings are invalid/u);
 });
 
 void test("a report the collector rejects for good is released with its status, and the next one is exported", async (context) => {
@@ -579,11 +587,17 @@ void test("closing the sidecar ends an export under way, and the next start send
   const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
   // The export deadline never fires on the stopped clock, so only cancellation lets the close finish.
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  connection.socket.send(JSON.stringify(outageReport));
-  await held;
-  const closing = world.sidecar.close();
-  context.mock.timers.reset();
+  let closing: Promise<void>;
+  let dropped: Promise<unknown>;
+  try {
+    connection.socket.send(JSON.stringify(outageReport));
+    dropped = once(await held, "close");
+    closing = world.sidecar.close();
+  } finally {
+    context.mock.timers.reset();
+  }
   await withTestDeadline(closing, "sidecar close while an export is held");
+  await withTestDeadline(dropped, "the held collector connection closing");
   const restarted = await restartSidecar(world);
   await waitFor(() => collector.batches.length >= 2, "the report sent again");
   await waitForTransportQueue(restarted.world);
