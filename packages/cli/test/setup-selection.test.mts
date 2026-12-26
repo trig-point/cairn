@@ -41,7 +41,7 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
     const previous = await readSavedSetupSelection(environment, line => lines.push(line));
     const result = await askSetupSelection((question, fallback) => { if (question === "Use these answers?") assert.equal(fallback, "Y/n"); assert.ok(pending.length); return Promise.resolve(pending.shift()!); }, "default", new AbortController().signal, undefined, previous, undefined, line => lines.push(line));
     assert.deepEqual([result, pending.length], [{ ...selection, nodeId }, 0]);
-    assert.deepEqual(lines, saved === "malformed" ? ["Cannot read saved answers."] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
+    assert.deepEqual(lines, saved === "malformed" ? [`Cannot read saved answers: ${setupSelectionPath(environment)}`] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
   }
   const member = parseSetupAnswers({ version: 1, role: "member", nodeId: "m1", agents: ["claude"], gatewayKinds: [], destination });
   await saveAnswers(member, hostAnswers);

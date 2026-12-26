@@ -13,6 +13,7 @@ import { loginShellAgent } from "../test-support/agent-cli.mts";
 import { shellFixture } from "./test-fixtures/bootstrap/shell-fixture.mts";
 import { confirmedInstallCommit } from "../packages/journeys/support/install-run-files.mts";
 import { readReceipt } from "../packages/contract/src/install-receipt.ts";
+import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
 import { readSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload } from "../packages/cli/src/setup-selection.ts";
 import { bootstrapOutput, bootstrapSelection, nativeRun, processListing, provisionTools, terminalQuestions, timedRun } from "./bootstrap-tools.mts";
 import { withEmptyPath } from "../test-support/empty-path.mts";
@@ -158,6 +159,30 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
   assert.ok(lines.includes("Gateway agents: claude, codex, gemini"), lines.join("\n"));
   assert.deepEqual((await rerun(["n", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
   assert.deepEqual((await rerun(["n", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
+});
+
+void test("an update's bootstrap checks the tools with good saved answers and asks about a newer choice or a bad path", { skip: process.platform === "win32" }, async context => {
+  const { root } = fixture(context);
+  const folder = join(root, "config", "cairn"), answers = join(folder, "setup-answers.json"), selection = join(folder, "setup-selection.json");
+  const agent = await loginShellAgent(root, "codex", "process.exit(1)");
+  const environment = { ...agent.environment, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(answers, JSON.stringify({ role: "host", nodeId: "saved", agents: ["codex"], gatewayKinds: [], destination: { modelGatewayMachine: null } }), { mode: 0o600 });
+  const run = nativeRun(new AbortController().signal);
+  const update = () => run(process.execPath, [fileURLToPath(new URL("./bootstrap-tools.mts", import.meta.url)), "--ref", "8".repeat(40), "--confirm-saved-answers"],
+    false, SCRIPT_TEST_HANG_CEILING_MILLISECONDS, root, environment);
+  const confirmed = await update();
+  assert.match(confirmed.output, /Codex: /u);
+  assert.doesNotMatch(confirmed.output, /setup questions/u);
+  assert.equal(existsSync(selection), false);
+  await saveSetupSelection({ role: "host", nodeId: "newer", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
+  const newer = readFileSync(selection, "utf8");
+  const unfinished = await update();
+  assert.match(unfinished.output, /An unfinished setup choice is newer\.[\s\S]*Answer the setup questions in a terminal/u);
+  assert.equal(readFileSync(selection, "utf8"), newer);
+  rmSync(answers);
+  mkdirSync(answers);
+  assert.ok((await update()).output.includes(`cairn: Cannot replace saved answers: ${answers}`));
 });
 
 void test("Ctrl-C at the terminal cancels a pending host address lookup", async () => {

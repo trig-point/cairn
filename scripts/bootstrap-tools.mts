@@ -9,7 +9,7 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-key-acl.ts";
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
-import { askSetupSelection, keepInstalledGateways, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { askSetupSelection, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
 import { missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
@@ -372,28 +372,29 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
     await recordBootstrapFolders({ ...site, cliOnly: true });
     return {};
   }
-  if (options.setupArguments.includes(CONFIRM_SAVED_ANSWERS_FLAG)) {
-    // Only setup can confirm the answers under its lock.
-    await markBootstrapReceipt(site, "begin");
-    await recordBootstrapFolders(site);
-    return {};
-  }
-  const selection = await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry);
+  const confirmSaved = options.setupArguments.includes(CONFIRM_SAVED_ANSWERS_FLAG);
+  const confirmed = confirmSaved ? keepInstalledGateways(await readConfirmedSelection(environment, process.platform, say), await readInstalledGateways(environment)) : undefined;
+  const selection = confirmed === undefined ? await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry)
+    : requireLegacySelection(entry.expected, confirmed);
   await validateBootstrapCorpus(environment, entry.expected);
-  process.env.CAIRN_SETUP_SELECTION = JSON.stringify(selection);
-  if (selection.join !== undefined && !options.setupArguments.includes("--join")) options.setupArguments.push("--join", selection.join);
+  // A choice handed to setup counts as newer than the saved answers, so a confirmed one is not handed on.
+  if (confirmed === undefined) process.env.CAIRN_SETUP_SELECTION = JSON.stringify(selection);
+  // With the option, setup takes the join line from the choice and refuses the flag.
+  if (!confirmSaved && selection.join !== undefined && !options.setupArguments.includes("--join")) options.setupArguments.push("--join", selection.join);
   // Prerequisites may stop the bootstrap before setup can save complete answers.
   if (!options.setupArguments.includes("--answers")) try {
     await markBootstrapReceipt(site, "begin");
     await recordBootstrapFolders(site);
-    const path = setupSelectionPath(environment);
-    const folder = dirname(path), home = environment.USERPROFILE ?? environment.HOME;
-    for (let current = folder; await ownershipBefore(current) === "created"; current = dirname(current)) {
-      await recordBootstrapWrite(site, { kind: "folder", path: current }, current === folder ? "created" : "shared");
-      if (home === undefined || !current.startsWith(`${home}${sep}`)) break;
+    if (confirmed === undefined) {
+      const path = setupSelectionPath(environment);
+      const folder = dirname(path), home = environment.USERPROFILE ?? environment.HOME;
+      for (let current = folder; await ownershipBefore(current) === "created"; current = dirname(current)) {
+        await recordBootstrapWrite(site, { kind: "folder", path: current }, current === folder ? "created" : "shared");
+        if (home === undefined || !current.startsWith(`${home}${sep}`)) break;
+      }
+      await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
+      await saveSetupSelection(selection, environment, process.platform);
     }
-    await recordBootstrapWrite(site, { kind: "file", path }, await ownershipBefore(path));
-    await saveSetupSelection(selection, environment, process.platform);
   } catch { say("Cannot save answers for the next run."); }
   await provisionTools({ selection, platform: process.platform, arch: process.arch, tools, node: process.execPath, environment, signal, log, run, say });
   return { setupRole: selection.role };

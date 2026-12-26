@@ -4,7 +4,7 @@ import { preflightCorpusHome } from "@cairn/contract/corpus-home-policy";
 import { requireNoMemberHandoff, setupAdmissionWaiting } from "./member-handoff-guard.ts";
 import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
 import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
-import { askAddedGateway, askSetupSelection, keepInstalledGateways, readInstalledGateways, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
+import { askAddedGateway, askSetupSelection, hasUnfinishedSelection, keepInstalledGateways, NEWER_SELECTION, readInstalledGateways, readInstalledReviewHost, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
 import { setupMcpSteps } from "./setup-mcp.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
@@ -32,7 +32,7 @@ import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordI
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, SetupInputError, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired } from "./setup-handoffs.ts";
 import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import { followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
+import { cannotReplaceAnswers, replaceableAnswersFile, followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -156,7 +156,10 @@ async function selectAnswers(values: SetupValues, previous: SetupAnswers | undef
   requireSetup(options.hostOnly !== true || (joined === undefined && previous?.role !== "member"), CONNECT_ON_MEMBER);
   if (!setupTTY(options)) throw new HumanStepRequired("setup-questions: Answer the setup questions in a terminal.");
   const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
-  if (confirmSaved && previous !== undefined) {
+  let initial = bootstrapChoice(options);
+  // A choice the bootstrap asked for in this run, or one left unfinished, is newer than the saved answers.
+  const unfinished = confirmSaved && initial === undefined && await hasUnfinishedSelection(options.environment);
+  if (confirmSaved && initial === undefined && !unfinished && previous !== undefined) {
     const answers = followInstalledGateways(previous, installed, false, options.print);
     return { answers, confirmed: isDeepStrictEqual(answers, previous) };
   }
@@ -165,14 +168,19 @@ async function selectAnswers(values: SetupValues, previous: SetupAnswers | undef
     return answers === undefined ? undefined : { answers, confirmed: false };
   }
   const defaultNodeId = options.nodeId ?? hostname().split(".")[0]!;
-  let initial = confirmSaved || options.environment.CAIRN_SETUP_SELECTION === undefined ? undefined : readSetupSelection(JSON.parse(options.environment.CAIRN_SETUP_SELECTION));
-  if (confirmSaved && previous === undefined) {
+  if (unfinished) {
+    if (previous !== undefined) options.print(NEWER_SELECTION);
     const pending = await readSavedSetupSelection(options.environment, options.print, "pending");
-    initial = await askSetupSelection(prompt, defaultNodeId, signal, undefined, keepInstalledGateways(pending, installed),
+    if (pending !== undefined) initial = await askSetupSelection(prompt, defaultNodeId, signal, undefined, keepInstalledGateways(pending, installed),
       undefined, options.print, options.readJoin ?? readJoinDestination, installed);
   }
-  return { answers: initial === undefined && previous !== undefined ? followInstalledGateways(previous, installed, false, options.print)
-    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed), confirmed: false };
+  const reviewHost = previous === undefined ? await readInstalledReviewHost(options.environment) : undefined;
+  return { answers: initial === undefined && previous !== undefined && !unfinished ? followInstalledGateways(previous, installed, false, options.print)
+    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed, reviewHost), confirmed: false };
+}
+function bootstrapChoice(options: SetupCommandOptions) {
+  const chosen = options.environment.CAIRN_SETUP_SELECTION;
+  return chosen === undefined ? undefined : readSetupSelection(JSON.parse(chosen));
 }
 /** What a fleet's gateways leave out: no agent falls back to its own login, and an installed gateway keeps its data. */
 function gatewayLossLines(kinds: readonly ModelBalancerId[], installed: readonly ModelBalancerId[]): string[] {
@@ -428,7 +436,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
     if (confirmSaved) {
       const conflict = (["join", "answers", "machine-name", "add-gateway", "claude-gateway-port", "codex-gateway-port", "gemini-gateway-port",
-        "adopt-connector", "adopt-herdr", "print-join", "print-admit-line", "save-admit-line"] as const).find(key => values[key] !== undefined);
+        "adopt-connector", "adopt-herdr", "print-join"] as const).find(key => values[key] !== undefined);
       requireSetup(conflict === undefined && selected !== "check", `${CONFIRM_SAVED_ANSWERS_FLAG} cannot be used with ${conflict === undefined ? "setup check" : `--${conflict}`}.`);
     }
     // `check` and `connect` refuse the flag with their own lines.
@@ -444,15 +452,21 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     if (typeof adopted === "number") return adopted;
     if (adopted === undefined) await requireNoMemberHandoff(options.environment);
     const previous = values["print-join"] || values["print-admit-line"] || values["add-gateway"]
-      ? await readSavedAnswers(options) : undefined;
+      // With saved answers confirmed, the read under the lock reports a bad file and setup asks again.
+      ? await readSavedAnswers(options, confirmSaved && values["print-admit-line"] === true ? () => undefined : undefined) : undefined;
     if (values["add-gateway"] === true && gatewayAlreadyChosen(selected, values, previous, options)) return 0;
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
     if (answered !== undefined) return answered;
     return withSetupCommandLock(options, async (heldLock, folders) => {
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
-      if (confirmSaved && lockedAnswers === undefined) options.print(readError === undefined ? "No saved answers."
-        : readError instanceof SetupInputError ? "Invalid saved answers." : "Cannot read saved answers.");
+      if (confirmSaved && lockedAnswers === undefined) {
+        if (readError === undefined) options.print("No saved answers.");
+        else {
+          requireSetup(await replaceableAnswersFile(options.environment, options.platform, readError), cannotReplaceAnswers(options.environment));
+          options.print(`${readError instanceof SetupInputError ? "Invalid" : "Cannot read"} saved answers: ${resolveSetupAnswersPath(options.environment)}`);
+        }
+      }
       if (values["add-gateway"] && gatewayAlreadyChosen(selected, values, lockedAnswers, options)) return 0;
       if (selected === "check") {
         if (lockedAnswers !== undefined) requireLegacySelection(legacySetup.expected, lockedAnswers);
@@ -543,7 +557,9 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     };
     if (legacySetup.expected !== undefined) await beforeWrite();
     const readJoin = options.readJoin ?? readJoinDestination;
-    const joined = values.join === undefined ? undefined : retainMemberRepository(decodeSetupJoin(await resolveSetupJoin(values.join, readJoin, signal)), previous);
+    // The option refuses a typed --join, so the bootstrap's join line arrives with its choice.
+    const joinValue = values.join ?? (values[CONFIRM_SAVED_ANSWERS_OPTION] === true ? bootstrapChoice(options)?.join : undefined);
+    const joined = joinValue === undefined ? undefined : retainMemberRepository(decodeSetupJoin(await resolveSetupJoin(joinValue, readJoin, signal)), previous);
     const interactive = values.answers === undefined && setupTTY(options);
     const cloudflare = cloudflareSetup({ prompt, interactive, beforeWrite, ...(options.clock === undefined ? {} : { clock: options.clock }), ...(values["cloudflare-token-file"] === undefined ? {} : { tokenFile: values["cloudflare-token-file"] }) });
     const pasteFiles = options.readSecret === undefined ? desktopPasteFiles(options.environment, options.platform) : undefined;

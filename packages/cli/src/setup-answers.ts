@@ -18,7 +18,7 @@ import { SetupStepFailed } from "./setup-types.ts";
 import { planWebhookRoute } from "./webhook-route-plan.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
-import type { InstalledGateways } from "./setup-selection.ts";
+import { replaceableAnswers, type InstalledGateways } from "./setup-selection.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
 
 const MAX_ANSWERS_BYTES = 16_384;
@@ -161,20 +161,20 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
       try {
         let invalid: unknown;
         const current = await readSavedSetupAnswers(context.environment, context.platform, undefined, repair ? error => { invalid = error; } : undefined);
-        if (invalid !== undefined && !await replaceableAnswersFile(context.environment)) return { state: "conflicting", reason: "Cannot replace saved answers." };
+        if (invalid !== undefined && !await replaceableAnswersFile(context.environment, context.platform, invalid)) return { state: "conflicting", reason: cannotReplaceAnswers(context.environment) };
         if (!isDeepStrictEqual(current, expected) && !isDeepStrictEqual(current, answers)) return { state: "conflicting", reason: "Saved answers changed; rerun setup." };
         const config = await installedAnswers(answers, context.environment, current);
         if (preflight !== undefined) await preflightGatewayAnswers(context, config, signal, preflight);
         return isDeepStrictEqual(current, answers) ? { state: "done-and-ours" } : { state: "absent" };
       } catch (error) {
         if (error instanceof SetupStepFailed) return { state: "conflicting", reason: error.message };
-        return error instanceof SetupInputError ? { state: "conflicting", reason: `${error.message} Answers: ${resolveSetupAnswersPath(context.environment)}` } : { state: "unknown", reason: "Cannot read saved answers." }; }
+        return error instanceof SetupInputError ? { state: "conflicting", reason: `${error.message} Answers: ${resolveSetupAnswersPath(context.environment)}` } : { state: "unknown", reason: `Cannot read saved answers: ${resolveSetupAnswersPath(context.environment)}` }; }
     },
     async action(context, _handoffs, signal) {
       let invalid: unknown;
       const current = await readSavedSetupAnswers(context.environment, context.platform, undefined, repair ? error => { invalid = error; } : undefined);
       requireSetup(isDeepStrictEqual(current, expected), "Saved answers changed; rerun setup.");
-      requireSetup(invalid === undefined || await replaceableAnswersFile(context.environment), "Cannot replace saved answers.");
+      requireSetup(invalid === undefined || await replaceableAnswersFile(context.environment, context.platform, invalid), cannotReplaceAnswers(context.environment));
       await installedAnswers(answers, context.environment, current);
       signal.throwIfAborted();
       const path = resolveSetupAnswersPath(context.environment);
@@ -186,7 +186,11 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
   };
 }
 
-async function replaceableAnswersFile(environment: ConfigEnvironment): Promise<boolean> {
-  const metadata = await lstat(resolveSetupAnswersPath(environment));
-  return metadata.isFile() && metadata.nlink === 1 && (process.getuid === undefined || metadata.uid === process.getuid());
+export function cannotReplaceAnswers(environment: ConfigEnvironment): string {
+  return `Cannot replace saved answers: ${resolveSetupAnswersPath(environment)}`;
+}
+export async function replaceableAnswersFile(environment: ConfigEnvironment, platform: NodeJS.Platform, readError: unknown): Promise<boolean> {
+  // On Windows only a file that was read, and then found wrong, can be replaced.
+  if (platform === "win32" && !(readError instanceof SetupInputError)) return false;
+  return replaceableAnswers(await lstat(resolveSetupAnswersPath(environment)));
 }

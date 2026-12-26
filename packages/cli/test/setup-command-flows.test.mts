@@ -5,7 +5,7 @@ import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fi
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { chmodSync } from "node:fs";
-import { access, chmod, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, realpath, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { linkDirectory } from "../../../test-support/symlink.mts";
@@ -570,9 +570,9 @@ await test("an update asks again and saves answers when the original answers are
   const selection = { role: "member", nodeId: updateMember.nodeId, agents: updateMember.agents, modelGatewayMachine: updateMember.destination.modelGatewayMachine, join: encodeSetupJoin(updateMember.destination) } as const;
   for (const [contents, mode, warning] of [
     [undefined, 0o600, "No saved answers."],
-    ["{", 0o600, "Invalid saved answers."],
-    [JSON.stringify(selection), 0o600, "Invalid saved answers."],
-    [JSON.stringify(updateMember), 0o644, "Cannot read saved answers."],
+    ["{", 0o600, "Invalid saved answers"],
+    [JSON.stringify(selection), 0o600, "Invalid saved answers"],
+    [JSON.stringify(updateMember), 0o644, "Cannot read saved answers"],
   ] as const) {
     await rm(path, { force: true });
     if (contents !== undefined) {
@@ -590,7 +590,7 @@ await test("an update asks again and saves answers when the original answers are
       await step.action(setupContext, {} as SetupHandoffs, signal);
     };
     assert.equal(await runSetupCommand([CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), prompt: asked.prompt }), 0, lines.join("\n"));
-    assert.ok(lines.includes(warning), lines.join("\n"));
+    assert.ok(lines.includes(contents === undefined ? warning : `${warning}: ${path}`), lines.join("\n"));
     assert.equal(asked.questions[0]?.split(" [")[0], contents === undefined ? "Host or member?" : "Use these answers?");
     assert.deepEqual(asked.questions.slice(-3).map(question => question.split(" [")[0]),
       [`${SCHEDULED_QUESTION} (owner/repo, Enter to skip)?`, "Machine name?", `Continue with host ${updateMember.destination.hostNodeId}?`]);
@@ -602,12 +602,92 @@ await test("an update refuses options that replace saved answers or bypass setup
   const root = await adoptRoot(context, "setup-update-conflicts-");
   for (const flags of [["--join", "host"], ["--answers", "answers.json"], ["--machine-name", "Member"], ["--add-gateway"],
     ["--claude-gateway-port", "1234"], ["--codex-gateway-port", "1234"], ["--gemini-gateway-port", "1234"],
-    ["--adopt-connector", "connector"], ["--adopt-herdr", "herdr"], ["--print-join"], ["--print-admit-line"], ["--save-admit-line"], ["check"]]) {
+    ["--adopt-connector", "connector"], ["--adopt-herdr", "herdr"], ["--print-join"], ["check"]]) {
     const lines: string[] = [];
     assert.equal(await runSetupCommand([...flags, CONFIRM_UPDATE], { ...updateSetupOptions(root, { HOME: root }, lines),
       prompt: question => Promise.reject(new Error(question)), readJoin: () => Promise.reject(new Error("join lookup ran")) }), 1);
     assert.deepEqual(lines, [`${CONFIRM_UPDATE} cannot be used with ${flags[0] === "check" ? "setup check" : flags[0]}.`]);
   }
+});
+
+await test("an update asks about a newer unfinished choice and keeps it on disk when the person stops", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-newer-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify(hostAnswers()), { mode: 0o600 });
+  await saveSetupSelection({ role: "host", nodeId: "newer", agents: ["claude"], modelGatewayMachine: null }, environment, process.platform);
+  const saved = await readFile(setupSelectionPath(environment), "utf8");
+  for (const mode of [0o600, 0o644]) {
+    await chmod(setupSelectionPath(environment), mode);
+    const lines: string[] = [], questions: string[] = [];
+    assert.equal(await runSetupCommand(["install", CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines),
+      prompt: question => { questions.push(question); return Promise.reject(new Error("stopped here")); } }), 1);
+    assert.ok(lines.includes("An unfinished setup choice is newer."), lines.join("\n"));
+    assert.equal(questions[0], mode === 0o600 ? "Use these answers?" : "Host or member?");
+    assert.equal(await readFile(setupSelectionPath(environment), "utf8"), saved);
+  }
+});
+
+await test("an update refuses a link or a folder at the answers path before any question", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-unreplaceable-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  for (const create of [() => symlink(join(root, "elsewhere"), path), () => mkdir(path)]) {
+    await rm(path, { recursive: true, force: true });
+    await create();
+    const lines: string[] = [];
+    assert.equal(await runSetupCommand(["install", CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines),
+      prompt: question => Promise.reject(new Error(question)) }), 1);
+    assert.deepEqual(lines, [`Cannot replace saved answers: ${path}`]);
+  }
+});
+
+await test("an update asks to continue when the installed gateways differ from the saved ones", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-gateways-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  const host = hostAnswers();
+  await writeFile(path, JSON.stringify({ ...host, gatewayKinds: ["claude"], destination: { ...host.destination, modelGatewayMachine: "host" },
+    cloudflare: { ...host.cloudflare, relayHostname: `relay.${recorded.zone.name}` } }), { mode: 0o600 });
+  await writeFile(join(dirname(path), "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "host", balancers: ["claude", "codex"] } }));
+  const asked = adoptPrompt({ "Continue with host": "y" });
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand(["install", CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), prompt: asked.prompt }), 0, lines.join("\n"));
+  assert.deepEqual(asked.questions.map(question => question.split(" [")[0]), ["Continue with host host?"]);
+});
+
+await test("an update after damaged answers keeps the installed review host", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-review-host-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "{", { mode: 0o600 });
+  await writeFile(join(dirname(path), "config.json"), JSON.stringify({ fleet: { reviewResearchHostNodeId: "reviewer" } }));
+  const host = hostAnswers();
+  const asked = adoptPrompt({ "Node ID": "host", "Gateway machine": "none", "Which model gateways": "none", "Your domain": host.cloudflare!.domain,
+    "Browser hostname": host.cloudflare!.browserHostname, "Uplink hostname": host.cloudflare!.uplinkHostname,
+    "Allowed sign-in email": host.cloudflare!.allowedEmail, "Continue with host": "y" });
+  let selected: SetupAnswers | undefined;
+  afterSteps = (_steps, setupContext) => { selected = setupContext.answers; return Promise.resolve(); };
+  const lines: string[] = [];
+  assert.equal(await runSetupCommand(["install", CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), prompt: asked.prompt }), 0, lines.join("\n"));
+  assert.equal(selected?.destination.reviewResearchHost, "reviewer");
+});
+
+await test("an update takes --print-admit-line and asks again after damaged answers", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-admit-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "{", { mode: 0o600 });
+  const lines: string[] = [], questions: string[] = [];
+  assert.equal(await runSetupCommand(["install", "--print-admit-line", CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines),
+    prompt: question => { questions.push(question); return Promise.reject(new Error("stopped here")); } }), 1);
+  assert.deepEqual(questions, ["Host or member?"], lines.join("\n"));
+  assert.ok(lines.includes(`Invalid saved answers: ${path}`), lines.join("\n"));
 });
 
 function updateSetupOptions(root: string, environment: NodeJS.ProcessEnv, lines: string[]) {

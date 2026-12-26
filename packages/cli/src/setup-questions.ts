@@ -59,7 +59,7 @@ export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: 
   return parseSetupAnswers({ ...saved, gatewayKinds: selection.gatewayKinds, destination: { ...saved.destination, modelGatewayMachine: selection.modelGatewayMachine },
     cloudflare: { ...names, relayHostname } });
 }
-export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways): Promise<SetupAnswers> {
+export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, installedReviewHost?: string): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);
   const selection = initial ?? await askSetupSelection(prompt, defaultNodeId, signal, joined,
     previous === undefined ? undefined : { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
@@ -100,7 +100,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
   const webhook = savedNames?.webhookHostname === undefined ? {} : { webhookHostname: savedNames.webhookHostname };
   const allowedEmail = await askUntil("Allowed sign-in email?", saved?.cloudflare?.allowedEmail ?? "",
     (answer) => isOperatorEmail(answer) ? { value: answer } : { problem: "That is not an email address." });
-  const savedReviewHost = saved?.destination.reviewResearchHost;
+  const savedReviewHost = saved === undefined ? installedReviewHost : saved.destination.reviewResearchHost;
   const reviewResearchHost = savedReviewHost === undefined || savedReviewHost === saved?.nodeId ? nodeId : savedReviewHost;
   return parseSetupAnswers({ version: 1, role: "host", nodeId, agents, gatewayKinds,
     ...savedClientPorts(saved, nodeId, modelGatewayMachine),
