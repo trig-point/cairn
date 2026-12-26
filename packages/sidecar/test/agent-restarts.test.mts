@@ -9,10 +9,10 @@ import { SerialDispatcher, type RouterHandlerContext } from "../src/router/route
 const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{ cairnAgentId: "agent-1", kind: "claude", reason: "folder gone", working: true }] };
 
 const later = () => Date.now() + 60_000;
-const operator = () => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "now", expiresAt: later() } });
+const operator = () => ({ accessRequired: true, inputOrigin: "operator", operatorAccess: { email: "operator@example.invalid", assertion: "now", expiresAt: later() } });
 
-async function ask(message: { nodeId?: string; dismiss?: string }, answer?: MachineAuthorityRegistry["dispatch"],
-  caller: object = operator()) {
+async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel" },
+  answer?: MachineAuthorityRegistry["dispatch"], caller: object = operator(), served: UplinkActionName[] = ["agent.restarts"]) {
   const dispatched: unknown[] = [];
   const dispatch = ((nodeId: string, _caller: unknown, action: UplinkActionName, payload: unknown) => {
     dispatched.push({ nodeId, action, payload });
@@ -21,7 +21,7 @@ async function ask(message: { nodeId?: string; dismiss?: string }, answer?: Mach
   }) as unknown as MachineAuthorityRegistry["dispatch"];
   const disposition = agentRestartsDisposition({
     authority: { dispatch: answer ?? dispatch },
-    capabilitiesFor: (nodeId) => nodeId === "old" ? [] : ["agent.restarts"],
+    capabilitiesFor: (nodeId) => nodeId === "old" ? [] : served,
     isConnectedFor: (nodeId) => nodeId !== "away",
     members: () => ["answers", "silent", "old", "away"],
     callDeadlineMs: 1_000,
@@ -120,4 +120,46 @@ void test("a slow machine holds back nothing else on the socket, and a failed re
   await socket.dispatch(() => undefined);
   machine.resolve({ settlement: { outcome: "ok", result: LISTED } });
   assert.match(String(await kept.promise), /socket gone/u);
+});
+
+const SWITCH_ASKED = { nodeId: "answers", switchId: "switch-1" };
+const WITH_SWITCH: UplinkActionName[] = ["agent.restarts", "agent.switch"];
+const authority = (actions: unknown[], settlement: object): MachineAuthorityRegistry["dispatch"] =>
+  ((_nodeId: string, _caller: unknown, action: UplinkActionName, payload: unknown) => {
+    actions.push({ action, payload });
+    return { kind: "dispatched", settled: Promise.resolve({ settlement: action === "agent.switch" ? settlement : { outcome: "ok", result: LISTED } }) };
+  }) as unknown as MachineAuthorityRegistry["dispatch"];
+
+void test("a switch step acts on that switch and answers the machine's list, with the machine's refusal", async () => {
+  for (const [settlement, words] of [[{ outcome: "ok" }, {}],
+    [{ outcome: "refused", reason: { code: "not-found" } }, { refused: "not found" }]] as const) {
+    const actions: unknown[] = [];
+    const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, settlement), operator(), WITH_SWITCH);
+    assert.deepEqual(actions, [{ action: "agent.switch", payload: { step: "start", switchId: "switch-1" } },
+      { action: "agent.restarts", payload: {} }]);
+    assert.deepEqual(sent, [{ type: "agent.restarts.result", requestId: "ask-1", machines: [{ nodeId: "answers", ...LISTED, ...words }] }]);
+  }
+});
+
+void test("only the operator starts, a lane may cancel, and a half-named step is refused", async () => {
+  const lane = { laneNodeId: "answers", laneCredentialCurrent: () => true };
+  for (const [message, code] of [[{ ...SWITCH_ASKED, switchStep: "start" }, "operator-session-required"],
+    [{ ...SWITCH_ASKED }, "validation-failed"], [{ switchId: "switch-1", switchStep: "cancel" }, "validation-failed"]] as const) {
+    const actions: unknown[] = [];
+    const { sent } = await ask(message, authority(actions, { outcome: "ok" }), lane, WITH_SWITCH);
+    assert.equal(sent[0]?.type === "error" ? sent[0].code : sent[0]?.type, code, JSON.stringify(message));
+    assert.deepEqual(actions, []);
+  }
+  const actions: unknown[] = [];
+  await ask({ ...SWITCH_ASKED, switchStep: "cancel" }, authority(actions, { outcome: "ok" }), lane, WITH_SWITCH);
+  assert.equal(actions.length, 2);
+});
+
+void test("Start from an automation session is refused, also with a signed-in operator's access", async () => {
+  for (const caller of [{ automationExpiresAt: later() }, { ...operator(), inputOrigin: "automation" }]) {
+    const actions: unknown[] = [];
+    const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), caller, WITH_SWITCH);
+    assert.equal(sent[0]?.type === "error" ? sent[0].code : sent[0]?.type, "operator-session-required");
+    assert.deepEqual(actions, []);
+  }
 });

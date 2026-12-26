@@ -11,7 +11,7 @@ export function createAgentRestartsTransport(send: (text: string) => boolean) {
     for (const listener of listeners) listener();
   };
   const pending = new Map<string, (reply: MachineRestarts | Error) => void>();
-  const request: AgentRestartsClient = (nodeId, dismiss) => {
+  const request: AgentRestartsClient = (nodeId, dismiss, act) => {
     if (!connected) return Promise.reject(new Error("Not connected"));
     const requestId = createClientRequestId("agent-restarts");
     return new Promise((resolve, reject) => {
@@ -26,7 +26,7 @@ export function createAgentRestartsTransport(send: (text: string) => boolean) {
       pending.set(requestId, finish);
       try {
         if (send(JSON.stringify({ type: "agent.restarts.request", requestId, nodeId,
-          ...(dismiss === undefined ? {} : { dismiss }) }))) return;
+          ...(dismiss === undefined ? {} : { dismiss }), ...act }))) return;
       } catch (error) {
         finish(new Error("Request not sent", { cause: error }));
         return;

@@ -1361,6 +1361,8 @@ export type AgentRestartsRequestMessage = {
   requestId: string;
   nodeId?: string | undefined;
   dismiss?: string | undefined;
+  switchId?: string | undefined;
+  switchStep?: "start" | "cancel" | undefined;
 };
 
 export type AgentSessionsListMessage = {
