@@ -4,6 +4,10 @@ The fleet rail puts a lane under its orchestrator when the lane's row names a pa
 named by its machine and its name together, so an orchestrator on one machine can have lanes on
 another. A row with no parent goes in the `no orchestrator` group.
 
+The agent header uses the same machine names as the fleet rail. A parent on another machine shows
+that machine in parentheses. Names update when renamed. The page shows the node ID when a name
+is missing or in brackets when two machines share a name.
+
 ## What counts as an orchestrator
 
 An agent is an orchestrator when its name has `orch` as a whole word, split off by `-` or `_`, like

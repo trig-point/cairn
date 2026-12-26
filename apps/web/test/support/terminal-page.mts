@@ -25,6 +25,8 @@ declare global {
       helloAcknowledged: () => boolean;
       reconnect: () => void;
       machine: (fields: Partial<MachineFeed>) => void;
+      agentFleet: (fields: Partial<MachineFeed>, listed?: boolean, returned?: boolean) => void;
+      agentRoute: () => string;
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
       deny: () => void;
@@ -36,8 +38,8 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind }:
-    Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex" }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, away = false }:
+    Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; away?: boolean }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   if (failDisplay) {
     await page.addInitScript(() => {
@@ -51,7 +53,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, away }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../../src/features/lease/index.ts").LeaseStateStore;
@@ -86,15 +88,26 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       // Kill names the launch it ends, so the agent needs one.
       agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }) })),
     });
+    let initialAgents = source.snapshot();
+    const { createMemoryHistory } = await load("/session-replacement-browser-harness.js") as typeof import("@tanstack/react-router");
+    const history = createMemoryHistory({ initialEntries: [path] });
     window.terminalPage = {
+      agentFleet: (fields, listed = true, returned = false) => source.push({
+        ...initialAgents,
+        agents: initialAgents.agents.filter((row) => listed || row.machine !== "orbit").map((row) =>
+          returned && row.sessionId === "session-invoice-retry" ? { ...row, occurrenceId: "occurrence-returned" } : row),
+        feeds: initialAgents.feeds.map((feed) => feed.machine === "orbit" ? { ...feed, ...fields } : feed),
+      }),
       ask: (questionId) => {
         const snapshot = createFixtureSnapshot("allLive");
         source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }),
           ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "working" as const : "question" as const, questionId } : {}) })) });
+        initialAgents = source.snapshot();
       },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
+      agentRoute: () => history.location.href,
       closed: socket.closed,
       asked: () => listRequestId !== "",
       drop: socket.drop,
@@ -106,6 +119,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       },
       deny: () => { transport.receive({ type: "error", requestId: listRequestId, code: "unauthorized", message: "Operator sign-in required" }); },
     };
+    if (away) window.terminalPage.agentFleet({ feed: "unreachable" }, false);
     const host = document.createElement("div");
     // A fixed desktop box; a touch screen is as wide as it is, so nothing overflows it.
     host.style.cssText = touch ? "height:100vh" : "height:600px;width:1000px";
@@ -117,7 +131,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     leases.beginClaim(key, "claim-1");
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
-      fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      fleetSource: source, history, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
       paneRecentTransport: answeringRecentTransport(() => {
         sent.push({ type: "agent.recent", requestId: "" });
         if ((window.terminalScreenOnlyReads ?? 0) > 0) {
@@ -130,12 +144,15 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
         sent.push({ type: "agent.keys", requestId: "", keys });
         return true;
+      }, sendPrompt: () => {
+        sent.push({ type: "agent.prompt", requestId: "" });
+        return true;
       }, sendInput: (...input: unknown[]) => {
         sent.push({ type: "agent.paste", requestId: "", input });
         return true;
       } },
     })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null, away });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;

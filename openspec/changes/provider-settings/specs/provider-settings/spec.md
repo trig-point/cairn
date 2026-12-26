@@ -203,8 +203,8 @@ Cairn SHALL turn the balancer's cooldown off for every endpoint. A refused key o
 
 ### Requirement: Removing Gemini names the endpoints it deletes
 
-Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key and paid OpenAI key with it. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and paid OpenAI keys are deleted; a list that can be read is still named. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
+Only an install with `--overwrite` and a `--model-gateway-kinds` list without `gemini` deletes Gemini's volume, and every endpoint key and paid OpenAI key with it; taking Gemini out in setup, or an install that lacks either flag, SHALL leave its container, volume and record entries. The gateway step SHALL save this order in the install record before its first Docker call; while the order is saved, any later install or `cairn model-gateway login` without Gemini among the kinds finishes the removal without the flags, and an install with Gemini among the kinds ends the order: on the host before the config is saved, on a member before the first Docker call. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and paid OpenAI keys are deleted; a list that can be read is still named. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
 
 #### Scenario: The operator takes Gemini out
-- **WHEN** a host install deselects `gemini` while endpoints are stored
+- **WHEN** a host install with `--overwrite` and a `--model-gateway-kinds` list without `gemini` runs while endpoints are stored
 - **THEN** it prints their names before it removes the container and volume
