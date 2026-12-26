@@ -43,7 +43,7 @@ import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
-import { machineUpdates } from "./update-command.ts";
+import { updateCommands } from "./update-command.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
@@ -1059,7 +1059,7 @@ async function composeStartedSidecar(
     uplink: () => uplink,
     feed: () => composedConsumer.current,
   });
-  const updateFor = machineUpdates({
+  const updateFor = updateCommands({
     hostNodeId: config.daemon.nodeId,
     build: options.releaseBuild,
     bootstrapUrl: options.bootstrapUrl,

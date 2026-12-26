@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { machineUpdates, updateCommandText, type MachineUpdateOptions } from "../src/update-command.ts";
+import { updateCommands, updateCommandText, type MachineUpdateOptions } from "../src/update-command.ts";
 
 const BUILD = "a".repeat(40);
 const OLD_BUILD = "b".repeat(40);
@@ -41,7 +41,7 @@ const unordered = { drift: { state: "unknown", reason: "not-reported" } } as con
 function updateOf(machine: Machine) {
   const { nodeId = "member", savedBuild = OLD_BUILD, refusedAt } = machine;
   const os = "os" in machine ? machine.os : "win32";
-  return machineUpdates({
+  return updateCommands({
     hostNodeId: "host",
     build: BUILD,
     bootstrapUrl: URL,

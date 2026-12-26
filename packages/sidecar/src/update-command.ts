@@ -44,7 +44,7 @@ export function updateCommandText(os: "darwin" | "win32", url: string): string {
 }
 
 /** Answers for one machine what brings it to the host's build, or undefined when there is nothing to run on it. */
-export function machineUpdates(options: MachineUpdateOptions): (nodeId: string) => MachineUpdate | undefined {
+export function updateCommands(options: MachineUpdateOptions): (nodeId: string) => MachineUpdate | undefined {
   const { hostNodeId, build, bootstrapUrl } = options;
   const isBehind = (nodeId: string): boolean => {
     // A refused connector sends no comparable report, so its protocol number says whether it is the older side.

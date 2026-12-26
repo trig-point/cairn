@@ -2354,7 +2354,7 @@
       "arguments": "launch",
       "reason": "startTrackedWork: a parameter reaches startWebhooks"
     },
-    "packages/sidecar/src/update-command.ts#machineUpdates": {
+    "packages/sidecar/src/update-command.ts#updateCommands": {
       "value": [
         ""
       ],
@@ -2362,7 +2362,7 @@
         ""
       ],
       "arguments": "launch",
-      "reason": "machineUpdates: hands out a PowerShell value; a parameter reaches updateCommandText"
+      "reason": "updateCommands: hands out a PowerShell value; a parameter reaches updateCommandText"
     },
     "packages/sidecar/src/update-command.ts#updateCommandText": {
       "value": [
@@ -3425,7 +3425,7 @@
     },
     "packages/sidecar/src/compose.ts": {
       "count": 16,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; machineUpdates in composeStartedSidecar (2); profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startSidecar in composeStartedSidecar; startTrackedWork in composeStartedSidecar; verifyReloadConfigDigest in reloadFleet"
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startSidecar in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (2); verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,
@@ -3465,7 +3465,7 @@
     },
     "packages/sidecar/src/update-command.ts": {
       "count": 2,
-      "reason": "a PowerShell string in updateCommandText; updateCommandText in machineUpdates"
+      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands"
     },
     "packages/sidecar/src/webhooks.ts": {
       "count": 5,

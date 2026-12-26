@@ -196,6 +196,11 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  if (report?.release !== undefined) {
+    // The host is the machine with the live connector, and its operator signs in with the passphrase, which needs no PowerShell.
+    config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
+    config.sidecar = { ...config.sidecar, authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+  }
   const corpus = join(root, "profile-corpus");
   const keys = profile === undefined ? undefined : await generateKeyPair("RS256", { extractable: true });
   const profileConfig = join(root, "corpus.json");
@@ -2007,10 +2012,10 @@ void test("profile replace refuses expired operator approval and a changed head 
   assert.deepEqual(await readFile(approvedPath), priorBytes);
 }));
 
-void test("the operator's status of an out-of-date machine carries its update command, and a lane's never does", (context) => withSharedPowerShell(async () => {
+void test("the operator's status of an out-of-date machine carries its update command, and a lane's never does", async (context) => {
   const build = "a".repeat(40);
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
-  const world = await startWorld(context, { sharedAuthor: true }, { release: { releaseBuild: build, bootstrapUrl } });
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
   const harness = (release: string, generation: number): HarnessReport => ({
     cairn: { status: "read", value: { version: "0.1.0", build: release, generation } },
     claudeConfig: { status: "unknown", reason: "not-tracked" }, claudeCode: { status: "unknown", reason: "not-installed" },
@@ -2018,7 +2023,7 @@ void test("the operator's status of an out-of-date machine carries its update co
     routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
   });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
-  const operator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
   const lane = await openLane(world);
   const statusFor = ({ messages }: { messages: ServerMessage[] }, node = OTHER_NODE_ID) => messages
     .filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === node).at(-1);
@@ -2053,4 +2058,4 @@ void test("the operator's status of an out-of-date machine carries its update co
   updated.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
   await both((status) => status?.harness?.drift.cairn.state === "current" && status.status === "feed-available", "the updated machine");
   check(false, "updated");
-}));
+});
