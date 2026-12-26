@@ -21,6 +21,11 @@ export function machineNamesFromFeeds(feeds: readonly MachineFeed[]): ReadonlyMa
   return new Map(feeds.map((feed) => [feed.machine, feed.machineName ?? feed.machine]));
 }
 
+export function machineRosterComplete(snapshot: FleetSnapshot, machine: string): boolean {
+  return snapshot.feeds.some((feed) => feed.machine === machine && feed.feed === "live" && feed.rosterComplete === true)
+    && !snapshot.agents.some((agent) => agent.machine === machine && agent.rosterPending === true);
+}
+
 export function applyFeeds(snapshot: FleetSnapshot): FleetSnapshot {
   const machineFeeds = feedsByMachine(snapshot);
 
