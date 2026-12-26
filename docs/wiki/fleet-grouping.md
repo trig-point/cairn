@@ -105,11 +105,19 @@ until the next connector startup, when the connector takes over cleanup.
 
 ## Reading a group in the rail
 
-Select a group's header to collapse or expand it. A collapsed orchestrator row shows a summary of
-its lanes, such as how many are live, idle, asking, blocked, starting or stale. An idle
-orchestrator with lanes still busy reads `N lanes working` instead of `idle`. A director's row is
-labelled `Director`. A `frozen` tag marks a group whose orchestrator's machine isn't reporting,
-or that has a stale lane, so what it shows may be old.
+Select the arrow beside an orchestrator to open or close its lanes. The card's first line is the
+orchestrator: its name and, on a wide rail, its own word and permission. A narrower rail shows a dot
+in the word's colour in place of the word, and no permission. The word is about the orchestrator
+alone: `working` while a turn or a shell of its own runs, `idle` otherwise.
+
+The second line is about its lanes, open or closed, each counted once by the word its own row shows:
+`4 lanes: 2 live · 1 idle · 1 in PR`. `question`, `blocked` and `stale` come first, in their colour,
+and are never cut. When the line is too long, `4 lanes:` goes first, then words from the end. A
+director's line counts every lane below it. A card without lanes shows its own word and age there.
+
+`Stuck starting` takes the second line when the orchestrator itself is stuck. `paid` (a paid key, or
+a paid conversation that isn't on its key) and `shared` (the same conversation as another row) lead
+it; hover for the whole note. A director's row is labelled `Director`.
 
 Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
 below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or

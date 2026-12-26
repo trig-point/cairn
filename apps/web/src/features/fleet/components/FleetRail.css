@@ -92,14 +92,9 @@
 }
 
 .fleet-rail .tag--stale,
-.fleet-rail .tag--frozen,
 .fleet-rail .tag--starting,
 .fleet-rail .caution {
   color: var(--color-caution);
-}
-
-.fleet-rail .tag--frozen {
-  border-style: dashed;
 }
 
 .fleet-rail .sel .name {
@@ -109,7 +104,6 @@
 .fleet-rail__group-header,
 .fleet-rail__row-primary,
 .fleet-rail__row-meta,
-.fleet-rail__summary,
 .fleet-rail__foot-line {
   display: flex;
   align-items: baseline;
@@ -263,7 +257,6 @@
 
 .fleet-rail__row-name,
 .fleet-rail__row-status,
-.fleet-rail__summary,
 .fleet-rail__row-meta > :is(.caution, .fleet-rail__stuck-copy) {
   display: block;
   min-width: 0;
@@ -325,15 +318,63 @@
   font-size: var(--step--1);
 }
 
-.fleet-rail__summary {
+.fleet-rail__lane-line {
+  display: block;
   flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--color-ink-2);
+  font-size: var(--step--1);
+  /* As high as a status line, so a card with lanes is no higher than one without. */
+  line-height: calc(var(--step-0) * 1.45);
+}
+
+.fleet-rail__line-part {
+  margin-inline-end: 0.5ch;
+}
+
+.fleet-rail__lane-line [data-drop][hidden],
+.fleet-rail__row-primary > [data-drop][hidden],
+.fleet-rail__row-meta > [data-drop][hidden] {
+  display: none;
+}
+
+.fleet-rail__line-part:not([hidden]) ~ .fleet-rail__line-part::before {
   color: var(--color-ink-3);
+  content: "· ";
+}
+
+.fleet-rail__line-part[data-part="lanes"]:not([hidden]) + .fleet-rail__line-part::before {
+  content: none;
+}
+
+.fleet-rail__mark {
+  flex: none;
   font-size: var(--step--1);
 }
 
-.fleet-rail__summary-part + .fleet-rail__summary-part::before {
-  content: " ·";
-  margin-right: var(--spacing-2);
+/* A card's first line holds one line: the name gives way, after the permission has left. */
+.fleet-rail__card-head {
+  position: relative;
+  flex-wrap: nowrap;
+}
+
+.fleet-rail__card-head > .fleet-rail__row-name {
+  flex: 0 1 auto;
+}
+
+.fleet-rail__card-head > :not(.fleet-rail__row-name, .fleet-rail__hidden-text) {
+  flex: none;
+}
+
+/* The dot hangs in the gap before the name, so every name stays in one column. */
+.fleet-rail__card-head > .fleet-rail__card-dot {
+  position: absolute;
+  display: flex;
+  align-self: center;
+  inset-inline-end: calc(100% + var(--spacing-1));
 }
 
 .fleet-rail__group-disclosure {
@@ -345,10 +386,10 @@
 
 .fleet-rail__group-toggle {
   inline-size: var(--fleet-rail-control-size);
-  block-size: var(--fleet-rail-control-size);
   order: -1;
   flex: none;
-  align-self: flex-start;
+  align-self: stretch;
+  block-size: auto;
   border: 0;
   border-radius: var(--radius);
   padding: var(--spacing-1);
@@ -412,6 +453,15 @@
 
 .fleet-rail__unit[data-rail-drop="after"]::after {
   bottom: -1px;
+}
+
+/* The row starts at the arrow's edge, so the dot sits inside the card and clear of the selection mark. */
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) {
+  gap: 0;
+}
+
+.fleet-rail__group-header:has(> .fleet-rail__group-toggle) .fleet-rail__group-row {
+  padding-inline-start: calc(var(--spacing-2) * 2);
 }
 
 .fleet-rail__lane-row {
@@ -596,4 +646,20 @@
 
 .fleet-rail__overview-row:hover {
   color: var(--color-accent);
+}
+
+/* Lanes under a card start in their orchestrator's name column, with the guide line in the arrow's. */
+.fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) {
+  --group-box-guide-x: calc(var(--fleet-rail-control-size) / 2);
+  --group-box-lanes-start: calc(var(--fleet-rail-control-size) / 2 + 1px);
+}
+
+.fleet-rail__lane-tree:not(.fleet-rail__lane-tree--unparented, .fleet-rail__named-group-tree) .fleet-rail__lane-row {
+  padding-inline-start: calc(var(--spacing-2) * 2 + var(--fleet-rail-control-size) - var(--group-box-lanes-start));
+}
+
+/* The menu button sits beside line 1 only, so line 2 may run under its place. */
+.rail-row-menu__anchor .fleet-rail__row > .fleet-rail__row-meta {
+  flex-basis: calc(100% + var(--fleet-rail-control-size) - var(--spacing-2));
+  margin-inline-end: calc(var(--spacing-2) - var(--fleet-rail-control-size));
 }

@@ -146,7 +146,7 @@ unavailable feed says why: the machine never connected, is offline, was revoked,
 protocol version the host doesn't. When a machine is unreachable, its agents leave the board, apart
 from spawns still pending and the stand-ins for their parents, and the app names the machine and
 says since when. A pending row on that machine shows `as of <time>` where its age would
-be, and `stale` in the narrow rail.
+be, and `stale` as its word in the rail.
 
 An open agent page says `<machine> is not connected` and keeps the last terminal picture and
 your draft. Typing and agent actions are disabled. A page opened during the outage shows the

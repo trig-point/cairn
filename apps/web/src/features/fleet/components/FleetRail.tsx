@@ -1,5 +1,4 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
-import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
@@ -14,10 +13,8 @@ import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../sha
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
 import { driftedMachines } from "../../../shared/fleet/harness.ts";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
-import { fleetGroupExpansionId, groupAgents, rollupGroup, workingLanesStatus } from "../rollup.js";
+import { fleetGroupExpansionId, groupAgents } from "../rollup.js";
 import {
-  isReadyWithoutSession,
-  isRunningWithoutSession,
   isStartingAgentStuck,
   startingAgeText,
 } from "../startingAge.js";
@@ -51,8 +48,9 @@ import {
   selectionForRow,
   type AgentSelection,
 } from "../../../shared/fleet/selection.js";
-import { renderNarrowRowStatus, type NarrowMarker } from "./narrowRowStatus.js";
-import { statusWord } from "../../../shared/fleet/statusWord.ts";
+import { laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
+import type { StatusWord } from "../../../shared/fleet/statusWord.ts";
+import { RailFittedLine, RailLaneLine } from "./RailFittedLine.tsx";
 import type {
   AgentGroup,
   AgentRow,
@@ -88,13 +86,6 @@ function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | und
     .join(" · ");
   const tip = line.closest<HTMLElement>(".fleet-rail__row-tip");
   if (tip !== null) tip.title = [hoverTitle, line.title].filter(Boolean).join("\n");
-}
-
-function renderSharedConversation(row: AgentRow, context: RailRenderContext): React.JSX.Element | null {
-  const label = context.sharedConversations.get(sharedConversationRowKey(row));
-  return label === undefined
-    ? null
-    : <span className="caution" data-shared-conversation="true">{label}</span>;
 }
 
 function isSelectedRow(row: AgentRow, selection: AgentSelection | null | undefined): boolean {
@@ -175,49 +166,24 @@ function renderStuckRow(
   );
 }
 
-function narrowMarker(row: AgentRow): NarrowMarker | null {
-  if (row.isParentStub === true) {
-    return null;
-  }
-  if (row.feed !== "live") {
-    return { text: "stale", className: "tag tag--stale" };
-  }
-  if (row.liveness === "pending") {
-    return { text: "starting", className: "tag tag--starting" };
-  }
-  if (row.liveness === "starting" && !isRunningWithoutSession(row) && !isReadyWithoutSession(row)) {
-    return { text: "starting", className: "tag tag--starting" };
-  }
-  return null;
-}
-
-function renderStatus(row: AgentRow, context: RailRenderContext, lanes: readonly AgentRow[] = []): React.JSX.Element {
-  const lanesStatus = workingLanesStatus(row, lanes);
-  if (context.band === "narrow") {
-    const marker = lanesStatus === null ? narrowMarker(row) : { text: lanesStatus.word, className: `state status--${lanesStatus.tone}` };
-    return renderNarrowRowStatus(row, marker);
-  }
-  if (row.isParentStub === true) {
-    return <span className="fleet-rail__row-status" />;
-  }
-  const status = statusWord(row);
-  const run = waitingOnRun(lanesStatus === null && status.word === "idle", row.activeRun);
+function renderStatus(row: AgentRow, context: RailRenderContext, status: StatusWord = railWord(row)): React.JSX.Element {
+  const run = waitingOnRun(status.word === "idle", row.activeRun);
   if (run !== undefined) {
     const text = run.elapsedSeconds === null ? run.label : `${run.label}, ${formatQuietAge(run.elapsedSeconds)}`;
     return (
       <span className="fleet-rail__row-status">
         <span className={`state status--${status.tone}`} title={`waiting on run: ${text}`}>waiting on run</span>
-        {" · "}<span className="num quieter">{text}</span>
+        {context.band === "narrow" ? null : <>{" · "}<span className="num quieter">{text}</span></>}
       </span>
     );
   }
-  const detail = lanesStatus === null ? renderActivity(row) : (
-    <span className={`state status--${lanesStatus.tone}`} title={lanesStatus.title}>{lanesStatus.word}</span>
-  );
+  // A lost feed's word is "stale" already; the time it was read is for a row with room.
+  const detail = row.feed !== "live" && row.liveness !== "starting" && context.band === "narrow" ? null : renderActivity(row);
   return (
     <span className="fleet-rail__row-status">
       <span className={`state status--${status.tone}`} title={status.title}>{status.word}</span>
-      {detail === null ? null : <> · {detail}</>}
+      {/* Beside "paid" or "shared" the time may have no room, and then leaves whole. */}
+      {detail === null ? null : <span data-drop={rowMarks(row, context).length > 0 ? 1 : undefined}> · {detail}</span>}
     </span>
   );
 }
@@ -225,7 +191,28 @@ function renderStatus(row: AgentRow, context: RailRenderContext, lanes: readonly
 function renderBypassMark(row: AgentRow): React.JSX.Element | null {
   // A launch flag cannot prove the mode after an agent changes it.
   const label = livePermissionLabel(row);
-  return label === null ? null : <span className="fleet-rail__bypass-mark">{label}</span>;
+  return label === null ? null : <span className="fleet-rail__bypass-mark" data-drop="0">{label}</span>;
+}
+
+/** Paid key and shared conversation are rare, and need the operator: they lead the second line at every width. */
+function rowMarks(row: AgentRow, context: RailRenderContext): readonly LinePart[] {
+  const paid = row.paidKey !== undefined ? `Paid key: ${row.paidKey}`
+    : row.paidRecord === undefined ? undefined
+      : row.paidRecord === "unreadable" ? "Paid record unreadable" : "Paid conversation, not on its key";
+  const shared = context.sharedConversations.get(sharedConversationRowKey(row));
+  return [
+    ...(paid === undefined ? [] : [{ key: "paid", text: "paid", title: paid, tone: "caution" as const }]),
+    ...(shared === undefined ? [] : [{ key: "shared", text: "shared", title: shared, tone: "caution" as const }]),
+  ];
+}
+
+function renderMarks(row: AgentRow, context: RailRenderContext): React.ReactNode {
+  return rowMarks(row, context).map((mark) => (
+    <span className="caution fleet-rail__mark" data-part={mark.key} key={mark.key} title={mark.title}>
+      {mark.text}
+      <span className="fleet-rail__hidden-text">{`: ${mark.title ?? mark.text}`}</span>
+    </span>
+  ));
 }
 
 interface RowHover {
@@ -278,71 +265,10 @@ function renderRowName(
   );
 }
 
-function getGroupSummaryParts(
-  rollup: ReturnType<typeof rollupGroup>,
-  showQuietAge: boolean,
-): string[] {
-  const summaryParts: string[] = [];
-
-  if (rollup.laneCount > 0) {
-    summaryParts.push(
-      `${rollup.laneCount} ${rollup.laneCount === 1 ? "lane" : "lanes"}`,
-    );
-  }
-
-  if (rollup.liveCount > 0) {
-    summaryParts.push(`${rollup.liveCount} live`);
-  }
-  if (rollup.idleCount > 0) {
-    summaryParts.push(`${rollup.idleCount} idle`);
-  }
-  if (rollup.questionCount > 0) {
-    summaryParts.push(`${rollup.questionCount} question`);
-  }
-  if (rollup.blockedCount > 0) {
-    summaryParts.push(`${rollup.blockedCount} blocked`);
-  }
-  // A pending row reads starting, so the summary counts it there and never names a word no row shows.
-  const startingCount = rollup.pendingCount + rollup.startingCount;
-  if (startingCount > 0) {
-    summaryParts.push(`${startingCount} starting`);
-  }
-  if (rollup.staleCount > 0) {
-    // The machine stays off the rail, as on its rows; the row's hover title names it.
-    summaryParts.push(`${rollup.staleCount} stale`);
-  }
-  if (showQuietAge && rollup.quietMaxSeconds !== null) {
-    summaryParts.push(
-      `${rollup.quietMaxCount} ${formatQuietAge(rollup.quietMaxSeconds)}`,
-    );
-  }
-
-  return summaryParts;
-}
-
-function renderGroupSummary(
-  rollup: ReturnType<typeof rollupGroup>,
-  showQuietAge: boolean,
-): React.JSX.Element {
-  const parts = getGroupSummaryParts(rollup, showQuietAge);
-  return (
-    <span className="fleet-rail__summary" title={parts.join(" · ")}>
-      {parts.map((summaryPart) => (
-        <span className="fleet-rail__summary-part" key={summaryPart}>
-          {summaryPart}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function isFrozenGroup(group: AgentGroup, staleCount: number): boolean {
-  return (
-    staleCount > 0 ||
-    (group.orchestrator !== null
-      && group.orchestrator.isParentStub !== true
-      && group.orchestrator.feed !== "live")
-  );
+/** Every lane below a card, at any depth; an orchestrator under a director is not itself a lane. */
+function lanesBelow(group: AgentGroup): readonly AgentRow[] {
+  return group.lanes.concat((group.childGroups ?? []).flatMap(lanesBelow))
+    .filter((lane) => lane.isParentStub !== true && lane.role !== "director");
 }
 
 function getGroupDomId(groupId: string): string {
@@ -421,9 +347,7 @@ function renderGroupRow(
   context: RailRenderContext,
   topLevel: boolean,
 ): React.JSX.Element {
-  const descendantRows = group.lanes.concat((group.childGroups ?? []).flatMap(groupRows));
-  const collapsedLanes = isExpanded ? [] : descendantRows;
-  const rollup = rollupGroup(descendantRows);
+  const lanes = lanesBelow(group);
   const groupRowBehavior = getGroupRowBehavior(
     group,
     isExpanded,
@@ -433,9 +357,6 @@ function renderGroupRow(
     context,
     topLevel,
   );
-  const frozen = isFrozenGroup(group, rollup.staleCount);
-  const showQuietAge =
-    group.orchestrator === null || group.orchestrator.feed === "live";
   const groupLabel = group.orchestrator === null
     ? (context.band === "narrow" ? "no orc" : NO_ORCHESTRATOR_LABEL)
     : groupHeaderName(group.orchestrator);
@@ -450,7 +371,11 @@ function renderGroupRow(
   ]
     .filter(Boolean)
     .join(" ");
-  const showSummary = !isExpanded && context.band === "full";
+  const orchestrator = group.orchestrator === null || group.orchestrator.isParentStub === true ? null : group.orchestrator;
+  const own = orchestrator === null ? null : ownWord(orchestrator);
+  const permission = orchestrator === null ? null : livePermissionLabel(orchestrator);
+  const full = context.band === "full";
+  const withLanes = lanes.length > 0;
   const hover = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
 
   const groupRow = (
@@ -469,7 +394,13 @@ function renderGroupRow(
       title={groupRowBehavior.disabled ? undefined : hover.title}
       onClick={groupRowBehavior.onClick}
     >
-      <span className="fleet-rail__row-primary">
+      <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
+        {withLanes && own !== null && !full ? (
+          <span className={`fleet-rail__card-dot status--${own.tone}`} title={own.title}>
+            <span className="fleet-rail__state-dot" aria-hidden="true" />
+            <span className="fleet-rail__hidden-text">{own.word === "unknown" ? own.title : own.word}</span>
+          </span>
+        ) : null}
         {renderRowName(groupLabel, context.band, "name", hover.title)}
         {group.orchestrator?.role === "director" ? <span className="quieter">Director</span> : null}
         {groupRowBehavior.isNavigable ? null : (
@@ -477,22 +408,34 @@ function renderGroupRow(
             {isExpanded ? "⌄" : "›"}
           </span>
         )}
-      </span>
+        {withLanes && own !== null && full ? (
+          <span className={`state status--${own.tone}`} title={own.title}>{own.word}</span>
+        ) : null}
+        {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
+      </RailFittedLine>
       <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
-        {group.orchestrator === null ? null : (
+        {withLanes ? (
           <>
-            {renderStatus(group.orchestrator, context, collapsedLanes)}
-            {renderBypassMark(group.orchestrator)}
-            <PaidKeyMark row={group.orchestrator} />
-            {renderSharedConversation(group.orchestrator, context)}
+            {/* The hover keeps what line 1 shows as a dot or leaves out. */}
+            {own === null ? null : <span hidden title={[own.title, permission].filter(Boolean).join(" · ")} />}
+            <RailLaneLine parts={laneLineParts(
+              lanes,
+              orchestrator === null ? [] : rowMarks(orchestrator, context),
+              orchestrator !== null && isStartingAgentStuck(orchestrator)
+                ? { key: "stuck", text: stuckStartingText, tone: "caution" }
+                : undefined,
+            )} />
+          </>
+        ) : orchestrator === null || own === null ? null : (
+          <>
+            {renderMarks(orchestrator, context)}
+            {isStartingAgentStuck(orchestrator) ? renderStuckSentence(orchestrator) : renderStatus(orchestrator, context, own)}
+            {!full && permission !== null ? <span hidden title={permission} /> : null}
           </>
         )}
-        {frozen ? <span className="tag tag--frozen">frozen</span> : null}
         {groupRowBehavior.disabled && hover.details !== undefined
           ? <span className="fleet-rail__hidden-text">{hover.details}</span>
           : null}
-        {renderStuckSentence(group.orchestrator)}
-        {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
       </span>
     </button>
   );
@@ -532,19 +475,23 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
       title={disabled ? undefined : hover.title}
       onClick={onClick}
     >
-      <span className="fleet-rail__row-primary">
+      <RailFittedLine className="fleet-rail__row-primary">
         {renderRowName(lane.name, context.band, "", hover.title)}
         <OneShotMark row={lane} />
-      </span>
-      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
+        {/* An agent with no card of its own carries its permission beside its name, when there is room. */}
+        {topLevel && context.band === "full" ? renderBypassMark(lane) : null}
+      </RailFittedLine>
+      <RailFittedLine className="fleet-rail__row-meta" onLine={(line) => setRailMetaTitle(line, hover.title)}>
+        {renderMarks(lane, context)}
         {renderStatus(lane, context)}
-        {renderBypassMark(lane)}
-        <PaidKeyMark row={lane} />
+        {!topLevel && context.band !== "narrow" ? renderBypassMark(lane) : null}
         {renderGroupingCaution(lane)}
-        {renderSharedConversation(lane, context)}
+        {livePermissionLabel(lane) !== null && (context.band === "narrow" || (topLevel && context.band !== "full"))
+          ? <span hidden title={livePermissionLabel(lane) ?? undefined} />
+          : null}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
         {renderStuckSentence(lane)}
-      </span>
+      </RailFittedLine>
     </button>
   );
 

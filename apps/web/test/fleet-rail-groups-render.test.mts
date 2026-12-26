@@ -119,7 +119,8 @@ const orchestrator = agent("orchestrator", "web-orch", { role: "orchestrator" })
 const linkedOrchestrator = { ...orchestrator, parentRef: { kind: "name", node: "mac", name: director.name } } as const;
 const lane = agent("lane", "web-lane", { parentRef: { kind: "name", node: "mac", name: orchestrator.name } });
 
-void test("the rail shows working lane counts only while the orchestrator is collapsed", ceiling, () => {
+// Test contract corrected because: CAI-7167 keeps the lane counts on an open card, and the card's word speaks only of itself.
+void test("a card counts its lanes open or closed, and its own word speaks only of itself", ceiling, () => {
   const rows: AgentRow[] = [
     { ...orchestrator, agentKind: "claude", livePermissionMode: "bypass" },
     { ...lane, assignment: "working" },
@@ -127,13 +128,13 @@ void test("the rail shows working lane counts only while the orchestrator is col
   const collapsed = render(rows, undefined, { expandedGroupIds: [] });
   const expanded = render(rows);
 
-  assert.match(collapsed, />1 lane working</u);
   assert.doesNotMatch(collapsed, /data-agent-name="web-lane"/u);
   assert.match(expanded, /data-agent-name="web-lane"/u);
-  assert.doesNotMatch(expanded, /1 lane working/u);
   for (const markup of [collapsed, expanded]) {
+    assert.match(markup, />1 live</u);
     assert.match(markup, /title="idle">idle</u);
-    assert.match(markup, /class="fleet-rail__bypass-mark">Bypass</u);
+    assert.match(markup, /class="fleet-rail__bypass-mark" data-drop="0">Bypass</u);
+    assert.doesNotMatch(markup, /lanes? working/u);
   }
 });
 
@@ -170,13 +171,14 @@ void test("a collapsed director shows nested question and stale alerts", ceiling
   const markup = render([staleLane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
   assert.match(markup, />1 question</u);
   assert.match(markup, />1 stale</u);
-  assert.match(markup, />frozen</u);
+  // Test contract corrected because: CAI-7167 removes the frozen tag; the stale count says it.
+  assert.doesNotMatch(markup, />frozen</u);
   assert.doesNotMatch(markup, /data-agent-name="web-lane"/u);
 });
 
 void test("a collapsed director counts a lane two levels down once", ceiling, () => {
   const markup = render([lane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
-  assert.match(markup, />2 lanes</u);
+  assert.match(markup, />1 lane: </u);
 });
 
 let browser: Browser;
@@ -296,10 +298,12 @@ void test("rail chevron and menu are compact and take their own taps", ceiling, 
     const toggle = page.locator(".fleet-rail__group-toggle[aria-label$='web-orch']");
     const row = page.locator('[data-agent-name="web-orch"]');
     const menuButton = row.locator("..").getByRole("button", { name: "Row menu" });
-    for (const control of [toggle, menuButton]) {
-      const box = await control.boundingBox();
-      assert.deepEqual([box?.width, box?.height], [28, 28]);
-    }
+    const menuBox = await menuButton.boundingBox();
+    assert.deepEqual([menuBox?.width, menuBox?.height], [28, 28]);
+    // Test contract corrected because: CAI-7167 gives the chevron the whole height of its card.
+    const toggleBox = await toggle.boundingBox();
+    const cardHeight = (await row.boundingBox())?.height ?? 0;
+    assert.deepEqual([toggleBox?.width, toggleBox?.height], [28, cardHeight]);
     const expanded = await toggle.getAttribute("aria-expanded");
     await toggle.tap();
     await toggle.and(page.locator(`[aria-expanded="${expanded !== "true"}"]`)).waitFor();
@@ -332,9 +336,9 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
     const clipped = (selector: string) => row.locator(selector).evaluate((element) =>
       element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis");
     assert.equal(await clipped(".fleet-rail__row-name"), true);
-    assert.equal(await clipped(".fleet-rail__summary"), true);
-    assert.equal(await clipped(".fleet-rail__row-status"), false);
-    assert.match(await row.locator(".fleet-rail__summary").getAttribute("title") ?? "", /3 lanes/u);
+    // Test contract corrected because: CAI-7167 shortens the lane line by whole words; question and blocked stay.
+    assert.deepEqual(await row.locator(".fleet-rail__line-part:not([hidden])").allTextContents(), ["1 question", "1 blocked"]);
+    assert.match(await row.locator(".fleet-rail__lane-line").getAttribute("title") ?? "", /3 lanes/u);
   } finally {
     await page.context().close();
   }
@@ -366,9 +370,10 @@ void test("long rail notes spare the status and clipped group names have a title
   try {
     const row = page.locator('[data-agent-name="scratch"]');
     const status = row.locator(".fleet-rail__row-status");
-    const note = row.locator("[data-shared-conversation]");
+    // Test contract corrected because: CAI-7167 shortens the shared-conversation note to "shared", with the names in the hover.
+    const note = row.locator('[data-part="shared"]');
     assert.ok(await status.evaluate((element) => element.clientWidth > 0 && element.clientWidth >= element.scrollWidth));
-    assert.ok(await note.evaluate((element) => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis"));
+    assert.ok(await note.evaluate((element) => element.scrollWidth <= element.clientWidth));
     const tooltip = await row.locator(".fleet-rail__row-meta").getAttribute("title");
     assert.ok(tooltip?.includes("idle") && tooltip.includes(otherName));
     const group = page.locator("[data-rail-group-header] .fleet-rail__row-name");

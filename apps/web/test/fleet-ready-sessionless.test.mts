@@ -8,7 +8,7 @@ import type { AgentStateMessage } from "@cairn/contract";
 
 import { mapAgentStateMessage } from "../src/shared/fleet/liveMapper.ts";
 import type { AgentRow, MachineFeed } from "../src/shared/fleet/model.ts";
-import { rollupGroup } from "../src/features/fleet/rollup.ts";
+import { laneLineParts } from "../src/features/fleet/railCardWords.ts";
 import { isStartingAgentStuck } from "../src/features/fleet/startingAge.ts";
 import { railRowTitle } from "../src/features/fleet/components/railRowTitle.ts";
 import type { FleetRailProps } from "../src/features/fleet/types.ts";
@@ -62,7 +62,6 @@ function frame(ageSeconds: number, overrides: Partial<AgentStateMessage>): Agent
 interface Reading {
   readonly chip: string;
   readonly activity: string;
-  readonly narrowMarker: string | null;
   readonly title: string | undefined;
   readonly rollup: { readonly starting: number; readonly idle: number; readonly live: number };
   readonly header: string;
@@ -88,7 +87,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "starting",
       activity: "starting for 4s",
-      narrowMarker: "starting",
       title: "starting, no session yet",
       rollup: { starting: 1, idle: 0, live: 0 },
       header: "starting",
@@ -103,7 +101,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "starting",
       activity: "starting for 3m",
-      narrowMarker: "starting",
       title: "starting, no session yet",
       rollup: { starting: 1, idle: 0, live: 0 },
       header: "starting",
@@ -118,7 +115,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "starting",
       activity: "starting for 4s",
-      narrowMarker: "starting",
       title: "starting, no session yet",
       rollup: { starting: 1, idle: 0, live: 0 },
       header: "starting",
@@ -133,7 +129,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "idle",
       activity: "no session yet",
-      narrowMarker: null,
       title: "idle, no session yet",
       rollup: { starting: 0, idle: 1, live: 0 },
       header: "idle",
@@ -150,7 +145,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "running",
       activity: "no session",
-      narrowMarker: null,
       title: "starting, no session yet",
       rollup: { starting: 0, idle: 0, live: 1 },
       header: "running",
@@ -167,7 +161,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "running",
       activity: "no session",
-      narrowMarker: null,
       title: "starting, no session yet",
       rollup: { starting: 0, idle: 0, live: 1 },
       header: "running",
@@ -182,7 +175,6 @@ const combinations: readonly Combination[] = [
     expected: {
       chip: "idle",
       activity: "1m",
-      narrowMarker: null,
       title: undefined,
       rollup: { starting: 0, idle: 1, live: 0 },
       header: "idle",
@@ -198,7 +190,6 @@ const combinations: readonly Combination[] = [
       // Test contract corrected because: CAI-2685, the operator ruled that a row shows its one word, not a hidden liveness.
       chip: "blocked",
       activity: "1m",
-      narrowMarker: null,
       title: undefined,
       rollup: { starting: 0, idle: 0, live: 0 },
       header: "blocked",
@@ -233,15 +224,15 @@ function wideReading(row: AgentRow): { chip: string; activity: string } {
   };
 }
 
-function narrowMarkerText(row: AgentRow): string | null {
+function narrowWord(row: AgentRow): string {
   const markup = renderRail(row, railWidthBounds.minimum);
-  assert.ok(markup.includes("fleet-rail__row-status"), "the narrow rail rendered no row status");
-  return /<span class="tag tag--\w+"[^>]*>([^<]*)<\/span>/u.exec(markup)?.[1] ?? null;
+  return /class="state status--[\w-]+"[^>]*>([^<]*)<\/span>/u.exec(markup)?.[1] ?? "";
 }
 
 function rollupOf(row: AgentRow): { starting: number; idle: number; live: number } {
-  const rollup = rollupGroup([row]);
-  return { starting: rollup.startingCount, idle: rollup.idleCount, live: rollup.liveCount };
+  const parts = laneLineParts([row]);
+  const count = (word: string): number => parts.some((part) => part.key === word) ? 1 : 0;
+  return { starting: count("starting"), idle: count("idle"), live: count("live") };
 }
 
 function headerReading(row: AgentRow): { header: string; note: string } {
@@ -264,7 +255,6 @@ for (const combination of combinations) {
     const actual: Reading = {
       chip: wide.chip,
       activity: wide.activity,
-      narrowMarker: narrowMarkerText(row),
       title: railRowTitle(row),
       rollup: rollupOf(row),
       header: header.header,
@@ -273,17 +263,18 @@ for (const combination of combinations) {
     };
 
     assert.deepEqual(actual, combination.expected);
+    // Test contract corrected because: CAI-7167 gives a narrow row the same word as a wider one, not a dot and a tag.
+    assert.equal(narrowWord(row), combination.expected.chip);
   });
 }
 
-void test("a starting agent on a stopped feed shows the stale tag beside its unknown dot, not starting", () => {
+// Test contract corrected because: CAI-7167 has a row whose feed stopped read "stale" at every width.
+void test("a starting agent on a stopped feed reads stale, not starting", () => {
   const stale = { ...rowFor(combinations[0]!), feed: "dropped" } satisfies AgentRow;
   const markup = renderRail(stale, railWidthBounds.minimum);
 
-  const rowStatus = /<span class="fleet-rail__row-status">(.*?)<\/span><\/span>/su.exec(markup)?.[1] ?? "";
-
-  assert.match(rowStatus, /fleet-rail__state-dot status--needs-human/u);
-  assert.deepEqual([...rowStatus.matchAll(/class="tag tag--(\w+)"/gu)].map((match) => match[1]), ["stale"]);
+  assert.match(markup, /class="state status--caution"[^>]*>stale</u);
+  assert.doesNotMatch(markup, />starting</u);
 });
 
 void test("a resting lane waiting on a live run reads waiting on run with its label and elapsed time, and idle without one", () => {
