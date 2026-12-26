@@ -74,3 +74,4 @@
 - 2026-12-25 | 2.28 | added | split | Fourth part of 2.22: waits for the two setup changes in the same files
 - 2026-12-25 | 2.22 | dependency | split | Keeps the page with the button, after its four parts
 - 2026-12-25 | 5.15 | added | operator | The operator wants search back without the folders of agents
+- 2026-12-26 | 5.16 | added | moved | CAI-3169 came from the plan "Windows parity"; its lane starts tonight
