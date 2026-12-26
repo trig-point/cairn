@@ -7,7 +7,7 @@ import ts from "typescript";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { packageJob, readPackages } from "./ci-package-selection.mts";
 import { REST_TEST_SHARDS } from "./ci-test-selection.mts";
-import { rewriteLcov } from "./coverage-reports.mts";
+import { notMeasuredReasons, rewriteLcov } from "./coverage-reports.mts";
 import { isMainModule } from "./main-module.mts";
 
 const { browserSourceRoots } = JSON.parse(readFileSync(new URL("./web-boundary-inventory.json", import.meta.url), "utf8")) as { browserSourceRoots: string[] };
@@ -153,9 +153,10 @@ function uncoveredRangesFor(ranges: LineRange[], source: string[], record: Map<n
   return { coverable, covered, uncovered };
 }
 
-export function measureChangedCoverage(changes: Map<string, LineRange[]>, coverage: Coverage, loadSource: LoadSource) {
+export function measureChangedCoverage(changes: Map<string, LineRange[]>, coverage: Coverage, loadSource: LoadSource, unmeasured: ReadonlyMap<string, string> = new Map()) {
   let coverable = 0, covered = 0, webLines = 0;
   const uncovered: { path: string; ranges: LineRange[]; missing: boolean }[] = [];
+  const skipped = new Map([...unmeasured].map(([directory, reason]) => [directory, { directory, reason, lines: 0 }]));
   for (const [path, ranges] of changes) {
     const inBrowserPackage = browserPackageRoots.some((root) => path.startsWith(`${root}/`));
     if (inBrowserPackage && /\.stories\.tsx?$/u.test(path)) continue;
@@ -164,7 +165,13 @@ export function measureChangedCoverage(changes: Map<string, LineRange[]>, covera
       webLines += ranges.reduce((total, range) => total + range.count, 0);
       continue;
     }
-    if (!packageDirectory(path)) continue;
+    const directory = packageDirectory(path);
+    if (!directory) continue;
+    const skip = skipped.get(directory);
+    if (skip) {
+      skip.lines += ranges.reduce((total, range) => total + range.count, 0);
+      continue;
+    }
     const record = coverage.get(path);
     const source = loadSource(path);
     if (!record && !hasRuntimeCode(path, source)) continue;
@@ -173,7 +180,7 @@ export function measureChangedCoverage(changes: Map<string, LineRange[]>, covera
     covered += file.covered;
     if (file.uncovered.length > 0) uncovered.push({ path, ranges: file.uncovered, missing: !record });
   }
-  return { coverable, covered, webLines, uncovered };
+  return { coverable, covered, webLines, uncovered, ...(skipped.size > 0 && { notMeasured: [...skipped.values()] }) };
 }
 
 function runnerCommand(kind: string, message: string, path?: string, range?: LineRange): string {
@@ -191,6 +198,12 @@ function fileSummary(path: string, ranges: LineRange[]): string {
   return `- <code>${summaryText(path.slice(0, 320))}</code> ${names.join(", ")}${ranges.length > names.length ? ", …" : ""}`;
 }
 
+function notMeasuredSummary(packages: { directory: string; reason: string; lines: number }[] = []): string[] {
+  if (packages.length === 0) return [];
+  return ["", "### Not measured", "", ...packages.map(({ directory, reason, lines }) =>
+    `- <code>${summaryText(directory)}</code> not measured (${lines} added or modified lines): ${summaryText(reason.slice(0, 500))}`)];
+}
+
 function report(result: ReturnType<typeof measureChangedCoverage>, failures: string[]): void {
   const config = JSON.parse(readFileSync("ci/coverage.json", "utf8")) as { floorPercent: number; minimumCoverableLines: number };
   const percent = result.coverable ? `${(100 * result.covered / result.coverable).toFixed(1)}%` : "N/A";
@@ -198,6 +211,7 @@ function report(result: ReturnType<typeof measureChangedCoverage>, failures: str
   const summary = ["## Changed-line coverage", "", `**${percent}** (${result.covered}/${result.coverable} coverable lines)`,
     "", `Future coverage floor: ${config.floorPercent}%. Report only below ${config.minimumCoverableLines} coverable changed lines.`,
     "", `Web: Not measured until CAI-4414 (${result.webLines} added or modified lines).`];
+  summary.push(...notMeasuredSummary(result.notMeasured));
   let annotations = 0;
   for (const missing of [true, false]) {
     const files = result.uncovered.filter((file) => file.missing === missing);
@@ -228,15 +242,19 @@ function git(arguments_: string[]): string {
   return execFileSync("git", arguments_, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true });
 }
 
-export function readCoverage(directory: string, job: string, packagePath: string, coverage: Coverage, failures: string[]): void {
-  const reports = statSync(directory, { throwIfNoEntry: false })?.isDirectory()
-    ? globSync(`coverage-build-test-${job}-*/${packagePath}/**/*.lcov`, { cwd: directory }) : [];
-  if (reports.length === 0) failures.push(`${packagePath}: missing checked LCOV artifact`);
+export function readCoverage(directory: string, job: string, packagePath: string, coverage: Coverage, failures: string[], unmeasured = new Map<string, string>()): void {
+  const present = statSync(directory, { throwIfNoEntry: false })?.isDirectory();
+  const reports = present ? globSync(`coverage-build-test-${job}-*/${packagePath}/**/*.lcov`, { cwd: directory }) : [];
+  const markers = present ? globSync(`coverage-build-test-${job}-*`, { cwd: directory })
+    .flatMap((artifact) => notMeasuredReasons(join(directory, artifact), packagePath).map((reason) => ({ artifact, reason }))) : [];
+  const found = [...reports.map((path) => path.split(/[\\/]/u)[0]!), ...markers.map((marker) => marker.artifact)];
+  if (found.length === 0) failures.push(`${packagePath}: missing checked LCOV artifact`);
   // One artifact per job or shard: two that differ only in attempt would count one run's lines twice.
-  const artifacts = new Set(reports.map((path) => path.split(/[\\/]/u)[0]!));
+  const artifacts = new Set(found);
   if (new Set([...artifacts].map((name) => name.replace(/-\d+$/u, ""))).size < artifacts.size) return void failures.push(`${packagePath}: ambiguous checked LCOV artifacts`);
   const shards = Array.from({ length: REST_TEST_SHARDS }, (_, index) => globSync(`coverage-build-test-${job}-shard${index + 1}-*`, { cwd: directory }).length);
-  if (reports.length > 0 && shards.some((count) => count > 0) && shards.includes(0)) failures.push(`${packagePath}: a test shard has no checked LCOV artifact`);
+  if (found.length > 0 && shards.some((count) => count > 0) && shards.includes(0)) failures.push(`${packagePath}: a test shard has no checked LCOV artifact`);
+  if (markers.length > 0) return void unmeasured.set(packagePath, [...new Set(markers.map((marker) => marker.reason))].join("; "));
   let measured = 0;
   for (const path of reports) {
     try {
@@ -271,12 +289,13 @@ function main(): void {
     else failures.push(`${directory}: no workspace package owns the changed source`);
   }
   const coverage: Coverage = new Map();
+  const unmeasured = new Map<string, string>();
   for (const name of required) {
     const entry = packages.find((candidate) => candidate.name === name);
     if (!entry) throw new Error(`Unknown coverage package: ${name}`);
-    readCoverage(artifacts, packageJob(name), entry.directory, coverage, failures);
+    readCoverage(artifacts, packageJob(name), entry.directory, coverage, failures, unmeasured);
   }
-  const result = measureChangedCoverage(changes, coverage, (path) => readFileSync(path, "utf8"));
+  const result = measureChangedCoverage(changes, coverage, (path) => readFileSync(path, "utf8"), unmeasured);
   console.log(`Checked LCOV artifacts for ${required.size} packages. Found ${failures.length} input errors.`);
   report(result, failures);
 }

@@ -140,3 +140,18 @@ void test("a browser package's component lines count as web lines, its modules a
   const result = measureChangedCoverage(changes, new Map(), () => "export const value = 1;\n");
   assert.deepEqual(result, { covered: 0, coverable: 1, webLines: 1, uncovered: [{ path: "packages/chat-view/src/text.ts", ranges: lines, missing: true }] });
 });
+
+void test("a package marked not measured has its changed lines counted neither way", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-not-measured-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const folder = join(directory, "coverage-build-test-rest-1/packages/notify");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "node-test.not-measured"), "cut off\n");
+  const failures: string[] = [], unmeasured = new Map<string, string>();
+  readCoverage(directory, "rest", "packages/notify", new Map(), failures, unmeasured);
+  assert.deepEqual([failures, [...unmeasured]], [[], [["packages/notify", "cut off"]]]);
+  const changes = new Map([["packages/notify/src/index.ts", [{ start: 1, count: 2 }]]]);
+  const covered = new Map([["packages/notify/src/index.ts", new Map([[1, true], [2, false]])]]);
+  assert.deepEqual(measureChangedCoverage(changes, covered, () => "one();\ntwo();\n", unmeasured),
+    { coverable: 0, covered: 0, webLines: 0, uncovered: [], notMeasured: [{ directory: "packages/notify", reason: "cut off", lines: 2 }] });
+});

@@ -230,3 +230,48 @@ void test("a test script or Vitest config that skips the shard helpers is report
   assert.equal(await shardSplitProblem(context, root, "sharded.config.mjs"), undefined);
   assert.equal(process.env.CAIRN_TEST_SHARD?.includes("2/2") ?? false, false);
 });
+
+const cutOff = 'writeFileSync(join(process.env.NODE_V8_COVERAGE, "coverage-1-1700000000000-0.json"), "{\\"result\\":[");';
+
+/** Runs one probe file through main() with coverage on; returns what the run left behind. */
+function coverageRun(context: TestContext, body: string) {
+  const root = mkdtempSync(join(tmpdir(), "run-package-tests-coverage-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = ['import { writeFileSync } from "node:fs";', 'import { join } from "node:path";', 'import { after, describe, test } from "node:test";', body];
+  writeFileSync(join(root, "probe.test.mts"), `${source.join("\n")}\n`);
+  const environment: NodeJS.ProcessEnv = { ...process.env, CAIRN_COVERAGE_DIR: join(root, "coverage"), RUNNER_TEMP: join(root, "runner"), npm_package_name: "@cairn/coverage-probe" };
+  for (const name of ["NODE_TEST_CONTEXT", "CAIRN_NIGHTLY_FAILURES_FILE", "CAIRN_TEST_SHARD"]) delete environment[name];
+  context.mock.property(process, "env", environment);
+  const written: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { written.push(String(chunk)); return write(chunk); });
+  const reporter = new URL("./test-file-progress.mts", import.meta.url).href;
+  const exit = main(["--test", `--test-reporter=${reporter}`, "--test-reporter-destination=stdout", `${root.replaceAll("\\", "/")}/*.test.mts`], environment);
+  const left = globSync("**/node-test.*", { cwd: join(root, "coverage") }).map((file) => basename(file)).sort();
+  return { exit, left, printed: written.join("") };
+}
+
+void test("a cut-off coverage file leaves a green run green and says coverage was not measured", (context) => {
+  const run = coverageRun(context, `void test("green", () => { ${cutOff} });`);
+  assert.deepEqual([run.exit, run.left], [0, ["node-test.not-measured"]]);
+  assert.match(run.printed, /^Coverage not measured: the tests passed, but the V8 coverage file coverage-1-1700000000000-0\.json was cut off/mu);
+});
+
+for (const [name, body] of [
+  ["a failed test", `void test("cut", () => { ${cutOff} }); void test("red", () => { throw new Error("red"); });`],
+  ["a crashed test file", `${cutOff} process.exit(3);`],
+  ["a failed suite hook that no count shows", `describe("suite", () => { after(() => { throw new Error("hook"); }); test("cut", () => { ${cutOff} }); });`],
+] as const) {
+  void test(`a cut-off coverage file does not excuse ${name}`, (context) => {
+    const run = coverageRun(context, body);
+    assert.equal(run.exit, 1);
+    assert.doesNotMatch(run.printed, /Coverage not measured/u);
+    assert.ok(!run.left.includes("node-test.not-measured"));
+  });
+}
+
+void test("a green run whose lcov file is empty with no cut-off coverage file stays red", (context) => {
+  const run = coverageRun(context, 'void test("green", () => { writeFileSync(join(process.env.NODE_V8_COVERAGE, "coverage-1-1700000000000-0.json"), "{}"); });');
+  assert.equal(run.exit, 1);
+  assert.ok(!run.left.includes("node-test.not-measured"));
+});

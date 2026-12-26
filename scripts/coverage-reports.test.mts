@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addedTime, checkPackageCoverage, COVERAGE_STEP, rewriteLcov, type Job } from "./coverage-reports.mts";
+import { addedTime, checkPackageCoverage, COVERAGE_STEP, notMeasuredReasons, rewriteLcov, type Job } from "./coverage-reports.mts";
 import { SHARDED_MARKER } from "./ci-test-shard.mts";
 
 const record = (path: string) => `TN:\nSF:${path}\nDA:1,1\nend_of_record\n`;
@@ -62,4 +62,16 @@ void test("added time compares only with coverage-off main runs of the same job 
   ];
   assert.match(addedTime(job("build-test-cli", 0), 300, runs), /^Coverage added 100 s: test step 300 s against a 200 s median on main runs without coverage \(2\)$/u);
   assert.match(addedTime(job("build-test-cli", 0), 300, runs.slice(0, 1)), /^Coverage added time unknown: no github-hosted main run without coverage/u);
+});
+
+void test("a not-measured marker stands in for a package's node lcov file, never for a Vitest suite's", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-reports-marker-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const name of ["fleet-settings", "core"]) {
+    mkdirSync(join(directory, "packages", name), { recursive: true });
+    writeFileSync(join(directory, "packages", name, "node-test.not-measured"), "cut off\n");
+  }
+  assert.equal(checkPackageCoverage(directory, "packages/fleet-settings"), 0);
+  assert.deepEqual(notMeasuredReasons(directory, "packages/fleet-settings"), ["cut off"]);
+  assert.throws(() => checkPackageCoverage(directory, "packages/core"), /packages\/core: its test run wrote no lcov file/u);
 });
