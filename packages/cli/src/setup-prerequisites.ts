@@ -38,6 +38,21 @@ function wslDockerPrerequisiteHint(result: Result): string | undefined {
   return undefined;
 }
 
+async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> {
+  let wslHint: string | undefined;
+  const selected = await runtime.selectDockerBackend?.(async (program, args) => {
+    const wsl = args[0] === "--exec";
+    const version = await runtime.run(program, wsl ? ["--exec", "docker", "--version"] : ["--version"]);
+    if (wsl) wslHint = wslDockerPrerequisiteHint(version);
+    return { exitCode: version.code, stdout: version.output.startsWith("Docker version ") ? version.output : "" };
+  })();
+  if (selected?.backend === undefined) return wslHint ?? "Docker Desktop: cannot verify native or WSL Docker. https://www.docker.com/products/docker-desktop/";
+  if (selected.backend !== "wsl") return undefined;
+  // The version answers without the docker group. A query that fails to run proves nothing about the group.
+  const info = await runtime.run("wsl.exe", ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"]).catch((error: unknown) => ({ output: String(error) }));
+  return wslDockerPermissionHint(info.output);
+}
+
 export async function missingPrerequisites(runtime: Runtime): Promise<string[]> {
   const missing: string[] = [];
   const { say, clock = installProgressClock } = runtime;
@@ -97,14 +112,8 @@ export async function missingPrerequisites(runtime: Runtime): Promise<string[]> 
   }
   if (runtime.selection.gateway) {
     if (runtime.platform === "win32") {
-      let wslHint: string | undefined;
-      const selected = await runtime.selectDockerBackend?.(async (program, args) => {
-        const wsl = args[0] === "--exec";
-        const version = await runtime.run(program, wsl ? ["--exec", "docker", "--version"] : ["--version"]);
-        if (wsl) wslHint = wslDockerPrerequisiteHint(version);
-        return { exitCode: version.code, stdout: version.output.startsWith("Docker version ") ? version.output : "" };
-      })();
-      if (selected?.backend === undefined) missing.push(wslHint ?? "Docker Desktop: cannot verify native or WSL Docker. https://www.docker.com/products/docker-desktop/");
+      const line = await windowsDockerLine(runtime);
+      if (line !== undefined) missing.push(line);
     } else await check("Docker Desktop", "docker", ["--version"], output => output.startsWith("Docker version "), "https://www.docker.com/products/docker-desktop/");
   }
   if (runtime.platform === "win32" && runtime.visualCppPresent?.() !== true) missing.push("Microsoft Visual C++ Runtime: missing. https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist");
