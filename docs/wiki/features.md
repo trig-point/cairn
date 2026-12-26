@@ -27,6 +27,10 @@ shows the departure page.
   `Unverified` one with no recorded sender. A lane's first brief names the agent that ran
   `cairn lane start` in its own Herdr pane. A prompt you just sent shows as
   `sent, not yet received` until the agent's session records it.
+- A Windows path in a message, one that starts with a drive such as `C:\` or with `\\server\share`,
+  keeps its backslashes and the underscores in its names. It ends at the first space: after a space in
+  `C:\Program Files\App\.config`, Markdown applies again and hides a backslash before punctuation. A path in
+  code is always shown whole.
 - A divider marks where the conversation was compacted
   (`Context compacted · earlier messages remain here`) or rewound
   (`Rewound here · messages above were abandoned`).
@@ -69,7 +73,8 @@ the images.
 ## Operator asks and answers
 
 An agent that needs a decision from you posts an **ask**. You answer it in the browser, and the
-reply goes back to the agent's pane.
+reply goes back to the agent's pane. If the agent has closed, the ask keeps your reply
+and reports **Not delivered**.
 
 - The app bar's menu shows **Operator asks (N)** and **Operator answers (N)**. A banner on the home
   page and at the top of the agent rail reads `N asks waiting` or `N new answers`.
@@ -127,6 +132,9 @@ Before you select **Run**:
 - A file that the command runs can change after the ask is posted.
 - In PowerShell, `exit` loses the exit code.
 - Programs that the command starts end with the terminal.
+
+When you run `cairn ask post` from an agent pane, Cairn uses that pane as the reply target if
+you omit `--pane`.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 

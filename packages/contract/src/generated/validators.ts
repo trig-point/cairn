@@ -1038,7 +1038,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "machine": zod.string().min(1),
       "agent": zod.string().min(1),
       "paidKey": zod.string().min(1).optional(),
-      "paidRecord": zod.enum(["unreadable"]).optional(),
+      "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("board-setting"),
@@ -1404,6 +1404,7 @@ export const sessionPromptSchema = zod.object({
   "occurrenceId": zod.string().min(1).optional(),
   "epoch": zod.number().int().min(1),
   "prompt": zod.string(),
+  "sessionCommand": zod.literal(true).optional(),
   "attachments": zod.array(zod.object({
     "data": zod.string().min(1),
   }).strip()).min(1).optional(),
@@ -1466,6 +1467,7 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
   }).strict(), zod.object({
     "mode": zod.literal("explicit"),
@@ -1480,9 +1482,11 @@ export const agentSpawnManagedSchema = zod.object({
         "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
         "native": zod.enum(["muse", "gemini"]).optional(),
       }).strip(),
+      "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
     }).strip().optional(),
     "nodeId": zod.string().min(1),
   }).strict()]),
+  "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
 }).strip();
 export const agentSpawnReleaseSchema = zod.object({
   "type": zod.literal("agent.spawn.release"),
@@ -1563,6 +1567,7 @@ export const agentSpawnPlacementSchema = zod.object({
       "revision": zod.string().regex(new RegExp("^[0-9a-f]{64}$", "u")),
       "native": zod.enum(["muse", "gemini"]).optional(),
     }).strip(),
+    "paidKey": zod.string().regex(new RegExp("^[a-z0-9-]{1,32}$", "u")).optional(),
   }).strip().optional(),
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
@@ -1764,7 +1769,7 @@ export const errorSchema = zod.object({
   "type": zod.literal("error"),
   "requestId": zod.string().min(1).optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
-  "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
+  "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
   "message": zod.string().min(1),
   "fieldPath": zod.string().min(1).optional(),
   "configKey": zod.string().min(1).optional(),
@@ -1965,6 +1970,7 @@ export const agentFeedStatusSchema = zod.object({
   "terminals": zod.boolean().optional(),
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
+  "sessionCommands": zod.boolean().optional(),
   "bypass": zod.enum(["allowed", "not-allowed"]).optional(),
   "launchModels": zod.object({
     "claude": zod.array(zod.string().min(1)).min(1).optional(),
@@ -2391,7 +2397,7 @@ export const agentStateSchema = zod.object({
   "livePermissionMode": zod.enum(["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"]).optional(),
   "geminiRoute": zod.enum(["gateway"]).optional(),
   "paidKey": zod.string().min(1).optional(),
-  "paidRecord": zod.enum(["unreadable"]).optional(),
+  "paidRecord": zod.enum(["unreadable", "unmatched"]).optional(),
   "ticket": zod.discriminatedUnion("status", [zod.object({
     "status": zod.literal("known"),
     "key": zod.string().regex(new RegExp("^(?=.{1,32}$)[A-Z][A-Z0-9]*-[0-9]+$", "u")),

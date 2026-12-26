@@ -209,11 +209,12 @@ function parseLivePermissionMode(record: Record<string, unknown>): Pick<RawAgent
 }
 
 function parsePaid(record: Record<string, unknown>): Pick<RawAgentSnapshot, "paid_key" | "paid_record"> {
-  const unreadable = record.paid_record === "unreadable" ? { paid_record: "unreadable" as const } : {};
+  const mark = (["unreadable", "unmatched"] as const).find((known) => known === record.paid_record);
+  const unkeyed = mark === undefined ? {} : { paid_record: mark };
   const value = record.paid_key;
-  if (value === undefined) return unreadable;
+  if (value === undefined) return unkeyed;
   if (typeof value !== "string") throw new UplinkWireError("paid_key is not a string");
-  return { ...unreadable, paid_key: value };
+  return { ...unkeyed, paid_key: value };
 }
 
 function parsePermissionMode(record: Record<string, unknown>): Pick<RawAgentSnapshot, "permission_mode"> {

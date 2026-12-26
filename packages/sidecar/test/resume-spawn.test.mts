@@ -1,3 +1,4 @@
+import type { AgentRestartHandler } from "../src/restart/index.ts";
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import type { AgentSpawnMessage, AgentSpawnedMessage, ServerMessage } from "@cairn/contract";
@@ -94,6 +95,18 @@ void test("a conversation the machine cannot find is one short line, and the emp
   });
 });
 
+void test("a paid conversation resumed with no key named is refused by the key's name, and its pane is closed", async () => {
+  const harness = await identityHarness({ sessionFind: () => true, paidSessions: { [ENDED_SESSION]: "work" } });
+  try {
+    const response = await handlerFor(harness).handleClientMessage(spawnMessage("claude", "older", ENDED_SESSION), REQUESTER);
+    assert.match(errorText(response), /This conversation runs on paid key work\./u);
+    assert.ok(harness.world.methods.includes("pane.close"), harness.world.methods.join(" "));
+    assert.deepEqual(harness.world.startArgs, []);
+  } finally {
+    await harness.stop();
+  }
+});
+
 void test("resuming the conversation of an agent Cairn started brings back its Cairn agent ID", async () => {
   await withHarness(() => true, async (harness) => {
     const handler = handlerFor(harness);
@@ -178,4 +191,48 @@ void test("the host marks every start from a lane's connection, and none from th
     await route.handle(spawnMessage("claude", "from-a-connection", ENDED_SESSION), sender);
   }
   assert.deepEqual(marks, [true, undefined]);
+});
+
+void test("the router says who is the live operator for a permission switch", async (context) => {
+  const live: boolean[] = [];
+  const restartHandler = { handle: (_message: unknown, _owner: unknown, _origin: unknown, _current: unknown, liveOperator: () => boolean) => {
+    live.push(liveOperator());
+    return Promise.resolve<ServerMessage>({ type: "error", code: "internal", message: "seen" });
+  } } as unknown as AgentRestartHandler;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
+    { restartHandler });
+  context.after(() => { controller.close(); consumer.close(); });
+  const route = controller.createDispositionTable()["agent.restart"];
+  assert.equal(route.kind, "handler");
+  const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
+    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    terminate: assert.fail };
+  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+    controller.openConnection(sender);
+    await route.handle({ type: "agent.restart" } as never, sender);
+  }
+  assert.deepEqual(live, [false, true]);
+});
+
+void test("on a host without Access only a connection with the configured token starts as the operator", async (context) => {
+  const marks: (true | undefined)[] = [];
+  const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
+    marks.push(requester.operator);
+    return Promise.resolve<ServerMessage>({ type: "error", requestId: message.requestId, code: "internal", message: "seen" });
+  } } as unknown as SpawnHandler;
+  const ttlMs = TEST_HANG_CEILING_MILLISECONDS;
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: ttlMs });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs }), assert.ifError, { spawnHandler });
+  context.after(() => { controller.close(); consumer.close(); });
+  const route = controller.createDispositionTable()["agent.spawn"];
+  assert.equal(route.kind, "handler");
+  const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
+    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    terminate: assert.fail };
+  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+    controller.openConnection(sender);
+    await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
+  }
+  assert.deepEqual(marks, [undefined, true]);
 });

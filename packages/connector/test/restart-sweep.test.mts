@@ -1468,7 +1468,8 @@ void test("the not-back entry carries the open switch, and neither the paid key'
 });
 
 void test("cancel closes the switch of a missing agent whose mark went while it was being answered", async (context) => {
-  const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }) })]);
+  const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }),
+    launchSettings: { permissionMode: "default", paidKey: "team" } })]);
   made.state.ready = false;
   await made.list([pane(1)]);
   // As a list that binds another agent in the home pane does, during the wait.
@@ -1480,7 +1481,8 @@ void test("cancel closes the switch of a missing agent whose mark went while it 
   await made.sweep.cancelSwitch(idOf(1), unmark);
   const store = await readAgentIdentities(made.path);
   assert.ok(store.kind === "ok");
-  assert.deepEqual([store.records[0]?.switch?.state, store.records[0]?.attached], ["closed", undefined]);
+  // The paid key goes with the mark, as for any agent that left.
+  assert.deepEqual([store.records[0]?.switch?.state, store.records[0]?.attached, store.records[0]?.launchSettings?.paidKey], ["closed", undefined, undefined]);
 });
 
 void test("a mark dropped before the pass stops no agent listed after it", async (context) => {
