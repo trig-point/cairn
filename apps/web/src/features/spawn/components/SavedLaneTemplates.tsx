@@ -34,7 +34,11 @@ function TemplateRowContent({ template }: Readonly<{ template: SavedLaneTemplate
 
 type TemplateStep = Readonly<{ kind: "idle" } | { kind: "delete" } | { kind: "rename"; to: string }>;
 
-/** Takes its step from its owner, so what each button does is testable without a browser. */
+/**
+ * Takes its step from its owner, so what each button does is testable without a browser.
+ * Exported for that test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
 export function TemplateActions({ id, step, disabled, onStep, onRename, onDelete }: Readonly<{
   id: string; step: TemplateStep; disabled: boolean; onStep: (step: TemplateStep) => void;
   onRename: ((id: string, to: string) => void) | undefined; onDelete: ((id: string) => void) | undefined;
