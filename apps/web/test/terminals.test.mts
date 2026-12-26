@@ -679,7 +679,7 @@ const EXITING = ["❯ /exit", "", RULE, "  Background work is running", "  The f
   "  enter to confirm · esc to cancel"];
 // Neither dashes set in from the edge nor a short run of them is one of Claude's rules.
 const LONG_COMMAND = [RULE, "  Bash command", "", "    cat <<'END'", `    ${"─".repeat(20)}`, "──────────",
-  ...Array.from({ length: 12 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
+  ...Array.from({ length: 18 }, (_, line) => `    line ${String(line)}`), "    END", "", "  Do you want to proceed?",
   "  ❯ 1. Yes", "    2. No", "", "  Esc to cancel"];
 
 /** The rows among `wanted` that no finger or eye can reach now: off the screen, under the keyboard or covered. */
@@ -802,6 +802,14 @@ void test("typing into the terminal at a question keeps the line in use, and a t
   await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
   assert.equal(await keyRow.isVisible(), false);
   assert.equal(await prompt.isVisible(), false);
+  // Back in the prompt box, then on to Answer: the button must not move from under the finger.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prompt.tap();
+  await shrinkPage(page, "window", 390, 508);
+  const send = page.locator('[data-walk="agent-answer-send"]');
+  await send.evaluate((button) => button.addEventListener("click", () => button.setAttribute("data-tapped", "")));
+  await send.tap();
+  await page.locator('[data-walk="agent-answer-send"][data-tapped]').waitFor({ state: "attached" });
   await page.close();
 });
 

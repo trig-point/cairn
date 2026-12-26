@@ -264,7 +264,8 @@ export function usePaneHeightHold(
     // The last part the operator went to decides what gives way, so a tap on a control never moves it first.
     const onFocus = ({ target }: FocusEvent): void => {
       const page = pageRef.current;
-      if (target instanceof Element && target.closest("[data-question-box]") !== null) {
+      // The answer field only: a button that moved as it took the focus would miss its tap.
+      if (target instanceof Element && target.closest("[data-question-box] textarea") !== null) {
         page?.removeAttribute("data-keys-kept");
       } else if (target instanceof Element && target.closest("[data-agent-frame-slot], [data-composer-slot]") !== null) {
         page?.setAttribute("data-keys-kept", "");
