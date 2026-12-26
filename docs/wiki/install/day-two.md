@@ -171,8 +171,8 @@ as the first setup did, to add the relay's DNS record. Confirm the summary and l
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
 agents on the host can't start until the gateway sign-in finishes. After that, run
-`cairn setup` on each other member. Until a member does, it refuses new Claude and Codex agents.
-It refuses new Gemini agents too if the gateway serves Gemini; otherwise they use its own sign-in. A member's setup summary still shows `Gateway machine: none`; the host decides its
+`cairn setup` on each other member. Until a member does, its agents keep using that machine's
+own logins. A member's setup summary still shows `Gateway machine: none`; the host decides its
 route. Wait for the gateway sign-in before you run members: a member run earlier can stop,
 or can switch to a gateway that isn't ready yet.
 
