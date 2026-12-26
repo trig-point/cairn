@@ -51,7 +51,7 @@ export function NextStepsView({ view, onOpenTicket, onRetry }: {
             <li key={row.key} className="tracked-next__row">
               <span className="tracked-next__ticket">
                 {row.ticket === null ? "Whole project" : onOpenTicket === undefined ? <code>{row.ticket}</code>
-                  : <button type="button" className="cursor-pointer underline underline-offset-4" onClick={() => onOpenTicket(row.ticket!)}><code>{row.ticket}</code></button>}
+                  : <button type="button" className="tw-task cursor-pointer" title={`Open ${row.ticket}`} onClick={() => onOpenTicket(row.ticket!)}><code>{row.ticket}</code></button>}
               </span>
               <span className="tracked-next__what">{row.what}{row.clear === null ? null : <span className="tracked-next__muted">{row.clear}</span>}</span>
               <span className="tracked-next__muted">{row.since}</span>

@@ -1,6 +1,6 @@
 /* The row form of the Issues view: ticket, words and time on one line; a narrow window moves the words under the rest. */
 .tracked-next {
-  padding: var(--spacing-3) var(--spacing-5);
+  padding: var(--spacing-3) 0;
   overflow-wrap: anywhere;
 }
 
