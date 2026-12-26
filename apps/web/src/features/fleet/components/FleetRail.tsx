@@ -3,7 +3,7 @@ import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   formatQuietAge,
@@ -29,7 +29,7 @@ import {
   stuckStartingText,
 } from "../rowReadings.ts";
 import { renderGroupingCaution } from "./groupingCaution.js";
-import { rowsByMemberId, type RailGroupsAction } from "../railGroups.ts";
+import { rowMemberId, rowsByMemberId, type RailGroupsAction } from "../railGroups.ts";
 import { groupRows, placeRailGroups, unitHead, type PlacedRailGroup, type RailUnit } from "../railGroupsPlacement.ts";
 import {
   RAIL_GROUPS_STATUS_TEXT,
@@ -42,8 +42,8 @@ import type { RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
 import { RailNamedGroup } from "./RailNamedGroup.tsx";
-import { railOrderItems, RailUnitList, shownMemberIds } from "./railUnitOrder.tsx";
-import { railRowGroupItems } from "./railGroupMenu.ts";
+import { railDragSourceProps, railOrderItems, RailUnitList, shownMemberIds, useRailDrag } from "./railUnitOrder.tsx";
+import { railGroupMoveReason, railRowGroupItems } from "./railGroupMenu.ts";
 import { preSessionTarget } from "../preSessionTarget.js";
 import { railRowHoverTitle } from "./railRowTitle.js";
 import { sharedConversationLabels, sharedConversationRowKey } from "./sharedConversation.ts";
@@ -77,6 +77,7 @@ interface RailRenderContext {
   readonly sharedConversations: ReadonlyMap<string, string>;
   /** The named-group menu items for a top-level row; empty where the rail has no groups. */
   readonly groupItemsFor: (row: AgentRow) => readonly RailRowMenuItem[];
+  readonly wrapUngroupedDrag: (row: AgentRow, child: React.JSX.Element) => React.JSX.Element;
 }
 
 function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | undefined): void {
@@ -150,11 +151,12 @@ function shellRow(
   rowKey?: string,
   topLevel = false,
 ): React.JSX.Element {
-  if (row === null || context.renderRowShell === undefined) {
-    return rowElement;
-  }
+  if (row === null) return rowElement;
   const groupItems = topLevel ? context.groupItemsFor(row) : [];
-  return <Fragment key={rowKey}>{context.renderRowShell(row, rowElement, groupItems)}</Fragment>;
+  const child = topLevel ? context.wrapUngroupedDrag(row, rowElement) : rowElement;
+  return context.renderRowShell === undefined
+    ? child
+    : <Fragment key={rowKey}>{context.renderRowShell(row, child, groupItems)}</Fragment>;
 }
 
 function renderStuckRow(
@@ -624,6 +626,8 @@ function renderRailGroupsStatus(railGroups: RailGroupsControls): React.JSX.Eleme
 }
 
 interface NamedGroupsState {
+  readonly placedHeads: ReadonlyMap<AgentRow, PlacedRailGroup>;
+  readonly movable: (memberId: string) => boolean;
   readonly placement: ReturnType<typeof placeRailGroups>;
   readonly writable: boolean;
   readonly apply: (action: RailGroupsAction) => void;
@@ -662,7 +666,12 @@ function useNamedGroups(
   };
   return {
     placement,
+    placedHeads,
     writable,
+    movable: (memberId) => {
+      const row = answers.get(memberId)?.[0];
+      return row !== undefined && railGroupMoveReason(row, answers, writable) === null;
+    },
     apply,
     isExpanded: (groupId, stored) => localExpansion?.get(groupId) ?? stored,
     setExpanded: (groupId, expanded) => {
@@ -763,6 +772,7 @@ export function FleetRail({
 }: FleetRailProps): React.JSX.Element {
   const groups = useMemo(() => groupAgents([...rows], true), [rows]);
   const named = useNamedGroups(groups, railGroups);
+  const drag = useRailDrag(named.placement.named, named.writable, named.apply, named.movable);
   const sharedConversations = useMemo(() => sharedConversationLabels(rows), [rows]);
   const drifted = useMemo(() => driftedMachines(machineFeeds), [machineFeeds]);
   const initialExpandedGroupIds = defaultExpandedGroupIds ?? groups.flatMap((group) => [group, ...(group.childGroups ?? [])]).map(fleetGroupExpansionId);
@@ -802,6 +812,12 @@ export function FleetRail({
     machineNames: machineNamesFromFeeds(machineFeeds),
     sharedConversations,
     groupItemsFor: named.groupItemsFor,
+    wrapUngroupedDrag: (row, child) => {
+      const memberId = rowMemberId(row);
+      return named.placedHeads.has(row) ? child : cloneElement(child, railDragSourceProps(
+        memberId, null, memberId !== undefined && named.placement.named.length > 0 && named.movable(memberId), drag.start,
+      ));
+    },
   };
 
   const handleGroupToggle = (groupId: string, isExpanded: boolean): void => {
@@ -847,7 +863,7 @@ export function FleetRail({
   });
 
   return (
-    <aside className={`fleet-rail fleet-rail--${band}`} aria-label="Fleet" data-rail-band={band}>
+    <aside className={`fleet-rail fleet-rail--${band}`} aria-label="Fleet" data-rail-band={band} {...drag.handlers}>
       {overviewRow}
       {railGroups === undefined ? null : renderRailGroupsStatus(railGroups)}
       {railNotices}
@@ -862,24 +878,29 @@ export function FleetRail({
         />
       ) : null}
       {named.placement.named.map((placed) => (
-        <RailNamedGroup
-          key={placed.group.id}
-          placed={placed}
+        <div key={placed.group.id} data-rail-drop={
+          drag.landing?.groupId === placed.group.id && drag.landing.before === undefined ? "group" : undefined
+        }>
+          <RailNamedGroup
+            placed={placed}
             expanded={named.isExpanded(placed.group.id, placed.group.expanded)}
-          writable={named.writable}
-          onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
-          onRename={(name) => named.apply({ kind: "rename", groupId: placed.group.id, name })}
-          onDelete={() => named.apply({ kind: "delete", groupId: placed.group.id })}
-          renderUnits={() => (
-            <RailUnitList
-              memberIds={shownMemberIds(placed)}
-              enabled={named.writable}
-              onReorder={(memberId, beforeMemberId) => named.apply({ kind: "reorder", groupId: placed.group.id, memberId, beforeMemberId })}
-            >
-              {placed.units.map((unit) => renderUnit(unit, resolvedExpandedGroupIds, handleGroupToggle, context))}
-            </RailUnitList>
-          )}
-        />
+            writable={named.writable}
+            onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
+            onRename={(name) => named.apply({ kind: "rename", groupId: placed.group.id, name })}
+            onDelete={() => named.apply({ kind: "delete", groupId: placed.group.id })}
+            renderUnits={() => (
+              <RailUnitList
+                memberIds={shownMemberIds(placed)}
+                enabled={named.writable}
+                groupId={placed.group.id}
+                destination={drag.landing}
+                start={drag.start}
+              >
+                {placed.units.map((unit) => renderUnit(unit, resolvedExpandedGroupIds, handleGroupToggle, context))}
+              </RailUnitList>
+            )}
+          />
+        </div>
       ))}
       {named.placement.ungrouped.map((group) =>
         renderGroup(group, resolvedExpandedGroupIds, handleGroupToggle, context),
