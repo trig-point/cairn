@@ -6,7 +6,7 @@ import { repositoryRoot } from "./ci-nightly-selection.mts";
 import { readPackages } from "./ci-package-selection.mts";
 import { classifyRunner, ghApiJson, percentile, readPages } from "./ci-timing-report.mts";
 import { SHARDED_MARKER } from "./ci-test-shard.mts";
-import { emptyShardPackages } from "./test-file-progress.mts";
+import { emptyShardPackages, NOT_MEASURED_SUFFIX } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -39,8 +39,9 @@ export function rewriteLcov(text: string, packageDirectory: string, pathsAreRepo
 export function checkPackageCoverage(coverageDirectory: string, packageDirectory: string, emptyShard = false): number {
   const files = globSync(`${packageDirectory}/**/*.lcov`, { cwd: coverageDirectory });
   const suites = globSync(["vitest.config.ts", "*/vitest.config.ts"], { cwd: resolve(repositoryRoot, packageDirectory) }).length;
+  const unmeasured = notMeasuredReasons(coverageDirectory, packageDirectory).length > 0;
   // A shard that holds none of a package's files has nothing to report for it; another shard does.
-  if (files.length === 0 && emptyShard && suites === 0) return 0;
+  if (files.length === 0 && (emptyShard || unmeasured) && suites === 0) return 0;
   if (files.length === 0) throw new Error(`${packageDirectory}: its test run wrote no lcov file`);
   const sharded = existsSync(join(coverageDirectory, SHARDED_MARKER));
   const vitestReports = files.filter((file) => basename(file).startsWith("vitest-")).length;
@@ -55,6 +56,11 @@ export function checkPackageCoverage(coverageDirectory: string, packageDirectory
     total += records;
   }
   return total;
+}
+
+export function notMeasuredReasons(coverageDirectory: string, packageDirectory: string): string[] {
+  return globSync(`${packageDirectory}/**/*${NOT_MEASURED_SUFFIX}`, { cwd: coverageDirectory })
+    .map((file) => readFileSync(join(coverageDirectory, file), "utf8").trim());
 }
 
 function testSeconds(job: Job): number | null {
@@ -107,12 +113,13 @@ async function readAddedTime(environment: NodeJS.ProcessEnv): Promise<string> {
   return addedTime(current, seconds, runs);
 }
 
-async function main(environment: NodeJS.ProcessEnv): Promise<void> {
+export async function main(environment: NodeJS.ProcessEnv): Promise<void> {
   const selection = JSON.parse(environment.CI_SELECTION ?? "null") as { mode: string; packages: string[] } | null;
   const coverageDirectory = environment.CAIRN_COVERAGE_DIR;
   if (!selection || !Array.isArray(selection.packages) || !coverageDirectory) throw new Error("CI_SELECTION and CAIRN_COVERAGE_DIR are required");
   const directories = new Map(readPackages(repositoryRoot).map((entry) => [entry.name, entry.directory]));
   const failures: string[] = [];
+  const unmeasured: string[] = [];
   let records = 0;
   const empty = emptyShardPackages(environment.RUNNER_TEMP);
   for (const name of selection.packages.filter((entry) => entry !== "@cairn/web" && entry !== "@cairn/journeys")) {
@@ -120,10 +127,11 @@ async function main(environment: NodeJS.ProcessEnv): Promise<void> {
       const directory = directories.get(name);
       if (directory === undefined) throw new Error(`${name}: not a workspace package`);
       records += checkPackageCoverage(coverageDirectory, directory, empty.has(name));
+      unmeasured.push(...notMeasuredReasons(coverageDirectory, directory).map((reason) => `Coverage not measured for ${name}: ${reason}`));
     } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
   }
   const timing = selection.mode !== "full" ? "Coverage added time is measured on full runs only" : await readAddedTime(environment).catch((error: unknown) => `Coverage added time unknown: ${error instanceof Error ? error.message : String(error)}`);
-  const summary = [`Coverage: ${records} lcov records.`, timing, ...failures].join("\n");
+  const summary = [`Coverage: ${records} lcov records.`, timing, ...unmeasured, ...failures].join("\n");
   process.stdout.write(`${summary}\n`);
   if (environment.GITHUB_STEP_SUMMARY) appendFileSync(environment.GITHUB_STEP_SUMMARY, `${summary}\n`);
   if (failures.length > 0) process.exitCode = 1;
