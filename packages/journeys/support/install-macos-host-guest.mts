@@ -16,8 +16,8 @@ import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadlin
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { createNightlyRepository, deleteNightlyRepository, nightlyRepository, previousReceipt, previousReleaseMode, previousRepositoryOwner, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
-import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
-import { publishedBuild, publishedPlace } from "./install-download.mts";
+import { bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
+import { publishedBuild } from "./install-download.mts";
 import { installStages, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
@@ -693,7 +693,7 @@ async function captureHost(): Promise<void> {
         !Array.isArray(digests) || digests.length !== 3 || digests.some(value => typeof value !== "string" || !/^[a-f\d]{64}$/u.test(value))) {
       throw new Error("Mac capture baseline is missing or mismatched");
     }
-    const place = await publishedPlace({ build, downloads });
+    const place = buildPlace(downloads, build);
     const shutdown = await shutDownCapture(config, guest, folder);
     await tart(config, ["delete", base]);
     await atomicJson(join(folder, "capture-receipt.json"), { version: 1, ...expected, candidate: guest, sourceImage: config.image,

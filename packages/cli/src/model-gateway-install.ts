@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -338,6 +338,12 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       const translated = result.stdout.trim();
       if (result.exitCode !== 0 || !translated.startsWith("/")) throw new Error("wslpath failed");
       return translated;
+    },
+    syncWsl: async (signal) => {
+      if (platform !== "win32") return undefined;
+      await select(signal);
+      if (backend === undefined) throw new Error(unavailableReason);
+      return backend === "wsl" ? runner("wsl.exe", ["--exec", "sync"], "capture", signal) : undefined;
     },
     installed: async () => {
       if ((await runner("docker", ["--version"], "capture")).exitCode === 0) return true;
@@ -2062,7 +2068,7 @@ async function stopTeamClaudeWithoutAccount(inputs: ModelGatewayResourceInputs, 
     return `Unowned TeamClaude server ${plan.teamClaude.name}: stop it yourself, then rerun install.`;
   }
   if (current.running || current.settings.restarting) {
-    const stop = ["container", "stop", current.settings.id];
+    const stop = ["container", "stop", current.settings.id, "--time", String(MODEL_GATEWAY_STOP_SECONDS.claude)];
     const stopProblem = await runDiscardingOutput(inputs.adapter, stop);
     if (stopProblem !== undefined) {
       // Docker finishes a stop whose client was cancelled. A second one ends only once the server is down.

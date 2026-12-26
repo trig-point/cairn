@@ -81,29 +81,18 @@ void test("a real release takes its files from the shared pre-release first", ()
   assert.deepEqual(shared.attached.map(asset => asset.name), names);
 });
 
-void test("a build that is not in the shared pre-release comes from its own release, and only then", () => {
-  const own = `build-${target}`;
-  for (const refusal of ["release not found", "no assets match the file pattern", "no assets to download"]) {
-    const older = withReleaseFiles(released, [], { place: own, refusal });
-    assert.equal(publishDeployRelease(target, rollback, older.command), "v0.24.1");
-    assert.deepEqual(older.calls.filter(args => args[1] === "download").map(args => args[2]), ["builds", own]);
-    assert.deepEqual(older.attached.map(asset => asset.name), names);
+void test("a build that is not whole in the shared pre-release is refused after one download", () => {
+  const missing = new RegExp(`Build ${target} is not complete in the release builds$`, "u");
+  const cases = [
+    ...["release not found", "no assets match the file pattern", "no assets to download"].map(refusal => [{ refusal }, missing] as const),
+    [{ partial: "builds" }, missing] as const,
+    [{ refusal: "HTTP 502" }, /HTTP 502/u] as const,
+  ];
+  for (const [answer, problem] of cases) {
+    const gone = withReleaseFiles(released, [], { place: "none", ...answer });
+    assert.throws(() => publishDeployRelease(target, rollback, gone.command), problem);
+    assert.deepEqual(gone.calls.map(args => args[2]), ["builds"]);
   }
-  const unreadable = withReleaseFiles(released, [], { place: own, refusal: "HTTP 502" });
-  assert.throws(() => publishDeployRelease(target, rollback, unreadable.command), /HTTP 502/u);
-  assert.deepEqual(unreadable.calls.map(args => args[2]), ["builds"]);
-  const gone = withReleaseFiles(released, [], { place: "none" });
-  assert.throws(() => publishDeployRelease(target, rollback, gone.command), new RegExp(`Build ${target} is in none of these releases: builds, ${own}$`, "u"));
-});
-
-void test("a build with three of its four files in the shared pre-release comes whole from its own release", () => {
-  const own = `build-${target}`;
-  const older = withReleaseFiles(released, [], { place: own, partial: "builds" });
-  assert.equal(publishDeployRelease(target, rollback, older.command), "v0.24.1");
-  assert.deepEqual(older.calls.filter(args => args[1] === "download").map(args => args[2]), ["builds", own]);
-  assert.deepEqual(older.attached.map(asset => asset.name), names);
-  const torn = withReleaseFiles(released, [], { place: "none", partial: "builds" });
-  assert.throws(() => publishDeployRelease(target, rollback, torn.command), /is in none of these releases/u);
 });
 
 void test("a release is never reported with a missing or unchecked installer file", () => {

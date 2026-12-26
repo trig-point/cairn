@@ -45,7 +45,7 @@ export const unstamped = (lane: AttributedAgentStateMessage) => ({ ...lane, mess
 export function host(context: TestContext, members: Readonly<Record<string, WorkflowCategory>> = { "CAI-1": "unstarted" }, planned: readonly string[] = ["CAI-1"]) {
   const folder = mkdtempSync(join(tmpdir(), "tracked-work-board-facts-"));
   const path = join(folder, "tracked-work.sqlite");
-  const opened = openFastStore(path, { busyTimeoutMs: 0 });
+  const opened = openFastStore(path, { now: () => new Date(run.now), busyTimeoutMs: 0 });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
   const openSessions = () => new SessionTicketStore({ path: join(folder, "session-tickets.sqlite") });

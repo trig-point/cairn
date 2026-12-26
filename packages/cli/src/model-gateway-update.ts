@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { teamClaudeVerdict, type KeyVerdict } from "@cairn/connector";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { findGatewayPin, isPaidKeyAccount, isPlaceholderAccount, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, isPaidKeyAccount, isPlaceholderAccount, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -25,7 +25,7 @@ import { createWindowsConfigWriteOperations } from "./windows-private-publicatio
 
 const DRAIN_LIMIT_MILLISECONDS = 120_000;
 const DRAIN_POLL_MILLISECONDS = 2_000;
-const STOP_GRACE_SECONDS = 30;
+const STOP_GRACE_SECONDS = MODEL_GATEWAY_STOP_SECONDS.claude;
 const KEY_LIMIT_MILLISECONDS = 10_000;
 const KEY_POLL_MILLISECONDS = 500;
 /** One Docker call after the pull; a stop may take its whole grace. */
@@ -80,7 +80,7 @@ type MoveRun = Readonly<{
 }>;
 
 /** Its message is printed, so it never carries anything read from the accounts. */
-class MoveProblem extends Error {}
+export class MoveProblem extends Error {}
 /** Only a sign-in repairs these. */
 class AccountProblem extends MoveProblem {}
 
@@ -101,38 +101,44 @@ async function updateUnderLock(argumentsList: readonly string[], context: Gatewa
     context.print(`Usage: ${COMMAND} [--yes]`);
     return 2;
   }
-  const paths = resolveHostInstallPaths(context.environment, "");
-  const attempt = await tryTakeRunLock(paths.lockPath, COMMAND);
-  if (attempt.kind !== "held") {
-    context.print(attempt.kind === "busy" ? "Model gateway is busy." : "Model gateway lock unavailable.");
+  try {
+    return await withGatewayRecord(context, COMMAND, async ({ record, paths, clock, progress }) => {
+      const move = record.modelGateway?.move;
+      const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
+        && entry.created && entry.containerId !== undefined && (move === undefined
+          // A move left open may name a pin this release no longer lists, so its own IDs find the server.
+          ? findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login")
+          : entry.containerId === move.oldId || entry.containerId === move.newId));
+      if (server === undefined) {
+        context.print("No TeamClaude that Cairn made is installed here.");
+        return 1;
+      }
+      const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
+        recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
+      return move === undefined ? await startMove(run, flag === "--yes") : await continueMove(run, move);
+    });
+  } catch (error) {
+    context.print(reason(error, "The TeamClaude update failed."));
     return 1;
   }
+}
+
+type OpenedRecord = Readonly<{ record: InstallRecord; paths: ReturnType<typeof resolveHostInstallPaths>; clock: AdmissionClock; progress: InstallProgress }>;
+
+/** Holds the run lock while `operation` works on the record. Every refusal is thrown, before anything is touched. */
+export async function withGatewayRecord<Result>(context: Pick<GatewayUpdateContext, "environment" | "clock" | "progress">, command: string,
+  operation: (opened: OpenedRecord) => Promise<Result>): Promise<Result> {
+  const paths = resolveHostInstallPaths(context.environment, "");
+  const attempt = await tryTakeRunLock(paths.lockPath, command);
+  if (attempt.kind !== "held") throw new MoveProblem(attempt.kind === "busy" ? "Model gateway is busy." : "Model gateway lock unavailable.");
   try {
     await requireNoMemberHandoff(context.environment);
     const clock = context.clock ?? admissionClock;
     const progress = context.progress ?? bindInstallProgress();
     const problems: string[] = [];
     const record = await installWait({ progress }, "reading gateway install record", clock, () => readInstallRecord(paths.recordPath, problems));
-    if (problems.length > 0) {
-      context.print("Model gateway install record unavailable.");
-      return 1;
-    }
-    const move = record.modelGateway?.move;
-    const server = record.modelGateway?.resources.find((entry): entry is ModelGatewayContainerRecord => entry.kind === "container"
-      && entry.created && entry.containerId !== undefined && (move === undefined
-        // A move left open may name a pin this release no longer lists, so its own IDs find the server.
-        ? findGatewayPin("claude", entry.image) !== undefined && !entry.name.endsWith("-login")
-        : entry.containerId === move.oldId || entry.containerId === move.newId));
-    if (server === undefined) {
-      context.print("No TeamClaude that Cairn made is installed here.");
-      return 1;
-    }
-    const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
-      recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
-    return move === undefined ? await startMove(run, flag === "--yes") : await continueMove(run, move);
-  } catch (error) {
-    context.print(error instanceof MemberHandoffPending ? error.message : reason(error, "The TeamClaude update failed."));
-    return 1;
+    if (problems.length > 0) throw new MoveProblem("Model gateway install record unavailable.");
+    return await operation({ record, paths, clock, progress });
   } finally {
     attempt.lock.release();
   }
@@ -211,7 +217,7 @@ async function consent(run: MoveRun, from: string, to: string): Promise<boolean>
 }
 
 /** A Ctrl+C or a closed terminal counts as a failed step, so it must not end the process. */
-async function whileInterruptible(run: MoveRun, operation: () => Promise<number>): Promise<number> {
+export async function whileInterruptible(run: Pick<MoveRun, "signals">, operation: () => Promise<number>): Promise<number> {
   const interrupt = () => { run.signals.count += 1; };
   for (const name of STOP_SIGNALS) process.on(name, interrupt);
   // A closed terminal fails later writes; the way back still has to run.
@@ -373,7 +379,7 @@ async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
   return 0;
 }
 
-const reason = (error: unknown, otherwise: string) => error instanceof MoveProblem || error instanceof ConfigPublicationError ? error.message : otherwise;
+export const reason = (error: unknown, otherwise: string) => error instanceof MoveProblem || error instanceof MemberHandoffPending || error instanceof ConfigPublicationError ? error.message : otherwise;
 
 /** Nothing is removed unless the record already says the move is going back. */
 async function goBack(run: MoveRun, move: GatewayMove, cause: unknown): Promise<number> {
@@ -509,18 +515,20 @@ async function nameOf(adapter: ModelGatewayDockerAdapter, id: string): Promise<s
 }
 
 /** A call that hits the limit counts as failed; a hung one would keep the lock. */
-function limited(adapter: ModelGatewayDockerAdapter, clock: AdmissionClock): ModelGatewayDockerAdapter {
-  const run: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
+export function limited(adapter: ModelGatewayDockerAdapter, clock: AdmissionClock, milliseconds = DOCKER_LIMIT_MILLISECONDS): ModelGatewayDockerAdapter {
+  const withLimit = async <Result>(signal: AbortSignal | undefined, call: (signal: AbortSignal) => Promise<Result>): Promise<Result> => {
     const limit = new AbortController();
-    const cancel = clock.schedule(() => limit.abort(), DOCKER_LIMIT_MILLISECONDS);
-    try { return await adapter.run(argumentsList, outputMode, signal === undefined ? limit.signal : AbortSignal.any([signal, limit.signal])); }
+    const cancel = clock.schedule(() => limit.abort(), milliseconds);
+    try { return await call(signal === undefined ? limit.signal : AbortSignal.any([signal, limit.signal])); }
     finally { cancel(); }
   };
-  return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
+  const run: ModelGatewayDockerAdapter["run"] = (argumentsList, outputMode, signal) => withLimit(signal, (limit) => adapter.run(argumentsList, outputMode, limit));
+  const syncWsl = (signal?: AbortSignal) => withLimit(signal, async (limit) => adapter.syncWsl?.(limit));
+  return Object.create(adapter, { run: { value: run, enumerable: true }, syncWsl: { value: syncWsl, enumerable: true } }) as ModelGatewayDockerAdapter;
 }
 
 /** With no refusal the caller reads the result back itself. */
-async function docker(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], refusal: string | undefined): Promise<DockerCommandResult> {
+export async function docker(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], refusal: string | undefined): Promise<DockerCommandResult> {
   let result: DockerCommandResult;
   try { result = await adapter.run(argumentsList, "capture"); }
   catch (cause) { result = { exitCode: 1, stdout: "", stderr: cause instanceof Error ? cause.message : String(cause) }; }
@@ -529,7 +537,7 @@ async function docker(adapter: ModelGatewayDockerAdapter, argumentsList: readonl
 }
 
 /** Ctrl+C reaches the Docker client too, so a call it ended is made again. */
-function survivingSignals(run: MoveRun): ModelGatewayDockerAdapter {
+export function survivingSignals(run: Readonly<{ context: Pick<GatewayUpdateContext, "adapter">; signals: MoveRun["signals"] }>): ModelGatewayDockerAdapter {
   const adapter = run.context.adapter;
   const call: ModelGatewayDockerAdapter["run"] = async (argumentsList, outputMode, signal) => {
     while (true) {

@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { RELEASE_DOWNLOADS, archiveName, buildPlaces, checksumLine, publicKeys } from "./archive-names.mts";
+import { RELEASE_DOWNLOADS, archiveName, buildPlace, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
 import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
@@ -266,16 +266,9 @@ async function downloadPublic(runtime: CheckoutRuntime, base: string, head: stri
     const failed = (error: unknown): Error => new Error(`Cannot download ${url}: ${networkReason(error)}`, { cause: error });
     return { url, failed, response: await fetchDownload(url, signal, runtime.fetch).catch((error: unknown) => { throw failed(error); }) };
   };
-  const [place, ...older] = buildPlaces(base, head);
-  let keys = publicKeys(head, place), checksum = await fetchKey(keys.checksum);
-  for (const next of older) {
-    if (checksum.response.status !== 404) break;
-    await checksum.response.body?.cancel();
-    keys = publicKeys(head, next);
-    checksum = await fetchKey(keys.checksum);
-  }
+  const keys = publicKeys(head, buildPlace(base, head));
   for (const key of [keys.checksum, keys.archive]) {
-    const { url, response, failed } = key === keys.checksum ? checksum : await fetchKey(key);
+    const { url, response, failed } = await fetchKey(key);
     if (!response.ok || response.body === null) {
       // An unread error body holds its socket open, which keeps the bootstrap alive after it reports the error.
       await response.body?.cancel();

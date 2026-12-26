@@ -409,10 +409,47 @@ keeps it running. Run `cairn setup` on the gateway machine: its readiness step i
 hand-made task and stops with `Cannot check WSL holder`. If you made one from an earlier version of
 this page, delete it first with `Unregister-ScheduledTask -TaskName cairn-wsl-holder`, then run
 `cairn setup` again. The holder restarts WSL on its own after a restart such as `wsl --shutdown`.
+Stop the gateways first, as described in
+[Stop WSL on a gateway machine](#stop-wsl-on-a-gateway-machine).
 
 To check, run `Get-ScheduledTask -TaskName 'cairn-wsl-holder' | Select-Object TaskName, State`
 and `wsl.exe --exec docker info`. The task's State should be `Running`, and Docker should show a
 Server section. That shows only that WSL is staying up.
+
+### Stop WSL on a gateway machine
+
+When WSL stops, it ends the gateways at once, and they can lose data. Close them first:
+
+```powershell
+cairn model-gateway stop
+```
+
+It asks, closes every gateway and waits until each one has saved its data. Stop WSL only when it says
+`You can stop WSL now.` It then exits 0. With any other ending it exits 1, says what went wrong and
+starts the closed gateways again.
+
+To stop WSL only after a clean stop, run both in one line. This line is only for Docker Engine inside
+WSL. With Docker Desktop the command says only `Gateways stopped.` and exits 0 without saving WSL's
+files.
+
+```powershell
+cairn model-gateway stop --yes; if ($LASTEXITCODE -eq 0) { wsl --shutdown }
+```
+
+If the window closes during the stop, run `cairn model-gateway stop` again. It waits for a gateway
+that is still closing.
+
+When WSL is back, the gateways start with it. If one doesn't, run `cairn model-gateway start`. It
+starts every gateway that is down and names any that doesn't answer.
+
+These also end WSL or its containers, so stop the gateways before them:
+
+- a Windows restart or sign-out
+- `wsl --update`
+- a Docker upgrade inside WSL
+
+The clean stop needs a working WSL session. If `wsl.exe --exec docker info` doesn't answer, the
+command stops nothing and says so.
 
 ## Host install output
 

@@ -1,12 +1,7 @@
-// Which releases count as workflow builds and when a build may reach the page; Node built-ins only, so a checkout
+// Who publishes workflow builds and when a build may reach the page; Node built-ins only, so a checkout
 // with no node_modules can select a build.
-export type BuildRelease = Readonly<{ tag: string; createdAt: string; author: string }>;
-
-/** Only releases this workflow publishes: a full-SHA build tag created with the workflow's GITHUB_TOKEN. */
+/** Only files this workflow uploads count: it publishes with the workflow's GITHUB_TOKEN. */
 export const WORKFLOW_AUTHOR = "github-actions[bot]";
-export function isWorkflowBuild(release: BuildRelease): boolean {
-  return /^build-[0-9a-f]{40}$/u.test(release.tag) && release.author === WORKFLOW_AUTHOR;
-}
 
 export const COMPARISONS = ["ahead", "behind", "identical", "diverged"] as const;
 export type Comparison = typeof COMPARISONS[number];

@@ -71,7 +71,7 @@ void test("classifies a Blacksmith Windows job by its runner label", () => {
 });
 
 void test("counts both build-test-rest matrix legs", () => {
-  for (const name of ["build-test-rest (test)", "build-test-rest (test, 1)", "build-test-rest (test, 2)", "build-test-rest (typecheck)"]) assert.equal(isCiTestJob(name), true, name);
+  for (const name of ["build-test-rest (test)", "build-test-rest (test, 1)", "build-test-rest (test, 2)", "build-test-rest (typecheck)", "build-test-cli (test, 1)", "build-test-cli (test, 2)", "build-test-cli (typecheck)"]) assert.equal(isCiTestJob(name), true, name);
   for (const name of ["build-test-rest (lint)", "build-test-cli (test)"]) assert.equal(isCiTestJob(name), false, name);
 });
 

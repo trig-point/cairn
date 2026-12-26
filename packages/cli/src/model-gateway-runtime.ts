@@ -15,6 +15,8 @@ export type ModelGatewayDockerAdapter = Readonly<{
   runWithInput?: (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<DockerCommandResult>;
   /** `run` for work that must still reach Docker after the caller cancelled. */
   runCleanup?: ModelGatewayDockerAdapter["run"];
+  /** Writes WSL's cached files to disk; undefined when Docker does not run in WSL. */
+  syncWsl?: (signal?: AbortSignal) => Promise<DockerCommandResult | undefined>;
   hostPath: (path: string) => Promise<string>;
   /** Whether a docker client answers on any route `run` uses, even with its daemon stopped. */
   installed?: () => Promise<boolean>;

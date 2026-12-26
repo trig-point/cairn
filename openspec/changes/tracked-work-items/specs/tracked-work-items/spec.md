@@ -1126,6 +1126,41 @@ The host SHALL answer one read of the next-step record, which `cairn tracked-wor
 - **WHEN** an entry holds a type this version no longer knows
 - **THEN** it is shown under its own name
 
+### Requirement: The board list shows what happened after each step
+
+For the projects the board setting names, the answer of the board list SHALL give each step first seen in the last seven days with its ticket and the time it was first seen, and beside it what the host saw on that ticket while the step was in force: lanes first and last seen, review rounds and approach checks with their stored result, commits first seen, and merges. A step SHALL end at the earliest of its stored end, the ticket's next recorded step, damaged ones included, and the time of the answer. Each thing SHALL stand at its own time, in the order of time. One that the host only saw SHALL say so. The answer SHALL NOT say whether a step and a thing belong together, and SHALL leave nothing out because it stands elsewhere.
+
+The answer SHALL say in one sentence that it shows what is stored, and that something can be missing. A step without a thing in its time SHALL say that nothing new was seen, never that nothing was there. For a step that ended, a source SHALL count as read only when a good reading of it that names the ticket or the pull request began after the step's end; while a step is in force, only when the source's newest attempt is good and names it. Otherwise the step SHALL say that the source was not read, with the time of its last good reading when there is one. A merge is final and SHALL need no later reading. A machine that does not report SHALL be named. Whatever is stored SHALL be shown in either case. An end that the host noticed only after a gap in its record SHALL be given as the latest possible one. A damaged commit SHALL be counted and SHALL cost no other. The pull requests of a ticket SHALL come from the newest good reading of its links. State, time and commit of a merge SHALL come from the one newest good reading of the pull request, and its head SHALL never be given as the merge commit. The answer SHALL use what the host already stores, and SHALL ask GitHub and Linear nothing.
+
+So that this holds for finished tickets too, the host SHALL also ask the review store for the tickets with a step in this answer, under every key they go by, and for their linked pull requests that were closed without a merge. With no project in the board setting it SHALL ask for nothing more. The added ones SHALL be cut first when the question would pass a limit of the review store.
+
+This part SHALL hold at most 50 steps and 32 KiB, with steps still in force before all others, and SHALL say how many it left out. When the whole answer is too large, steps of this part SHALL go before any open step or stop. When this part cannot be read, the answer SHALL say so and give the rest whole.
+
+#### Scenario: A ticket is finished
+
+- **WHEN** a step ended and the ticket has no later step
+- **THEN** the step shows what was seen up to its stored end, not up to now
+
+#### Scenario: A source was last read before the step ended
+
+- **WHEN** a pull request was read as open, a later read failed, and the step ended
+- **THEN** the step says that the pull request was not read since the good reading
+
+#### Scenario: Two tickets link one pull request
+
+- **WHEN** the pull request merges
+- **THEN** the merge stands under the steps of both tickets
+
+#### Scenario: A pull request was closed, reopened and merged
+
+- **WHEN** its newest good reading says merged
+- **THEN** the merge stands at that reading's time of the merge, and the closing is not shown
+
+#### Scenario: The part cannot be read
+
+- **WHEN** a table that it needs is damaged
+- **THEN** the open steps and stops are all given, with "Could not read what happened"
+
 ### Requirement: Agent delivery uses the store-first channel
 
 The director SHALL generate a report at the operator's chosen time from the same stored evidence and evaluator used by the board. The report SHALL include item state, evidence, ownership, staleness, next steps, and relevant outstanding asks. Agent-to-agent observations, staleness alerts, and reports MUST use the CAI-5051 and CAI-5128 store-first channel and its read path. Notices about a project's tickets, such as those outside its plan or ready with nobody on them, SHALL be typed into the recipient's pane instead.

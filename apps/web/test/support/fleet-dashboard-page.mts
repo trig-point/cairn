@@ -110,6 +110,8 @@ export interface StoryAsks {
   readonly set: (feed: StoryAskFeed) => void;
   /** Drops the ask feed's connection, as a lost socket does. */
   readonly disconnect: () => void;
+  /** Drops the updates' connection and makes a new one, which asks for the list again. */
+  readonly reconnectUpdates: () => Promise<void>;
   readonly connect: () => void;
   readonly refuseAnswers: (message: string) => void;
   /** List requests answered so far. */
@@ -455,6 +457,10 @@ export async function openDashboardPage(
       typeof import("../../src/features/transport/terminals.ts");
     const terminalBridge = terminals?.createTerminalTransport(text => { sent.push(JSON.parse(text) as StoryAsks["sent"][number]); return true; });
     terminalBridge?.connect();
+    const updates = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/machine-updates.ts`) as
+      typeof import("../../src/features/transport/machine-updates.ts");
+    const updateBridge = updates?.createMachineUpdateTransport(text => { sent.push(JSON.parse(text) as StoryAsks["sent"][number]); return true; });
+    updateBridge?.connect();
     const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
       let feed: StoryAskFeed = asks;
       let stored = answers ?? [];
@@ -508,7 +514,8 @@ export async function openDashboardPage(
       });
       const fail = (requestId: string) => { bridge.receive({ type: "error", requestId, code: "internal", message: "Ask store unreadable" }); };
       bridge.connect();
-      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); }, answered: () => answered,
+      window.storyAsks = { set: (next) => { feed = next; }, disconnect: () => { bridge.disconnect(); }, connect: () => { bridge.connect(); },
+        reconnectUpdates: () => harness.act(() => { updateBridge?.disconnect(); updateBridge?.connect(); }), answered: () => answered,
         replace: (ask) => { details = details.map(kept => kept.id === ask.id ? ask : kept); },
         sent, refuseAnswers: message => { answerRefusal = message; }, unanswered: () => unanswered,
         reads: (mode) => {
@@ -524,7 +531,7 @@ export async function openDashboardPage(
         },
         receive: (reply) => harness.act(() => {
           const message = reply as unknown as Parameters<typeof bridge.receive>[0];
-          if (!bridge.receive(message)) terminalBridge?.receive(message);
+          if (!bridge.receive(message) && updateBridge?.receive(message) !== true) terminalBridge?.receive(message);
         }) };
       return bridge.client;
     });
@@ -596,6 +603,7 @@ export async function openDashboardPage(
         harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
     })();
     const terminalViews = await import(`${harnessOrigin}/src/shared/fleet/terminals.ts`) as typeof import("../../src/shared/fleet/terminals.ts");
+    const updateViews = await import(`${harnessOrigin}/src/shared/fleet/machine-updates.ts`) as typeof import("../../src/shared/fleet/machine-updates.ts");
     const agentRoles = !roles ? undefined : await (async () => {
       const transport = await import(`${harnessOrigin}/src/features/transport/agent-roles.ts`) as typeof import("../../src/features/transport/agent-roles.ts");
       const shared = await import(`${harnessOrigin}/src/shared/fleet/agent-roles.ts`) as typeof import("../../src/shared/fleet/agent-roles.ts");
@@ -630,7 +638,8 @@ export async function openDashboardPage(
       );
       // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
       const story = terminalBridge === undefined ? page
-        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
+        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client },
+          harness.createElement(updateViews.MachineUpdateProvider, { value: updateBridge?.client }, page));
       const hovered = hoverProviders === undefined ? story : hoverProviders(story);
       const content = agentRoles === undefined ? hovered : agentRoles(hovered);
       const rendered = savedImages?.(content) ?? content;

@@ -1,6 +1,7 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef } from "react";
 import { useUnreachableCorpusHost } from "../../shared/fleet/source.ts";
+import { MachineUpdates } from "../../app/components/MachineUpdates.tsx";
 import { BackToAgents } from "../../app/layout/agentsView.tsx";
 
 import { AidbView } from "./aidb-view.tsx";
@@ -193,6 +194,7 @@ export function CorpusPage(): React.JSX.Element {
   if (listing?.kind === "no-corpus") {
     return (
       <CorpusDesktop className="flex h-screen flex-col">
+        <MachineUpdates />
         <CorpusProvenance {...resolvedSearch} readerAvailable={false} />
         {unreachable}
         <NoCorpusConfigured />
@@ -203,6 +205,7 @@ export function CorpusPage(): React.JSX.Element {
     // The route is the whole page here, giving AidbView's own h-full a height
     // to resolve against; without it, the shell is content-tall.
     <CorpusDesktop className="flex h-screen flex-col">
+      <MachineUpdates />
       <CorpusProvenance {...resolvedSearch} />
       {unreachable}
       <TabStrip />
