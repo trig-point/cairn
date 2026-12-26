@@ -276,7 +276,7 @@ void test("a photo is attached like a picked image, and a camera closed without 
   });
 });
 
-type SurfaceState = "ready" | "noImages" | "asked" | "stale";
+type SurfaceState = "ready" | "noImages" | "asked" | "dropped";
 
 /** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
 async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
@@ -297,12 +297,13 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
       held.surfaceSent = [];
     }
     const record = (kind: string) => (text: string): boolean => held.surfaceSent.push(`${kind}:${text}`) > 0;
-    const changes = {
+    const table: Record<SurfaceState, Partial<Pick<AgentSurfaceProps, "agent" | "attachmentsAvailable" | "question">>> = {
       ready: {},
       noImages: { attachmentsAvailable: false },
       asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question ?? null },
-      stale: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "stale" as const } },
-    }[next];
+      dropped: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
+    };
+    const changes = table[next];
     await act(() => held.surfaceRoot!.render(createElement(AgentSurface, {
       ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: (_questionId: string, answer: string) => { record("answer")(answer); }, ...changes,
     })));
@@ -355,7 +356,7 @@ void test("the choice stays closed after image support returns, and its lines ar
     const take = page.getByRole("button", { name: "Take photo" });
     await page.getByRole("button", { name: "Attach image" }).tap();
     await take.waitFor();
-    await show("stale");
+    await show("dropped");
     assert.deepEqual([await take.isDisabled(), await page.getByRole("button", { name: "Choose photo" }).isDisabled()], [true, true]);
     await show("noImages");
     await show("ready");
