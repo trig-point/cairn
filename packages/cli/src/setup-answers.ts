@@ -42,9 +42,14 @@ export async function readSetupDocument(path: string, platform: NodeJS.Platform)
     catch { throw new SetupInputError("Invalid answers JSON."); }
   } finally { await handle.close(); }
 }
-export async function readSavedSetupAnswers(environment: ConfigEnvironment, platform: NodeJS.Platform, print?: (line: string) => void): Promise<SetupAnswers | undefined> {
+export async function readSavedSetupAnswers(environment: ConfigEnvironment, platform: NodeJS.Platform, print?: (line: string) => void, onInvalid?: (error: unknown) => void): Promise<SetupAnswers | undefined> {
   try { return parseSetupAnswers(await readSetupDocument(resolveSetupAnswersPath(environment), platform), print); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (onInvalid === undefined) throw error;
+    onInvalid(error);
+    return undefined;
+  }
 }
 /**
  * Unasked choices follow the installed gateways: all of them for the saved answers that Enter confirms,
@@ -148,13 +153,15 @@ function requirePublisherAnswers(publisher: unknown, answers: SetupAnswers): voi
   requireSetup(canonical !== null && typeof canonical === "object" && "authoringRoot" in canonical
     && canonical.authoringRoot === answers.corpus.authoringRoot, "Corpus paths disagree with the installed publisher.");
 }
-export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers | undefined, preflight?: (line: string) => void): SetupStep<SetupAnswers> {
+export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers | undefined, preflight?: (line: string) => void, repair = false): SetupStep<SetupAnswers> {
   return {
     id: "setup-answers",
     applies: () => true,
     async check(context, signal) {
       try {
-        const current = await readSavedSetupAnswers(context.environment, context.platform);
+        let invalid: unknown;
+        const current = await readSavedSetupAnswers(context.environment, context.platform, undefined, repair ? error => { invalid = error; } : undefined);
+        if (invalid !== undefined && !await replaceableAnswersFile(context.environment)) return { state: "conflicting", reason: "Cannot replace saved answers." };
         if (!isDeepStrictEqual(current, expected) && !isDeepStrictEqual(current, answers)) return { state: "conflicting", reason: "Saved answers changed; rerun setup." };
         const config = await installedAnswers(answers, context.environment, current);
         if (preflight !== undefined) await preflightGatewayAnswers(context, config, signal, preflight);
@@ -164,15 +171,22 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
         return error instanceof SetupInputError ? { state: "conflicting", reason: `${error.message} Answers: ${resolveSetupAnswersPath(context.environment)}` } : { state: "unknown", reason: "Cannot read saved answers." }; }
     },
     async action(context, _handoffs, signal) {
-      const current = await readSavedSetupAnswers(context.environment, context.platform);
+      let invalid: unknown;
+      const current = await readSavedSetupAnswers(context.environment, context.platform, undefined, repair ? error => { invalid = error; } : undefined);
       requireSetup(isDeepStrictEqual(current, expected), "Saved answers changed; rerun setup.");
+      requireSetup(invalid === undefined || await replaceableAnswersFile(context.environment), "Cannot replace saved answers.");
       await installedAnswers(answers, context.environment, current);
       signal.throwIfAborted();
       const path = resolveSetupAnswersPath(context.environment);
       const windows = context.writeOperations === undefined && context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
       if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
       const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
-      await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting: current !== undefined }, operations);
+      await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined }, operations);
     },
   };
+}
+
+async function replaceableAnswersFile(environment: ConfigEnvironment): Promise<boolean> {
+  const metadata = await lstat(resolveSetupAnswersPath(environment));
+  return metadata.isFile() && metadata.nlink === 1 && (process.getuid === undefined || metadata.uid === process.getuid());
 }

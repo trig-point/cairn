@@ -148,8 +148,13 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
   writeFileSync(join(folder, "setup-answers.json"), JSON.stringify({ role: "host", nodeId: "host", agents: ["claude"], gatewayKinds: ["claude", "codex"],
     destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
   writeFileSync(join(folder, "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "gateway", balancers: ["claude", "codex", "gemini"] } }));
-  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), environment, () => Promise.resolve(replies.shift()!));
+  const questions: string[] = [];
+  const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), environment, question => {
+    questions.push(question);
+    return Promise.resolve(replies.shift()!);
+  });
   assert.deepEqual((await rerun([""])).gatewayKinds, ["claude", "codex", "gemini"]);
+  assert.deepEqual(questions, ["Use these answers?"]);
   assert.ok(lines.includes("Gateway agents: claude, codex, gemini"), lines.join("\n"));
   assert.deepEqual((await rerun(["n", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
   assert.deepEqual((await rerun(["n", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
@@ -381,7 +386,8 @@ function Get-FileHash { param($LiteralPath,$Algorithm); @{Hash=if($env:BAD_HASH)
 function Expand-Archive { param($LiteralPath,$DestinationPath); $target=Join-Path $DestinationPath 'node-v22.23.4-win-x64'; [IO.Directory]::CreateDirectory($target) | Out-Null; Copy-Item -LiteralPath ${quote(process.execPath)} -Destination (Join-Path $target 'node.exe') }
 $initialPath=$env:PATH
 foreach($attempt in 1..2) {
-  & ${quote(join(source, "install.ps1"))} --answers 'a file.json'
+  if ($attempt -eq 1) { & ${quote(join(source, "install.ps1"))} --answers 'a file.json' }
+  else { & ${quote(join(source, "install.ps1"))} --confirm-saved-answers }
   if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
   if($env:PATH -cne $initialPath){throw 'Caller PATH changed after bootstrap'}
 }
@@ -395,6 +401,7 @@ Write-Output "downloads=$global:downloads"
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /downloads=1/u);
   assert.match(first.stdout, /\["--answers","a file.json"\]/u);
+  assert.match(first.stdout, /\["--confirm-saved-answers"\]/u);
   const second = run();
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /downloads=0/u);

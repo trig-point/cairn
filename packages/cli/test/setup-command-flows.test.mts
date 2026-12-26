@@ -1,4 +1,4 @@
-import { withSharedPowerShell } from "@cairn/host-service";
+import { takePrivateRunLock, withSharedPowerShell } from "@cairn/host-service";
 import { setupGitConfig } from "./support/setup-git-config.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
@@ -13,11 +13,12 @@ import { readSetupParts, setupPartsPath } from "../src/setup-parts.ts";
 import * as runner from "../src/setup-runner.ts";
 import * as savedAnswers from "../src/setup-answers.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
+import type { SetupHandoffs } from "../src/setup-handoffs.ts";
 import { SETUP_CLOUDFLARE_TOKEN_PAGE } from "@cairn/contract/config";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { saveSetupSelection, setupSelectionPath } from "../src/setup-selection.ts";
-import { buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
@@ -34,11 +35,11 @@ let savedOverride: SetupAnswers | undefined;
 const documents = new Map<string, unknown>();
 let stepResult: runner.SetupResult = { exitCode: 0 };
 let runEverySetupStep = false;
-let afterSteps: ((steps: readonly runner.SetupStep<SetupAnswers>[], context: runner.SetupContext<SetupAnswers>) => Promise<void>) | undefined;
+let afterSteps: ((steps: readonly runner.SetupStep<SetupAnswers>[], context: runner.SetupContext<SetupAnswers>, options?: runner.SetupOptions) => Promise<void>) | undefined;
 mock.module("../src/setup-answers.ts", { namedExports: {
   ...savedAnswers,
   readSetupDocument: (path: string) => documents.has(path) ? Promise.resolve(documents.get(path)) : readSetupDocument(path, process.platform),
-  readSavedSetupAnswers: (...request: Parameters<typeof readSavedSetupAnswers>) => savedOverride === undefined ? readSavedSetupAnswers(request[0], process.platform, request[2]) : Promise.resolve(savedOverride),
+  readSavedSetupAnswers: (...request: Parameters<typeof readSavedSetupAnswers>) => savedOverride === undefined ? readSavedSetupAnswers(request[0], process.platform, request[2], request[3]) : Promise.resolve(savedOverride),
 } });
 mock.module("../src/setup-runner.ts", { namedExports: {
   ...runner,
@@ -46,7 +47,7 @@ mock.module("../src/setup-runner.ts", { namedExports: {
     assert.equal(new Set(steps.map(step => step.id)).size, steps.length, "The runner rejects duplicate step IDs before checking applicability.");
     observed = steps.filter(step => step.applies(context)).map(step => step.id);
     observedBrowser = options?.browser;
-    await afterSteps?.(steps, context);
+    await afterSteps?.(steps, context, options);
     if (runEverySetupStep) return runSetupSteps(steps, context, options);
     if (verifyRealSetupLock) return runSetupSteps([{ id: "fixture", applies: () => true,
       check: () => Promise.resolve({ state: "done-and-ours" }), action: () => assert.fail() }], context, options);
@@ -521,6 +522,96 @@ await test("plain setup with an answers file and no adoption flags sets the sche
   assert.deepEqual(scheduledLines(lines), ["Scheduled reviews: tester/review-runtime"]);
   assert.equal(lines.includes(IGNORED_SCHEDULED), false);
 });
+
+const CONFIRM_UPDATE = "--confirm-saved-answers";
+const updateMember = { ...adoptedMember, scheduledReviewRepository: "tester/review-runtime" };
+
+await test("an update reuses the host and member answers and keeps the terminal interactive", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-confirmed-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  const browser = { open: () => Promise.resolve(true), highlight: (line: string) => line };
+  const lines: string[] = [];
+  const run = () => runSetupCommand([CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), browser,
+    prompt: async question => assert.fail(question) });
+  const attempt = await takePrivateRunLock(resolveSetupLockPath(environment));
+  assert.equal(attempt.kind, "held");
+  try {
+    assert.equal(await run(), 1);
+    assert.deepEqual(lines.splice(0), ["Setup is already running."]);
+  } finally { attempt.lock.release(); }
+  for (const answers of [hostAnswers(), updateMember]) {
+    await writeFile(path, JSON.stringify(answers), { mode: 0o600 });
+    let selected: SetupAnswers | undefined;
+    afterSteps = async (_steps, setupContext, options) => {
+      assert.equal(options?.mode, "interactive");
+      selected = setupContext.answers;
+    };
+    assert.equal(await run(), 0, lines.join("\n"));
+    assert.equal(selected?.nodeId, answers.nodeId);
+    assert.equal(selected?.scheduledReviewRepository, answers.scheduledReviewRepository);
+    assert.equal(observedBrowser, browser);
+  }
+  const plain = adoptPrompt({ [SCHEDULED_QUESTION]: "tester/review-runtime", "Continue with host": "y" });
+  const member = { role: "member", nodeId: updateMember.nodeId, agents: updateMember.agents, modelGatewayMachine: updateMember.destination.modelGatewayMachine,
+    join: encodeSetupJoin(updateMember.destination) };
+  assert.equal(await runSetupCommand([], { ...updateSetupOptions(root, { ...environment, CAIRN_SETUP_SELECTION: JSON.stringify(member) }, lines), prompt: plain.prompt }), 0);
+  assert.ok(plain.questions.some(question => question.startsWith(SCHEDULED_QUESTION)));
+  assert.ok(plain.questions.some(question => question.startsWith("Continue with host")));
+});
+
+await test("an update asks again and saves answers when the original answers are unusable", { skip: process.platform === "win32" }, async context => {
+  const root = await adoptRoot(context, "setup-update-fallback-");
+  const environment = { HOME: root, CAIRN_BOOTSTRAP_DEFER_LAUNCHER: "1" };
+  const path = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  const selection = { role: "member", nodeId: updateMember.nodeId, agents: updateMember.agents, modelGatewayMachine: updateMember.destination.modelGatewayMachine, join: encodeSetupJoin(updateMember.destination) } as const;
+  for (const [contents, mode, warning] of [
+    [undefined, 0o600, "No saved answers."],
+    ["{", 0o600, "Invalid saved answers."],
+    [JSON.stringify(selection), 0o600, "Invalid saved answers."],
+    [JSON.stringify(updateMember), 0o644, "Cannot read saved answers."],
+  ] as const) {
+    await rm(path, { force: true });
+    if (contents !== undefined) {
+      await writeFile(path, contents, { mode: 0o600 });
+      await chmod(path, mode);
+    }
+    if (contents !== undefined) await saveSetupSelection(selection, environment, process.platform);
+    const asked = adoptPrompt({ "Use these answers?": "y", "Host or member?": "member", "Node ID": updateMember.nodeId,
+      "Host's uplink address": selection.join, [SCHEDULED_QUESTION]: "tester/review-runtime", "Continue with host": "y" });
+    const lines: string[] = [];
+    afterSteps = async (steps, setupContext) => {
+      const step = steps.find(candidate => candidate.id === "setup-answers")!;
+      const signal = new AbortController().signal;
+      assert.equal((await step.check(setupContext, signal)).state, "absent");
+      await step.action(setupContext, {} as SetupHandoffs, signal);
+    };
+    assert.equal(await runSetupCommand([CONFIRM_UPDATE], { ...updateSetupOptions(root, environment, lines), prompt: asked.prompt }), 0, lines.join("\n"));
+    assert.ok(lines.includes(warning), lines.join("\n"));
+    assert.equal(asked.questions[0]?.split(" [")[0], contents === undefined ? "Host or member?" : "Use these answers?");
+    assert.deepEqual(asked.questions.slice(-3).map(question => question.split(" [")[0]),
+      [`${SCHEDULED_QUESTION} (owner/repo, Enter to skip)?`, "Machine name?", `Continue with host ${updateMember.destination.hostNodeId}?`]);
+    assert.deepEqual(await readSavedSetupAnswers(environment, process.platform), updateMember);
+  }
+});
+
+await test("an update refuses options that replace saved answers or bypass setup", async context => {
+  const root = await adoptRoot(context, "setup-update-conflicts-");
+  for (const flags of [["--join", "host"], ["--answers", "answers.json"], ["--machine-name", "Member"], ["--add-gateway"],
+    ["--claude-gateway-port", "1234"], ["--codex-gateway-port", "1234"], ["--gemini-gateway-port", "1234"],
+    ["--adopt-connector", "connector"], ["--adopt-herdr", "herdr"], ["--print-join"], ["--print-admit-line"], ["--save-admit-line"], ["check"]]) {
+    const lines: string[] = [];
+    assert.equal(await runSetupCommand([...flags, CONFIRM_UPDATE], { ...updateSetupOptions(root, { HOME: root }, lines),
+      prompt: async question => assert.fail(question), readJoin: async () => assert.fail("join lookup ran") }), 1);
+    assert.deepEqual(lines, [`${CONFIRM_UPDATE} cannot be used with ${flags[0] === "check" ? "setup check" : flags[0]}.`]);
+  }
+});
+
+function updateSetupOptions(root: string, environment: NodeJS.ProcessEnv, lines: string[]) {
+  return { docker: ABSENT_DOCKER, environment, platform: "darwin" as const, repositoryRoot: root, steps: [], isTTY: true, print: (line: string) => lines.push(line) };
+}
 
 await test("setup runs every later step when an agent is left out, then ends with exit 5", context => withSharedPowerShell(async () => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-left-out-"));

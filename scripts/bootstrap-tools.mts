@@ -19,7 +19,7 @@ import { homedir, hostname } from "node:os";
 import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { markBootstrapReceipt, parseBootstrapArguments, prepareCheckout, recordBootstrapWrite, requireCliOnlyMember, type ReceiptEnvironment } from "./bootstrap-checkout.mts";
+import { CONFIRM_SAVED_ANSWERS_FLAG, markBootstrapReceipt, parseBootstrapArguments, prepareCheckout, recordBootstrapWrite, requireCliOnlyMember, type ReceiptEnvironment } from "./bootstrap-checkout.mts";
 import { bootstrapRoot, ownershipBefore, type Ownership } from "../packages/contract/src/install-receipt.ts";
 import { isMainModule } from "./main-module.mts";
 
@@ -372,6 +372,12 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
     await recordBootstrapFolders({ ...site, cliOnly: true });
     return {};
   }
+  if (options.setupArguments.includes(CONFIRM_SAVED_ANSWERS_FLAG)) {
+    // Only setup can confirm the answers under its lock.
+    await markBootstrapReceipt(site, "begin");
+    await recordBootstrapFolders(site);
+    return {};
+  }
   const selection = await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry);
   await validateBootstrapCorpus(environment, entry.expected);
   process.env.CAIRN_SETUP_SELECTION = JSON.stringify(selection);
@@ -404,7 +410,7 @@ async function main(): Promise<void> {
   try {
     if (process.version !== "v22.23.4") throw new Error("Run the bootstrap with Node 22.23.4.");
     if (process.argv.length === 3 && process.argv[2] === "--help") {
-      process.stdout.write(`Usage: install.sh | install.ps1 [--downloads <url>] [--ref <sha>] [--join <host address|join line>] [--answers <file>] [--cloudflare-token-file <file>] [--restart-herdr] [--print-admit-line]\n       install.sh --cli-only [--downloads <url>] [--ref <sha>]\nDefault downloads: ${parseBootstrapArguments([]).downloads}\n--ref selects another public release.\n`);
+      process.stdout.write(`Usage: install.sh | install.ps1 [--downloads <url>] [--ref <sha>] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--cloudflare-token-file <file>] [--restart-herdr] [--print-admit-line]\n       install.sh --cli-only [--downloads <url>] [--ref <sha>]\nDefault downloads: ${parseBootstrapArguments([]).downloads}\n--ref selects another public release.\n`);
       return;
     }
     process.env.PATH = [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter);

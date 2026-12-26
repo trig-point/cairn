@@ -63,12 +63,12 @@ function completeAnswersSelection(raw: unknown): unknown {
     ...(answers?.role === "member" ? { join: setupJoinPayload(destination) } : {}) };
 }
 
-export async function readSavedSetupSelection(environment: NodeJS.ProcessEnv, print: (line: string) => void): Promise<SetupSelection | undefined> {
+export async function readSavedSetupSelection(environment: NodeJS.ProcessEnv, print: (line: string) => void, source?: "pending"): Promise<SetupSelection | undefined> {
   try {
     const path = setupSelectionPath(environment);
     // Setup removes the selection once it saves complete answers, so a later stop leaves only those.
     const raw = await readPrivateJson(path).catch(async (error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (source === "pending" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return completeAnswersSelection(await readPrivateJson(join(dirname(path), "setup-answers.json")));
     });
     const selection = readSetupSelection(raw);
