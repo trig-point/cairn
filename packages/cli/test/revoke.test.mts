@@ -109,6 +109,25 @@ void test("foreground host revoke reports elapsed time and preserves committed t
   assert.ok(lines.includes("Live teardown confirmed"));
 }));
 
+const recording = (state: Fixture, recorded: number[]) => ({ ...state.context, revocation: { ...state.context.revocation,
+  recordOutage: (startedAtMs: number) => { recorded.push(startedAtMs); return Promise.resolve(); } } });
+
+void test("a revoke that restarts the running sidecar records one host outage", async () => sandbox(async (state) => {
+  const recorded: number[] = [];
+  const before = Date.now();
+  assert.equal((await revokeMachine("member", recording(state, recorded))).complete, true);
+  assert.equal(recorded.length, 1);
+  assert.ok(recorded[0]! >= before);
+}));
+
+void test("a revoke whose restart command fails records no host outage", async () => sandbox(async (state) => {
+  const recorded: number[] = [];
+  state.failRestart("command");
+  assert.equal((await revokeMachine("member", recording(state, recorded))).complete, false);
+  assert.equal(state.restarts(), 1);
+  assert.deepEqual(recorded, []);
+}));
+
 void test("every completion restarts and retains the current rows, credentials and real admission history", async () => sandbox(async (state) => {
   const secret = randomBytes(32).toString("base64url");
   const admission = await runAdmit({ nodeId: "new", secret, reviewResearchHost: "research" }, { ...state.context, hostAdmission: { ...state.context.hostAdmission,

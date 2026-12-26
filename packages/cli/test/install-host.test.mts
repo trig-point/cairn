@@ -24,6 +24,7 @@ import { printHostChecklist, runHostInstall, type HostInstallRequest } from "../
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
 import { renderJob } from "../src/backup/job-file.ts";
 import { prepareHostFixture, fixtureCliResolver, fixtureInstallPlatform, fixtureLaunchctl, treeBytes, filesNamingOldRelease, deadSocket, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
+import { outageCollector } from "./support/outage-collector.mts";
 import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
@@ -1006,6 +1007,49 @@ void test("configuration changes restart kept definitions, and interruption afte
     else assert.ok(fixture.scheduler.operations.slice(taskCount).includes(`replace ${fixture.service("sidecar")}`));
   });
 });
+
+const answering = (fixture: Fixture, recorded?: number[]): InstallContext => ({ ...fixture.context, host: { ...fixture.context.host,
+  ...(recorded === undefined ? {} : { recordOutage: (startedAtMs: number) => { recorded.push(startedAtMs); return Promise.resolve(); } }),
+  readiness: (inputs: ReadinessInputs) => {
+    inputs.onHttpReady?.();
+    return Promise.resolve({ ready: true });
+  } } });
+const accessRerun = () => ({ ...rerun, accessTeamDomain: `team.${DOMAIN}`, accessAudienceTag: "b".repeat(64) });
+const outageOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+
+void test("a first install records no host outage", async () => sandbox(async (fixture) => {
+  const recorded: number[] = [];
+  assert.equal((await runInstall(request, answering(fixture, recorded))).status, "written");
+  assert.deepEqual(recorded, []);
+}));
+
+void test("an install that leaves the running sidecar alone records no host outage", async () => sandbox(async (fixture) => {
+  await installed(fixture);
+  const recorded: number[] = [];
+  assert.equal((await runInstall(rerun, answering(fixture, recorded))).status, "written");
+  assert.deepEqual(recorded, []);
+}));
+
+void test("replacing the running sidecar records one host outage ending at HTTP readiness", outageOptions, async (context) => sandbox(async (fixture) => {
+  await installed(fixture);
+  const collector = await outageCollector(context, fixture.paths.configPath);
+  const before = Date.now();
+  assert.equal((await runInstall(accessRerun(), answering(fixture))).status, "written");
+  const after = Date.now();
+  const [outage, ...others] = await collector.next();
+  assert.deepEqual(others, []);
+  assert.equal(outage!["event.name"], "cairn.transport_drop");
+  assert.deepEqual([outage!.source, outage!.cause, outage!.hop], ["host", "planned-restart", "origin-to-sidecar"]);
+  assert.ok(Number(outage!.started_at_ms) >= before);
+  assert.ok(Number(outage!.started_at_ms) + Number(outage!.duration_ms) <= after);
+}));
+
+void test("an install whose host outage cannot be sent still succeeds", outageOptions, async () => sandbox(async (fixture) => {
+  await installed(fixture);
+  await mkdir(join(dirname(fixture.paths.configPath), "grafana-cloud.env"));
+  const outcome = await runInstall(accessRerun(), answering(fixture));
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+}));
 
 void test("empty and truncated host credentials refuse before any secret output", async () => {
   await sandbox(async (fixture) => {
