@@ -48,8 +48,8 @@
     "reason": "the setup and host check cases run the setup command and the real host check, which check the real Windows file rights of the lock, saved answers and config"
   },
   "packages/cli/test/model-gateway-install.test.mts": {
-    "count": 7,
-    "reason": "one case runs cairn setup and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights"
+    "count": 8,
+    "reason": "one case runs cairn setup and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights; one puts a made-up key on the real clipboard"
   },
   "packages/cli/test/host-admission-completion.test.mts": {
     "count": 50,
