@@ -670,9 +670,11 @@ const boardProjectFields = { itemId: itemIdSchema, name: zod.string() };
 export const boardAfterSchema = zod.object({
   /** `until` is null while the step is in force. */
   steps: zod.array(zod.object({ ticket: label(200), step: label(200), about: zod.string().max(1000), firstSeen: timestamp, until: timestamp.nullable(),
+    /** The step ended in a gap of the record, so `until` is the latest it can have ended. */
+    untilAtLatest: zod.boolean(),
     seen: zod.array(zod.object({ at: timestamp, what: label(200), about: label(1000) }).strict()),
-    /** Sources that cannot be read now. */
-    notRead: zod.array(zod.object({ source: label(200), on: label(1000).nullable() }).strict()) }).strict()).max(BOARD_AFTER_MAX_STEPS),
+    /** Sources without a good reading after the step's end, or whose newest reading failed while it is in force. `lastRead` is when the last good one began. */
+    notRead: zod.array(zod.object({ source: label(200), on: label(1000).nullable(), lastRead: timestamp.nullable() }).strict()) }).strict()).max(BOARD_AFTER_MAX_STEPS),
   leftOut: count,
   /** Recorded steps that cannot be read, of any project. */
   damaged: count,
@@ -726,10 +728,10 @@ function boardAfterLines({ steps, leftOut, damaged, damagedCommits, note }: Boar
     `What happened after each step of the last ${BOARD_WINDOW_DAYS} days:`,
     `  ${note}`,
     ...(steps.length + leftOut + damaged === 0 ? ["  No step recorded"] : []),
-    ...steps.flatMap(({ ticket, step, about, firstSeen, until, seen, notRead }) => [
-      `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}`,
+    ...steps.flatMap(({ ticket, step, about, firstSeen, until, untilAtLatest, seen, notRead }) => [
+      `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`,
       ...(seen.length === 0 ? ["    Nothing new seen"] : seen.map(({ at, what, about: which }) => `    ${formatTime(at)}  ${wordsFor(BOARD_SEEN_WORDS, what)}: ${which}`)),
-      ...notRead.map(({ source, on }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read`),
+      ...notRead.map(({ source, on, lastRead }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`),
     ]),
     ...(leftOut === 0 ? [] : [`  ${leftOut} more steps left out`]),
     ...(damaged === 0 ? [] : [`  Recorded steps that cannot be read: ${damaged}`]),

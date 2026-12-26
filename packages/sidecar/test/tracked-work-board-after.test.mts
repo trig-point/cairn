@@ -40,6 +40,14 @@ function board(context: TestContext) {
 }
 type Board = ReturnType<typeof board>;
 
+/** One good reading of every source at 12:10, with the pull request in `state`. */
+function readAll({ run, on, status, reviews }: Board, state: string) {
+  on(10, () => run.links("CAI-1", 7));
+  status(10, 7, state);
+  reviews(10, { tickets: [{ ticket: "CAI-1", check: null }], pullRequests: [{ repository: "o/r", number: 7, round: null }] });
+}
+const endsAt20 = { ended: [{ subject: { kind: "ticket" as const, ref: issue("CAI-1") }, reason: "no-answer" as const }] };
+
 const CASES: readonly (readonly [name: string, act: (board: Board) => void, lines: readonly string[]])[] = [
   ["each thing stands at its own time under the step in force then, and one that was only seen says so", ({ run, on, pass, step, status, reviews }) => {
     pass(5, { answers: [step(5, "CAI-1", "start-build")] });
@@ -88,15 +96,15 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     pass(5, { answers: [step(5, "CAI-1", "start-build")] });
     on(10, seen);
     pass(20, { answers: [step(20, "CAI-1", "clean-up")] });
-    on(30, seen);
-    reviews(30, {});
+    on(30, () => { seen(); run.links("CAI-1"); });
+    reviews(30, { tickets: [{ ticket: "CAI-1", check: null }] });
   }, [
     "  CAI-1  Clean up after the merge, first seen 12:20, until now",
     "    12:30  Lane last seen: box/builder",
     "  CAI-1  Start the build, first seen 12:05, until 12:20",
     "    Nothing new seen",
   ]],
-  ["an answer without the ticket or the pull request is read, a removed link is gone, and a damaged commit costs only itself", ({ run, on, pass, step, status, reviews }) => {
+  ["an answer without the ticket or the pull request is not read, a removed link is gone, and a damaged commit costs only itself", ({ run, on, pass, step, status, reviews }) => {
     on(1, () => run.merged("CAI-2", 8, "open"));
     on(2, () => run.links("CAI-2", 7, 9));
     status(3, 7, "open");
@@ -109,7 +117,55 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
   }, [
     "  CAI-2  Start a review round, first seen 12:05, until now",
     "    12:05  Commit first seen: o/r#7, commit aaaaaaaaa",
+    "    Approach checks not read",
+    "    Review rounds of o/r#7 not read",
+    "    Review rounds of o/r#9 not read",
     "  Commits that cannot be read: 1",
+  ]],
+  ["a source that was last read before the step ended is not read since, although a later try failed", (own) => {
+    own.pass(5, { answers: [own.step(5, "CAI-1", "clear-to-merge")] });
+    readAll(own, "open");
+    own.on(10, () => own.run.links("CAI-1", 7, 8));
+    own.status(10, 8, "merged", { mergedAt: time(9) });
+    own.on(12, () => own.run.fail(pull(7), { role: "pr-status" }));
+    own.pass(20, endsAt20);
+  }, [
+    "  CAI-1  Clear to merge, first seen 12:05, until 12:20",
+    "    12:09  Merged: o/r#8, head aaaaaaaaa",
+    "    Pull requests not read since 12:10",
+    "    Pull requests of o/r#7 not read since 12:10",
+    "    Approach checks not read since 12:10",
+    "    Review rounds of o/r#7 not read since 12:10",
+    "    Review rounds of o/r#8 not read",
+  ]],
+  ["while a step is in force, a source counts as read until its newest try fails", (own) => {
+    own.pass(5, { answers: [own.step(5, "CAI-1", "clear-to-merge")] });
+    readAll(own, "open");
+    own.on(12, () => own.run.fail(pull(7), { role: "pr-status" }));
+  }, [
+    "  CAI-1  Clear to merge, first seen 12:05, until now",
+    "    Nothing new seen",
+    "    Pull requests of o/r#7 not read since 12:10",
+  ]],
+  ["a finished ticket keeps its check while the host asks on, a pull request closed without a merge is read, and an end in a gap is the latest", (own) => {
+    own.pass(5, { answers: [own.step(5, "CAI-1", "clear-to-merge")] });
+    own.pass(20, { ...endsAt20, afterGap: [endsAt20.ended[0]!.subject] });
+    own.on(30, () => own.run.links("CAI-1", 7));
+    own.status(30, 7, "closed");
+    own.reviews(30, { tickets: [{ ticket: "CAI-1", check: { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } }], pullRequests: [{ repository: "o/r", number: 7, round: null }] });
+  }, [
+    "  CAI-1  Clear to merge, first seen 12:05, until 12:20 at the latest",
+    "    12:08  Approach check ended: run-1, approved, 2 of 2",
+  ]],
+  ["a check whose answer is gone is not read", (own) => {
+    own.pass(5, { answers: [own.step(5, "CAI-1", "start-build")] });
+    own.on(30, () => own.run.links("CAI-1"));
+    own.reviews(25, { tickets: [{ ticket: "CAI-1", check: { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } }] });
+    own.reviews(30, {});
+  }, [
+    "  CAI-1  Start the build, first seen 12:05, until now",
+    "    Nothing new seen",
+    "    Approach checks not read",
   ]],
   ["a merge that two tickets link stands on both", ({ run, on, pass, step, status, reviews }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge"), step(5, "CAI-2", "clear-to-merge")] });
@@ -150,27 +206,29 @@ const CASES: readonly (readonly [name: string, act: (board: Board) => void, line
     "    Review rounds of o/r#8 not read",
     "    Review rounds of o/r#9 not read",
   ]],
-  ["a merge without its time stands at the reading that saw it", ({ run, on, pass, step, status }) => {
+  ["a merge without its time stands at the reading that saw it, and an answer about its rounds after a failed part is not read", ({ run, on, pass, step, status }) => {
     pass(5, { answers: [step(5, "CAI-1", "clear-to-merge")] });
     on(10, () => run.links("CAI-1", 7));
     status(30, 7, "merged");
+    on(31, () => run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, { snapshot: { unnamedRounds: [], failure: "busy", pullRequests: [{ repository: "o/r", number: 7, rounds: 0, counted: 0, uncounted: 0, withoutPool: 0, newInput: null, cachedInput: null, output: null, recorded: [] }] } }));
   }, [
     "  CAI-1  Clear to merge, first seen 12:05, until now",
     "    12:30  Seen merged: o/r#7, head aaaaaaaaa",
     "    Approach checks not read",
     "    Review rounds of o/r#7 not read",
   ]],
-  ["a ticket that moved to another team keeps its lane under the key its plan still names, once for all sessions of the lane", ({ run, on, pass, step }) => {
+  ["a ticket that moved to another team keeps its lane and its check under the key its plan still names, each once", ({ run, on, pass, step, reviews }) => {
     pass(5, { answers: [{ ...step(5, "CAI-1", "start-build"), ticketKey: "NEW-1" }] });
     on(10, () => { run.outside("CAI-1", "started"); run.see(fleetOf([laneOn("box", "CAI-1", "running", "builder")])); });
     const lane = laneOn("box", "CAI-1", "running", "builder");
     on(20, () => run.see(fleetOf([{ ...lane, message: { ...lane.message, sessionId: "session-later" } }])));
+    reviews(20, { tickets: ["NEW-1", "CAI-1"].map((ticket) => ({ ticket, check: { runId: "run-1", result: "approved", approved: 2, asked: 2, at: time(8) } })) });
   }, [
     "  NEW-1  Start the build, first seen 12:05, until now",
+    "    12:08  Approach check ended: run-1, approved, 2 of 2",
     "    12:10  Lane first seen: box/builder",
     "    12:20  Lane last seen: box/builder",
     "    Pull requests not read",
-    "    Approach checks not read",
   ]],
 ];
 for (const [name, act, lines] of CASES) void test(name, (context) => {

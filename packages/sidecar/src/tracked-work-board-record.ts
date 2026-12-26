@@ -323,12 +323,15 @@ export function readBoardCommits(database: Database): Readonly<{ commits: readon
   return { commits: read.filter((commit): commit is ShownCommit => !(commit instanceof Error)), damaged: read.filter((commit) => commit instanceof Error).length };
 }
 
+/** `endedAfterGap`: the step ended at an unknown time before its stored end. */
+export type BoardStep = BoardEntry & Readonly<{ endedAfterGap: boolean }>;
+
 /** The next steps first seen after `sinceMs`, ended ones too, oldest first, and when each damaged entry was first seen on which ticket. */
-export function readBoardSteps(database: Database, sinceMs: number): Readonly<{ steps: readonly BoardEntry[]; damaged: readonly Readonly<{ ref: ExternalRef; firstSeenMs: number }>[] }> {
+export function readBoardSteps(database: Database, sinceMs: number): Readonly<{ steps: readonly BoardStep[]; damaged: readonly Readonly<{ ref: ExternalRef; firstSeenMs: number }>[] }> {
   const read = database.prepare("SELECT * FROM board_entries WHERE first_seen_ms > ? AND cause IS NULL ORDER BY first_seen_ms, entry_id").all(sinceMs)
-    .map((row) => ({ entry: entryOrDamage(row), firstSeenMs: Number(row.first_seen_ms) }));
+    .map((row) => ({ entry: entryOrDamage(row), endedAfterGap: row.ended_after_gap === 1, firstSeenMs: Number(row.first_seen_ms) }));
   return {
-    steps: read.map(({ entry }) => entry).filter(isRead).filter(({ answer, ticketKey }) => answer.kind === "step" && ticketKey !== null),
+    steps: read.flatMap(({ entry, endedAfterGap }) => isRead(entry) && entry.answer.kind === "step" && entry.ticketKey !== null ? [{ ...entry, endedAfterGap }] : []),
     damaged: read.flatMap(({ entry, firstSeenMs }) => isRead(entry) ? [] : [{ ref: entry.ref, firstSeenMs }]),
   };
 }

@@ -4,11 +4,12 @@ import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
 import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
-import type { ReviewsInput } from "@cairn/contract/review-history-tools";
+import { MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { readReviews, readReviewTokens, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
@@ -37,6 +38,9 @@ import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
 import type { PendingProject, WebhookStore } from "./webhook-store.ts";
 import type { LinearConnectionsControl } from "./linear-connections-route.ts";
+
+/** The review store refuses a whole question that is over a limit, so `more` only fills what `first` leaves. */
+const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], limit: number): Asked[] => [...first, ...more.slice(0, Math.max(0, limit - first.length))];
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
 export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision">;
@@ -1200,6 +1204,7 @@ export class TrackedWorkRefresher {
    * What the review store is asked for, read one project per turn of the event loop; nothing once the refresher stops.
    * Tickets are the open ones whose class was read as judgment. Pull requests are those the board has open: an
    * unfinished ticket's counts until it is read as merged or closed, a finished one's only when it was read as open.
+   * What the board's recorded steps need comes last, so the limits cut it first.
    */
   async #reviewsToRead(): Promise<ReviewsInput> {
     const statusOf = (ref: ExternalRef) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
@@ -1223,8 +1228,20 @@ export class TrackedWorkRefresher {
       }
     }
     const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
-    return { tickets: [...tickets],
-      pullRequests: [...asked.values()].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]) };
+    const more = this.#boardReviewsToRead();
+    const pullsOf = (matches: Iterable<RegExpExecArray | null>) => [...matches].flatMap((match) => match === null ? [] : [{ repository: `${match[1]}/${match[2]}`, number: Number(match[3]) }]);
+    return { tickets: withinLimit([...tickets], more.tickets.filter((key) => !tickets.has(key)), MAX_REVIEWS_TICKETS),
+      pullRequests: withinLimit(pullsOf(asked.values()), pullsOf(more.pullRequests.filter((id) => !asked.has(id.toLowerCase())).map((id) => PULL_REQUEST_REF.exec(id))), MAX_REVIEWS_PULL_REQUESTS) };
+  }
+
+  /** A board record that cannot be read never holds up the rest of the question. */
+  #boardReviewsToRead(): ReturnType<typeof boardReviewsToRead> {
+    try {
+      return boardReviewsToRead(this.#store, this.#now().getTime(), this.#diagnostics);
+    } catch (error) {
+      this.#diagnostics(`Tracked work: the reviews of the board's steps were not asked for: ${error instanceof Error ? error.message : String(error)}.`);
+      return { tickets: [], pullRequests: [] };
+    }
   }
 
   /**

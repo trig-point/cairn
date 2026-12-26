@@ -184,7 +184,8 @@ For each project the board setting names, `cairn tracked-work show <item id>` li
 - **Times.** "First seen", "last seen" and "Seen merged" give the time Cairn saw it, not when it began or ended.
 - **Commits.** "Commit" beside a merge is the merge commit. "Head" is the pull request's own last commit.
 - **Two tickets.** Something that belongs to two tickets stands on both.
-- **"Not read".** That source gave no usable answer. An answer that does not name the ticket or the pull request counts as read, with nothing to show.
+- **"Not read", "not read since".** Cairn has no good reading of that source from after the step ended, so something can be missing. The time is that of the last good reading. While a step is in force, the newest reading must be good. A merged pull request needs no later reading.
+- **"At the latest".** Cairn did not see when the step ended. It ended by that time.
 - **"Commits that cannot be read".** That many stored commits are damaged. The others are shown.
 - **Length.** At most 50 steps are shown, fewer when they are long. The answer says how many were left out.
 - **"Could not read what happened".** The rest of the list is still complete.

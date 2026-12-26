@@ -913,6 +913,46 @@ void test("an open pull request stays in the review read while its ticket is rea
   await run.refresher.stop();
 });
 
+void test("the review read also asks for the tickets of recorded steps and their closed pull requests, only with a board setting, and the limit of 1,000 cuts those first", async () => {
+  const reviews = heldReviews();
+  const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });
+  const github = (number: number) => ({ connectionId: "github-work", externalId: cairnPr(number) });
+  const commit = (subject: ExternalRef, scope: Parameters<TrackedWorkStore["beginRefresh"]>[1], snapshot: object) => {
+    const begun = run.store.beginRefresh(subject, scope, NOW.toISOString());
+    assert.ok(begun.kind === "begun");
+    assert.equal(run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null, snapshot } as never).kind, "accepted");
+  };
+  const links = (id: string, ...numbers: number[]) => commit({ connectionId: "linear-work", externalId: id }, { role: "open-links" }, { links: numbers.map((number) => ({ prRef: github(number) })) });
+  const judgment = (id: string) => { run.link(id, [], X, "started"); run.members.at(-1)!.classLabels = ["judgment"]; };
+  judgment("1");
+  links("1", 1);
+  for (const number of [2001, 2002]) {
+    run.link(`step-${number}`, [], X, "canceled");
+    links(`step-${number}`, number);
+    commit(github(number), { role: "pr-status" }, { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "closed", draft: false, checks: "passed", headOid: "a".repeat(40) });
+  }
+  assert.deepEqual(run.store.saveBoardPass({ atMs: NOW.getTime(), recorded: null, rulesVersion: 1, setting: 1, ended: [], cleared: [], answers: [2001, 2002].map((number) => ({
+    subject: { kind: "ticket", ref: { connectionId: "linear-work", externalId: `step-${number}` } }, ticketKey: `STEP-${number}`, projects: [projectRef()], firstSeenMs: NOW.getTime(),
+    answer: { kind: "step", step: "clean-up", target: {}, notJudged: [], oldestReadMs: null } })) }), { kind: "saved" });
+  await run.refresher.start();
+  const ask = async (minute: number) => {
+    run.fireDue(minute);
+    await nextTick();
+    await reviews.answer(reviews.rounds());
+    return [reviews.tickets.at(-1)!, reviews.asked.at(-1)!] as const;
+  };
+  assert.deepEqual(await ask(5), [["CAI-1"], [1]]);
+  assert.equal(run.store.changeBoardSetting({ projects: [run.itemId] }, { kind: "host-command" }).kind, "saved");
+  assert.deepEqual(await ask(10), [["CAI-1", "STEP-2001", "STEP-2002"], [1, 2001, 2002]]);
+  for (let index = 2; index < 1_000; index += 1) judgment(String(index));
+  links("1", ...Array.from({ length: 999 }, (_, index) => index + 1));
+  await run.poll(11);
+  const [tickets, pullRequests] = await ask(15);
+  assert.deepEqual([tickets.length, tickets.at(-2), tickets.at(-1)], [1_000, "CAI-999", "STEP-2001"]);
+  assert.deepEqual([pullRequests.length, pullRequests.at(-2), pullRequests.at(-1)], [1_000, 999, 2001]);
+  await run.refresher.stop();
+});
+
 void test("a failed review read keeps the last good answer with its time, and both are there after the store is opened again", async () => {
   const reviews = heldReviews();
   const path = storePath();
