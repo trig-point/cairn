@@ -2111,6 +2111,7 @@ export class ActionExecutor {
     };
     let kind: unknown;
     await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["escape"] }, "ok", undefined, {
+      writeWithConnect: true,
       beforeWrite: async () => {
         await this.typingCheck(entry, paneId, expectedTerminalId)?.beforeWrite();
         const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));

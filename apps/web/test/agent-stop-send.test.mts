@@ -40,10 +40,12 @@ function transport(sendKeysResult: boolean): { sendTransport: SendTransportConte
 }
 
 void test("a Stop the page sends goes out as Ctrl+C and records nothing", () => {
-  const { sendTransport, sent } = transport(true);
-  assert.equal(stopAgent({ agent, leaseState: held }, sendTransport, key), true);
-  assert.deepEqual(sent, ["\u0003"]);
-  assert.equal(sendTransport.keyboardStore.get(key), null);
+  for (const agentKind of ["gemini", "muse"] as const) {
+    const { sendTransport, sent } = transport(true);
+    assert.equal(stopAgent({ agent: { ...agent, agentKind }, leaseState: held }, sendTransport, key), true);
+    assert.deepEqual(sent, ["\u0003"]);
+    assert.equal(sendTransport.keyboardStore.get(key), null);
+  }
 });
 
 void test("Claude and Codex Stop send one marked Escape per press", () => {

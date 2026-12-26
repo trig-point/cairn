@@ -1118,11 +1118,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return leg?.capabilities.includes("corpus.approval.save") === true ? leg.id : undefined;
   }
 
-  /** False while no connector is attached or its hello did not offer prompt images. */
   public guardedStopFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.guardedStop === true;
   }
 
+  /** False while no connector is attached or its hello did not offer prompt images. */
   public promptAttachmentsFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.promptAttachments === true;
   }

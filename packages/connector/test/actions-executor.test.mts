@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
-import { inspect } from "node:util";
+import { inspect, stripVTControlCharacters } from "node:util";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import {
   HerdrDaemonClientError,
@@ -5441,17 +5441,28 @@ void test("input and keys read a pane's terminal once until the pane ends", asyn
   assert.deepEqual(client.calls.map(call => call.method), ["pane.send_text", "pane.get", "pane.send_keys", "pane.send_text", "pane.get"]);
 });
 
-const claudeWorking = ["────────────", "❯", "────────────", "esc to interrupt"].join("\n");
-const codexWorking = "• Working (5s • esc to interrupt)\n\n› Draft";
-const codexApproval = "Would you like to run the following command?\nPress enter to confirm or esc to cancel";
+const claudeStopFixture = (name: string): string =>
+  stripVTControlCharacters(readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8"));
+const codexStopFixture = (name: string): string =>
+  stripVTControlCharacters(readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8"));
+const claudeWorking = claudeStopFixture("turn-running-ansi");
+const codexWorking = codexStopFixture("codex-0.174.0-working-ansi");
+const codexApproval = codexStopFixture("codex-windows-approval-visible");
+const codexDraft = codexStopFixture("codex-0.174.0-draft-ansi");
+const draftLine = codexDraft.split(/\r?\n/u).find((line) => line.startsWith("›")) ?? "";
+const codexWorkingWithDraft = codexWorking.replace(/^›.*$/mu,
+  [draftLine, ...Array.from({ length: 5 }, () => "  draft continuation")].join("\n"));
 const stopCases = [
   { title: "Claude sends one Esc", kind: "claude", screen: claudeWorking, writes: true },
+  { title: "Claude stops while a prompt is queued", kind: "claude", screen: claudeStopFixture("queued-while-busy"), writes: true },
+  { title: "Claude stops with bare composer rules", kind: "claude", screen: claudeStopFixture("bare-composer-rules"), writes: true },
   { title: "Codex sends one Esc", kind: "codex", screen: codexWorking, writes: true, after: codexApproval, notice: "An approval is open" },
+  { title: "Codex stops with a multiline draft", kind: "codex", screen: codexWorkingWithDraft, writes: true },
   { title: "Claude approval stays open", kind: "claude", screen: "Do you want to proceed?\nEsc to cancel", refusal: "stop-approval-open" },
   { title: "Claude question stays open", kind: "claude", screen: "Which option?\nEnter to select", refusal: "stop-question-open" },
   { title: "Codex approval stays open", kind: "codex", screen: codexApproval, refusal: "stop-approval-open" },
   { title: "Codex question stays open", kind: "codex", screen: "Which option?\nEnter to submit answer", refusal: "stop-question-open" },
-  { title: "Codex folded question stays open", kind: "codex", screen: `${codexWorking}\n• Queued follow-up inputs\n? 1 question\nshift+← to answer`, refusal: "stop-question-open" },
+  { title: "Codex folded question stays open", kind: "codex", screen: codexStopFixture("codex-0.162.1-queued-question-collapsed-plain"), refusal: "stop-question-open" },
   { title: "Codex menu stays open", kind: "codex", screen: `${codexWorking}\n› 1. Model\n2. Effort`, refusal: "stop-menu-open" },
   { title: "Idle agent receives no key", kind: "claude", screen: claudeWorking, status: "idle", refusal: "daemon-refused" },
   { title: "Unclear screen receives no key", kind: "codex", screen: "", refusal: "daemon-refused" },
@@ -5482,6 +5493,7 @@ for (const scenario of stopCases) {
       assert.deepEqual(written.filter((call) => call.method === "pane.send_keys").map((call) => call.params), [
         { pane_id: "pane-a", keys: ["escape"] },
       ]);
+      assert.equal(written.find((call) => call.method === "pane.send_keys")?.options.writeWithConnect, true);
       assert.deepEqual(successfulResult(world.link), { accepted: true, ...("notice" in scenario ? { stopNotice: scenario.notice } : {}) });
     }
   });
