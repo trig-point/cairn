@@ -13,7 +13,7 @@ import {
   folderFilterView,
   initialDirectoryPickerState,
   chooseRecentFolder,
-  folderNotFoundMessage,
+  directoryResolutionError,
   visibleRecentFolders,
 } from "../src/features/spawn/picker-state.ts";
 
@@ -158,8 +158,12 @@ void test("a recent folder fills the field before validation answers", () => {
   assert.deepEqual(checkedPaths, ["/work/project"]);
 });
 
-void test("a missing folder refusal names only the path that was checked", () => {
-  assert.equal(folderNotFoundMessage("/work/bad", " /work/bad "), "Folder not found: /work/bad");
-  assert.equal(folderNotFoundMessage("/work/bad", "/work/good"), null);
-  assert.equal(folderNotFoundMessage(undefined, "/work/good"), null);
+void test("a folder check shows refusals only while its path is still in the field", () => {
+  const missing = "Folder not found: /work/bad";
+  const outside = "The directory is outside the machine spawn root.";
+  assert.equal(directoryResolutionError("validate", "/work/bad", " /work/bad ", missing), missing);
+  assert.equal(directoryResolutionError("validate", "/work/bad", "/work/good", missing), null);
+  assert.equal(directoryResolutionError("validate", "/work/outside", "/work/good", outside), null);
+  assert.equal(directoryResolutionError("validate", undefined, "/work/good", outside), null);
+  assert.equal(directoryResolutionError("open", "/work/outside", "/work/good", outside), outside);
 });

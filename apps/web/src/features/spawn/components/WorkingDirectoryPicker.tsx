@@ -24,7 +24,7 @@ import {
   initialDirectoryPickerState,
   shouldOpenDirectoryPicker,
   chooseRecentFolder,
-  folderNotFoundMessage,
+  directoryResolutionError,
   visibleRecentFolders,
   type DirectoryPickerAction,
   type DirectoryPickerState,
@@ -141,11 +141,12 @@ export function WorkingDirectoryPicker({
   };
 
   const currentListing = directoryState?.kind === "listing" ? directoryState.listing : undefined;
-  const resolutionError = resolveState?.kind === "resolved" && "reason" in resolveState.response
+  const resolveMessage = resolveState?.kind === "resolved" && "reason" in resolveState.response
     ? resolveIntent === "validate" && resolveState.response.reason === "not_found"
-      ? folderNotFoundMessage(resolveRequest?.path, value)
+      ? `Folder not found: ${resolveRequest?.path ?? ""}`
       : reasonText(resolveState.response.reason)
     : resolveState?.kind === "error" || resolveState?.kind === "unknown" ? resolveState.message : null;
+  const resolutionError = directoryResolutionError(resolveIntent, resolveRequest?.path, value, resolveMessage);
   const listingError = directoryState?.kind === "error" || directoryState?.kind === "unknown" ? directoryState.message : null;
 
   return (

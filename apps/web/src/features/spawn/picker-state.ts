@@ -103,8 +103,10 @@ export function chooseRecentFolder(path: string, setFolder: (path: string) => vo
   validate(folder);
 }
 
-export function folderNotFoundMessage(askedPath: string | undefined, value: string): string | null {
-  return askedPath !== undefined && askedPath === value.trim() ? `Folder not found: ${askedPath}` : null;
+export function directoryResolutionError(
+  intent: "validate" | "open" | "navigate", askedPath: string | undefined, value: string, message: string | null,
+): string | null {
+  return intent === "validate" && (askedPath === undefined || askedPath !== value.trim()) ? null : message;
 }
 
 export function shouldOpenDirectoryPicker(
