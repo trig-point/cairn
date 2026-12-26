@@ -129,6 +129,11 @@ export type SwitchSettleDependencies = Readonly<{
   nowMs(): number;
   /** When each switch's start time was last read, kept between lists. */
   lastReads: Map<string, number>;
+  /** For a process found dead, the newest list there was then: only a later one can call it gone. */
+  seenDead: Map<string, number>;
+  /** The fresh list this settling follows, and the newest one received by now. */
+  list: number;
+  newestList(): number;
   onError(message: string, error: unknown): void;
 }>;
 
@@ -141,7 +146,7 @@ async function checkedBirth(saved: SavedSwitch, deps: SwitchSettleDependencies):
   const now = deps.nowMs();
   const last = deps.lastReads.get(saved.id) ?? -Infinity;
   // Once more as the deadline passes, which only a confirmed process may end the switch at.
-  if (now - last < BIRTH_READ_EVERY_MS && !(now >= saved.deadlineAtMs && last < saved.deadlineAtMs)) return undefined;
+  if (!deps.seenDead.has(saved.id) && now - last < BIRTH_READ_EVERY_MS && !(now >= saved.deadlineAtMs && last < saved.deadlineAtMs)) return undefined;
   deps.lastReads.set(saved.id, now);
   return await deps.readBirth(saved.process.pid);
 }
@@ -154,7 +159,7 @@ export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promi
   const stored = identities.peek?.() ?? await identities.read();
   if (stored.kind !== "ok") return;
   const open = new Set(stored.records.flatMap((record) => record.switch?.state === "waiting" ? [record.switch.id] : []));
-  for (const id of deps.lastReads.keys()) if (!open.has(id)) deps.lastReads.delete(id);
+  for (const kept of [deps.lastReads, deps.seenDead]) for (const id of kept.keys()) if (!open.has(id)) kept.delete(id);
   for (const saved of stored.records.map((record) => record.switch)) {
     if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
     // One switch's unreadable process or failed write is its own; the others are still settled.
@@ -168,7 +173,15 @@ async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<Switch
   const birth = await checkedBirth(saved, deps);
   if (birth === undefined) return;
   const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
-  if (alive && deps.nowMs() < saved.deadlineAtMs) return;
+  if (!alive) {
+    // The list this follows may have been made before the death, and show what was there then.
+    const seen = deps.seenDead.get(saved.id);
+    if (seen === undefined) deps.seenDead.set(saved.id, deps.newestList());
+    if (seen === undefined || deps.list <= seen) return;
+  } else {
+    deps.seenDead.delete(saved.id);
+    if (deps.nowMs() < saved.deadlineAtMs) return;
+  }
   await updateSwitch(saved.id, (current) => current.state !== "waiting" || current.goneAtMs !== undefined ? undefined
     : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
 }

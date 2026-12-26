@@ -10,7 +10,7 @@ import {
 } from "@cairn/contract/fleet";
 
 import {
-  cancelAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, rewriteIdentityHints, saveAgentSwitch, updateAgentSwitch,
+  cancelAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, rewriteIdentityHints, saveAgentSwitch, updateAgentSwitch, type SavedSwitch,
 } from "../src/agent-identities.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
@@ -88,6 +88,11 @@ void test("end and start are refused as not built, and cancel of an unknown swit
   await assert.rejects(runAgentSwitch({ step: "cancel", switchId: "switch-1" }, deps), /not-found/u);
 });
 
+/** What one settling is told about the lists, for a first list with none received since. */
+function listsOf() {
+  return { lastReads: new Map<string, number>(), seenDead: new Map<string, number>(), list: 1, newestList: () => 1, onError: () => undefined };
+}
+
 void test("only a process proved alive past the deadline ends the switch, and one proved gone never does", async (t) => {
   const late = 1_000 + SWITCH_STOP_DEADLINE_MS;
   for (const [exists, startedAtMs, nowMs, expected] of [
@@ -99,15 +104,17 @@ void test("only a process proved alive past the deadline ends the switch, and on
   ] as const) {
     const { path, deps } = await scratch(t);
     await runAgentSwitch(save, deps);
-    const settle = { identities: deps.identities, lastReads: new Map<string, number>(), onError: () => undefined, processExists: () => exists, nowMs: () => nowMs,
+    const settle = { ...listsOf(), identities: deps.identities, processExists: () => exists, nowMs: () => nowMs,
       readBirth: (pid: number) => Promise.resolve(startedAtMs === undefined ? undefined : { pid, startedAtMs }) };
+    // Two lists: a process found dead is called gone only after the second.
     await settleAgentSwitches(settle);
+    await settleAgentSwitches({ ...settle, list: 2 });
     const read = await readAgentIdentities(path);
     assert.ok(read.kind === "ok");
     const saved = read.records[0]?.switch;
     assert.deepEqual([saved?.state, saved?.reason, saved?.goneAtMs], expected);
     if (saved?.goneAtMs === undefined) continue;
-    await settleAgentSwitches({ ...settle, processExists: () => true, nowMs: () => late * 2, readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 100 }) });
+    await settleAgentSwitches({ ...settle, list: 3, processExists: () => true, nowMs: () => late * 2, readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 100 }) });
     const again = await readAgentIdentities(path);
     assert.ok(again.kind === "ok");
     assert.equal(again.records[0]?.switch?.state, "waiting");
@@ -142,7 +149,7 @@ void test("lists within a minute read the checked process's start time once, and
   await runAgentSwitch(save, deps);
   let nowMs = 2_000;
   let reads = 0;
-  const settle = { identities: deps.identities, lastReads: new Map<string, number>(), onError: () => undefined, processExists: () => true, nowMs: () => nowMs,
+  const settle = { ...listsOf(), identities: deps.identities, processExists: () => true, nowMs: () => nowMs,
     readBirth: (pid: number) => { reads += 1; return Promise.resolve({ pid, startedAtMs: 100 }); } };
   for (let list = 0; list < 20; list += 1, nowMs += 2_000) await settleAgentSwitches(settle);
   assert.equal(reads, 1);
@@ -180,6 +187,8 @@ async function wired(t: test.TestContext) {
   sockets.latest().open();
   sockets.latest().receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 }));
   connector.daemonGenerationChanged(1);
+  // A fresh list always has its panes: without them nothing about a switch is decided.
+  connector.panesListed([{ paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }]);
   let asked = 0;
   const ask = async (payload: AgentSwitchActionPayload, whileHeld?: () => void) => {
     const requestId = `switch-request-${asked += 1}`;
@@ -227,8 +236,8 @@ void test("a list settles the saved switches", async (t) => {
     tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: "session-1" },
     switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1", process: { pid: 2 ** 30, startedAtMs: 100 },
       home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, deadlineAtMs: 900_000 } });
-  made.list();
-  assert.equal(await waitUntil(() => readFileSync(made.path, "utf8").includes("goneAtMs"), CONNECTOR_TEST_HANG_CEILING_MS), true);
+  // The second list after the death is the one that may call it gone.
+  assert.equal(await waitUntil(() => { made.list(); return readFileSync(made.path, "utf8").includes("goneAtMs"); }, CONNECTOR_TEST_HANG_CEILING_MS), true);
 });
 
 void test("what a list alone decides about an open switch reaches the store through the connector", async (t) => {
@@ -254,7 +263,10 @@ void test("what a list alone decides about an open switch reaches the store thro
     const made = connectorLists(path);
     await made.list(list === undefined ? [] : [list], [{ paneId: list?.pane_id ?? "w1:p1", terminalId: "term-1", cwd: "/work" }]);
     // Settling follows the writes, so the gone mark lands a little after them.
-    if (name === "ended by hand") await waitUntil(() => readFileSync(path, "utf8").includes("goneAtMs"), CONNECTOR_TEST_HANG_CEILING_MS);
+    // A later list has to find the process still dead.
+    if (name === "ended by hand") {
+      await waitUntil(() => { made.feed([]); return readFileSync(path, "utf8").includes("goneAtMs"); }, CONNECTOR_TEST_HANG_CEILING_MS);
+    }
     await made.connector.stop();
     const read = await readAgentIdentities(path);
     assert.ok(read.kind === "ok");
@@ -295,4 +307,71 @@ void test("cancel of an agent that a restart ended goes through the connector to
   const read = await readAgentIdentities(path);
   assert.ok(read.kind === "ok");
   assert.deepEqual([read.records[0]?.switch?.reason, read.records[0]?.attached], ["cancelled", undefined]);
+});
+
+const SAVED = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-2", process: { pid: process.pid, startedAtMs: 100 },
+  home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, deadlineAtMs: Number.MAX_SAFE_INTEGER } as const;
+const HOME = [{ paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }];
+const conversation = (value: string) => ({ agent: "claude", source: "herdr:claude", kind: "id", value });
+const listedOn = (session: string) => ({ ...agent, workspace_id: "w1", agent: "claude", agent_status: "idle",
+  agent_session: conversation(session) }) as RawAgentSnapshot;
+
+async function switchedStore(t: test.TestContext, switches: readonly SavedSwitch[]) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-switch-age-"));
+  t.after(async () => await rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "agent-identities.json");
+  for (const [at, saved] of switches.entries()) {
+    await saveAgentSwitch(path, { cairnAgentId: `7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4${at}`, herdrSession: "default", agentKind: "claude",
+      tuple: conversation(saved.sessionId), lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1", switch: saved });
+  }
+  const stored = async () => {
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    return read.records.map((record) => record.switch);
+  };
+  return { path, stored };
+}
+
+void test("a republished list from before the switch decides nothing about it", async (t) => {
+  const { path, stored } = await switchedStore(t, [SAVED]);
+  const made = connectorLists(path);
+  t.after(async () => await made.connector.stop());
+  // What a republish does: the last list is stamped again, with no panes.
+  made.connector["decorateFeedEvent"]({ event: "agent.list", agents: [listedOn("session-1")] });
+  await made.list([listedOn("session-2")], HOME);
+  assert.deepEqual((await stored()).map((saved) => [saved?.state, saved?.reason]), [["waiting", undefined]]);
+});
+
+void test("a process that died after a list is called gone only once a later list is written", async (t) => {
+  const { path, stored } = await switchedStore(t, [{ ...SAVED, sessionId: "session-1" }]);
+  const made = connectorLists(path);
+  t.after(async () => await made.connector.stop());
+  // The list still shows Claude, and by the time the process is read another one holds its number.
+  made.state.startedAtMs = 999;
+  await made.list([listedOn("session-1")], HOME);
+  assert.equal(await waitUntil(() => made.state.reads.length > 0, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  await made.list([{ ...listedOn("x"), agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "other" } }], HOME);
+  assert.deepEqual((await stored()).map((saved) => [saved?.state, saved?.reason, saved?.goneAtMs]), [["closed", "conversation-changed", undefined]]);
+});
+
+void test("a failed write settles nothing, and one switch that cannot be read does not stop the next", async (t) => {
+  const one = await switchedStore(t, [{ ...SAVED, sessionId: "session-1" }]);
+  const made = connectorLists(one.path);
+  t.after(async () => await made.connector.stop());
+  made.state.failWrites = true;
+  made.state.now = 1;
+  await made.list([{ ...listedOn("session-1"), pane_id: "w1:p7" }], [{ paneId: "w1:p7", terminalId: "term-1", cwd: "/work" }]);
+  made.state.failWrites = false;
+  made.state.now = 2;
+  await made.list([listedOn("session-1")], HOME);
+  assert.equal(await waitUntil(() => made.state.reads.length > 0, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  assert.deepEqual(made.state.reads, [2]);
+
+  const two = await switchedStore(t, [{ ...SAVED, sessionId: "session-1", deadlineAtMs: 1 },
+    { ...SAVED, id: "switch-2", sessionId: "session-3", process: { pid: 12, startedAtMs: 100 }, deadlineAtMs: 1 }]);
+  const errors: unknown[] = [];
+  await settleAgentSwitches({ identities: { herdrSession: "default", read: async () => await readAgentIdentities(two.path),
+    updateSwitch: async (id, change) => await updateAgentSwitch(two.path, id, change) }, ...listsOf(), processExists: () => true, nowMs: () => 5, onError: (message) => errors.push(message),
+    readBirth: (pid) => pid === 12 ? Promise.resolve({ pid, startedAtMs: 100 }) : Promise.reject(new Error("unreadable")) });
+  assert.deepEqual([(await two.stored()).map((saved) => saved?.state), errors.length], [["waiting", "closed"], 1]);
 });

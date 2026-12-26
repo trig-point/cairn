@@ -714,8 +714,8 @@ void test("a switch's home follows the list while its agent is listed there, and
   const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: CLAUDE_SESSION,
     home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 5 } as const;
   const records = [record(CLAUDE_ID, "claude", CLAUDE_SESSION, { switch: saved })];
-  const decided = (agents: readonly RawAgentSnapshot[]) => stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default")
-    .decide!(records).filter((update) => "switchHome" in update || "switchClosed" in update);
+  const decided = (agents: readonly RawAgentSnapshot[]) => stampFeedEvent({ event: "agent.list", agents }, { kind: "ok", records }, "default",
+    () => undefined, { panes: [], run: undefined, counts: { since: new Map() }, nowMs: 0 }).decide!(records).filter((update) => "switchHome" in update || "switchClosed" in update);
   const moved = { ...agent("term-1", "w2:p3", "claude", CLAUDE_SESSION), cwd: "/work", foreground_cwd: "/work/tree" };
   assert.deepEqual(decided([moved]), [{ cairnAgentId: CLAUDE_ID, switchHome: { paneId: "w2:p3", terminalId: "term-1", cwd: "/work", agentFolder: "/work/tree" } }]);
   assert.deepEqual(decided([]), []);

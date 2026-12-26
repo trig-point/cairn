@@ -983,6 +983,7 @@ export class ActionExecutor {
   private readonly identities: ActionExecutorOptions["identities"];
   private settlingSwitches = false;
   private readonly switchReads = new Map<string, number>();
+  private readonly switchSeenDead = new Map<string, number>();
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
@@ -3719,7 +3720,7 @@ export class ActionExecutor {
   }
 
   /** Run with each complete list, so a switch whose agent never stopped is given up. */
-  public async settleSwitches(): Promise<void> {
+  public async settleSwitches(list: number, newestList: () => number): Promise<void> {
     const { identities, startProcessReader } = this;
     if (identities === undefined || startProcessReader === undefined || this.settlingSwitches) return;
     this.settlingSwitches = true;
@@ -3727,6 +3728,9 @@ export class ActionExecutor {
       await settleAgentSwitches({
         identities,
         lastReads: this.switchReads,
+        seenDead: this.switchSeenDead,
+        list,
+        newestList,
         onError: (message, error) => this.onDiagnostic(message, error),
         readBirth: async (pid) => await startProcessReader.readBirth(pid),
         processExists: (pid) => {

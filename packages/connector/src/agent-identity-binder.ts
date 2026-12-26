@@ -352,7 +352,7 @@ function attachmentUpdates(
     const missing = view.run?.missing?.has(cairnAgentId) === true;
     // An open switch starts its own agent, so its mark must not also hold a pane another agent now sits in.
     const switchOpen = record.switch !== undefined && record.switch.state !== "closed";
-    const homePaneId = missing ? view.run?.pane(cairnAgentId, view.panes)?.paneId ?? lastBoundPaneId : lastBoundPaneId;
+    const homePaneId = missing ? view.run?.pane(cairnAgentId, view.panes)?.paneId : lastBoundPaneId;
     if ((!missing || switchOpen) && homePaneId !== undefined && boundPanes.has(homePaneId)) {
       updates.push({ cairnAgentId, attached: null });
       continue;
@@ -515,10 +515,13 @@ export function stampFeedEvent(
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   const { hints, attachment } = recordChanges(agents, records, view, readings);
+  // A queued write reads the store later, where a switch may be newer than this list.
+  const asked = new Set(records.flatMap((record) => record.switch === undefined ? [] : [record.switch.id]));
   // The one place a list's changes are put together, so a new kind of change is written like the others.
   const judge = (now: readonly AgentIdentityRecord[]) => {
     const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
-    return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], ...switchUpdates(event.agents, now)] };
+    return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
+      ...view === undefined ? [] : switchUpdates(event.agents, now.filter((record) => asked.has(record.switch?.id ?? "")))] };
   };
   return {
     event: {
@@ -547,7 +550,9 @@ export function stampFeedEvent(
       return updates;
     },
     launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
-    sessionRotations: sessionRotations(agents, records, readings),
+    // Moving a record closes its switch, which only a fresh list may do.
+    sessionRotations: sessionRotations(agents, records, readings).filter((rotation) => view !== undefined
+      || (recordsById.get(rotation.cairnAgentId)?.switch?.state ?? "closed") === "closed"),
     attachments: attachment?.updates ?? [],
     ...(attachment === undefined ? {} : { goneSince: attachment.goneSince }),
   };

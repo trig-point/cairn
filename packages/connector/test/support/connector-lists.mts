@@ -14,13 +14,16 @@ import { shutdownFixture } from "./shutdown-fixture.mts";
  * connector writes it. The checked process is pid 11 started at 100; `state.startedAtMs` changes what a read finds.
  */
 export function connectorLists(path: string, overrides: Partial<FleetConnectorOptions> = {}) {
-  const state = { now: 0, startedAtMs: 100 as number | undefined };
+  const state = { now: 0, startedAtMs: 100 as number | undefined, reads: [] as number[], failWrites: false };
   const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude"] }] };
-  const reader = new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(state.startedAtMs) });
+  const reader = new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: (pid) => { if (pid === process.pid) state.reads.push(state.now); return Promise.resolve(state.startedAtMs); } });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
     onDiagnostic: () => undefined,
     startCodexThreadServer: () => { throw new Error("no Codex"); }, startMuseSessionServer: () => { throw new Error("no Muse"); } });
-  const hintWriter = new IdentityHintWriter(async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
+  const hintWriter = new IdentityHintWriter(async (updates) => {
+    if (state.failWrites) throw new Error("disk full");
+    await rewriteIdentityHints(path, updates);
+  }, () => undefined);
   const sockets = fakeSockets();
   let feed: FeedEventListener | undefined;
   const connector = shutdownFixture({

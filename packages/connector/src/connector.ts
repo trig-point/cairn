@@ -643,6 +643,7 @@ export class FleetConnector {
   private readonly herdrRun = new HerdrRun();
   private observeStarts: ReturnType<ActionExecutor["advertisedHelloActions"]>["observeManagedStarts"] | undefined;
   private latestAgentList: Extract<RawFeedEvent, { event: "agent.list" }> | undefined;
+  private freshLists = 0;
   private readonly unroutedGemini: UnroutedGemini | undefined;
   private readonly geminiSessions: GeminiSessionSync | undefined;
   private slashCommandsUnsubscribe: FeedUnsubscribe | undefined;
@@ -2342,10 +2343,11 @@ export class FleetConnector {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
         heldNow: () => this.geminiSessions?.lastHeld(rotation.launchTerminalId) })));
     }
-    // A process is called gone only on a list whose own changes are in the store.
-    if (event.event === "agent.list" && !early && store.kind === "ok") {
+    // A process is called gone only on a fresh list whose own changes are in the store.
+    if (event.event === "agent.list" && panes !== undefined && !early && store.kind === "ok") {
+      const list = ++this.freshLists;
       void Promise.all(writers.map(async (writer) => await writer.idle()))
-        .then(async () => { if (failed() === failedBefore) await this.actionExecutor?.settleSwitches(); });
+        .then(async () => { if (failed() === failedBefore) await this.actionExecutor?.settleSwitches(list, () => this.freshLists); });
     }
     return stamped.event;
   }
