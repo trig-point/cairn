@@ -1027,17 +1027,16 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
     if (refusal !== undefined) return refusal;
 
     const sequence = message.type === "session.prompt" ? this.#reservePromptSequence() : undefined;
-    const reconnectDeadline = this.#now() + this.#deliveryTimeoutMs;
     const sessionChainKey = JSON.stringify([message.nodeId, message.sessionId]);
     let lineOccupied = false;
-    const send = () => this.#enqueueSessionFrame(
+    const send = (reconnectDeadline = this.#now() + this.#deliveryTimeoutMs) => this.#enqueueSessionFrame(
       sessionChainKey,
       message.requestId,
       () => {
@@ -1050,7 +1049,7 @@ export class SessionInputHandler {
               ownerId,
               deliveryText,
               { reconnectDeadline, sequence, onLatePromptSettled, onPromptDelivered, signal, current, onPromptNotTyped, receiptOnly, ...dispatch,
-                onLineOccupied: () => { lineOccupied = true; },
+                onLineOccupied: () => { lineOccupied = true; dispatch.onLineOccupied?.(); },
                 onPromptWriteIssued: observeWireSend ? undefined : onPromptWriteIssued,
                 onWriteSent: observeWireSend ? onPromptWriteIssued : undefined },
               origin,
@@ -1070,13 +1069,14 @@ export class SessionInputHandler {
 
   /**
    * Why nothing but the operator's own input may be typed at this session now, read from its screen; undefined when
-   * it may. A working agent takes text as it comes. Delivery refuses a gone agent.
+   * it may. A working agent takes text as it comes. An agent that is not on the feed cannot be read.
    */
   public async occupiedLine(
     { nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>,
   ): Promise<string | undefined> {
     const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
-    if (session === undefined || this.#readScreen === undefined || this.#occupiedLineReason === undefined) return undefined;
+    if (this.#readScreen === undefined || this.#occupiedLineReason === undefined) return undefined;
+    if (session === undefined) return PANE_UNREAD_TEXT;
     const agent = this.#occupantOf(nodeId, session.occurrenceId);
     if (agent?.agentStatus === "working") return undefined;
     try {
@@ -2360,7 +2360,8 @@ export class SessionInputHandler {
       : await this.#readPromptBaseline(message, paneId, deliveryText, context);
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
     if (menuOpen === true && sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) {
-      context.onLineOccupied?.();
+      // Recent text can show a menu that the screen no longer does; waiting for the line would then never help.
+      if (await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
       return { count: createError(message.requestId, "operator-session-required",
         `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: a menu is open on screen`) };
     }

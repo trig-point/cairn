@@ -57,7 +57,8 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
 }
 
 /** The target's real terminal: what it shows now, and what Herdr says of it. */
-type Pane = { screen: string; kind: SupportedAgentKind; status: string; name?: string; sessionId?: null; clock: SteppedClock };
+type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: string; name?: string; sessionId?: null; clock: SteppedClock;
+  recent?: string; unreadable?: boolean; offFeed?: boolean; offline?: boolean; reconnected?: () => void };
 
 /**
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
@@ -72,10 +73,11 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
   return new SessionInputHandler({
     leases,
     ...(onFollowUpWritten === undefined ? {} : { onFollowUpWritten }),
-    locator: { locate: () => ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
-    occurrenceLocator: { locateOccurrence: () => ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
+    locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
+    occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
       ...(pane === undefined ? {} : { agentKind: pane.kind, agentStatus: pane.status, name: pane.name, ...(pane.sessionId === null ? { sessionId: null } : {}) }) }) },
-    ...(pane === undefined ? {} : { readScreen: () => Promise.resolve(pane.screen), occupiedLineReason }),
+    ...(pane === undefined ? {} : { readScreen: () => pane.unreadable ? Promise.reject(new Error("read failed")) : Promise.resolve(pane.screen), occupiedLineReason,
+      isConnectedFor: () => pane.offline !== true, onReconnect: (_nodeId: string, listener: () => void) => { pane.reconnected = listener; return () => undefined; } }),
     port: {
       sendText: (...callArguments) => remote.sendText(...callArguments),
       sendKeys: (...callArguments) => remote.sendKeys(...callArguments),
@@ -84,7 +86,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
         if (report === undefined) for (const listener of workingListeners) listener(true);
       },
     },
-    observer: { readRecent: () => { onRead?.(); return Promise.resolve(pane === undefined ? screen : stripVTControlCharacters(pane.screen)); } },
+    observer: { readRecent: () => { onRead?.(); return Promise.resolve(pane === undefined ? screen : stripVTControlCharacters(pane.recent ?? pane.screen)); } },
     activity: {
       watchSession: (_nodeId, _sessionId, listener) => {
         listener(report !== undefined);
@@ -96,7 +98,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     deliveryTimeoutMs: 60_000,
     pollIntervalMs: 60_000,
     observationLines: 40,
-    now: () => 0,
+    now: pane?.clock.clock ?? (() => 0),
     timer: pane?.clock.timer ?? (() => () => undefined),
     questionNeedsOpen: () => report?.questionOpen === true,
     ...(inputState === undefined ? {} : { inputStateFor: () => inputState }),
@@ -163,8 +165,8 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
       holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
-    feed: { locateSession: () => gone ? undefined : noticeTarget, locateOccurrence: () => gone ? undefined : { ...noticeTarget, paneId: PANE_ID },
-      rosterGenerationFor: () => 1, onRosterComplete: () => () => undefined, getRoster,
+    feed: { locateSession: () => gone || pane?.offFeed ? undefined : noticeTarget, locateOccurrence: () => gone || pane?.offFeed ? undefined : { ...noticeTarget, paneId: PANE_ID, agentKind: pane?.kind },
+      rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: () => () => undefined, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
     leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane),
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
@@ -442,6 +444,84 @@ void test("a held report ends as not sent only after 30 minutes, and its sender 
     await drainMicrotasks();
     assert.deepEqual([payloads, outcomes], [[], ["not-written"]], end);
   }
+});
+
+void test("a waiting report can be cancelled between two tries and while its target is off the feed", hang, async () => {
+  for (const moment of ["the line is empty, another sender has the agent", "the target is off the feed"] as const) {
+    const pane = restingPane("claude", readPromptFixture("claude-mac-typed-suggestion-ansi.txt"));
+    const { reports, payloads, clock, leases } = noticeReportPath("", false, true, () => [], pane);
+    const replies: ServerMessage[] = [];
+    const context = { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } };
+    reports.submit(reportMessage, context);
+    await drainMicrotasks();
+    const granted = replies.find(reply => reply.type === "lease.granted")!;
+    if (moment === "the target is off the feed") pane.offFeed = true;
+    else {
+      pane.screen = CLAUDE_EMPTY;
+      leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, "another sender", "claim-2");
+    }
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.equal(reports.release({ type: "lease.release", requestId: "release-1", nodeId: NODE_ID, sessionId: SESSION_ID, epoch: granted.epoch }, context), true, moment);
+    assert.match(JSON.stringify(replies.at(-1)), /Report canceled/u, moment);
+    assert.deepEqual(payloads, [], moment);
+  }
+});
+
+void test("a waiting report stays held while its target cannot be read, and ends when its target is gone", hang, async () => {
+  for (const trouble of ["off the feed", "a failed read", "gone"] as const) {
+    const pane = restingPane("claude", readPromptFixture("claude-mac-typed-suggestion-ansi.txt"));
+    const { reports, payloads, clock, connect } = noticeReportPath("", false, true, () => [], pane);
+    const replies: ServerMessage[] = [];
+    reports.submit(reportMessage, { ...senderContext, send: reply => { replies.push(reply); } });
+    await drainMicrotasks();
+    if (trouble === "gone") connect({ targetGone: true });
+    else Object.assign(pane, trouble === "off the feed" ? { offFeed: true } : { unreadable: true });
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    Object.assign(pane, { offFeed: false, unreadable: false });
+    connect({ targetGone: trouble === "gone" });
+    await drainMicrotasks();
+    assert.equal(replies.filter(reply => reply.type === "lease.granted").length, 1, `${trouble}: no try before the line is read`);
+    pane.screen = CLAUDE_EMPTY;
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.deepEqual(payloads, trouble === "gone" ? [] : [sentReport], trouble);
+    if (trouble === "gone") assert.partialDeepStrictEqual(replies.at(-1), { type: "error", code: "not-found" });
+  }
+});
+
+void test("a report refused for anything but a readable occupied line ends at once", hang, async () => {
+  const draft = readPromptFixture("claude-mac-typed-suggestion-ansi.txt");
+  for (const [label, questionOpen, pane] of [
+    ["a question that must be opened first", true, restingPane("codex", CODEX_EMPTY)],
+    ["a menu only in the recent text", false, { ...restingPane("claude", CLAUDE_EMPTY), recent: MODEL_PICKER }],
+    ["an agent of unknown kind", false, { ...restingPane("claude", draft), kind: undefined }],
+  ] as const) {
+    const { reports, payloads, clock } = noticeReportPath("", questionOpen, true, () => [], pane);
+    const replies: ServerMessage[] = [];
+    reports.submit(reportMessage, { ...senderContext, send: reply => { replies.push(reply); } });
+    await drainMicrotasks();
+    assert.partialDeepStrictEqual(replies.at(-1), { type: "error", code: "operator-session-required" }, label);
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.deepEqual([payloads, replies.filter(reply => reply.type === "lease.granted").length], [[], 1], label);
+  }
+});
+
+void test("a held first brief waits for a connector that redials long after the first try", hang, async () => {
+  const pane: Pane = { ...restingPane("codex", readPromptFixture("codex-0.174.0-draft-ansi.txt")), name: "lane" };
+  const { remote, payloads } = remotePort({ outcome: "ok" });
+  void handlerOver(remote, "waiting", "", undefined, undefined, undefined, pane).handleClientMessage(promptMessage("occurrence-a"), OWNER_ID,
+    undefined, undefined, new AbortController().signal, "automation", undefined, undefined, undefined, { kickoff: true });
+  await drainMicrotasks();
+  Object.assign(pane, { offline: true, screen: CODEX_EMPTY });
+  pane.clock.advance(60_000);
+  await drainMicrotasks();
+  pane.offline = false;
+  pane.reconnected?.();
+  await drainMicrotasks();
+  assert.equal(payloads.length, 1);
 });
 
 void test("a notice is typed while an earlier report waits for the same input line", hang, async () => {

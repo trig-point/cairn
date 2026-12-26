@@ -141,7 +141,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
     unsupportedClose?: true;
-    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer">;
+    timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer" | "drainTimer">;
     diagnostics?: string[];
     parentSet?: true;
     closesLanes?: true;
@@ -1519,6 +1519,24 @@ void test("a report to an idle agent whose screen holds a draft waits and is not
   await waitFor(() => typed() || lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held or typed");
   assert.equal(typed(), false);
   assert.partialDeepStrictEqual(await reportStatus(lane, "00000021"), { status: "queued", held: true });
+});
+
+void test("a held report is answered as not sent before the stopping host closes its sender's socket", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
+  let endDrain: (() => void) | undefined;
+  const world = await startWorld(context, undefined, { screenOf: () => draft, timing: { drainTimer: (callback) => { endDrain = callback; return () => undefined; } } });
+  const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  const answeredBeforeClose = new Promise<boolean>((resolve) => {
+    lane.socket.once("close", () => resolve(replyTo(lane.messages, reportRequest, "error") !== undefined));
+  });
+  laneReport(lane, "00000022");
+  await waitFor(() => lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held");
+  const closing = world.sidecar.close();
+  await waitFor(() => endDrain !== undefined, "the shutdown drain starts");
+  endDrain?.();
+  assert.equal(await withTestDeadline(answeredBeforeClose, "the lane socket closes"), true);
+  assert.partialDeepStrictEqual(replyTo(lane.messages, reportRequest, "error"), { code: "no-lease" });
+  await withTestDeadline(closing, "the sidecar closes");
 });
 
 void test("a fresh report claim and delivery reuse the acknowledged fence and settle once with no pending reply", async (context) => {
