@@ -3,9 +3,16 @@ import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_p
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { runWindowsGate } from "../src/windows-gate.mts";
+
+// The machine's own `task-ledger` must never be found: a test would wait in the real line.
+const withoutLedger = (path: string): string => path.split(delimiter)
+  .filter((folder) => !["", ".cmd", ".exe"].some((extension) => existsSync(join(folder, `task-ledger${extension}`))))
+  .join(delimiter);
 
 function runHook(command: string, args: string[], env: SpawnSyncOptionsWithStringEncoding["env"]) {
   return spawnSync(command, args, {
@@ -36,7 +43,8 @@ void test("the native Windows hook runs build and typecheck and forwards success
     for (const status of [0, 23]) {
       const result = runHook("git", ["-c", "core.hooksPath=.githooks", "hook", "run", "pre-push"], {
         ...inherited,
-        PATH: [directory, dirname(process.execPath), inheritedPath].join(delimiter),
+        HOME: directory,
+        PATH: [directory, dirname(process.execPath), withoutLedger(inheritedPath)].join(delimiter),
         TURBO_CACHE_DIR: directory,
         FIXTURE_TURBO_STATUS: String(status),
       });
@@ -79,10 +87,90 @@ void test("the Windows gate fails when a descendant keeps Turbo stdout open", (c
   const platform = "data:text/javascript,Object.defineProperty(process,'platform',{value:'win32'})";
   const hook = fileURLToPath(new URL("../../../.githooks/pre-push-gate.mts", import.meta.url));
   const result = runHook(process.execPath, ["--import", platform, hook], {
-    ...process.env, npm_execpath: fixture, TURBO_CACHE_DIR: directory,
+    ...process.env, npm_execpath: fixture, TURBO_CACHE_DIR: directory, HOME: directory,
+    PATH: withoutLedger(process.env.PATH ?? ""),
   });
   assert.ok(existsSync(pidFile), result.stderr);
   assert.ifError(result.error);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /Turbo stdout stayed open after exit/u);
+});
+
+// A `task-ledger` that waits in line until `go` exists, and a `pnpm` that is the check.
+function ledgerFixture(context: TestContext, check: string) {
+  const directory = mkdtempSync(join(tmpdir(), "pre-push line "));
+  const at = (name: string): string => join(directory, name);
+  context.after(() => {
+    try {
+      if (existsSync(at("running"))) process.kill(Number(readFileSync(at("running"), "utf8")), "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+    rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  writeFileSync(at("task-ledger.cmd"), '@node "%~dp0ledger.cjs" %*\r\n');
+  writeFileSync(at("ledger.cjs"), `
+    const fs = require("node:fs"), path = require("node:path");
+    const all = process.argv.slice(2);
+    fs.writeFileSync(path.join(__dirname, "asked"), JSON.stringify(all));
+    if (process.env.FIXTURE_REFUSE) { console.error("task-ledger: refused; the command did not start"); process.exit(75); }
+    const [command, ...rest] = all.slice(all.indexOf("--") + 1);
+    const go = setInterval(() => {
+      if (!fs.existsSync(path.join(__dirname, "go"))) return;
+      clearInterval(go);
+      process.exitCode = require("node:child_process").spawnSync(command, rest, { stdio: "inherit", windowsHide: true }).status;
+    }, 10);
+  `);
+  writeFileSync(at("pnpm.cmd"), '@node "%~dp0check.cjs" %*\r\n');
+  writeFileSync(at("check.cjs"), check);
+  const environment: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !["path", "npm_execpath"].includes(key.toLowerCase()))),
+    HOME: directory,
+    PATH: [directory, dirname(process.execPath), withoutLedger(process.env.PATH ?? "")].join(delimiter),
+  };
+  // Real turns of the event loop, because the timers are the test's to step.
+  const appears = async (name: string): Promise<void> => {
+    while (!existsSync(at(name))) {
+      context.signal.throwIfAborted();
+      await new Promise(setImmediate);
+    }
+  };
+  return { at, environment, appears, go: () => writeFileSync(at("go"), "") };
+}
+
+const windowsOnly = { skip: process.platform !== "win32", timeout: readTestTimeout(undefined, "hangCeilingMs") };
+const drain = (output: Readable): void => { output.resume(); };
+
+void test("a wait in line longer than the ceiling does not end the push, and exit code 1 of the check arrives", windowsOnly, async (context) => {
+  const f = ledgerFixture(context, "process.exitCode = 1;");
+  context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const result = runWindowsGate(["turbo"], f.environment, drain, 1_000);
+  await f.appears("asked");
+  context.mock.timers.tick(100_000);
+  f.go();
+  assert.equal(await result, 1);
+  assert.deepEqual(JSON.parse(readFileSync(f.at("asked"), "utf8")).slice(0, 6), ["run", "--kind", "gate", "--label", "pre-push", "--"]);
+});
+
+void test("a check that hangs after its start ends at the ceiling with all it started", windowsOnly, async (context) => {
+  const f = ledgerFixture(context, 'require("node:fs").writeFileSync(require("node:path").join(__dirname, "running"), String(process.pid)); setInterval(() => {}, 1000);');
+  context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const result = runWindowsGate(["turbo"], f.environment, drain, 1_000);
+  const refused = assert.rejects(result, /Turbo exceeded the pre-push hang ceiling/u);
+  f.go();
+  await f.appears("running");
+  context.mock.timers.tick(100);
+  context.mock.timers.tick(1_000);
+  await refused;
+  const check = Number(readFileSync(f.at("running"), "utf8"));
+  const alive = (): boolean => { try { return process.kill(check, 0); } catch { return false; } };
+  while (alive()) {
+    context.signal.throwIfAborted();
+    await new Promise(setImmediate);
+  }
+});
+
+void test("a refused start arrives as 75", windowsOnly, async (context) => {
+  const f = ledgerFixture(context, "");
+  assert.equal(await runWindowsGate(["turbo"], { ...f.environment, FIXTURE_REFUSE: "1" }, drain, 1_000), 75);
 });
