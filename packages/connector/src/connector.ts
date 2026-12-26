@@ -795,22 +795,7 @@ export class FleetConnector {
     this.startAttempts = starts.startAttempts;
     this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
     this.geminiSessions = this.createGeminiSessionSync(daemonClient);
-    const { agentIdentities, processTable } = options;
-    const attempts = this.startAttempts;
-    if (agentIdentities !== undefined && processTable !== undefined && attempts !== undefined && daemonClient !== undefined) {
-      this.restoredWorkspaces = new RestoredWorkspaces({
-        clock: options.actionClock ?? monotonicNowMs, wallClock: () => Date.now(), windows: processTable.platform === "windows",
-        table: async () => await this.readCleanupTable(processTable),
-        session: agentIdentities.port.herdrSession,
-        identities: async () => {
-          await agentIdentities.hintWriter.idle();
-          await agentIdentities.processes?.rotations.idle();
-          return await agentIdentities.port.read();
-        },
-        hasAttempt: (paneId, generation) => attempts.hasAvailablePane(paneId, generation),
-        log: this.onDiagnostic,
-      });
-    }
+    this.restoredWorkspaces = this.createRestoredWorkspaces(daemonClient);
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
@@ -878,7 +863,7 @@ export class FleetConnector {
           sessionTokens: options.sessionTokens,
           commandProof: options.commandProof,
           ...processTableOptions(options),
-          ...(this.restoredWorkspaces === undefined ? {} : { restoredWorkspaces: this.restoredWorkspaces }),
+          ...this.restoredWorkspaceActionOptions(),
           ...launchOptions(options),
           ...transcriptOptions(options),
           ...gatewayKeyOptions(options),
@@ -1167,6 +1152,29 @@ export class FleetConnector {
 
   private geminiLockOptions() {
     return { geminiHome: this.geminiHome(), onDiagnostic: this.onDiagnostic };
+  }
+
+  private createRestoredWorkspaces(daemonClient: FleetConnectorOptions["daemonClient"]): RestoredWorkspaces | undefined {
+    const { agentIdentities, processTable, actionClock } = this.options;
+    const attempts = this.startAttempts;
+    if (agentIdentities === undefined || processTable === undefined || attempts === undefined || daemonClient === undefined) return undefined;
+    return new RestoredWorkspaces({
+      clock: actionClock ?? monotonicNowMs, wallClock: () => Date.now(), windows: processTable.platform === "windows",
+      table: async () => await this.readCleanupTable(processTable),
+      session: agentIdentities.port.herdrSession,
+      identities: async () => {
+        await agentIdentities.hintWriter.idle();
+        await agentIdentities.processes?.rotations.idle();
+        return await agentIdentities.port.read();
+      },
+      hasAttempt: (paneId, generation) => attempts.hasAvailablePane(paneId, generation),
+      log: this.onDiagnostic,
+    });
+  }
+
+  private restoredWorkspaceActionOptions(): Pick<ActionExecutorOptions, "restoredWorkspaces"> {
+    const { restoredWorkspaces } = this;
+    return restoredWorkspaces === undefined ? {} : { restoredWorkspaces };
   }
 
   private async readCleanupTable(port: NonNullable<FleetConnectorOptions["processTable"]>): Promise<ProcessTableRead> {

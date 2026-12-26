@@ -145,40 +145,52 @@ export class RestoredWorkspaces {
       && !this.decided.has(pane.terminalId) && this.baselines.get(pane.terminalId)?.ready !== true);
     if (pending.length === 0 || !current()) return;
     const table = await this.readTable();
+    for (const pane of this.panesForTextRead(pending)) {
+      if (!current() || await this.readPaneText(pane, request, current, table) === "stop") return;
+    }
+  }
+
+  private panesForTextRead(pending: readonly Pane[]): Pane[] {
     const second = pending.filter(pane => this.baselines.has(pane.terminalId));
     const others = pending.filter(pane => !this.baselines.has(pane.terminalId));
     const start = others.length === 0 ? 0 : this.firstTextCursor % others.length;
     const batch = [...others.slice(start), ...others.slice(0, start), ...second].slice(0, FIRST_TEXTS_PER_LIST);
     this.firstTextCursor += Math.min(others.length, batch.length);
-    for (const pane of batch) {
-      if (!current()) return;
-      const first = this.baselines.get(pane.terminalId);
-      const deadline = first === undefined ? FIRST_TEXT_UNTIL_MS : CONFIRM_TEXT_UNTIL_MS;
-      if (this.serverStartedAtMs !== undefined && this.ports.wallClock() - this.serverStartedAtMs > deadline) continue;
-      try {
-        const info = await readProcess(request, pane);
-        if (info === undefined) continue;
-        if (!current()) return;
-        const { shell, server } = this.shellServer(info, table);
-        const startedAtMs = server.startedAtMs;
-        this.serverStartedAtMs ??= startedAtMs;
-        const age = this.ports.wallClock() - startedAtMs;
-        if (age < FIRST_TEXT_FROM_MS || age > CONFIRM_TEXT_UNTIL_MS) return;
-        if (age > deadline) continue;
-        this.checkIdleShell(info, table, shell, startedAtMs);
-        const text = await readText(request, pane);
-        if (!current() || this.ports.wallClock() - startedAtMs > deadline) continue;
-        if (first === undefined) this.baselines.set(pane.terminalId, { startedAtMs, text, ready: false });
-        else if (first.startedAtMs !== startedAtMs) this.finish(pane, "kept", "shell changed", false);
-        else if (first.text !== text) this.finish(pane, "kept", "text changed", false);
-        else this.baselines.set(pane.terminalId, { ...first, ready: true });
-      } catch (error) {
-        if (!(error instanceof KeepPane)) throw error;
-        if (!error.retry && this.ports.wallClock() - (this.serverStartedAtMs ?? Infinity) >= FIRST_TEXT_FROM_MS) {
-          this.finish(pane, "kept", error.message, false);
-        }
+    return batch;
+  }
+
+  private async readPaneText(pane: Pane, request: Read, current: () => boolean,
+    table: readonly ProcessTableRow[]): Promise<"stop" | void> {
+    const first = this.baselines.get(pane.terminalId);
+    const deadline = first === undefined ? FIRST_TEXT_UNTIL_MS : CONFIRM_TEXT_UNTIL_MS;
+    if (this.serverStartedAtMs !== undefined && this.ports.wallClock() - this.serverStartedAtMs > deadline) return;
+    try {
+      const info = await readProcess(request, pane);
+      if (info === undefined) return;
+      if (!current()) return "stop";
+      const { shell, server } = this.shellServer(info, table);
+      const startedAtMs = server.startedAtMs;
+      this.serverStartedAtMs ??= startedAtMs;
+      const age = this.ports.wallClock() - startedAtMs;
+      if (age < FIRST_TEXT_FROM_MS || age > CONFIRM_TEXT_UNTIL_MS) return "stop";
+      if (age > deadline) return;
+      this.checkIdleShell(info, table, shell, startedAtMs);
+      const text = await readText(request, pane);
+      if (!current() || this.ports.wallClock() - startedAtMs > deadline) return;
+      this.recordText(pane, first, { startedAtMs, text, ready: false });
+    } catch (error) {
+      if (!(error instanceof KeepPane)) throw error;
+      if (!error.retry && this.ports.wallClock() - (this.serverStartedAtMs ?? Infinity) >= FIRST_TEXT_FROM_MS) {
+        this.finish(pane, "kept", error.message, false);
       }
     }
+  }
+
+  private recordText(pane: Pane, first: Baseline | undefined, reading: Baseline): void {
+    if (first === undefined) this.baselines.set(pane.terminalId, reading);
+    else if (first.startedAtMs !== reading.startedAtMs) this.finish(pane, "kept", "shell changed", false);
+    else if (first.text !== reading.text) this.finish(pane, "kept", "text changed", false);
+    else this.baselines.set(pane.terminalId, { ...first, ready: true });
   }
 
   private async close(pane: Candidate, generation: number, request: Read, current: () => boolean): Promise<void> {

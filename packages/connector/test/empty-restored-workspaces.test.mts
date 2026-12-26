@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { parseConnectorFrame, serializeFrame } from "@cairn/contract/fleet";
-import { HerdrDaemonResponseError } from "@cairn/herdr-client";
+import { HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import { LocalResumeRefusal } from "../src/local-resume.ts";
 import type { AgentIdentityRecord, SavedSwitch } from "../src/agent-identities.ts";
@@ -48,6 +48,22 @@ async function world(context: test.TestContext, dead = false, two = false) {
   const decided = Promise.withResolvers<string>();
   const closed = Promise.withResolvers<void>();
   const source = { ...pane, ...(dead ? { restoreError: "Saved directory is unavailable" } : {}) };
+  async function readPane(paneId: unknown) {
+    if (readGate?.final === inFinalCheck) { readGate.entered(); await readGate.release; }
+    if (paneId === other.paneId) return { pane: { pane_id: other.paneId, terminal_id: other.terminalId,
+      workspace_id: other.workspaceId, focused: false } };
+    if (inFinalCheck && ++checkedPanes > 1 && changes.lastPane !== undefined) return { pane: changes.lastPane };
+    return { pane: { ...changes.finalPane, ...(dead ? { restore_error: source.restoreError, focused: true } : {}) } };
+  }
+  async function closePane(paneId: unknown, options: DaemonRequestOptions | undefined) {
+    finalChecks += 1;
+    checkedPanes = 0;
+    inFinalCheck = true;
+    try { await options?.beforeWrite?.(); } finally { inFinalCheck = false; finalFinished += 1; }
+    assert.equal(options?.admission?.admit().kind, "ok");
+    close.push(String(paneId));
+    return {};
+  }
   const work = connectorLists(path, {
     startAttemptStateRoot: root,
     githubLaneReady: () => true,
@@ -81,12 +97,7 @@ async function world(context: test.TestContext, dead = false, two = false) {
           inFinalCheck ? changes.finalWorkspace : { workspace_id: pane.workspaceId, label, pane_count: 1 },
           ...(two ? [{ workspace_id: other.workspaceId, label, pane_count: 1 }] : []),
         ] };
-        case "pane.get":
-          if (readGate?.final === inFinalCheck) { readGate.entered(); await readGate.release; }
-          if (params.pane_id === other.paneId) return { pane: { pane_id: other.paneId, terminal_id: other.terminalId,
-            workspace_id: other.workspaceId, focused: false } };
-          if (inFinalCheck && ++checkedPanes > 1 && changes.lastPane !== undefined) return { pane: changes.lastPane };
-          return { pane: { ...changes.finalPane, ...(dead ? { restore_error: source.restoreError, focused: true } : {}) } };
+        case "pane.get": return await readPane(params.pane_id);
         case "agent.list": return { agents: changes.finalAgent ? [{ ...wirePane, agent: "claude", agent_status: "working" }] : [] };
         case "pane.process_info":
           processReads += 1;
@@ -98,14 +109,7 @@ async function world(context: test.TestContext, dead = false, two = false) {
           if (!inFinalCheck) firstTexts += 1;
           if (textReplyAt !== undefined) wallNow = wallStart + textReplyAt;
           return { read: { text: changes.text } };
-        case "pane.close":
-          finalChecks += 1;
-          checkedPanes = 0;
-          inFinalCheck = true;
-          try { await options?.beforeWrite?.(); } finally { inFinalCheck = false; finalFinished += 1; }
-          assert.equal(options?.admission?.admit().kind, "ok");
-          close.push(String(params.pane_id));
-          return {};
+        case "pane.close": return await closePane(params.pane_id, options);
         default: throw new Error(`Unexpected request ${method}`);
       }
     } },
