@@ -77,3 +77,17 @@ void test("a machine with no paid lane lists as before", async (t) => {
   assert.deepEqual(lane.list(), { key: undefined, record: undefined });
   assert.deepEqual(lane.said, []);
 });
+
+void test("a saved switch on the listed agent reaches its row", async (t) => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "cairn-switch-row-"));
+  t.after(() => rm(stateRoot, { recursive: true, force: true }));
+  let listener: FeedEventListener | undefined;
+  const daemon: DaemonFeedSource = { nodeId: "host-node", heartbeatIntervalMs: 2_000,
+    subscribe: (next: FeedEventListener, lifecycle: FeedSourceLifecycle) => { listener = next; lifecycle.open(1); return () => undefined; } };
+  const consumer = new FeedConsumer([daemon], { heartbeatSilenceMs: 60_000 });
+  consumer.start();
+  t.after(() => consumer.close());
+  const saved = { id: "switch-1", permissionMode: "bypass", state: "waiting" } as const;
+  listener?.({ event: "agent.list", agents: [{ ...AGENT, agent_switch: saved }] });
+  assert.deepEqual(consumer.getRoster()[0]?.message.agentSwitch, saved);
+});
