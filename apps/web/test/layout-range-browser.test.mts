@@ -300,7 +300,7 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
     const changes = {
       ready: {},
       noImages: { attachmentsAvailable: false },
-      asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question },
+      asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question ?? null },
       stale: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "stale" as const } },
     }[next];
     await act(() => held.surfaceRoot!.render(createElement(AgentSurface, {
