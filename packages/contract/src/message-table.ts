@@ -2016,6 +2016,9 @@ export const wireMessageTable = {
       nodeId: { ...nodeIdField, optional: true },
       // Needs nodeId; the host refuses one without it.
       dismiss: { ...nonEmptyStringField, optional: true },
+      // Both, with nodeId: act on that saved switch, then answer with the machine's list.
+      switchId: { ...nonEmptyStringField, optional: true },
+      switchStep: { kind: "enum", values: ["start", "cancel"], optional: true },
     },
   },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the
@@ -3074,6 +3077,8 @@ export const wireMessageTable = {
       epoch: epochField,
       sequence: sequenceField,
       full: paneFrameFullField,
+      // A repaint of the whole screen sent with full false: the page draws it at its own geometry.
+      redraw: { kind: "literal", value: true, optional: true },
       geometry: paneGeometryField,
       epochReason: paneEpochReasonField,
       data: base64BytesField,
@@ -3163,6 +3168,8 @@ export const wireMessageTable = {
             reason: { ...nonEmptyStringField, optional: true },
             /** Why a dismissal took nothing away. */
             refused: { ...nonEmptyStringField, optional: true },
+            /** Nobody knows whether the switch step was done. */
+            unconfirmed: { kind: "boolean", optional: true },
             entries: {
               kind: "array",
               optional: true,

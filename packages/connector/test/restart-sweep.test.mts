@@ -1710,6 +1710,26 @@ void test("an open switch keeps its row when its agent is not on the missing lis
   assert.deepEqual([await made.standing(), made.state.started], [["closed", "cancelled", undefined], []]);
 });
 
+void test("a switch stopped as mode unread reads as an unconfirmed start once its process is gone", async (context) => {
+  for (const [sessions, reason] of [
+    [() => Promise.resolve(new Set<string>()), "start-unconfirmed"],
+    [() => Promise.reject(new Error("unread")), "mode-unread"],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch({ state: "stopped", reason: "mode-unread" }), { liveClaudeSessions: sessions });
+    await made.list([shellPane()]);
+    assert.deepEqual([await made.standing(), made.state.started], [["stopped", reason, undefined], []]);
+  }
+});
+
+void test("after a Herdr restart an open switch's row names the pane that holds its agent", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "stopped", reason: "start-unconfirmed",
+    home: { paneId: "w1:p1", terminalId: "old-1", cwd: FOLDER } }), {}, [handStarted]);
+  await made.list([shellPane()]);
+  const answer = await made.sweep.answer();
+  assert.ok(answer.state === "listed");
+  assert.deepEqual(answer.entries.map((entry) => [entry.reason, entry.paneId]), [["switch open", "w1:p1"]]);
+});
+
 void test("a second switch in the same pane is started after the first is done, past older records of the terminal", async (context) => {
   const live = new Set<string>();
   const first = record(1, { lastBoundTerminalId: "new-1" });

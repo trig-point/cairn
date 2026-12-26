@@ -179,14 +179,23 @@ function unqualifiedReason(found: ReadonlySet<string>, startMissing: boolean): s
 // A todo_list is Codex's own plan: it runs nothing.
 const quietCodexItems = ["reasoning", "agent_message", "todo_list"];
 
+// Codex adds these to any seat that has an MCP server, and has no switch for them.
+const codexResourceTools = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
+
 function codexToolUse(event: Json, tools: readonly string[]): string | undefined {
   if (event.type !== "item.started" && event.type !== "item.completed") return undefined;
   const item = record(event.item);
+  // tools is non-empty only when committed_view is the seat's one server.
+  const resourceTool = tools.length > 0 && codexResourceTools.includes(String(item?.tool));
   if (item?.type === "mcp_tool_call") {
+    // A list call that names no server is reported under "codex"; a read always names its server.
+    const listsAll = item.server === "codex" && item.tool !== "read_mcp_resource";
+    if (resourceTool && (item.server === committedServerName || listsAll)) return undefined;
     const name = `mcp__${String(item.server)}__${String(item.tool)}`;
     return tools.includes(name) ? undefined : surprise("tool", name);
   }
-  if (item?.type === "tool_call") return surprise("item tool_call", item.tool);
+  // Codex reports a resource call that failed before dispatch this way, naming no server.
+  if (item?.type === "tool_call") return resourceTool ? undefined : surprise("item tool_call", item.tool);
   // Codex reports a switch to another model as an error item, so error items stay refused: this review may not be the model's own.
   if (item?.type === "error" && String(item.message).startsWith("model rerouted: ")) return "item error (another model answered)";
   return quietCodexItems.includes(String(item?.type)) ? undefined : surprise("item", item?.type);
@@ -228,7 +237,8 @@ function createToolTally() {
   return {
     record(event: Json): void {
       const item = event.type === "item.completed" ? record(event.item) : undefined;
-      if (item?.type === "mcp_tool_call" && item.server === committedServerName) count(item.id, String(item.tool));
+      if (item?.type === "mcp_tool_call" && item.server === committedServerName &&
+          !codexResourceTools.includes(String(item.tool))) count(item.id, String(item.tool));
       const content = record(event.message)?.content;
       if (event.type !== "assistant" || !Array.isArray(content)) return;
       for (const entry of content) {

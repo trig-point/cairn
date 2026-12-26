@@ -4,6 +4,7 @@ import { WebSocket, type RawData } from "ws";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { DEFAULT_RELAY_TIMINGS, MODEL_RELAY_CONNECTION_IDS_PARAMETER, MODEL_RELAY_POOL_PATH, MODEL_RELAY_REVIEW_POOL_PATH, parseControlFrame, parseReviewControlFrame, refusalOf, sendControl, toBuffer, type ControlFrame, type ModelOpenFrame, type PoolConnectionIds, type RelayClock, type ReviewControlFrame } from "@cairn/model-relay";
 import { bridgeRelayLeg, RelayDialLog, relayWebSocket, terminateRelaySockets, watchHeartbeats, type BridgeState, type RelayRefusal } from "./bridge.ts";
+import { openLaneIngress, type LaneIngress } from "./lane-ingress.ts";
 import { probeBalancerPort } from "./probe.ts";
 import { bridgeCounts } from "./client-ports.ts";
 
@@ -45,7 +46,8 @@ const dialLoopback: BalancerDial = (port) => connect({ host: "127.0.0.1", port, 
 /**
  * The gateway machine's side: keeps the relay's target of idle sockets open, replenishing in
  * parallel as each is consumed, and serves each open by connecting to the balancer's loopback port
- * before it answers `ready`, so no byte flows toward a balancer that is not there.
+ * before it answers `ready`, so no byte flows toward a balancer that is not there. A Gemini or
+ * Claude stream ends at a filter in front of that port: one balancer serves its management there, the other tunnels to it.
  */
 export class GatewayStreamPool {
   private readonly options: GatewayStreamPoolOptions;
@@ -56,6 +58,7 @@ export class GatewayStreamPool {
   private readonly serving = new Set<WebSocket>();
   private readonly bridges = new Set<BridgeState>();
   private target: number;
+  private readonly filters = new Map<ModelBalancerId, Promise<LaneIngress>>();
   private redialTimer: unknown;
   private redialDelay = POOL_REDIAL_INITIAL_MILLISECONDS;
   private stopped = false;
@@ -81,6 +84,7 @@ export class GatewayStreamPool {
     this.stopped = true;
     if (this.redialTimer !== undefined) this.options.clock.clearTimeout(this.redialTimer);
     await terminateRelaySockets([...this.idle, ...this.dialing, ...this.serving]);
+    for (const [balancer, opening] of this.filters) (await opening.catch((error: unknown) => { this.reportFilter(balancer, error); }))?.close();
   }
 
   private replenish(): void {
@@ -149,12 +153,31 @@ export class GatewayStreamPool {
   private admit(socket: WebSocket, balancer: ModelBalancerId, tagged?: PoolConnectionIds): void {
     const port = this.options.ports[balancer];
     if (port === undefined) return this.serve(socket, port);
-    void probeBalancerPort(balancer, port, this.options.clock, POOL_BALANCER_PROBE_MILLISECONDS).then((reach) => {
+    void probeBalancerPort(balancer, port, this.options.clock, POOL_BALANCER_PROBE_MILLISECONDS).then(async (reach) => {
+      const target = reach.reachable ? await this.filteredPort(balancer, port) : undefined;
       if (socket.readyState !== WebSocket.OPEN) return;
-      if (reach.reachable) return this.serve(socket, port, tagged);
+      if (reach.reachable && target !== undefined) return this.serve(socket, target, tagged);
       sendControl(socket, { type: "refused", reason: "balancer-unreachable" });
       socket.close(1000, "refused");
     });
+  }
+
+  /** One filter for all streams of a balancer; undefined when it cannot listen, so the stream is refused rather than sent on unfiltered. */
+  private async filteredPort(balancer: ModelBalancerId, port: number): Promise<number | undefined> {
+    if (balancer === "codex") return port;
+    if (this.stopped) return undefined;
+    const opening = this.filters.get(balancer) ?? openLaneIngress({ protocol: `${balancer}-relay`, upstreamPort: port, readKey: () => undefined });
+    this.filters.set(balancer, opening);
+    try { return (await opening).port; }
+    catch (error) {
+      this.filters.delete(balancer);
+      this.reportFilter(balancer, error);
+      return undefined;
+    }
+  }
+
+  private reportFilter(balancer: ModelBalancerId, error: unknown): void {
+    this.options.onDiagnostic?.(`model gateway: the ${balancer} filter could not listen (${error instanceof Error ? error.message : String(error)})`);
   }
 
   private serve(socket: WebSocket, port: number | undefined, tagged?: PoolConnectionIds): void {

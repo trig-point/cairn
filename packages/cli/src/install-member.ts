@@ -25,7 +25,7 @@ import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.t
 import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
 import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
-import { installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
+import { addGeminiPage, installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { addMemberCodexReader } from "./codex-usage-settings.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
@@ -67,15 +67,18 @@ export async function resolveMemberRegistryHelper(home: string, inspect: (path: 
 }
 
 type RegistryInstallContext = Pick<ResolvedMemberContext, "codexPort" | "environment" | "platform" | "warn" | "print" |
-  "progress" | "phases" | "signal" | "clock" | "runTool" | "nodeProgram" | "guidedSetup" | "writeOperations">;
+  "progress" | "phases" | "signal" | "clock" | "runTool" | "nodeProgram" | "guidedSetup" | "writeOperations" | "docker" | "modelGatewayRuntime">;
 
 async function applyMemberModelRegistry(plan: MemberConfigPlan, context: RegistryInstallContext): Promise<InstallOutcome> {
   const { paths, record, nodeId } = plan;
   const { environment, platform, warn, print, progress, phases, signal, clock, runTool, nodeProgram, guidedSetup, writeOperations, codexPort } = context;
-  // Codex's gateway default goes with every successful end of this step, the early ones too.
+  // Codex's gateway default and the Gemini page go with every successful end of this step, the early ones too.
   const finished = async (modelRegistry: "installed" | "skipped"): Promise<InstallOutcome> => {
     const reason = await applyMemberCodexDefault(plan, { codexPort, environment, platform, print, progress, phases, signal, clock, nodeProgram, writeOperations });
-    return reason === undefined ? { status: "written", configPath: paths.configPath, role: "member", nodeId, modelRegistry } : { status: "refused", reason };
+    if (reason !== undefined) return { status: "refused", reason };
+    const { plan: names, proveGeminiFilter } = context.modelGatewayRuntime ?? {};
+    await addGeminiPage({ adapter: context.docker, record, environment, print, progress, signal, name: names?.cliproxyName, prove: proveGeminiFilter });
+    return { status: "written", configPath: paths.configPath, role: "member", nodeId, modelRegistry };
   };
   if (guidedSetup === true && record.modelRegistry === "installed") return await finished("installed");
   let helper: string | undefined;

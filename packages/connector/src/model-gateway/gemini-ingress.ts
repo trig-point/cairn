@@ -17,15 +17,18 @@ const MODEL_PATH = /^\/v1beta\/models\/([a-z0-9.-]{1,64})(?::(generateContent|st
 // Inline media is part of the Gemini JSON API. Cap the decoded HTTP body at 16 MiB.
 export const GEMINI_BODY_LIMIT = 16 * 1024 * 1024;
 
+/** Exactly the native calls Cairn's agents make, compared before anything normalizes the path. The gateway's end of a relay stream asks this too. */
+export function geminiPathAllowed(method: string | undefined, path: string): boolean {
+  if (path === GEMINI_CATALOG_PATH) return method === METHODS.catalog;
+  const model = MODEL_PATH.exec(path);
+  return model !== null && MODELS.has(model[1] ?? "") && method === METHODS[(model[2] ?? "model") as keyof typeof METHODS];
+}
+
 function targetOf({ method, url }: IncomingMessage): string | undefined {
   if (url === undefined || /[\r\n#\\]/u.test(url)) return;
   const queryAt = url.indexOf("?");
   const path = queryAt < 0 ? url : url.slice(0, queryAt);
-  const catalog = path === GEMINI_CATALOG_PATH;
-  const model = catalog ? null : MODEL_PATH.exec(path);
-  if (!catalog && (model === null || !MODELS.has(model[1] ?? ""))) return;
-  const operation = catalog ? "catalog" : (model?.[2] ?? "model") as keyof typeof METHODS;
-  if (method !== METHODS[operation]) return;
+  if (!geminiPathAllowed(method, path)) return;
   const alt = new URLSearchParams(queryAt < 0 ? "" : url.slice(queryAt + 1)).getAll("alt");
   return alt.length === 1 && alt[0] === "sse" ? path + "?alt=sse" : path;
 }

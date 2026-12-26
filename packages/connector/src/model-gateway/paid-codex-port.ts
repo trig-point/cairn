@@ -5,7 +5,11 @@ import { transportDebugEnabled } from "@cairn/host-service";
 /** A request carries the whole conversation, images included. */
 export const PAID_CODEX_BODY_LIMIT = 32 * 1024 * 1024;
 const MODEL_LIST_LIMIT = 1024 * 1024;
-const TARGET = /^\/paid\/([^/]+)(\/v1\/(?:responses|responses\/compact|models))$/u;
+const TARGET = /^\/paid\/([^/]+)(\/v1\/.+)$/u;
+/** The method a paid Codex path takes on the balancer; undefined for any other path. The gateway's end of a relay stream asks this too. */
+export function paidCodexMethod(path: string): "GET" | "POST" | undefined {
+  return path === "/v1/models" ? "GET" : path === "/v1/responses" || path === "/v1/responses/compact" ? "POST" : undefined;
+}
 /** Headers of the lane's own connection or credential, which are not passed on. */
 const DROPPED = new Set(["authorization", "x-api-key", "x-goog-api-key", "proxy-authorization", "host", "connection", "keep-alive", "content-length",
   "transfer-encoding", "expect", "upgrade", "te", "trailer", "accept-encoding", "cookie"]);
@@ -77,8 +81,9 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
   async function forward(incoming: IncomingMessage, response: ServerResponse): Promise<void> {
     const [target = ""] = (incoming.url ?? "").split("?", 1);
     const [, name = "", path = ""] = TARGET.exec(target) ?? [];
-    const listing = path === "/v1/models";
-    if (!paidKeyName.safeParse(name).success || incoming.method !== (listing ? "GET" : "POST")) {
+    const method = paidCodexMethod(path);
+    const listing = method === "GET";
+    if (method === undefined || !paidKeyName.safeParse(name).success || incoming.method !== method) {
       return refuse(incoming, response, 403, "Paid Codex request refused");
     }
     // A web page can send here without asking first; Codex never sends an origin.

@@ -103,12 +103,15 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const { createMemoryHistory } = await load("/session-replacement-browser-harness.js") as typeof import("@tanstack/react-router");
     const history = createMemoryHistory({ initialEntries: [path] });
     window.terminalPage = {
-      agentFleet: (fields, listed = true, returned = false) => source.push({
+      agentFleet: (fields, listed = true, returned = false) => { source.push({
         ...initialAgents,
         agents: initialAgents.agents.filter((row) => listed || row.machine !== "orbit").map((row) =>
           returned && row.sessionId === "session-invoice-retry" ? { ...row, occurrenceId: "occurrence-returned" } : row),
         feeds: initialAgents.feeds.map((feed) => feed.machine === "orbit" ? { ...feed, ...fields } : feed),
-      }),
+        });
+        // The live transport makes this call when it takes in a listing.
+        sendTransport.keyboardStore.forgetDepartedStops(source.snapshot(), "orbit");
+      },
       ask: (questionId) => {
         const snapshot = createFixtureSnapshot("allLive");
         source.push({ ...snapshot, feeds: initialAgents.feeds, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }),

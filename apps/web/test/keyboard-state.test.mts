@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
+import { createFixtureSnapshot } from "../src/shared/fleet/fixtureSource.ts";
+import type { FleetSnapshot } from "../src/shared/fleet/model.ts";
 
 const keyboardKey = {
   nodeId: "machine-keyboard",
@@ -76,4 +78,61 @@ void test("keyboard outcomes expose pending, accepted, and refused states by ses
   store.clearRefusals(keyboardKey);
   assert.equal(store.pendingCount(keyboardKey), 0);
   assert.equal(store.lastOutcome(keyboardKey), null);
+});
+
+function completeList(...occurrenceIds: string[]): FleetSnapshot {
+  const agents = createFixtureSnapshot("allLive").agents.slice(0, 1);
+  return {
+    departures: [],
+    transport: { state: "live", since: null, reason: null },
+    feeds: [{ machine: keyboardKey.nodeId, feed: "live", since: null, rosterComplete: true }],
+    agents: occurrenceIds.flatMap((occurrenceId) => agents.map((row) => ({ ...row, machine: keyboardKey.nodeId, occurrenceId }))),
+  };
+}
+
+function stopStore(deadlines: (() => void)[] = []): KeyboardStateStore {
+  return new KeyboardStateStore({
+    scheduleDeadline: (_delayMs, callback) => {
+      deadlines.push(callback);
+      return () => undefined;
+    },
+  });
+}
+
+const firstPane = { ...keyboardKey, targetOccurrenceId: "occurrence-first" };
+
+void test("a Stop sent to a departed launch stops counting and reports nothing afterwards", () => {
+  const deadlines: (() => void)[] = [];
+  const store = stopStore(deadlines);
+  store.begin("stop", firstPane, undefined, true);
+
+  const incomplete = completeList();
+  assert.deepEqual(store.forgetDepartedStops({ ...incomplete, feeds: [] }, keyboardKey.nodeId), []);
+  assert.deepEqual(store.forgetDepartedStops(completeList("occurrence-returned"), keyboardKey.nodeId), ["stop"]);
+  assert.equal(store.pendingCount(keyboardKey), 0);
+  deadlines[0]?.();
+  assert.equal(store.markRequestRefused("stop", "late refusal"), false);
+  assert.equal(store.lastOutcome(keyboardKey), null);
+
+  store.markInputDropped(keyboardKey, "Not sent");
+  store.forgetDepartedStops(completeList("occurrence-returned"), keyboardKey.nodeId);
+  assert.equal(store.get(keyboardKey), "Not sent");
+});
+
+void test("an unconfirmed Stop notice leaves with its launch after the connection was reset", () => {
+  const store = stopStore();
+  store.begin("stop", firstPane, undefined, true);
+  store.markStopsUnconfirmed();
+  store.reset();
+  assert.equal(store.get(keyboardKey), "Stop unconfirmed");
+
+  store.forgetDepartedStops(completeList("occurrence-returned"), keyboardKey.nodeId);
+  assert.equal(store.get(keyboardKey), null);
+});
+
+void test("a Stop stays pending while its launch and another pane of the session are both listed", () => {
+  const store = stopStore();
+  store.begin("stop", firstPane, undefined, true);
+  assert.deepEqual(store.forgetDepartedStops(completeList("occurrence-first", "occurrence-second"), keyboardKey.nodeId), []);
+  assert.equal(store.pendingCount(keyboardKey), 1);
 });

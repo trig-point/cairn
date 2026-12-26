@@ -494,8 +494,6 @@ export const configSchemaForHome = (home?: string) => zod
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
         // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
         readyTicketNotices: zod.enum(["log", "send"]).optional(),
-        // Node IDs of the machines whose sent images the host never keeps.
-        sentImages: zod.object({ notKeptOn: zod.array(zod.string().trim().min(1)) }).strict().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
         webBuildDirectory: zod.string().min(1).optional(),
         // Absent on a sidecar that is not behind Cloudflare Access, which verifies no assertion and

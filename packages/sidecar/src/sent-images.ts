@@ -138,8 +138,6 @@ export type SentImageStoreOptions = Readonly<{
   directory: string;
   /** The delivery records, which say whose images are kept, the oldest first. */
   index: Readonly<{ keptDeliveries(): readonly KeptDelivery[]; markImagesGone(deliveryId: string): void }>;
-  /** Node IDs of the machines whose images are never kept. */
-  notKeptOn: readonly string[] | undefined;
   onDiagnostic: (message: string, error: unknown) => void;
   limitBytes?: number;
   startTimer?: StartTimer;
@@ -203,14 +201,14 @@ export class SentImageStore {
   }
 
   /** Resolves once the bytes are on the disk, or with every image not kept. It never rejects, so it cannot stop a prompt. */
-  public async save(deliveryId: string, nodeId: string, attachments: readonly EncodedPromptAttachment[]): Promise<readonly SentImageRow[]> {
+  public async save(deliveryId: string, attachments: readonly EncodedPromptAttachment[]): Promise<readonly SentImageRow[]> {
     const images = attachments.flatMap(({ data }, position) => {
       const bytes = Buffer.from(data, "base64");
       const type = promptImageTypeOf(bytes);
       return type === undefined ? [] : [{ number: position + 1, type, bytes }];
     });
     const files = images.map(({ number, bytes }) => ({ path: this.#path(deliveryId, number), bytes }));
-    const kept = this.#options.notKeptOn?.includes(nodeId) !== true && await this.#writeWithinLimit(deliveryId, files);
+    const kept = await this.#writeWithinLimit(deliveryId, files);
     return images.map(({ number, type, bytes }) => ({ number, type, sizeBytes: bytes.byteLength, state: kept ? "kept" : "not-kept" }));
   }
 
