@@ -11,6 +11,41 @@ export const TEST_FILE_DURATIONS_DIRECTORY = "test-file-durations";
 /** Names a JSON list of the files this run was given, so a run cut off midway can name the ones it never started. */
 export const TEST_FILE_PLAN_VARIABLE = "CAIRN_TEST_FILE_PLAN";
 export const TOUCHED_NIGHTLY_PROGRESS_SCOPE = "touched-nightly";
+/** Names the file the reporter writes its runner's verdict to, for a caller that must tell test failures from other exits. */
+export const TEST_VERDICT_FILE_VARIABLE = "CAIRN_TEST_VERDICT_FILE";
+/** The file that stands in for an lcov report whose coverage could not be measured; it holds the reason. */
+export const NOT_MEASURED_SUFFIX = ".not-measured";
+
+/**
+ * Green only with the run's final summary and no failure in any event. The counts alone are not enough, since a failed
+ * suite hook counts no test. The final summary's own success is ignored: a coverage error clears it.
+ */
+function testVerdict(): { observe: (event: TestEvent) => void; green: () => boolean } {
+  let failed = false;
+  let summed = false;
+  return {
+    observe(event) {
+      if (event.type === "test:fail" && !event.data.todo && !event.data.skip) failed = true;
+      if (event.type !== "test:summary") return;
+      const { file, success } = event.data;
+      // The runtime sends a failed count that Node's types leave out; a missing one is not green.
+      const counts = event.data.counts as typeof event.data.counts & { failed?: number };
+      if (file === undefined) summed = true;
+      if (counts.failed !== 0 || counts.cancelled !== 0 || (file !== undefined && !success)) failed = true;
+    },
+    green: () => summed && !failed,
+  };
+}
+
+function writeVerdict(path: string | undefined, green: boolean): string | undefined {
+  if (path === undefined) return undefined;
+  try {
+    writeFileSync(path, JSON.stringify({ pid: process.pid, green }));
+    return undefined;
+  } catch (error) {
+    return `TEST_VERDICT_UNAVAILABLE ${errorCode(error)}\n`;
+  }
+}
 
 function progressDirectory(runnerTemp: string, touchedNightly: boolean): string {
   const directory = join(runnerTemp, TEST_FILE_PROGRESS_DIRECTORY);
@@ -111,7 +146,9 @@ export default async function* reportTestFileProgress(source: AsyncIterable<Test
   const collectionErrors = new Map<string, string>();
   const opened = progress?.takeUnavailableLine();
   if (opened !== undefined) yield opened;
+  const verdict = testVerdict();
   for await (const event of source) {
+    verdict.observe(event);
     if (failuresFile !== undefined) {
       try { recordNightlyFailure(event, failuresFile, collectionErrors); }
       catch (error) { yield `TEST_FAILURE_REPORT_UNAVAILABLE ${errorCode(error)}\n`; failuresFile = undefined; }
@@ -122,6 +159,8 @@ export default async function* reportTestFileProgress(source: AsyncIterable<Test
     const unavailable = progress.takeUnavailableLine();
     if (unavailable !== undefined) yield unavailable;
   }
+  const unwritten = writeVerdict(process.env[TEST_VERDICT_FILE_VARIABLE], verdict.green());
+  if (unwritten !== undefined) yield unwritten;
   progress?.finish();
   const finished = progress?.takeUnavailableLine();
   if (finished !== undefined) yield finished;
