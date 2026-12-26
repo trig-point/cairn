@@ -1,5 +1,4 @@
-import {
-  renameSync } from "node:fs";
+import { renameSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

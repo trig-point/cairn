@@ -68,14 +68,14 @@ export type AgentIdentityRecord = Readonly<{
   switch?: SavedSwitch;
 }>;
 
+/** Where the agent is: it follows the list while the checked process lives there, and then stays. */
+type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
+
 /**
  * What the row shows, and what this machine needs to end the agent and start it again.
  * Cancel is refused only while something can still take effect: a start in `starting`, or a sent end
  * of a `waiting` agent not yet proved gone. Whoever stops waiting for a start moves it to `stopped`.
  */
-/** Where the agent is: it follows the list while the checked process lives there, and then stays. */
-type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
-
 export type SavedSwitch = AgentSwitch & Readonly<{
   sessionId: string;
   home: SwitchHome;
