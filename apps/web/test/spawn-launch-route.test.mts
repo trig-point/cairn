@@ -225,15 +225,17 @@ void test("a template saved with bypass waits for the bypass confirmation; one w
   const snapshot = snapshotWith({ bypass: "allowed" });
   const started: string[] = [];
   const confirming: string[] = [];
+  const numbered: (boolean | undefined)[] = [];
   const handlers = formModule.templateHandlers({
     formLocked: false, draft: emptySpawnDraft, snapshot, machineOptions: listSpawnMachineOptions(snapshot),
-    onSubmit: (draft) => started.push(draft.name), onSaveTemplate: undefined,
+    onSubmit: (draft) => { started.push(draft.name); numbered.push(draft.numberTakenName); }, onSaveTemplate: undefined,
     setLocalError: (error) => assert.equal(error, null), showDraft: () => undefined,
     confirmBypass: (draft) => confirming.push(draft.name),
   });
   handlers.start({ id: "risky", machine: "mac", kind: "codex", folder: "/workspace", bypass: true });
   handlers.start({ id: "plain", machine: "mac", kind: "codex", folder: "/workspace" });
   assert.deepEqual({ started, confirming }, { started: ["plain"], confirming: ["risky"] });
+  assert.deepEqual(numbered, [true]);
 });
 
 void test("saving a Gemini catalog model drops the effort carried over from Claude", async () => {
@@ -265,7 +267,7 @@ void test("a Gemini preview names the gateway or the own sign-in", () => {
 void test("a resumed Gemini conversation is neither previewed nor refused by the machine's route", () => {
   const snapshot = snapshotWith({
     agentCliPresence: { codex: "present", gemini: "present" },
-    launchRoutes: { gemini: { route: "unusable", reason: "mode-unreadable" }, codex: { route: "configured", label: "codex-lb pool" } },
+    launchRoutes: { gemini: { route: "unusable", reason: "kinds-unreadable" }, codex: { route: "configured", label: "codex-lb pool" } },
   });
   const resumed = (kind: string): string => renderToStaticMarkup(createElement(spawnFormModule.SpawnForm, {
     snapshot,
@@ -283,6 +285,6 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
   const view = (reason: string): LaunchRouteView | null =>
     launchRouteView("gemini", macFeed(snapshotWith({ launchRoutes: { gemini: { route: "unusable", reason } } })));
 
-  assert.equal(view("mode-unreadable")?.route.value, "Unusable: Provider mode cannot be read.");
-  assert.equal(view("mode-unreadable")?.refusal, "Provider mode cannot be read.");
+  assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
+  assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
 });

@@ -8,7 +8,7 @@ The operator's goal of Dec 22, 2026 gives Settings three optional places, all fe
 
 This is the full design. "Not scheduled" below names the parts that nobody builds now.
 
-- Add a Providers section with one enabled state and a CLI or API choice per provider. Launch reads modes from `provider-modes.json` beside the host install lock. New installs default Claude, Codex and Muse to CLI and Antigravity to API.
+- Add a Providers section for accounts and keys, with no saved CLI or API choice. A new Gemini lane uses the gateway whenever its machine's gateway serves Gemini.
 - Use one agent adapter interface for all four kinds. Move the existing Claude and Codex CLI routes behind it and deliver Antigravity before managed Muse. The Muse gateway authentication decision remains open.
 - For keyed routes other than Gemini and the paid keys that a balancer keeps, the gateway owner accepts encrypted key writes from Settings and authorizes each request for its lane or enrolled caller. Key replacement or removal closes connections using the previous generation.
 - Add CLIProxyAPI v8.1.23 as the third balancer for Gemini and Antigravity CLI (`agy`), following codex-lb's install pattern. It authenticates members with machine keys and keeps its production pool, upstream Gemini API keys or the operator's Google account, in its own named Docker volume. Turning it on in the live gateway is a separate operator step.

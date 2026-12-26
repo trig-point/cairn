@@ -22,7 +22,6 @@ import { UNINSTALL_USAGE, runUninstallCommand } from "./uninstall.ts";
 import { runAgentMcp } from "./uninstall-mcp.ts";
 import { createLoggedDockerAdapter, createLoggedMacToolRunner, createLoggedSetupBrowser, withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { startAfterExit } from "./uninstall-after-exit.ts";
-import { runCloudflared } from "./uninstall-receipt.ts";
 import { createInterface } from "node:readline/promises";
 import { discoverLaunchdLabels, runLaunchdListing } from "./uninstall-services.ts";
 import { MACHINE_RENAME_USAGE, runMachineRenameCommand } from "./machine-rename.ts";
@@ -58,7 +57,7 @@ const USAGE = [
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
-  "  cairn install --role member --uplink-url <wss url> --review-research-host <node> --node-id <id> [--browser-origin <https origin>] [--print-admit-line] [--model-gateway] [--scheduled-review-repository <owner/repo>] [--review-data-host <node>] [--allow-bypass | --no-allow-bypass] [--session <name>] [--herdr <absolute path>] [--overwrite] [--restart-herdr] [--take-over-herdr [--check]]",
+  "  cairn install --role member --uplink-url <wss url> --review-research-host <node> --node-id <id> [--browser-origin <https origin>] [--print-admit-line] [--model-gateway [--model-gateway-kinds <claude,codex,gemini>]] [--scheduled-review-repository <owner/repo>] [--review-data-host <node>] [--allow-bypass | --no-allow-bypass] [--session <name>] [--herdr <absolute path>] [--overwrite] [--restart-herdr] [--take-over-herdr [--check]]",
   "  Member rerun: recorded node, uplink, review/research host and review data host may be omitted.",
   "  --restart-herdr: consent to restart Herdr, which ends its panes. Without it, an install that would restart Herdr refuses.",
   "  --take-over-herdr: on a macOS member, replace the Herdr Cairn does not manage with its own, which ends its panes. --check prints the plan only.",
@@ -146,9 +145,10 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
   }
   if (values.role === "member") {
     requireTakeOverForCheck(values);
-    if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
+    if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "model-gateway-kinds", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
       throw new UsageError("host options cannot be given to a member; a member runs no tunnel");
     }
+    if (values["model-gateway-kinds"] !== undefined && values["model-gateway"] !== true) throw new UsageError("--model-gateway-kinds on a member needs --model-gateway");
     return memberArguments(values, overwrite);
   }
   throw new UsageError(values.role === undefined ? "--role is required" : "unknown role; expected host or member");
@@ -175,7 +175,7 @@ function memberArguments(values: Readonly<Record<string, string | boolean | unde
     const value = values[flag];
     if (typeof value === "string") options[field] = value;
   }
-  return { role: "member", overwrite, ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values), ...(values["model-gateway"] === true ? { modelGateway: true } : {}), ...takeOverArguments(values),
+  return { role: "member", overwrite, ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values), ...(values["model-gateway"] === true ? { modelGateway: true } : {}), ...gatewayKindsArgument(values), ...takeOverArguments(values),
     ...(values["print-admit-line"] === true ? { printAdmitLine: true } : {}), ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}), ...options };
 }
 
@@ -208,6 +208,11 @@ function installGatewayKinds(value: string): ReturnType<typeof parseGatewayKinds
   catch (error) { throw new UsageError(error instanceof Error ? error.message : "invalid --model-gateway-kinds"); }
 }
 
+function gatewayKindsArgument(values: Readonly<Record<string, string | boolean | undefined>>): { modelGatewayKinds?: ReturnType<typeof parseGatewayKinds> } {
+  const kinds = values["model-gateway-kinds"];
+  return typeof kinds === "string" ? { modelGatewayKinds: installGatewayKinds(kinds) } : {};
+}
+
 function hostArguments(values: Readonly<Record<string, string | boolean | undefined>>, nodeId: string, overwrite: boolean): Extract<ParsedInstallRequest, { role: "host" }> {
   const options = {} as Record<string, string>;
   const mappings = [
@@ -238,7 +243,7 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
     ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values),
     ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}),
     ...(values["model-gateway"] === true ? { modelGateway: true } : {}),
-    ...(typeof values["model-gateway-kinds"] === "string" ? { modelGatewayKinds: installGatewayKinds(values["model-gateway-kinds"]) } : {}),
+    ...gatewayKindsArgument(values),
   };
 }
 
@@ -428,7 +433,7 @@ async function runCli(): Promise<number> {
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
     github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),
-    deleteTunnel: runCloudflared, progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
+    progress: bindInstallProgress(), signal: commandContext.signal, ...terminalAsk(),
   });
   if (argumentList[0] === "corpus") return runCorpusCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), signal: commandContext.signal,

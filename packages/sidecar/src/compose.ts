@@ -1,4 +1,5 @@
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
+import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -43,6 +44,7 @@ import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
+import { updateCommands } from "./update-command.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
@@ -74,7 +76,7 @@ import {
   DispatchRosterReader,
   LaneTicketReader,
   claudeSessionStatusReaderFor,
-  claudeTranscriptReaderFromConfig,
+  claudePermissionModeReaderFromConfig,
   createPaneReaders,
   paidPaneReader,
   stampAgentReadings,
@@ -141,6 +143,7 @@ import {
 } from "./connector-uplink/machine-authority.ts";
 import { SessionInputHandler, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
+import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
 import {
   RemotePaneObserver,
@@ -191,7 +194,6 @@ import {
   type PaneSourceProvider,
 } from "./attach/pane-sources.ts";
 import { serveBrowserSocket, startSidecar, type SidecarHandle, type StartSidecarOptions } from "./sidecar.ts";
-import { readGeminiMode } from "./provider-settings.ts";
 import { drainRouterThenReports, drainWithin, SIDECAR_DRAIN_MS, type ShutdownTimer } from "./shutdown.ts";
 import { ConnectorUplinkServer, type ConnectorUplinkServerOptions, type UplinkLane } from "./connector-uplink/server.ts";
 import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
@@ -223,7 +225,6 @@ import {
 
 export type ComposeSidecarOptions = Readonly<{
   laneTemplatesPath?: StartSidecarOptions["laneTemplatesPath"];
-  providerSettingsPaths?: StartSidecarOptions["providerSettingsPaths"];
   paneSources?: PaneSourceProvider;
   /**
    * Feed sources for machines that reach the sidecar over their own connector leg (task 2.10).
@@ -258,6 +259,8 @@ export type ComposeSidecarOptions = Readonly<{
   stateEnvironment?: ConfigEnvironment;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
+  /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
+  bootstrapUrl?: string | undefined;
   readPushChecks?: ReadPushChecks;
   signInPair?: NonNullable<ConnectorUplinkServerOptions["signInPair"]>["pair"];
   laneLoadAllowsStart?: ReservationPolicy["loadAllowsStart"];
@@ -410,7 +413,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     nodeId,
     spawnRoot: connector.paths.spawnRoot,
     agentRoutes: connector.agentRoutes,
-    claudeReader: claudeTranscriptReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
+    claudeReader: claudePermissionModeReaderFromConfig(connector.transcript, homedir(), onDiagnostic),
     claudeProcesses,
     // A second Codex app server here would be a new PowerShell start, so Codex rows have no live mode on the host.
     codexServer: undefined,
@@ -650,20 +653,6 @@ function composeProfile(config: CairnConfig, options: ComposeSidecarOptions, dia
   };
 }
 
-function geminiModeUplinkOptions(
-  paths: ComposeSidecarOptions["providerSettingsPaths"], diagnostics: (message: string, error?: unknown) => void,
-): Pick<ConnectorUplinkServerOptions, "geminiModeFor"> {
-  if (paths === undefined) return {};
-  return { geminiModeFor: () => readGeminiMode(paths.settingsPath,
-    (error) => diagnostics("The saved Gemini mode could not be read.", error)) };
-}
-
-function announcedProviderSettings(
-  paths: ComposeSidecarOptions["providerSettingsPaths"], onSaved: () => void,
-): ComposeSidecarOptions["providerSettingsPaths"] {
-  return paths === undefined ? undefined : { ...paths, onSaved };
-}
-
 function agentProfileUplinkOptions(
   store: ReturnType<typeof createAgentProfileStore>,
   admissionGate: StartupAdmissionGate,
@@ -816,6 +805,8 @@ function localClaudeSessionStatusReader(
 export type HarnessStatusComposition = Readonly<{
   /** The machine's harness field, derived from a fresh snapshot; undefined on a plane with no uplink. */
   harnessFor: (nodeId: string) => HarnessStatusField | undefined;
+  /** How the machine's Cairn compares with the host's, without counting as stated. */
+  cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
   /** Recomputes every field and restates each machine whose field moved since its last status. */
   inputsChanged: () => void;
 }>;
@@ -854,6 +845,7 @@ export function composeHarnessStatus(options: Readonly<{
       if (field !== undefined) stated.set(nodeId, field);
       return field;
     },
+    cairnDriftFor: (nodeId) => derive().get(nodeId)?.drift.cairn,
     inputsChanged: () => {
       options.feed()?.restateStatuses(movedMachines(stated, derive()));
     },
@@ -1053,6 +1045,15 @@ async function composeStartedSidecar(
     uplink: () => uplink,
     feed: () => composedConsumer.current,
   });
+  const updateFor = updateCommands({
+    hostNodeId: config.daemon.nodeId,
+    build: options.releaseBuild,
+    bootstrapUrl: options.bootstrapUrl,
+    reportFor: (nodeId) => machineReports.read(nodeId),
+    cairnDriftFor: harnessStatus.cairnDriftFor,
+    feed: () => composedConsumer.current,
+    lastUpdateFailed: (nodeId) => machineUpdates.current?.lastUpdateFailed(nodeId) === true,
+  });
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
@@ -1117,7 +1118,6 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
-        ...geminiModeUplinkOptions(options.providerSettingsPaths, diagnostics),
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
@@ -1176,6 +1176,7 @@ async function composeStartedSidecar(
     timer: options.fenceReadinessTimer,
     clock: options.fenceReadinessClock,
   });
+  const inputScreen = composedAnswerPort({ config, uplink, machineAuthority, callDeadlineMs: config.input.daemonCallDeadlineMilliseconds });
   const questionIdentityTracker = new QuestionIdentityTracker();
   // The epoch is stamped into every questionId on the wire, so it is minted once for the process
   // here and nowhere else: a later rotation would refuse every answer already in flight.
@@ -1269,6 +1270,7 @@ async function composeStartedSidecar(
     corpusHostFor: (nodeId: string) => uplink?.corpusHostFor(nodeId),
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
+    updateFor,
     slashCommandsFor: (nodeId: string) => uplink?.slashCommandsFor(nodeId),
     onAvailabilityChange: (nodeId) => {
       harnessStatus.inputsChanged();
@@ -1505,6 +1507,8 @@ async function composeStartedSidecar(
       uplink,
       machineAuthority,
     }),
+    readScreen: (nodeId, paneId) => inputScreen.readPane(nodeId, paneId, config.question.paneReadLines),
+    occupiedLineReason,
     deliveryTimeoutMs: config.input.deliveryTimeoutMilliseconds,
     pollIntervalMs: config.input.pollIntervalMilliseconds,
     observationLines: config.input.observationLines,
@@ -1788,8 +1792,7 @@ async function composeStartedSidecar(
     diagnostics, timer: options.fenceReadinessTimer };
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
-    // Every click is refused until the host builds the command (CAI-7073).
-    updateFor: () => undefined,
+    updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({
@@ -1853,6 +1856,7 @@ async function composeStartedSidecar(
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1916,6 +1920,7 @@ async function composeStartedSidecar(
         consumer.restateStatuses(consumer.availability().keys(), true);
         context.send({ type: "fleet.machine.name.saved", requestId });
       } },
+      "transport.drop": transportReports.disposition,
       "fleet.rail-groups.request": railGroups.disposition,
       ...terminalOperator.dispositions,
       ...terminalView.dispositions,
@@ -2062,7 +2067,6 @@ async function composeStartedSidecar(
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
-      providerSettingsPaths: announcedProviderSettings(options.providerSettingsPaths, () => uplink?.restateHelloAcks()),
       providerAccounts: {
         dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
@@ -2076,6 +2080,7 @@ async function composeStartedSidecar(
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,
+      transportDropsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
       readFleetOccupancy: readOccupancy,
@@ -2103,6 +2108,7 @@ async function composeStartedSidecar(
     rulings.close();
     askRuns.close();
     updates.close();
+    await transportReports.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2178,6 +2184,7 @@ async function composeStartedSidecar(
         rulings.close();
         askRuns.close();
         updates.close();
+        await transportReports.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();
@@ -2841,6 +2848,7 @@ function composedAnswerPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
+  callDeadlineMs?: number;
   timer?: FenceReadinessTimer | undefined;
   clock?: MonotonicClock | undefined;
 }>): ReturnType<typeof createRemoteAnswerPort> {
@@ -2848,7 +2856,7 @@ function composedAnswerPort(options: Readonly<{
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) === true,
-    callDeadlineMs: options.config.kill.daemonCallTimeoutMilliseconds,
+    callDeadlineMs: options.callDeadlineMs ?? options.config.kill.daemonCallTimeoutMilliseconds,
     timer: options.timer,
     clock: options.clock,
   });

@@ -1,8 +1,9 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { PaidKeyMark } from "../../../shared/ui/PaidKeyMark.tsx";
+import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   formatQuietAge,
@@ -28,7 +29,7 @@ import {
   stuckStartingText,
 } from "../rowReadings.ts";
 import { renderGroupingCaution } from "./groupingCaution.js";
-import { rowsByMemberId, type RailGroupsAction } from "../railGroups.ts";
+import { rowMemberId, rowsByMemberId, type RailGroupsAction } from "../railGroups.ts";
 import { groupRows, placeRailGroups, unitHead, type PlacedRailGroup, type RailUnit } from "../railGroupsPlacement.ts";
 import {
   RAIL_GROUPS_STATUS_TEXT,
@@ -41,8 +42,8 @@ import type { RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
 import { RailNamedGroup } from "./RailNamedGroup.tsx";
-import { railOrderItems, RailUnitList, shownMemberIds } from "./railUnitOrder.tsx";
-import { railRowGroupItems } from "./railGroupMenu.ts";
+import { railDragSourceProps, railOrderItems, RailUnitList, shownMemberIds, useRailDrag } from "./railUnitOrder.tsx";
+import { railGroupMoveReason, railRowGroupItems } from "./railGroupMenu.ts";
 import { preSessionTarget } from "../preSessionTarget.js";
 import { railRowHoverTitle } from "./railRowTitle.js";
 import { sharedConversationLabels, sharedConversationRowKey } from "./sharedConversation.ts";
@@ -59,6 +60,7 @@ import type {
   FleetRailProps,
   MachineFeed,
 } from "../types.js";
+import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
 import "./FleetRail.css";
 
@@ -75,6 +77,18 @@ interface RailRenderContext {
   readonly sharedConversations: ReadonlyMap<string, string>;
   /** The named-group menu items for a top-level row; empty where the rail has no groups. */
   readonly groupItemsFor: (row: AgentRow) => readonly RailRowMenuItem[];
+  readonly wrapUngroupedDrag: (row: AgentRow, child: React.JSX.Element) => React.JSX.Element;
+}
+
+function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | undefined): void {
+  if (line === null) return;
+  line.title = Array.from(line.children)
+    .filter((part) => !part.classList.contains("fleet-rail__hidden-text"))
+    .map((part) => part.getAttribute("title") ?? part.textContent?.trim())
+    .filter(Boolean)
+    .join(" · ");
+  const tip = line.closest<HTMLElement>(".fleet-rail__row-tip");
+  if (tip !== null) tip.title = [hoverTitle, line.title].filter(Boolean).join("\n");
 }
 
 function renderSharedConversation(row: AgentRow, context: RailRenderContext): React.JSX.Element | null {
@@ -137,11 +151,12 @@ function shellRow(
   rowKey?: string,
   topLevel = false,
 ): React.JSX.Element {
-  if (row === null || context.renderRowShell === undefined) {
-    return rowElement;
-  }
+  if (row === null) return rowElement;
   const groupItems = topLevel ? context.groupItemsFor(row) : [];
-  return <Fragment key={rowKey}>{context.renderRowShell(row, rowElement, groupItems)}</Fragment>;
+  const child = topLevel ? context.wrapUngroupedDrag(row, rowElement) : rowElement;
+  return context.renderRowShell === undefined
+    ? child
+    : <Fragment key={rowKey}>{context.renderRowShell(row, child, groupItems)}</Fragment>;
 }
 
 function renderStuckRow(
@@ -233,9 +248,7 @@ function rowHover(
   const pinned = context.pinnedMachines?.has(row.machine) === true;
   const options = { pinned, opensWithoutSession, machineName: context.machineNames.get(row.machine) ?? row.machine };
   const details = railRowHoverTitle(row, options);
-  const title = context.band === "narrow"
-    ? railRowHoverTitle(row, { ...options, name })
-    : details;
+  const title = railRowHoverTitle(row, { ...options, name });
   return { title, details };
 }
 
@@ -254,7 +267,7 @@ function renderRowName(
 ): React.JSX.Element {
   const nameClassName = `${extraClassName} fleet-rail__row-name`.trim();
   if (band !== "narrow") {
-    return <span className={nameClassName}>{name}</span>;
+    return <span className={nameClassName} title={name}>{name}</span>;
   }
   return (
     <>
@@ -312,9 +325,10 @@ function renderGroupSummary(
   rollup: ReturnType<typeof rollupGroup>,
   showQuietAge: boolean,
 ): React.JSX.Element {
+  const parts = getGroupSummaryParts(rollup, showQuietAge);
   return (
-    <span className="fleet-rail__summary">
-      {getGroupSummaryParts(rollup, showQuietAge).map((summaryPart) => (
+    <span className="fleet-rail__summary" title={parts.join(" · ")}>
+      {parts.map((summaryPart) => (
         <span className="fleet-rail__summary-part" key={summaryPart}>
           {summaryPart}
         </span>
@@ -465,7 +479,7 @@ function renderGroupRow(
           </span>
         )}
       </span>
-      <span className="fleet-rail__row-meta">
+      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
         {group.orchestrator === null ? null : (
           <>
             {renderStatus(group.orchestrator, context, collapsedLanes)}
@@ -478,9 +492,9 @@ function renderGroupRow(
         {groupRowBehavior.disabled && hover.details !== undefined
           ? <span className="fleet-rail__hidden-text">{hover.details}</span>
           : null}
+        {renderStuckSentence(group.orchestrator)}
+        {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
       </span>
-      {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
-      {renderStuckSentence(group.orchestrator)}
     </button>
   );
 
@@ -523,15 +537,15 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
         {renderRowName(lane.name, context.band, "", hover.title)}
         <OneShotMark row={lane} />
       </span>
-      <span className="fleet-rail__row-meta">
+      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
         {renderStatus(lane, context)}
         {renderBypassMark(lane)}
         <PaidKeyMark row={lane} />
         {renderGroupingCaution(lane)}
         {renderSharedConversation(lane, context)}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
+        {renderStuckSentence(lane)}
       </span>
-      {renderStuckSentence(lane)}
     </button>
   );
 
@@ -567,6 +581,7 @@ function renderGroup(
             aria-controls={groupDomId}
             aria-expanded={isExpanded}
             aria-label={`${isExpanded ? "collapse" : "expand"} ${orchestrator.name}`}
+            {...{ [TOUCH_EXEMPT_ATTRIBUTE]: FLEET_RAIL_TOUCH_EXEMPT_REASON }}
             className="fleet-rail__group-toggle"
             type="button"
             onClick={() => onGroupToggle?.(expansionId, !isExpanded)}
@@ -578,7 +593,7 @@ function renderGroup(
         ) : null}
       </div>
       {isExpanded && !emptyDirector ? (
-        <GroupLanes className="fleet-rail__lane-tree" id={groupDomId}>
+        <GroupLanes className={orchestrator === null ? "fleet-rail__lane-tree fleet-rail__lane-tree--unparented" : "fleet-rail__lane-tree"} id={groupDomId}>
           {childGroups.map((child) => renderGroup(child, expandedGroupIds, onGroupToggle, context, false))}
           {group.lanes.map((lane) => renderLaneRow(lane, context, group.orchestrator === null))}
         </GroupLanes>
@@ -611,6 +626,8 @@ function renderRailGroupsStatus(railGroups: RailGroupsControls): React.JSX.Eleme
 }
 
 interface NamedGroupsState {
+  readonly placedHeads: ReadonlyMap<AgentRow, PlacedRailGroup>;
+  readonly movable: (memberId: string) => boolean;
   readonly placement: ReturnType<typeof placeRailGroups>;
   readonly writable: boolean;
   readonly apply: (action: RailGroupsAction) => void;
@@ -649,7 +666,12 @@ function useNamedGroups(
   };
   return {
     placement,
+    placedHeads,
     writable,
+    movable: (memberId) => {
+      const row = answers.get(memberId)?.[0];
+      return row !== undefined && railGroupMoveReason(row, answers, writable) === null;
+    },
     apply,
     isExpanded: (groupId, stored) => localExpansion?.get(groupId) ?? stored,
     setExpanded: (groupId, expanded) => {
@@ -750,6 +772,7 @@ export function FleetRail({
 }: FleetRailProps): React.JSX.Element {
   const groups = useMemo(() => groupAgents([...rows], true), [rows]);
   const named = useNamedGroups(groups, railGroups);
+  const drag = useRailDrag(named.placement.named, named.writable, named.apply, named.movable);
   const sharedConversations = useMemo(() => sharedConversationLabels(rows), [rows]);
   const drifted = useMemo(() => driftedMachines(machineFeeds), [machineFeeds]);
   const initialExpandedGroupIds = defaultExpandedGroupIds ?? groups.flatMap((group) => [group, ...(group.childGroups ?? [])]).map(fleetGroupExpansionId);
@@ -786,9 +809,15 @@ export function FleetRail({
     renderStuckActions,
     renderRowShell,
     pinnedMachines,
-    machineNames: new Map(machineFeeds.map(feed => [feed.machine, feed.machineName ?? feed.machine])),
+    machineNames: machineNamesFromFeeds(machineFeeds),
     sharedConversations,
     groupItemsFor: named.groupItemsFor,
+    wrapUngroupedDrag: (row, child) => {
+      const memberId = rowMemberId(row);
+      return named.placedHeads.has(row) ? child : cloneElement(child, railDragSourceProps(
+        memberId, null, memberId !== undefined && named.placement.named.length > 0 && named.movable(memberId), drag.start,
+      ));
+    },
   };
 
   const handleGroupToggle = (groupId: string, isExpanded: boolean): void => {
@@ -834,7 +863,7 @@ export function FleetRail({
   });
 
   return (
-    <aside className={`fleet-rail fleet-rail--${band}`} aria-label="Fleet" data-rail-band={band}>
+    <aside className={`fleet-rail fleet-rail--${band}`} aria-label="Fleet" data-rail-band={band} {...drag.handlers}>
       {overviewRow}
       {railGroups === undefined ? null : renderRailGroupsStatus(railGroups)}
       {railNotices}
@@ -849,25 +878,29 @@ export function FleetRail({
         />
       ) : null}
       {named.placement.named.map((placed) => (
-        <RailNamedGroup
-          key={placed.group.id}
-          placed={placed}
-          band={band}
-          expanded={named.isExpanded(placed.group.id, placed.group.expanded)}
-          writable={named.writable}
-          onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
-          onRename={(name) => named.apply({ kind: "rename", groupId: placed.group.id, name })}
-          onDelete={() => named.apply({ kind: "delete", groupId: placed.group.id })}
-          renderUnits={() => (
-            <RailUnitList
-              memberIds={shownMemberIds(placed)}
-              enabled={named.writable}
-              onReorder={(memberId, beforeMemberId) => named.apply({ kind: "reorder", groupId: placed.group.id, memberId, beforeMemberId })}
-            >
-              {placed.units.map((unit) => renderUnit(unit, resolvedExpandedGroupIds, handleGroupToggle, context))}
-            </RailUnitList>
-          )}
-        />
+        <div key={placed.group.id} data-rail-drop={
+          drag.landing?.groupId === placed.group.id && drag.landing.before === undefined ? "group" : undefined
+        }>
+          <RailNamedGroup
+            placed={placed}
+            expanded={named.isExpanded(placed.group.id, placed.group.expanded)}
+            writable={named.writable}
+            onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
+            onRename={(name) => named.apply({ kind: "rename", groupId: placed.group.id, name })}
+            onDelete={() => named.apply({ kind: "delete", groupId: placed.group.id })}
+            renderUnits={() => (
+              <RailUnitList
+                memberIds={shownMemberIds(placed)}
+                enabled={named.writable}
+                groupId={placed.group.id}
+                destination={drag.landing}
+                start={drag.start}
+              >
+                {placed.units.map((unit) => renderUnit(unit, resolvedExpandedGroupIds, handleGroupToggle, context))}
+              </RailUnitList>
+            )}
+          />
+        </div>
       ))}
       {named.placement.ungrouped.map((group) =>
         renderGroup(group, resolvedExpandedGroupIds, handleGroupToggle, context),

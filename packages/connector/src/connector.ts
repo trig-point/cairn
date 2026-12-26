@@ -1,4 +1,3 @@
-import type { StarterRecordPrivacy } from "./gemini-agent-proof.ts";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
@@ -17,6 +16,9 @@ import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { readProcessTable } from "./process-table.ts";
 import { herdrHookSequence } from "./actions/executor.ts";
 import { geminiSessionOf, UnroutedGemini } from "./actions/unrouted-gemini.ts";
+import type { StarterRecordPrivacy } from "./gemini-agent-proof.ts";
+import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
+import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
@@ -264,8 +266,6 @@ type CorpusPublicationRunner = Readonly<{
 }>;
 
 export type FleetConnectorOptions = Readonly<{
-  /** Windows: proves who may read a Gemini launch's files; without it such a start is refused. */
-  windowsPrivacy?: StarterRecordPrivacy;
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
   signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
@@ -415,7 +415,7 @@ export type FleetConnectorOptions = Readonly<{
   readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
-  geminiMode?: ActionExecutorOptions["geminiMode"];
+  newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
   gatewayKeys?: GatewayKeyActions;
@@ -428,8 +428,11 @@ export type FleetConnectorOptions = Readonly<{
   /** Read at every hello on the gateway machine: the TeamClaude public CA the host hands to clients. */
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
-  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"], geminiMode: ConnectorHelloAckFrame["geminiMode"]) => void;
+  onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
+  /** Windows only: the access list reads a Gemini launch is proven with, and where agy is. */
+  windowsPrivacy?: StarterRecordPrivacy;
+  resolveWindowsAgy?: WindowsAgyResolver | undefined;
   /** The ANTHROPIC_API_KEY baseline and its probe, started and stopped with the connector. */
   environmentProbe?: Readonly<{
     current(): LaunchEnvironment;
@@ -558,10 +561,12 @@ function transcriptOptions(
 
 /** Named once: the type and the copy both come from this list, so a key can't be in one and not the other. */
 const LAUNCH_OPTION_KEYS = ["corpusMcpFlags", "launchRoute", "paidConversationsPath", "readPaidModel", "codexSessionRoute", "ownSignIn",
-  "geminiMode", "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
+  "verifySpawnProfile", "codexResumeIsLegacy", "workspaceEnvironment", "claudeResume"] as const;
 
-function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> {
-  return Object.fromEntries(LAUNCH_OPTION_KEYS.flatMap((key) => options[key] === undefined ? [] : [[key, options[key]]]));
+// newGeminiStart stays outside the list, a required key here and in bin.ts: left out, a new start would silently use the own sign-in.
+function launchOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, typeof LAUNCH_OPTION_KEYS[number]> & { newGeminiStart: ActionExecutorOptions["newGeminiStart"] } {
+  const listed = Object.fromEntries(LAUNCH_OPTION_KEYS.flatMap((key) => options[key] === undefined ? [] : [[key, options[key]]]));
+  return { ...listed, newGeminiStart: options.newGeminiStart };
 }
 
 /** A paid round claims, checks its lease, and writes its completion or failure; it never skips or uses subscription writes. */
@@ -789,12 +794,13 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
-          windowsPrivacy: options.windowsPrivacy,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
           nodeId: options.credential.nodeId,
           agentProfileStateRoot: options.agentProfileStateRoot,
           ...starts,
+          windowsPrivacy: options.windowsPrivacy,
+          resolveWindowsAgy: options.resolveWindowsAgy,
           startProcessReader: options.agentIdentities?.processes?.reader,
           ...(process.platform === "linux" ? { readLaunchProcessClockMs: readLinuxProcessClockMs } : {}),
           ...agentPresenceOptions(options),
@@ -1827,8 +1833,8 @@ export class FleetConnector {
   }
 
   private async agyBirth(pid: number, bounds: ProcessReadBounds): Promise<ProcessIdentity | undefined> {
-    const startedAtMs = await readPosixProcessStartedAtMs({ pid, signal: bounds.signal,
-      timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
+    const startedAtMs = process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
+      : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 
@@ -1886,21 +1892,31 @@ export class FleetConnector {
 
   private createGeminiDetector(attempts: StartAttempts | undefined, daemon: FleetConnectorOptions["daemonClient"]): UnroutedGemini | undefined {
     const coverage = this.options.geminiGatewayCoverage;
-    if (attempts === undefined || daemon === undefined || coverage === undefined
-      || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
+    const { platform } = process;
+    const windows = platform === "win32";
+    if (attempts === undefined || daemon === undefined || coverage === undefined
+      || (platform !== "darwin" && platform !== "linux" && !windows)
+      || (windows && options.windowsPrivacy === undefined)) return undefined;
     return new UnroutedGemini({
       attempts, coverage, diagnose: this.onDiagnostic,
       readTable: async () => {
+        // Production registers no reader on Windows; this one then asks Windows itself.
+        if (windows) return await this.readPaneShellTable();
         const table = options.processTable;
         if (table === undefined || table.platform === "windows") return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
         const { platform, maxBufferBytes, read } = table;
         return read === undefined ? await readProcessTable({ platform, maxBufferBytes, timeoutMs: 2_000 }) : await read(2_000);
       },
-      daemonIdentity: () => daemon.readSocketIdentity?.(),
+      daemonIdentity: windows
+        ? () => this.daemonGeneration === undefined ? undefined : this.actionExecutor?.geminiDaemonIdentity(this.daemonGeneration)
+        : () => daemon.readSocketIdentity?.(),
+      ...(windows && { windows: { privacy: options.windowsPrivacy!, prepare: async (paneId: string, generation: number, deadline: Deadline) => {
+        await this.actionExecutor?.readGeminiDaemonIdentity(generation, paneId, deadline);
+      } } }),
       listedAgent: paneId => this.latestAgentList?.agents.find(agent => agent.pane_id === paneId),
       generation: () => this.stopped || this.controlLink === undefined ? undefined : this.daemonGeneration,
-      clock: options.actionClock ?? monotonicNowMs, processStartResolutionMs: START_TIME_RESOLUTION_MS.posix,
+      clock: options.actionClock ?? monotonicNowMs, processStartResolutionMs: START_TIME_RESOLUTION_MS[windows ? "windows" : "posix"],
       timer: (callback, milliseconds) => { setTimeout(callback, milliseconds).unref(); },
       read: (method, params, expected, bounds) => daemon.request(options.credential.nodeId, method, params, expected, bounds),
       readBirth: (pid, bounds) => this.agyBirth(pid, bounds),
@@ -2472,8 +2488,8 @@ export class FleetConnector {
     }
   }
 
-  private applyFleetModelGateway({ modelGateway: fleet, geminiMode }: ConnectorHelloAckFrame, link: OwnedSocket): void {
-    try { this.options.onFleetModelGateway?.(fleet, geminiMode); }
+  private applyFleetModelGateway({ modelGateway: fleet }: ConnectorHelloAckFrame, link: OwnedSocket): void {
+    try { this.options.onFleetModelGateway?.(fleet); }
     catch (error: unknown) { this.onDiagnostic("the hello acknowledgement's gateway choice was not applied", error); }
     this.gatewayAck = this.receiptAdmittedLink === link && fleet?.mode === "gateway"
       ? { link, binding: gatewayHealthBinding(fleet), gemini: fleet.balancers?.includes("gemini") === true } : undefined;

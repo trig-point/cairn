@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import type { TerminalListMessage } from "@cairn/contract";
+import { JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MIN, type TerminalListMessage } from "@cairn/contract";
 
 import type { FleetSnapshot, MachineFeed } from "../../src/shared/fleet/model.ts";
 import { browser } from "./launched-browser.mts";
@@ -13,28 +13,48 @@ export type Wire = Readonly<{ type: string; requestId: string; [field: string]: 
 declare global {
   interface Window {
     terminalAskedRows?: number;
+    /** Sends the agent's pane more output, once a host answers it. */
+    terminalOutput?: (text: string) => void;
+    terminalScreenOnlyReads?: number;
     terminalPage: Readonly<{
       sent: Wire[];
       closed: () => number;
       asked: () => boolean;
       drop: () => void;
+      join: () => void;
+      holdHello: () => void;
+      helloAcknowledged: () => boolean;
       reconnect: () => void;
       machine: (fields: Partial<MachineFeed>) => void;
+      agentFleet: (fields: Partial<MachineFeed>, listed?: boolean, returned?: boolean) => void;
+      agentRoute: () => string;
       emit: (message: Record<string, unknown>) => void;
       list: (...terminals: unknown[]) => void;
       deny: () => void;
+      /** Opens a question of the invoice-retry agent, or closes it with null. */
+      ask: (questionId: string | null) => void;
     }>;
   }
 }
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 } }:
-    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number } }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, away = false }:
+    Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; away?: boolean }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
+  if (failDisplay) {
+    await page.addInitScript(() => {
+      const append = Object.getOwnPropertyDescriptor(Node.prototype, "appendChild")?.value as typeof Node.prototype.appendChild;
+      Node.prototype.appendChild = function <Child extends Node>(child: Child): Child {
+        if (child instanceof Element && child.classList.contains("xterm")) throw new Error("Terminal display unavailable");
+        return append.call(this, child) as Child;
+      };
+    });
+  }
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, touch }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, away, joinVersion, joinCapability }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../../src/features/lease/index.ts").LeaseStateStore;
@@ -43,6 +63,11 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       createPageStory: typeof import("../../src/app/pages/storySupport.tsx").createPageStory;
     }>;
     const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../../src/app/pages/storySupport.tsx");
+    const { LiveFleetSource } = await load("/src/shared/fleet/liveSource.ts") as typeof import("../../src/shared/fleet/liveSource.ts");
+    const joins = new LiveFleetSource();
+    joins.setNegotiatedVersion(joinVersion, [joinCapability]);
+    const { JoinDialog } = await load("/src/app/components/JoinDialog.tsx") as typeof import("../../src/app/components/JoinDialog.tsx");
+    const { KillStateStore } = await load("/src/features/kill/state.ts") as typeof import("../../src/features/kill/state.ts");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../../src/shared/fleet/terminals.ts");
@@ -67,21 +92,47 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
       ...createFixtureSnapshot("allLive"),
       // Kill names the launch it ends, so the agent needs one.
-      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}` })),
+      agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }) })),
     });
+    let initialAgents = source.snapshot();
+    const { createMemoryHistory } = await load("/session-replacement-browser-harness.js") as typeof import("@tanstack/react-router");
+    const history = createMemoryHistory({ initialEntries: [path] });
     window.terminalPage = {
+      agentFleet: (fields, listed = true, returned = false) => source.push({
+        ...initialAgents,
+        agents: initialAgents.agents.filter((row) => listed || row.machine !== "orbit").map((row) =>
+          returned && row.sessionId === "session-invoice-retry" ? { ...row, occurrenceId: "occurrence-returned" } : row),
+        feeds: initialAgents.feeds.map((feed) => feed.machine === "orbit" ? { ...feed, ...fields } : feed),
+      }),
+      ask: (questionId) => {
+        const snapshot = createFixtureSnapshot("allLive");
+        source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }),
+          ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "working" as const : "question" as const, questionId } : {}) })) });
+        initialAgents = source.snapshot();
+      },
+      join: () => {
+        const seen = "2026-11-01T12:00:00.000Z";
+        joins.receive({ type: "fleet.join.requests", requests: [{
+          requestId: "a".repeat(32), nodeId: "new-node", machineName: "New Machine", os: "darwin",
+          comparisonValue: "0123-4567-89ab-cdef", firstSeen: seen, lastSeen: seen,
+        }] });
+      },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
+      agentRoute: () => history.location.href,
       closed: socket.closed,
       asked: () => listRequestId !== "",
       drop: socket.drop,
+      holdHello: socket.holdHello,
+      helloAcknowledged: socket.helloAcknowledged,
       emit: socket.emit,
       list: (...terminals) => {
         transport.receive({ type: "terminal.list", requestId: listRequestId, terminals: terminals as TerminalRows });
       },
       deny: () => { transport.receive({ type: "error", requestId: listRequestId, code: "unauthorized", message: "Operator sign-in required" }); },
     };
+    if (away) window.terminalPage.agentFleet({ feed: "unreachable" }, false);
     const host = document.createElement("div");
     // A fixed desktop box; a touch screen is as wide as it is, so nothing overflows it.
     host.style.cssText = touch ? "height:100vh" : "height:600px;width:1000px";
@@ -92,22 +143,41 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const key = { nodeId: "orbit", sessionId: "session-invoice-retry" };
     leases.beginClaim(key, "claim-1");
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: "operator", epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
+    const kills = new KillStateStore();
     createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
-      fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
+      killTransport: { store: kills, sendKill: (target, epoch, request) => {
+        const requestId = "kill";
+        if (!kills.beginKill({ ...target, ...request, requestId })) return false;
+        sent.push({ type: "agent.kill", requestId, ...target, epoch, ...request });
+        return true;
+      } },
+      fleetSource: source, history, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
       paneRecentTransport: answeringRecentTransport(() => {
         sent.push({ type: "agent.recent", requestId: "" });
+        if ((window.terminalScreenOnlyReads ?? 0) > 0) {
+          window.terminalScreenOnlyReads! -= 1;
+          return { kind: "rows", text: "", truncated: true, coverage: "screen-only" };
+        }
         return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
       }),
       // An agent's keys leave through the send path, not the pane's socket.
       sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
         sent.push({ type: "agent.keys", requestId: "", keys });
         return true;
+      }, sendPrompt: () => {
+        sent.push({ type: "agent.prompt", requestId: "" });
+        return true;
       }, sendInput: (...input: unknown[]) => {
         sent.push({ type: "agent.paste", requestId: "", input });
         return true;
       } },
-    })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch });
+    }), createElement(JoinDialog, { source: joins, answerJoin: (requestId, decision) => {
+      sent.push({ type: "fleet.join.answer", requestId, decision });
+      joins.receive({ type: "fleet.join.requests", requests: [] });
+      return true;
+    } })));
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null, away,
+    joinVersion: PROTOCOL_VERSION_MIN, joinCapability: JOIN_REQUESTS_CAPABILITY });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;

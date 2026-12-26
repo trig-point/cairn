@@ -1,5 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
+import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
@@ -93,6 +94,7 @@ const railGroupsField = {
 } as const;
 
 const requestIdField = { kind: "string", minLength: 1 } as const;
+const transportDropRequestIdPattern = "^[A-Za-z0-9._-]{1,64}$";
 const maxUsageRequestIdLength = 64;
 const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
@@ -419,6 +421,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
+  numberTakenName: { kind: "boolean", optional: true },
 } as const;
 const launchRouteField = {
   kind: "union",
@@ -1896,6 +1900,21 @@ export const wireMessageTable = {
       resumeToken: { ...requiredIdentifier, optional: true },
     },
   },
+  "transport.drop": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "transport.drop" },
+      requestId: { kind: "string", pattern: transportDropRequestIdPattern },
+      source: { kind: "enum", values: ["fleet", "terminal"] },
+      hop: { kind: "enum", values: ["browser-to-cloudflare", "tunnel-to-origin", "origin-to-sidecar", "unknown hop"] },
+      cause: { kind: "enum", values: ["browser-offline", "cloudflare-tunnel", "sidecar-unreachable", "http-failure", "socket-closed", "socket-open-failed"] },
+      startedAtMs: { kind: "integer", min: 0 },
+      durationMs: { kind: "integer", min: 0 },
+      closeCode: { kind: "integer", values: TRANSPORT_DROP_CLOSE_CODES, optional: true },
+      closeReason: { kind: "enum", values: TRANSPORT_DROP_CLOSE_REASONS, optional: true },
+      httpStatus: { kind: "integer", min: 400, max: 599, optional: true },
+    },
+  },
   "agent.feed.subscribe": {
     direction: "client-to-server",
     fields: {
@@ -2679,6 +2698,13 @@ export const wireMessageTable = {
       },
     ],
   },
+  "transport.drop.ack": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "transport.drop.ack" },
+      requestId: { kind: "string", pattern: transportDropRequestIdPattern },
+    },
+  },
   "hello.ack": {
     direction: "server-to-client",
     fields: {
@@ -2739,6 +2765,8 @@ export const wireMessageTable = {
       launchEnvironment: launchEnvironmentField,
       fleetSettings: fleetSettingsField,
       harness: harnessField,
+      // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
+      updateCommand: { ...nonEmptyStringField, optional: true },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {

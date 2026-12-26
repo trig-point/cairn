@@ -5,7 +5,6 @@ import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { providerKeysRoute, type ProviderKeysDispatch } from "./provider-keys.ts";
-import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
 import { createRepositoryLayoutHandler, createRepositoryMapHandler, createRepositoryOnboardingHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
 import type { OnboardingStarts } from "./architecture-onboarding.ts";
@@ -46,12 +45,13 @@ import {
   type CairnConfig,
 } from "@cairn/contract/config";
 import { decodeMachineSubprotocol, LANE_MESSAGE_TYPES, MACHINE_TOKEN_SUBPROTOCOL_PREFIX, RELEASE_BUILD_UNKNOWN } from "@cairn/contract/fleet";
-import { SIDECAR_OPERATOR_EMAIL_MISSING } from "@cairn/contract/protocol";
+import { SIDECAR_OPERATOR_EMAIL_MISSING, TRANSPORT_DROP_CAPABILITY } from "@cairn/contract/protocol";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { authorizeUpgrade, type UpgradeAuthDecision } from "./auth.ts";
 import type { AgentProfileRoutes } from "./agent-profile.ts";
 import {
   createAccessAssertionVerifier,
+  canReportTransportDrop,
   isLiveOperator,
   type AccessAssertionVerifier,
   type VerifiedOperatorAccess,
@@ -131,11 +131,11 @@ export type StartSidecarOptions = Readonly<{
   /** The real release this sidecar runs from; defaults to the folder above its own built module. */
   releaseRoot?: string;
   railGroupsHosted?: boolean;
+  transportDropsHosted?: boolean;
   agentProfile?: AgentProfileRoutes;
   githubAccess?: GitHubAccessRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
-  providerSettingsPaths?: ProviderSettingsPaths | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerKeys?: Readonly<{ dispatch: ProviderKeysDispatch; onDiagnostic: (message: string) => void }> | undefined;
@@ -181,8 +181,6 @@ export async function startSidecar(
   const accessVerifier = buildAccessVerifier(validatedConfig, options.accessKeySet);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
-  const providerSettings = options.providerSettingsPaths === undefined ? undefined
-    : createProviderSettingsHandler(validatedConfig, options.providerSettingsPaths, accessVerifier);
   const providerAccounts = options.providerAccounts === undefined ? undefined
     : createProviderAccountsHandler(validatedConfig, options.providerAccounts.dispatch, accessVerifier, options.providerAccounts.onDiagnostic);
   const providerEndpoints = options.providerEndpoints === undefined ? undefined
@@ -237,6 +235,7 @@ export async function startSidecar(
       accessRequired: accessVerifier !== undefined,
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
+      transportDropsHosted: options.transportDropsHosted === true,
       browserSocket: accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket",
       inputOrigin: setupHostCurrent === undefined
         ? inputOriginForConnection({ accessConfigured: accessVerifier !== undefined, operator: operatorAccess !== undefined })
@@ -258,7 +257,6 @@ export async function startSidecar(
     }
     if (options.githubAccess?.handleHttp(request, response, accessVerifier) === true) return;
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
-    if (providerSettings?.(request, response) === true) return;
     if (providerAccounts?.(request, response) === true) return;
     if (providerEndpoints?.(request, response) === true || providerKeys(request, response)) return;
     if (recentLanes?.(request, response) === true) return;
@@ -318,6 +316,7 @@ export type BrowserSocketOptions = Readonly<{
   inputOrigin: InputOrigin;
   browserSocket?: boolean;
   railGroupsHosted?: boolean;
+  transportDropsHosted?: boolean;
   operatorAuthenticated?: boolean;
   setupHostCurrent?: () => boolean;
   laneNodeId?: string;
@@ -355,6 +354,8 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.laneNodeId === undefined && options.setupHostCurrent === undefined
         && (options.accessRequired !== true || isLiveOperator(options))
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
+      if (options.transportDropsHosted === true && canReportTransportDrop(options)
+        && hello.capabilities.includes(TRANSPORT_DROP_CAPABILITY)) supported.push(TRANSPORT_DROP_CAPABILITY);
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);
       if (options.laneNodeId === undefined || LANE_READS_SLICES) supported.push(TRACKED_WORK_SLICES_CAPABILITY);
       if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);

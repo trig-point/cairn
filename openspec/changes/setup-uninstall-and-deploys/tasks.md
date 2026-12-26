@@ -6,10 +6,12 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 
 - [x] 1.1 CAI-6477 A member upgrade that restarts Herdr waits until Herdr has rebuilt its own session, then resumes the agents, and exits non-zero when one is left out
   - On Dec 21, 0 of 12 agents came back and setup said "Setup complete."; the wait is 15 seconds, and Herdr needed about 40.
-- [ ] 1.2 CAI-4914 A host install that restarts Herdr brings every agent back, as a member upgrade does (depends on: 1.1)
+- [x] 1.2 CAI-4914 A host install that restarts Herdr brings every agent back, as a member upgrade does (depends on: 1.1)
+  - Solved by 1.1 and CAI-5273: a host without a model gateway updates again, proven on Windows on Dec 25.
   - Left to do: the restore is skipped without a model gateway, and any Codex agent on Windows is refused. First find out why the gateway condition exists.
   - Waits for CAI-5273 in the lanes project, where the connector itself brings agents back after a Herdr restart.
-- [ ] 1.3 CAI-5387 A Windows host install leaves Herdr's own session restore off until every agent has answered, also after a failure (depends on: 1.2)
+- [x] 1.3 CAI-5387 A Windows host install leaves Herdr's own session restore off until every agent has answered, also after a failure (depends on: 1.2)
+  - Replaced by CAI-5273: every install keeps Herdr's own restore off, and the connector brings the agents back.
   - Not to be built here: CAI-5273 replaces it. The ticket is closed when that work lands.
 - [x] 1.4 CAI-6480 A Windows member upgrade ends leftover hook processes in Herdr's job instead of refusing
   - Reproduce first: the check refuses only processes whose program path it cannot read.
@@ -53,13 +55,14 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [x] 2.19 CAI-6951 A Mac update keeps Herdr running when only a start script now comes before the same Claude or Codex
 - [ ] 2.20 CAI-6959 With --restart-herdr, an update moves a Herdr that Cairn manages to the version the release wants, and its agents come back (depends on: 2.18)
 - [ ] 2.21 CAI-6972 The Windows guide says how to set up Docker in WSL for a gateway, and setup names what is missing there instead of only Docker Desktop
-- [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23, 2.27, 2.28)
+- [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23, 2.27, 2.28, 2.29)
 - [x] 2.23 CAI-6993 A connected machine reports its operating system, and the host remembers it together with the machine's last Cairn build
 - [x] 2.24 CAI-7065 The next Cairn release is v0.26.0, and a higher version in package.json sets the next release number
 - [x] 2.25 CAI-7072 A command started on a machine shows as running when only the start's reply was lost, so the operator can type in its terminal
 - [ ] 2.26 CAI-7073 The host builds the update command for an out-of-date machine's own system and sends it in the machine's status
 - [ ] 2.27 CAI-7075 The host runs one update on a machine after the operator's click and keeps its result, also when the page reloads or the machine reconnects (depends on: 2.25, 2.26)
 - [ ] 2.28 CAI-7074 An update asks none of the saved questions again when it is started with the new installer option (depends on: 2.26, 10.13, 10.9)
+- [ ] 2.29 CAI-7092 The ask card's terminal box is its own component, so the update page can use it
 
 ## 3. Setup and install say what is wrong
 
@@ -137,6 +140,7 @@ Nobody works on these. Each ticket names what has to happen first.
 - [ ] 6.16 CAI-6552 OPS (no PR): both Windows install guests are rebuilt before their 90-day Windows evaluation ends, about Feb 5, 2027
   - First try whether `slmgr /rearm` extends the evaluation.
 - [x] 6.17 CAI-6876 The Windows install run waits until Defender's protection is on
+- [ ] 6.18 CAI-3169 Test runs leave no temp folders behind: everything a test makes goes with the run
 
 ## 7. Rare faults that wait
 
@@ -207,13 +211,14 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
 - [x] 10.2 CAI-6881 agent-config: the test machines' sign-in check counts only switched-on Claude accounts
 - [x] 10.3 CAI-6882 `cairn model-gateway update` moves a TeamClaude that has no account
 - [x] 10.4 CAI-6883 A new codex-lb gets Cairn's own logins at install, so nobody has to open its dashboard first (depends on: 10.10)
-- [ ] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
+- [x] 10.5 CAI-6884 A new TeamClaude starts without an account (depends on: 10.2, 10.3)
 - [x] 10.6 CAI-6885 The host install writes the settings that let Settings show and add Codex accounts (depends on: 10.4)
-- [ ] 10.7 CAI-6886 The gateway installer asks for a Claude or Codex sign-in only when its caller says so, and a plain host install does not (depends on: 10.5, 10.6)
-- [ ] 10.13 CAI-6940 Setup never asks for a Claude or Codex sign-in, checks that the gateways work, and its last line names Settings (depends on: 10.7)
-- [ ] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.13)
+- [x] 10.7 CAI-6886 The gateway installer asks for a Claude or Codex sign-in only when its caller says so, and a plain host install does not (depends on: 10.5, 10.6)
+- [x] 10.13 CAI-6940 Setup never asks for a Claude or Codex sign-in, checks that the gateways work, and its last line names Settings (depends on: 10.7)
+- [x] 10.8 CAI-6887 A gateway on a second machine is set up without a sign-in, and `cairn model-gateway login` works there (depends on: 10.13)
 - [ ] 10.14 CAI-6954 Setup writes the settings that let Settings on the host show and add Codex accounts of a gateway on a second machine (depends on: 10.8)
 - [ ] 10.9 CAI-6888 Setup asks one question for the model gateways, Gemini included (depends on: 10.8)
+- [ ] 10.15 CAI-7087 `cairn model-gateway login` offers the Claude sign-in when TeamClaude holds only paid keys (depends on: 10.9)
 - [x] 10.10 CAI-6898 On Windows, the text of a private file reaches the shared PowerShell session as data, not as script
 
 ## Keel
@@ -249,13 +254,14 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.19", "ticket": "CAI-6951", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.20", "ticket": "CAI-6959", "noPr": null, "dependsOn": ["2.18"], "waitsFor": "A release is to bring a Herdr version other than 0.9.5.", "complexity": "judgment", "gate": "none" },
     { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["2.23", "2.27", "2.28"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["2.23", "2.27", "2.28", "2.29"], "complexity": "judgment", "gate": "none" },
     { "task": "2.23", "ticket": "CAI-6993", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.24", "ticket": "CAI-7065", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.25", "ticket": "CAI-7072", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.26", "ticket": "CAI-7073", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.27", "ticket": "CAI-7075", "noPr": null, "dependsOn": ["2.25", "2.26"], "complexity": "judgment", "gate": "none" },
     { "task": "2.28", "ticket": "CAI-7074", "noPr": null, "dependsOn": ["2.26", "10.13", "10.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.29", "ticket": "CAI-7092", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -303,6 +309,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "6.15", "ticket": "CAI-3826", "noPr": null, "dependsOn": [], "waitsFor": "The two windows without a known owner in the install run are explained.", "complexity": "standard", "gate": "none" },
     { "task": "6.16", "ticket": "CAI-6552", "noPr": "OPS", "dependsOn": [], "waitsFor": "Jan 11, 2027.", "complexity": "standard", "gate": "none" },
     { "task": "6.17", "ticket": "CAI-6876", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.18", "ticket": "CAI-3169", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "CAI-6481", "noPr": "OPS", "dependsOn": [], "waitsFor": "The start test of a new release reaches its 60 second limit, or a macOS or Linux host is installed.", "complexity": null, "gate": "none" },
     { "task": "7.2", "ticket": "CAI-5983", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "7.3", "ticket": "CAI-5908", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
@@ -358,6 +365,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "10.8", "ticket": "CAI-6887", "noPr": null, "dependsOn": ["10.13"], "complexity": "standard", "gate": "none" },
     { "task": "10.14", "ticket": "CAI-6954", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
     { "task": "10.9", "ticket": "CAI-6888", "noPr": null, "dependsOn": ["10.8"], "complexity": "standard", "gate": "none" },
+    { "task": "10.15", "ticket": "CAI-7087", "noPr": null, "dependsOn": ["10.9"], "complexity": "standard", "gate": "none" },
     { "task": "10.10", "ticket": "CAI-6898", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }

@@ -4,6 +4,10 @@ The fleet rail puts a lane under its orchestrator when the lane's row names a pa
 named by its machine and its name together, so an orchestrator on one machine can have lanes on
 another. A row with no parent goes in the `no orchestrator` group.
 
+The agent header uses the same machine names as the fleet rail. A parent on another machine shows
+that machine in parentheses. Names update when renamed. The page shows the node ID when a name
+is missing or in brackets when two machines share a name.
+
 ## What counts as an orchestrator
 
 An agent is an orchestrator when its name has `orch` as a whole word, split off by `-` or `_`, like
@@ -126,6 +130,7 @@ An orchestrator that starts again under the same name on the same machine keeps 
 
 To put a named group's rows in your own order, drag a top-level row up or down inside the group. A
 line shows where it will land, an orchestrator takes its lanes along, and Escape cancels the drag.
+To move a top-level row to another group, drop it anywhere on that group, including a folded header.
 The row's menu has **Move up** and **Move down** for a touch screen or the keyboard. The order is
 stored with the group, so it survives a reload and every browser shows it. Lanes under an
 orchestrator, and rows outside a named group, can't be reordered.

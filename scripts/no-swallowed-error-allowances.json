@@ -1028,8 +1028,8 @@
     "reason": "module scope: catch without a binding."
   },
   "packages/connector/src/model-gateway/launch-route.ts": {
-    "count": 9,
-    "reason": "recover: caught error not rethrown, returned or recorded; verify: catch without a binding; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
+    "count": 8,
+    "reason": "recover: caught error not rethrown, returned or recorded; startGeminiIngress: catch without a binding; stop: silent rejection handler (x2); unusable: catch without a binding; cachedWindowsKeyReason: silent rejection handler; settingsEnv: catch without a binding; rememberedPort: catch without a binding."
   },
   "packages/connector/src/model-gateway/probe.ts": {
     "count": 1,
@@ -1041,7 +1041,7 @@
   },
   "packages/connector/src/model-gateway/windows-privacy.ts": {
     "count": 2,
-    "reason": "fileIsPrivate: catch without a binding; writePrivateFile: catch without a binding."
+    "reason": "readFilePrivacy: catch without a binding; writePrivateFile: catch without a binding."
   },
   "packages/connector/src/model-settings.ts": {
     "count": 8,
@@ -1342,10 +1342,6 @@
   "packages/contract/src/protocol.ts": {
     "count": 1,
     "reason": "isMissingOperatorEmailHealth: silent rejection handler."
-  },
-  "packages/contract/src/provider-settings.ts": {
-    "count": 1,
-    "reason": "requestProviderModes: silent rejection handler."
   },
   "packages/contract/src/release-build.ts": {
     "count": 1,

@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
+import { transcriptMask } from "../src/transcript/mask.ts";
 import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 import test from "node:test";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
@@ -39,7 +40,7 @@ void test("the shared Claude index follows real mode changes and clears a malfor
   await mkdir(project, {recursive:true});
   const bypass = await readFile(new URL("./fixtures/permission-mode/claude-bypass.jsonl", import.meta.url), "utf8");
   const normal = await readFile(new URL("./fixtures/permission-mode/claude-default.jsonl", import.meta.url), "utf8");
-  const reader = new ClaudeTranscriptReader({claudeHome:home,inlineClipBytes:1024,onDiagnostic:()=>{}});
+  const reader = new ClaudeTranscriptReader({openMask: transcriptMask([]),claudeHome:home,inlineClipBytes:1024,onDiagnostic:()=>{}});
   try {
     await writeFile(path, bypass);
     assert.equal(await reader.readPermissionMode(sessionId), "bypass");
@@ -130,7 +131,7 @@ void test("complete unparseable lines clear both harness readings but partial li
   await mkdir(join(home, "sessions"));
   const claudePath = join(project, `${sessionId}.jsonl`);
   const codexPath = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
-  const claude = new ClaudeTranscriptReader({ claudeHome: home, inlineClipBytes: 1024, onDiagnostic: () => {} });
+  const claude = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: home, inlineClipBytes: 1024, onDiagnostic: () => {} });
   const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path: codexPath } }) }, home);
   try {
     await writeFile(claudePath, await readFile(new URL("./fixtures/permission-mode/claude-bypass.jsonl", import.meta.url), "utf8"));
@@ -155,7 +156,7 @@ void test("Claude finds a mode older than 200 records and carries it through lat
   const project = join(home, "projects", "test-project");
   await mkdir(project, { recursive: true });
   const path = join(project, `${sessionId}.jsonl`);
-  const reader = new ClaudeTranscriptReader({ claudeHome: home, inlineClipBytes: 1024, onDiagnostic: () => {} });
+  const reader = new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: home, inlineClipBytes: 1024, onDiagnostic: () => {} });
   const noise = "{}\n".repeat(450);
   try {
     const prompt = JSON.stringify({ type: "user", uuid: "prompt", message: { role: "user", content: "hello" } }) + "\n";
@@ -231,7 +232,7 @@ async function resumedSession(run: (lane: Readonly<{
   } });
   const { livePermissionMode } = createPaneReaders({
     transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
-    claudeReader: new ClaudeTranscriptReader({ claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
+    claudeReader: new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
     claudeProcesses: status, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
   });
   const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",

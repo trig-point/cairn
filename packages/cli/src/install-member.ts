@@ -26,6 +26,7 @@ import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadine
 import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import { installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
+import { addMemberCodexReader } from "./codex-usage-settings.ts";
 import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
 import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
 import type { InstallOutcome } from "./install-types.ts";
@@ -248,6 +249,9 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const recordPath = connectorStateRoot === undefined ? undefined : fleetModeRecordPath(connectorStateRoot);
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
+  // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
+  const kindsProblem = namedKindsProblem(request, gateway);
+  if (kindsProblem !== undefined) return { status: "refused", reason: refusalWithRecord(kindsProblem, admitted.modelGateway, recordPath) };
   const followUp = gateway !== undefined || (corpusNode !== undefined && corpusNode !== configuredCorpusNode);
   const pending: FleetModeRecord | undefined = gateway !== undefined && context.guidedSetup !== true && admitted.modelGateway?.mode === "gateway"
     ? { mode: "pending", gatewayNodeId: admitted.modelGateway.gatewayNodeId } : undefined;
@@ -509,6 +513,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   if (problems.length > 0) return settledRefusal(conflicts(problems), settleFleetMode);
   gateway ??= await qualifyGatewayBeforeReplacement(context, request, planned, materials.credential);
   const routed = planGatewayRoute(planned, request, gateway);
+  await addMemberCodexReader(routed.config, planned.config, context, planned.paths.cairnState, problems, planned.record);
   const plan = corpusNode === undefined ? routed : withCorpusNode(routed, corpusNode);
   // An external Herdr keeps its recorded program, however a rerun names it.
   await setRestartResume(plan.config, plan.paths, plan.record.member?.externalHerdr?.programPath ?? herdr, context.print);
@@ -549,7 +554,7 @@ async function installMemberUnderLock(request: MemberInstallRequest, context: Me
   warnMissingGatewayKinds(context, plan, gateway);
   const privateRefusal = await installWait(context, "securing private directories", context.clock ?? admissionClock, () => securePrivateDirectories(plan.paths, context, "all"), result => result === undefined);
   if (privateRefusal !== undefined) return { status: "refused", reason: privateRefusal };
-  const passProblem = await prepareGatewayPass(context, plan, gateway);
+  const passProblem = await prepareGatewayPass(context, plan, gateway, request);
   if (passProblem !== undefined) return passProblem;
   // Every refusal that comes before the first write is behind, so the receipt opens here; an install refused earlier writes nothing, the receipt included.
   const site = receiptSite(context.environment, context.platform, "install-member");
@@ -757,6 +762,13 @@ function prepareMemberFleetMode(plan: MemberConfigPlan, config: CairnConfig, gui
   return saveFleetModeRecord(stateRoot, { mode: "pending", gatewayNodeId });
 }
 
+/** The host's kinds count, so a list that names others is a mistake, not a choice. */
+function namedKindsProblem({ modelGatewayKinds: named }: MemberInstallRequest, gateway: GatewayPass | undefined): string | undefined {
+  if (named === undefined || gateway?.kind !== "gateway-machine") return undefined;
+  const agreed = named.length === gateway.balancers.length && named.every((kind) => gateway.balancers.includes(kind));
+  return agreed ? undefined : `--model-gateway-kinds must name the host's kinds: ${gateway.balancers.join(",")}`;
+}
+
 function planGatewayRoute(plan: MemberConfigPlan, request: MemberInstallRequest, gateway: GatewayPass | undefined): MemberConfigPlan {
   const saved = plan.config.connector?.modelGateway;
   if (gateway !== undefined) {
@@ -816,8 +828,8 @@ async function checkMemberGatewayPorts(context: Pick<ResolvedMemberContext, "gui
 }
 
 async function prepareGatewayPass(context: ResolvedMemberContext, plan: MemberConfigPlan,
-  gateway: GatewayPass | undefined): Promise<Extract<InstallOutcome, { status: "refused" }> | undefined> {
-  if (gateway?.kind === "gateway-machine") return await installMemberBalancers(context, plan);
+  gateway: GatewayPass | undefined, request: MemberInstallRequest): Promise<Extract<InstallOutcome, { status: "refused" }> | undefined> {
+  if (gateway?.kind === "gateway-machine") return await installMemberBalancers(context, plan, request);
   const problem = gateway?.kind === "client" && gateway.claudeCa !== undefined
     ? await saveFleetGatewayCa(fleetGatewayCaPath(plan.paths.cairnState), gateway, context) : undefined;
   if (problem !== undefined) return { status: "refused", reason: problem };
@@ -839,7 +851,7 @@ function withCorpusNode(plan: MemberConfigPlan, canonicalNodeId: string): Member
 }
 
 /** The balancers come up before the route that serves them, so the restarted connector reports their CA. */
-async function installMemberBalancers(context: ResolvedMemberContext, plan: MemberConfigPlan): Promise<Extract<InstallOutcome, { status: "refused" }> | undefined> {
+async function installMemberBalancers(context: ResolvedMemberContext, plan: MemberConfigPlan, request: MemberInstallRequest): Promise<Extract<InstallOutcome, { status: "refused" }> | undefined> {
   installStep(context, "installing model gateway");
   const problem = await installModelGateway({
     adapter: context.docker,
@@ -853,6 +865,7 @@ async function installMemberBalancers(context: ResolvedMemberContext, plan: Memb
     writeOperations: context.writeOperations,
     record: plan.record,
     balancers: Object.keys(plan.config.connector!.modelGateway!).filter((kind): kind is ModelBalancerId => (MODEL_BALANCER_IDS as readonly string[]).includes(kind)),
+    removeGemini: request.overwrite && request.modelGatewayKinds?.includes("gemini") === false,
     persist: () => writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,

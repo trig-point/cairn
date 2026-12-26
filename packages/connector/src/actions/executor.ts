@@ -5,9 +5,10 @@ import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
+import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type ConnectorHelloAckFrame, type StartRefusalCause } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, START_REFUSAL_CAUSES, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -15,8 +16,10 @@ import { listTerminals, terminalEnvironment, terminalLabel, terminalToClose } fr
 import { AGY_PATH_KEY } from "@cairn/host-service";
 import { GeminiGatewayAcpRefusal, hasGeminiChildEnvironment } from "../gemini-launch-env.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity, type StarterRecordPrivacy } from "../gemini-agent-proof.ts";
-import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher, protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
-import { noAgyUnderShell, type UnroutedGemini } from "./unrouted-gemini.ts";
+import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows-agy.ts";
+import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
+import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
+import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
 import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
@@ -318,6 +321,7 @@ export type ActionExecutorOptions = Readonly<{
   codexResumeIsLegacy?: (sessionId: string, signal: AbortSignal, remainingMs: () => number) => Promise<boolean>;
   nodeId: string;
   readLaunchProcessClockMs?: () => Promise<number | undefined>;
+  resolveWindowsAgy?: WindowsAgyResolver | undefined;
   agentProfileStateRoot?: string | undefined;
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: (kind: SupportedAgentKind) => Promise<"present" | "missing" | undefined>;
@@ -473,8 +477,8 @@ export type ActionExecutorOptions = Readonly<{
   }> | undefined;
   /** True only on a machine known to run agents on its own logins. */
   ownSignIn?: (() => boolean) | undefined;
-  /** The fleet's saved Gemini mode, from the last hello acknowledgement. */
-  geminiMode?: (() => ConnectorHelloAckFrame["geminiMode"]) | undefined;
+  /** What a new Gemini start does on this machine now, as its gateway serves. */
+  newGeminiStart?: (() => NewGeminiStart) | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
 }>;
@@ -705,9 +709,6 @@ class ManagedLaunchObservationError extends Error {
 }
 
 const GITHUB_LANE_UNAVAILABLE = "GitHub lane commands unavailable.";
-/** A Windows proof is two access list reads in PowerShell, about a second warm and two cold. */
-const WINDOWS_GEMINI_PROOF_MS = 5_000;
-/** From the typed line: node and agy start, the record, the start time and the proof, which alone takes seconds cold. */
 const WINDOWS_GEMINI_SAMPLE_MS = 3 * WINDOWS_GEMINI_PROOF_MS;
 /** A launch with no running process and unchanged this long is swept, before the next launch here. */
 const STALE_GEMINI_LAUNCH_MS = 10 * 60_000;
@@ -979,7 +980,7 @@ export class ActionExecutor {
   private readonly paidConversationsPath: string | undefined;
   private readonly codexSessionRoute: ActionExecutorOptions["codexSessionRoute"];
   private readonly ownSignIn: ActionExecutorOptions["ownSignIn"];
-  private readonly geminiMode: ActionExecutorOptions["geminiMode"];
+  private readonly newGeminiStart: ActionExecutorOptions["newGeminiStart"];
   private readonly identities: ActionExecutorOptions["identities"];
   private settlingSwitches = false;
   private readonly switchReads = new Map<string, number>();
@@ -1003,6 +1004,7 @@ export class ActionExecutor {
   private readonly clock: MonotonicClock;
   private readonly wallClock: () => Date;
   private readonly readLaunchProcessClockMs: () => Promise<number | undefined>;
+  private readonly resolveWindowsAgy: WindowsAgyResolver | undefined;
   private readonly timer: ActionTimer;
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
   private readonly supportsStartRefusalCause: ActionExecutorOptions["supportsStartRefusalCause"];
@@ -1080,7 +1082,7 @@ export class ActionExecutor {
     this.paidConversationsPath = options.paidConversationsPath;
     this.codexSessionRoute = options.codexSessionRoute;
     this.ownSignIn = options.ownSignIn;
-    this.geminiMode = options.geminiMode;
+    this.newGeminiStart = options.newGeminiStart;
     this.agentCliPresence = options.agentCliPresence;
     this.probeAgentCliPresence = options.probeAgentCliPresence;
     this.probeAgentSignedOut = options.probeAgentSignedOut;
@@ -1128,6 +1130,7 @@ export class ActionExecutor {
     const resolution = START_TIME_RESOLUTION_MS.posix;
     this.readLaunchProcessClockMs = options.readLaunchProcessClockMs
       ?? (() => Promise.resolve(Math.floor(this.wallClock().getTime() / resolution) * resolution));
+    this.resolveWindowsAgy = options.resolveWindowsAgy;
     this.timer = options.timer ?? realActionTimer;
     this.onDiagnostic = neverThrows(options.onDiagnostic ?? (() => undefined));
     this.unroutedGemini = options.unroutedGemini;
@@ -1235,8 +1238,10 @@ export class ActionExecutor {
     };
   }
 
-  private async requireRoutedGemini(entry: PendingAction, paneId: string, foreground?: unknown): Promise<void> {
-    const refusal = await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, entry.deadline, entry.abort.signal, foreground);
+  /** `reuse` rests on the proof the agent list already made: a full Windows one outlasts a prompt's or a readiness read's time. */
+  private async requireRoutedGemini(entry: PendingAction, paneId: string, foreground?: unknown, reuse = false): Promise<void> {
+    const refusal = await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, entry.deadline, entry.abort.signal, foreground,
+      undefined, reuse);
     if (refusal !== undefined) throw new ActionRefusalError(refusal, refusal);
   }
 
@@ -2808,7 +2813,7 @@ export class ActionExecutor {
         { target: payload.paneId, text: images?.text ?? payload.text },
         "agent_prompted",
         undefined,
-        checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId) } : undefined,
+        checkGemini ? { beforeWrite: () => this.requireRoutedGemini(entry, payload.paneId, undefined, true) } : undefined,
       );
     } catch (error: unknown) {
       await images?.afterFailure();
@@ -3632,8 +3637,13 @@ export class ActionExecutor {
     }
   }
 
+  /** For the unrouted check, which on Windows learns the running Herdr from one pane's shell. */
+  public async readGeminiDaemonIdentity(generation: number, paneId: string, deadline: Deadline): Promise<void> {
+    if (this.platform === "win32") await this.readWindowsHerdrIdentity(generation, paneId, deadline);
+  }
+
   /** Gemini's reading of which Herdr is running; the Codex checks keep `daemonSocketIdentity`. */
-  private geminiDaemonIdentity(generation: number): string | undefined {
+  public geminiDaemonIdentity(generation: number): string | undefined {
     if (this.platform !== "win32") return this.daemonSocketIdentity();
     return this.herdrIdentity?.generation === generation ? this.herdrIdentity.identity : undefined;
   }
@@ -4362,9 +4372,12 @@ export class ActionExecutor {
     if (payload.kind !== "gemini") return false;
     const requested = payload.expectedRoute?.label === "Gemini gateway";
     if (payload.resumeSessionId === undefined) {
-      const mode = this.geminiMode?.();
-      if (mode === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["mode-unreadable"]);
-      return requested || mode === "api";
+      const start = this.newGeminiStart?.();
+      if (start === undefined) return requested;
+      if (start.route === "refused") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS[start.reason]);
+      if (start.route === "own-sign-in") return requested;
+      if (payload.expectedRoute !== undefined && !requested) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
+      return true;
     }
     const conversation = this.geminiConversation(payload.paneId, payload.resumeSessionId, folder);
     if (conversation === "unreadable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["conversations-unreadable"]);
@@ -5145,27 +5158,39 @@ export class ActionExecutor {
     const { paneId } = request.payload;
     if (receipt === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["receipt-unavailable"]);
     if (!this.supportsGeminiMarkedStart(entry)) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
-    const registered = process.env[AGY_PATH_KEY];
-    const target = registered === undefined ? undefined : await nativeLaunchTarget(registered);
-    if (target?.kind === "script") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-script"]);
-    if (target === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-unavailable"]);
+    const executable = await this.geminiExecutable();
     const verifyRoute = () => verifyGeminiRoute(route);
-    await verifyRoute();
     if (this.platform === "win32") {
-      const windows = await this.prepareWindowsGeminiStart(entry, request, args, route, target.executable, repo, announce);
+      const windows = await this.prepareWindowsGeminiStart(entry, request, args, route, executable, repo, announce);
       // The table is read again as the line is written, so a command begun since the first look keeps the pane.
       return await this.writeMarkedLaunch(entry, request, launch, receipt, windows.launcher, undefined, async () => {
         await verifyRoute();
         await this.requireIdleWindowsGeminiShell(entry, windows.info);
       });
     }
+    // Windows leaves this check to the one as the line is typed, where each check starts PowerShell.
+    await verifyRoute();
     const directory = this.githubLaneCommands;
     const setup = directory === undefined || repo === undefined ? [] : [githubLaneLaunchSetup(directory, repo, false, announce)];
-    const launcher = await prepareManagedLauncher("gemini", target.executable, paneId, args,
+    const launcher = await prepareManagedLauncher("gemini", executable, paneId, args,
       (_marker, environment) => [`export CAIRN_START_ATTEMPT=${shellArguments([environment])}`,
         posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)), ...setup].join("\n"),
       this.launcherRoot(entry), route.childEnv);
     return await this.writeMarkedLaunch(entry, request, launch, receipt, launcher, undefined, verifyRoute);
+  }
+
+  private async geminiExecutable(): Promise<string> {
+    const registered = process.env[AGY_PATH_KEY];
+    if (this.platform === "win32") {
+      const found = await windowsAgyExecutable(registered, this.resolveWindowsAgy);
+      if (found === "elsewhere") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-location-unsupported"]);
+      if (found === "unavailable") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-unavailable"]);
+      return found.executable;
+    }
+    const target = registered === undefined ? undefined : await nativeLaunchTarget(registered);
+    if (target?.kind === "script") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-script"]);
+    if (target === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["agy-unavailable"]);
+    return target.executable;
   }
 
   private async requireIdleWindowsGeminiShell(entry: PendingAction, info: unknown): Promise<WindowsPaneShell> {
@@ -5197,8 +5222,7 @@ export class ActionExecutor {
     }
     await this.prepareGitHubLaneShell(entry, paneId, repo, attempt?.terminalId, false, announce, environment);
     const { info, shell } = await readShell();
-    const root = this.windowsPrivacy === undefined ? undefined
-      : await protectGeminiLaunchRoot(dirname(attempts.launcherRoot), this.windowsPrivacy);
+    const root = route.launchRoot;
     if (root === undefined) throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["marked-launch-unavailable"]);
     const variables = Object.entries(environment);
     let launcher: ReturnType<typeof prepareGeminiWindowsLauncher>;
@@ -5822,6 +5846,7 @@ export class ActionExecutor {
       foreground = this.markedLaunchForeground(entry, paneId, terminalId, launcher.marker, process);
       const { matches } = foreground;
       launch.stillForeground = matches;
+      await this.proveForTheList(entry, launcher, paneId, terminalId);
       let renamed = false;
       const attemptId = request.payload.attempt?.id;
       const readySample = attemptId === undefined ? undefined
@@ -5951,6 +5976,17 @@ export class ActionExecutor {
       if (!sent) throw error;
       this.onDiagnostic("Managed launch input acknowledgement unavailable", error);
     }
+  }
+
+  /**
+   * Leaves the unrouted check's proof made before a Windows start answers or reports ready: its brief follows at once, and a
+   * write has no time for a full proof. The start itself does not depend on the answer.
+   */
+  private async proveForTheList(entry: PendingAction, launcher: PreparedManagedLauncher, paneId: string, terminalId: string): Promise<void> {
+    if (!this.windowsGemini(launcher)) return;
+    const limit = Math.min(WINDOWS_GEMINI_LIST_PROOF_MS, Math.max(0, entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS));
+    await this.unroutedGemini?.refusal(paneId, entry.request.daemonGeneration, Deadline.after(limit, this.clock), entry.abort.signal,
+      undefined, terminalId, true);
   }
 
   private windowsGemini(launcher: PreparedManagedLauncher): boolean {
@@ -6711,7 +6747,7 @@ export class ActionExecutor {
         "pane_process_info",
       );
       const paneId = entry.request.payload.paneId;
-      if (this.unroutedGemini?.tracks(paneId, processResult.process_info)) await this.requireRoutedGemini(entry, paneId, processResult.process_info);
+      if (this.unroutedGemini?.tracks(paneId, processResult.process_info)) await this.requireRoutedGemini(entry, paneId, processResult.process_info, true);
       return isShellAlone(asOptionalRecord(processResult.process_info));
     } catch (error: unknown) {
       if (error instanceof ActionRefusalError || error instanceof HerdrDaemonGenerationError

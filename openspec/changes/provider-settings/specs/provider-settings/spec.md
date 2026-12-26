@@ -2,26 +2,13 @@
 
 The requirements on key storage, key revocation, saved policy and readiness are not scheduled. See "Not scheduled" in the proposal.
 
-### Requirement: Operators choose a mode for each provider
+### Requirement: Settings offers no mode choice
 
-The operator-only Providers section SHALL show Claude, Codex, Muse and Antigravity. Each row SHALL show the saved enabled state and CLI or API mode, as well as the route, billing and readiness. Settings SHALL save modes in `provider-modes.json` beside the host install lock. Managed launch SHALL read the mode from that file independently of deployed config, browser state and keys. The sidecar SHALL authorize updates, check revisions and acknowledge only durable writes. The enabled switch SHALL stay read-only until the live deployment enforces provider policy.
+The operator-only Providers section SHALL hold provider accounts, keys and endpoints and SHALL offer no CLI or API choice. No saved mode SHALL decide a launch route. A `provider-modes.json` file left on a host SHALL NOT be read or changed.
 
-#### Scenario: A choice follows the operator across browsers
-- **WHEN** the operator saves a mode or enabled state and opens Settings in another browser
-- **THEN** the second browser shows the saved choice and the other providers keep their states
-
-#### Scenario: A stale update is refused
-- **WHEN** a write uses a stale revision or cannot commit durably
-- **THEN** the server reports the failure and keeps the previous confirmed policy effective when readable
-
-#### Scenario: The selector ships before mode enforcement
-- **WHEN** a version with the selector alone reads an absent mode
-- **THEN** it shows CLI and leaves the fleet's current launch behavior in effect
-
-#### Scenario: Setup seeds modes
-- **WHEN** a new install initializes provider policy
-- **THEN** it saves CLI for Claude, Codex and Muse and API for Antigravity
-- **AND** an upgrade preserves explicit choices and verified incumbent routes
+#### Scenario: The operator opens Providers
+- **WHEN** the operator opens Settings
+- **THEN** Providers shows the accounts and keys with no CLI or API choice
 
 ### Requirement: Settings saves provider API keys on the gateway host
 
@@ -216,8 +203,8 @@ Cairn SHALL turn the balancer's cooldown off for every endpoint. A refused key o
 
 ### Requirement: Removing Gemini names the endpoints it deletes
 
-Taking Gemini out of the gateway deletes the balancer's volume and every endpoint key and paid OpenAI key with it. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and paid OpenAI keys are deleted; a list that can be read is still named. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
+Only an install with `--overwrite` and a `--model-gateway-kinds` list without `gemini` deletes Gemini's volume, and every endpoint key and paid OpenAI key with it; taking Gemini out in setup, or an install that lacks either flag, SHALL leave its container, volume and record entries. The gateway step SHALL save this order in the install record before its first Docker call; while the order is saved, any later install or `cairn model-gateway login` without Gemini among the kinds finishes the removal without the flags, and an install with Gemini among the kinds ends the order: on the host before the config is saved, on a member before the first Docker call. The line printed before the removal SHALL name the endpoints and the paid keys, also when the container is stopped, and the question that offers to drop Gemini SHALL mention them. When they cannot be read, it SHALL say that any endpoints and paid OpenAI keys are deleted; a list that can be read is still named. An uninstall that removes this volume SHALL say the same in its preview and before the removal.
 
 #### Scenario: The operator takes Gemini out
-- **WHEN** a host install deselects `gemini` while endpoints are stored
+- **WHEN** a host install with `--overwrite` and a `--model-gateway-kinds` list without `gemini` runs while endpoints are stored
 - **THEN** it prints their names before it removes the container and volume

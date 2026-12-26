@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { AGENT_COMMANDS, findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
-import type { RawAgentSnapshot, TranscriptItem } from "@cairn/contract/fleet";
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
@@ -42,10 +42,10 @@ import {
   SessionLocks,
   stringField,
   touchLruSession,
-  utf8PrefixOf,
   type ClippedText,
   type Position,
 } from "../indexed-paging.ts";
+import { transcriptMask, type MaskedItem, type MaskedText, type OpenMask, type TextMask } from "../mask.ts";
 import {
   TranscriptReadRefusal,
   type TranscriptItemOutput,
@@ -120,11 +120,13 @@ const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
 const OUTSIDE_TEXT = "Output unavailable: the stored output lies outside this session's tool-results directory.";
 const UNREADABLE_TEXT = "Output unavailable: the stored output could not be read.";
 
+const NO_TEXT = "" as MaskedText;
+
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
 
 type AssistantBlock =
   | Readonly<{ kind: "text"; text: ClippedText }>
-  | Readonly<{ kind: "tool"; toolKey: string; toolName: string; inputSummary: string }>;
+  | Readonly<{ kind: "tool"; toolKey: string; toolName: MaskedText; inputSummary: MaskedText }>;
 
 type ToolResult = Readonly<{ toolKey: string; text: ClippedText; storedPath: string | undefined }>;
 
@@ -173,8 +175,8 @@ type IndexedItem = {
   readonly kind: "you" | "agent" | "tool" | "divider";
   readonly recordedAt: string | null;
   readonly reason: DividerKind | undefined;
-  readonly toolName: string;
-  readonly inputSummary: string;
+  readonly toolName: MaskedText;
+  readonly inputSummary: MaskedText;
   text: ClippedText | null;
   sentIds: readonly SentId[];
   blocks: number;
@@ -415,8 +417,8 @@ class ClaudeSessionIndex {
       kind: isDivider ? "divider" : kind,
       recordedAt: record.recordedAt,
       reason: isDivider ? kind : undefined,
-      toolName: tool?.toolName ?? "",
-      inputSummary: tool?.inputSummary ?? "",
+      toolName: tool?.toolName ?? NO_TEXT,
+      inputSummary: tool?.inputSummary ?? NO_TEXT,
       text: null,
       sentIds: [],
       blocks: 0,
@@ -467,9 +469,10 @@ function permissionState(state: SessionState): SessionState {
   return { ...state, permissionOnly: true, index };
 }
 
-function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, permissionOnly: boolean): ParsedRecord[] {
-  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes));
-  return permissionOnly ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
+/** With no mask the records are read for their permission mode alone, and none of their text is mapped. */
+function indexRecords(records: readonly ClaudeRawRecord[], clipBytes: number, mask: TextMask | undefined): ParsedRecord[] {
+  const parsed = records.map((record) => parseClaudeRecord(record, clipBytes, mask));
+  return mask === undefined ? parsed.filter((record) => record.permissionMode !== undefined || record.recordedAt !== null) : parsed;
 }
 
 type ClaudeTranscriptReaderOptions = Readonly<{
@@ -477,6 +480,7 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   /** Item text is kept up to this many bytes, with its full size; the executor clips no further. */
   inlineClipBytes: number;
   onDiagnostic: (message: string) => void;
+  openMask: OpenMask;
   maxSessions?: number;
   idleMilliseconds?: number;
   /** The reply frame a page must fit; follow pages size their repeats and anchor to it. */
@@ -503,7 +507,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return await this.withSessionLock(sessionId, async () => {
       const chat = this.sessions.get(sessionId);
       const held = chat ?? this.permissionSessions.get(sessionId);
-      const state = held === undefined ? await this.build(sessionId, true) : await this.follow(sessionId, held);
+      const state = held === undefined ? await this.build(sessionId, undefined)
+        : await this.follow(sessionId, held, held.permissionOnly ? undefined : this.options.openMask());
       if (state === undefined) {
         this.permissionSessions.delete(sessionId);
         this.sessions.delete(sessionId);
@@ -520,7 +525,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     const cursor = CURSOR_CODEC.decode(request.cursor);
     return await this.withSessionLock(request.sessionId, async () => {
       this.evictIdle();
-      const state = await this.refresh(request.sessionId);
+      const state = await this.refresh(request.sessionId, this.options.openMask());
       request.signal.throwIfAborted();
       if (state === undefined) {
         if (cursor !== undefined && cursor.kind === "position") {
@@ -547,7 +552,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   public async readItem(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput> {
     return await this.withSessionLock(request.sessionId, async () => {
       this.evictIdle();
-      const state = await this.refresh(request.sessionId);
+      const mask = this.options.openMask();
+      const state = await this.refresh(request.sessionId, mask);
       request.signal.throwIfAborted();
       const item = state?.index.itemById(request.itemId);
       if (state === undefined || item === undefined) {
@@ -557,22 +563,17 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         throw new TranscriptReadRefusal("output-unavailable", "the item is not a tool call with a recorded result");
       }
       const output = item.output.storedPath === undefined
-        ? await this.inlineOutput(request.sessionId, state, item.output, request)
-        : await this.storedOutput(request.sessionId, state, item.output.storedPath, request);
+        ? await this.inlineOutput(request.sessionId, state, item.output)
+        : await this.storedOutput(request.sessionId, state, item.output.storedPath);
       request.signal.throwIfAborted();
-      return output;
+      return outputSliceOf(mask(output), request.offset, request.maxBytes);
     });
   }
 
-  private async storedOutput(
-    sessionId: string,
-    state: SessionState,
-    storedPath: string,
-    request: TranscriptItemReadRequest,
-  ): Promise<TranscriptItemOutput> {
-    const stored = await state.toolResults.readBytes(storedPath, request.offset, request.maxBytes);
+  private async storedOutput(sessionId: string, state: SessionState, storedPath: string): Promise<string> {
+    const stored = await state.toolResults.read(storedPath);
     if (stored.kind === "read") {
-      return { bytes: stored.bytes, totalBytes: stored.totalBytes };
+      return stored.text;
     }
     this.options.onDiagnostic(
       `claude transcript ${sessionId}: refused a stored tool output's full read (${stored.kind === "outside" ? "outside the session's tool-results directory" : "unreadable"})`,
@@ -580,12 +581,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     throw new TranscriptReadRefusal("output-unavailable", "the stored output cannot be read");
   }
 
-  private async inlineOutput(
-    sessionId: string,
-    state: SessionState,
-    source: OutputSource,
-    request: TranscriptItemReadRequest,
-  ): Promise<TranscriptItemOutput> {
+  private async inlineOutput(sessionId: string, state: SessionState, source: OutputSource): Promise<string> {
     const raw = await rereadIndexedRecord(
       state.index,
       source.recordOffset,
@@ -603,7 +599,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     if (text === undefined) {
       throw new Error("an indexed tool result record no longer holds its result");
     }
-    return outputSliceOf(text, request.offset, request.maxBytes);
+    return text;
   }
 
   /** The kinds this reader dropped from a session it holds, for its diagnostic line and its tests. */
@@ -627,11 +623,11 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     evictIdleSessions(this.sessions, this.now(), this.options.idleMilliseconds ?? DEFAULT_CLAUDE_TRANSCRIPT_IDLE_MILLISECONDS);
   }
 
-  private async refresh(sessionId: string, permissionOnly = false): Promise<SessionState | undefined> {
+  private async refresh(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
     const held = this.sessions.get(sessionId);
-    const state = held === undefined || (held.permissionOnly && !permissionOnly)
-      ? await this.build(sessionId, permissionOnly)
-      : await this.follow(sessionId, held);
+    const state = held === undefined || held.permissionOnly
+      ? await this.build(sessionId, mask)
+      : await this.follow(sessionId, held, mask);
     touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS);
     if (state !== undefined && this.permissionSessions.has(sessionId)) {
       this.permissionSessions.set(sessionId, permissionState(state));
@@ -639,10 +635,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return state;
   }
 
-  private async build(sessionId: string, permissionOnly = false): Promise<SessionState | undefined> {
+  private async build(sessionId: string, mask: TextMask | undefined): Promise<SessionState | undefined> {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await this.buildOnce(sessionId, permissionOnly);
+        return await this.buildOnce(sessionId, mask);
       } catch (error: unknown) {
         // The file was replaced while it was being indexed; index the new one from its start.
         if (error instanceof ClaudeFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) {
@@ -653,7 +649,8 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     }
   }
 
-  private async buildOnce(sessionId: string, permissionOnly = false): Promise<SessionState | undefined> {
+  private async buildOnce(sessionId: string, mask: TextMask | undefined): Promise<SessionState | undefined> {
+    const permissionOnly = mask === undefined;
     const parsed: ParsedRecord[] = [];
     let followCursor: FollowCursor | undefined;
     let beforeCursor: Awaited<ReturnType<typeof readClaudeSessionBackwards>>["beforeCursor"] | undefined;
@@ -674,7 +671,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         throw error;
       }
       followCursor ??= page.followCursor;
-      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, permissionOnly));
+      parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
       if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
         break;
       }
@@ -695,13 +692,13 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       }),
       lastReadAt: this.now(),
     };
-    await this.resolveStoredOutputs(sessionId, state);
+    if (mask !== undefined) await this.resolveStoredOutputs(sessionId, state, mask);
     this.options.onDiagnostic(`claude transcript ${sessionId}: indexed ${index.items.length} items; ${describeDrops(index.drops)}`);
     index.sentIdCounts.report(this.options.onDiagnostic, `claude transcript ${sessionId}`);
     return state;
   }
 
-  private async follow(sessionId: string, state: SessionState): Promise<SessionState | undefined> {
+  private async follow(sessionId: string, state: SessionState, mask: TextMask | undefined): Promise<SessionState | undefined> {
     let result: ReadClaudeSessionAfterResult;
     try {
       result = await readClaudeSessionAfter({
@@ -712,15 +709,15 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       });
     } catch (error: unknown) {
       if (error instanceof ClaudeFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
-        return await this.build(sessionId, state.permissionOnly);
+        return await this.build(sessionId, mask);
       }
       throw refusalFor(error);
     }
     const kindsBefore = new Set(state.index.drops.keys());
-    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes));
+    const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes, mask));
     applyAll(state.index, parsed, result.cursor.offset);
     state.followCursor = result.cursor;
-    await this.resolveStoredOutputs(sessionId, state);
+    if (mask !== undefined) await this.resolveStoredOutputs(sessionId, state, mask);
     const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
     if (newKinds.size > 0) {
       this.options.onDiagnostic(`claude transcript ${sessionId}: new dropped kinds; ${describeDrops(newKinds)}`);
@@ -729,15 +726,15 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return state;
   }
 
-  private async resolveStoredOutputs(sessionId: string, state: SessionState): Promise<void> {
+  private async resolveStoredOutputs(sessionId: string, state: SessionState, mask: TextMask): Promise<void> {
     const pending = state.index.pendingStored.splice(0);
     for (const { item, storedPath } of pending) {
-      const stored = await state.toolResults.read(storedPath, this.options.inlineClipBytes);
+      const stored = await state.toolResults.read(storedPath);
       if (stored.kind === "read") {
-        item.text = { text: stored.text, totalBytes: stored.totalBytes };
+        item.text = clipText(mask(stored.text), this.options.inlineClipBytes);
         continue;
       }
-      item.text = { text: stored.kind === "outside" ? OUTSIDE_TEXT : UNREADABLE_TEXT, totalBytes: 0 };
+      item.text = { text: mask(stored.kind === "outside" ? OUTSIDE_TEXT : UNREADABLE_TEXT), totalBytes: 0 };
       this.options.onDiagnostic(
         `claude transcript ${sessionId}: refused a stored tool output (${stored.kind === "outside" ? "outside the session's tool-results directory" : "unreadable"})`,
       );
@@ -771,6 +768,7 @@ export function claudeTranscriptReaderFromConfig(
   transcript: Readonly<{ claudeHome?: string | undefined; inlineClipBytes: number; replyFrameBytes?: number }>,
   homeDirectory: string,
   onDiagnostic: (message: string) => void,
+  openMask: OpenMask,
   environment: NodeJS.ProcessEnv = process.env,
 ): ClaudeTranscriptReader {
   return new ClaudeTranscriptReader({
@@ -778,7 +776,18 @@ export function claudeTranscriptReaderFromConfig(
     inlineClipBytes: transcript.inlineClipBytes,
     ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
     onDiagnostic,
+    openMask,
   });
+}
+
+/** A reader of live permission modes alone: it has no method that returns text. */
+export function claudePermissionModeReaderFromConfig(
+  transcript: Parameters<typeof claudeTranscriptReaderFromConfig>[0],
+  homeDirectory: string,
+  onDiagnostic: (message: string) => void,
+): Readonly<{ readPermissionMode: ClaudeTranscriptReader["readPermissionMode"] }> {
+  const reader = claudeTranscriptReaderFromConfig(transcript, homeDirectory, onDiagnostic, transcriptMask([]));
+  return { readPermissionMode: reader.readPermissionMode.bind(reader) };
 }
 
 function applyAll(index: ClaudeSessionIndex, records: readonly ParsedRecord[], endOffset: number): void {
@@ -798,7 +807,7 @@ function refusalFor(error: unknown): unknown {
   return error;
 }
 
-function toTranscriptItem(item: IndexedItem): TranscriptItem {
+function toTranscriptItem(item: IndexedItem): MaskedItem {
   const base = { itemId: item.itemId, recordedAt: item.recordedAt };
   const abandonedStep = item.abandoned ? 1 : 0;
   switch (item.kind) {
@@ -821,7 +830,7 @@ function toTranscriptItem(item: IndexedItem): TranscriptItem {
         ...base,
         revision: Math.max(0, item.blocks - 1) + abandonedStep,
         kind: item.kind,
-        text: item.text?.text ?? "",
+        text: item.text?.text ?? NO_TEXT,
         clip: clipOf(item.text),
         abandoned: item.abandoned,
         ...(item.sentIds.length === 0 ? {} : { sentIds: item.sentIds }),
@@ -840,11 +849,11 @@ function appendClipped(base: ClippedText | null, addition: ClippedText, clipByte
   if (Buffer.byteLength(base.text, "utf8") < base.totalBytes) {
     return { text: base.text, totalBytes };
   }
-  return { text: utf8PrefixOf(Buffer.from(base.text + MERGED_BLOCK_SEPARATOR + addition.text, "utf8"), clipBytes), totalBytes };
+  return { text: clipText(`${base.text}${MERGED_BLOCK_SEPARATOR}${addition.text}` as MaskedText, clipBytes).text, totalBytes };
 }
 
 /** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
-function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number): ParsedRecord {
+function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined): ParsedRecord {
   const base = { startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex") };
   let record: unknown;
   try {
@@ -863,7 +872,9 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number): ParsedRecor
   };
   const drops: string[] = [];
   const problems: string[] = [];
-  const body = record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops, problems);
+  const body: ParsedBody = mask === undefined
+    ? { kind: "none" }
+    : record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops, problems, mask);
   return {
     ...shared, body, drops, sentIdProblems: problems,
     ...(isPermissionModeRecord("claude", record) ? { permissionMode: permissionModeFromRecord("claude", record) ?? null } : {}),
@@ -875,45 +886,45 @@ function dropAs(drops: string[], kind: string): ParsedBody {
   return { kind: "none" };
 }
 
-function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
+function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {
   const type = record.type;
   switch (type) {
     case "user":
-      return userBody(record, clipBytes, drops, problems);
+      return userBody(record, clipBytes, drops, problems, mask);
     case "assistant":
-      return assistantBody(record, clipBytes, drops);
+      return assistantBody(record, clipBytes, drops, mask);
     case "system":
       return record.subtype === "compact_boundary" ? { kind: "compaction" } : dropAs(drops, kindName("system:", record.subtype));
     case "attachment":
-      return attachmentBody(record, clipBytes, drops, problems);
+      return attachmentBody(record, clipBytes, drops, problems, mask);
     default:
       return dropAs(drops, typeof type === "string" && KNOWN_RECORD_TYPES.has(type) ? type : kindName("unknown:", type));
   }
 }
 
-function userBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
+function userBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {
   const content = isRecord(record.message) ? record.message.content : undefined;
   if (Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "tool_result")) {
-    return toolResultsBody(record, content, clipBytes, drops);
+    return toolResultsBody(record, content, clipBytes, drops, mask);
   }
   if (record.isCompactSummary === true) {
     return dropAs(drops, record.isMeta === true ? "meta" : "compact-summary");
   }
   const hiddenAs = record.isMeta === true ? "meta" : record.isVisibleInTranscriptOnly === true ? "transcript-only" : undefined;
-  const body = promptBody(record, content, true, clipBytes, drops, problems, hiddenAs);
+  const body = promptBody(record, content, true, clipBytes, drops, problems, mask, hiddenAs);
   if (typeof content !== "string") return body;
   if (isCommandRecord(content, "reconnect-tools")) return { kind: "reconnect-sent" };
   return commandOutput(content) === AGENT_COMMANDS["reconnect-tools"].success ? { kind: "reconnect-done" } : body;
 }
 
-function attachmentBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[]): ParsedBody {
+function attachmentBody(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {
   const attachment = isRecord(record.attachment) ? record.attachment : {};
   const origin = isRecord(attachment.origin) ? attachment.origin : undefined;
   const kind = kindName("attachment:", attachment.type);
   // A prompt typed while the agent works is recorded only as this attachment, never as a user record.
   if (attachment.type === "queued_command" && origin?.kind !== "task-notification") {
     const typed = origin?.kind === "human" && attachment.isMeta !== true;
-    return promptBody(record, attachment.prompt, false, clipBytes, drops, problems, typed ? undefined : kind);
+    return promptBody(record, attachment.prompt, false, clipBytes, drops, problems, mask, typed ? undefined : kind);
   }
   return dropAs(drops, kind);
 }
@@ -926,10 +937,11 @@ function promptBody(
   clipBytes: number,
   drops: string[],
   problems: string[],
+  mask: TextMask,
   hiddenAs?: string,
 ): ParsedBody {
   // The chat shows what the operator typed, and a clip could cut a paste wrapper in half.
-  const text = promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2") ?? "";
+  const text = mask(promptText(content)?.replace(PASTED_CONTENT_PATTERN, "$2") ?? "");
   const drop = hiddenAs ?? promptDropOf(text);
   const found = findSentIds(text);
   // A background task's report is not the operator's prompt, and it can quote other prompts.
@@ -973,7 +985,7 @@ function promptText(content: unknown): string | undefined {
   }).join("\n");
 }
 
-function assistantBody(record: Record<string, unknown>, clipBytes: number, drops: string[]): ParsedBody {
+function assistantBody(record: Record<string, unknown>, clipBytes: number, drops: string[], mask: TextMask): ParsedBody {
   const message = isRecord(record.message) ? record.message : {};
   const content = Array.isArray(message.content) ? message.content : [];
   const messageKey = stringField(message, "id") ?? stringField(record, "uuid") ?? `@${String(record.timestamp)}`;
@@ -982,15 +994,15 @@ function assistantBody(record: Record<string, unknown>, clipBytes: number, drops
     if (!isRecord(block)) {
       drops.push("assistant-block:malformed");
     } else if (block.type === "text" && typeof block.text === "string") {
-      blocks.push({ kind: "text", text: clipText(block.text, clipBytes) });
+      blocks.push({ kind: "text", text: clipText(mask(block.text), clipBytes) });
     } else if (isProgressNote(record, block)) {
-      blocks.push({ kind: "text", text: clipText(block.thinking.trimEnd(), clipBytes) });
+      blocks.push({ kind: "text", text: clipText(mask(block.thinking.trimEnd()), clipBytes) });
     } else if (block.type === "tool_use" && typeof block.id === "string" && block.id.length > 0) {
       blocks.push({
         kind: "tool",
         toolKey: block.id,
-        toolName: typeof block.name === "string" && block.name.length > 0 ? boundedLine(block.name) : "unknown",
-        inputSummary: inputSummaryOf(block.input, INPUT_SUMMARY_FIELDS),
+        toolName: typeof block.name === "string" && block.name.length > 0 ? boundedLine(mask(block.name)) : mask("unknown"),
+        inputSummary: inputSummaryOf(block.input, INPUT_SUMMARY_FIELDS, mask),
       });
     } else {
       drops.push(kindName("assistant-block:", block.type));
@@ -1010,6 +1022,7 @@ function toolResultsBody(
   content: readonly unknown[],
   clipBytes: number,
   drops: string[],
+  mask: TextMask,
 ): ParsedBody {
   const results: ToolResult[] = [];
   const structured = isRecord(record.toolUseResult) ? stringField(record.toolUseResult, "persistedOutputPath") : undefined;
@@ -1022,7 +1035,7 @@ function toolResultsBody(
     const storedPath = structured
       ?? PERSISTED_OUTPUT_PATTERN.exec(text)?.[1]
       ?? MCP_SAVED_OUTPUT_PATTERN.exec(text)?.[1];
-    results.push({ toolKey: block.tool_use_id, text: clipText(text, clipBytes), storedPath });
+    results.push({ toolKey: block.tool_use_id, text: clipText(mask(text), clipBytes), storedPath });
   }
   return { kind: "results", results };
 }

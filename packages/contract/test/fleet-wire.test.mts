@@ -2639,7 +2639,8 @@ void test("the feed keeps an owner/repo, and drops any other repository value wi
 void test("the Gemini gateway refusal table holds exactly these reasons and sentences", () => {
   assert.deepEqual(GEMINI_GATEWAY_REFUSALS, {
     "route-missing": "Gateway route missing.",
-    "mode-unreadable": "Provider mode cannot be read.",
+    "choice-unknown": "Fleet gateway choice is not known.",
+    "kinds-unreadable": "Gateway agent kinds are unreadable.",
     "route-mismatch": "Gateway route does not match fleet mode.",
     "record-pending": "Fleet mode change pending.",
     "record-unreadable": "Fleet mode record unreadable.",
@@ -2657,8 +2658,9 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "gateway-key-unsafe": "Gateway key file is not private.",
     "herdr-native-restore-unverified": "Herdr still restores agents itself.",
     "herdr-config-unverified": "Herdr's restore setting could not be checked.",
-    "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+    "gemini-marked-platform-unsupported": "Gemini gateway needs macOS, Linux or Windows.",
     "pane-shell-unsupported": "This pane's shell can't run the Gemini launcher.",
+    "agy-location-unsupported": "Install Antigravity in its default folder.",
     "missing-route-key": "Gateway route missing.",
     "unknown-route-key": "Gemini gateway start refused.",
     "bad-label": "Gemini gateway start refused.",

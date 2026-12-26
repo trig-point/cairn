@@ -11,6 +11,7 @@ import { CONNECTOR_PROTOCOL_VERSION, serializeFrame } from "@cairn/contract/flee
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 
 import { buildConnector } from "../src/bin.ts";
+import type { TranscriptReader } from "../src/transcript/registry.ts";
 import { fakeAppServerWorld, standardReply } from "./support/fake-app-server.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { waitUntil } from "./support/settle.mts";
@@ -19,6 +20,9 @@ import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 const LOOPBACK_HOST = "127.0.0.1";
 const THREAD_ID = "00000000-0000-4000-8000-000000000003";
 const CLAUDE_SESSION_ID = "00000000-0000-4000-8000-000000000004";
+const KEYS_SESSION_ID = "00000000-0000-4000-8000-000000000005";
+const [MACHINE_SECRET, GATEWAY_KEY] = ["transcript-limits-secret-16", "made-up.gateway.key.value"];
+const KEYS_TEXT = `${MACHINE_SECRET} and ${GATEWAY_KEY}`;
 // Both below the defaults (32768 and 131072), so a connector that ignores them reads differently.
 const CONFIGURED_CLIP_BYTES = 16_384;
 const CONFIGURED_FRAME_BYTES = 40_000;
@@ -112,6 +116,17 @@ async function writeClaudeSession(claudeHome: string): Promise<void> {
   await writeFile(join(projectDirectory, `${CLAUDE_SESSION_ID}.jsonl`), records.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
 }
 
+/** A Claude and a Gemini session whose one reply holds the machine's credential and its gateway key, and the key's file. */
+async function writeSessionsWithKeys(fixtureRoot: string): Promise<void> {
+  const claudeProject = join(fixtureRoot, "claude", "projects", "keys");
+  const geminiLogs = join(fixtureRoot, "gemini", "brain", KEYS_SESSION_ID, ".system_generated", "logs");
+  await mkdir(claudeProject, { recursive: true });
+  await mkdir(geminiLogs, { recursive: true });
+  await writeFile(join(fixtureRoot, "client-key"), GATEWAY_KEY, { mode: 0o600 });
+  await writeFile(join(claudeProject, `${KEYS_SESSION_ID}.jsonl`), `${JSON.stringify({ type: "assistant", uuid: "a", message: { id: "m", content: [{ type: "text", text: KEYS_TEXT }] } })}\n`);
+  await writeFile(join(geminiLogs, "transcript_full.jsonl"), `${JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", content: KEYS_TEXT })}\n`);
+}
+
 function configInput(uplinkPort: number, credentialPath: string, stateRoot: string, fixtureRoot: string): CairnConfigInput {
   return {
     sidecar: { bindHost: "127.0.0.1", port: 0, helloTimeoutMilliseconds: 2_000, allowedOrigins: ["https://127.0.0.1"], authToken: null },
@@ -154,7 +169,8 @@ function configInput(uplinkPort: number, credentialPath: string, stateRoot: stri
         reobserveWindowMilliseconds: 60_000,
         baselineTimeoutMilliseconds: 5_000,
       },
-      transcript: { claudeHome: join(fixtureRoot, "claude"), inlineClipBytes: CONFIGURED_CLIP_BYTES, replyFrameBytes: CONFIGURED_FRAME_BYTES },
+      modelGateway: { mode: "client", relayUrl: "ws://127.0.0.1:18454", clientKeyPath: join(fixtureRoot, "client-key"), codex: { port: 18_455 } },
+      transcript: { claudeHome: join(fixtureRoot, "claude"), geminiHome: join(fixtureRoot, "gemini"), inlineClipBytes: CONFIGURED_CLIP_BYTES, replyFrameBytes: CONFIGURED_FRAME_BYTES },
     },
   };
 }
@@ -168,14 +184,15 @@ void test("a connector built from config serves transcript.read at the configure
   let uplink: WebSocketServer | undefined;
   const frames: Frame[] = [];
   let control: WebSocket | undefined;
-  const world = fakeAppServerWorld(standardReply({
-    "thread/items/list": (id) => JSON.stringify({ id, result: { data: [0, 1, 2, 3].map(commandEntry), nextCursor: null } }),
-  }));
+  const itemsReply = (data: readonly unknown[]) => standardReply({ "thread/items/list": (id) => JSON.stringify({ id, result: { data, nextCursor: null } }) });
+  const [commands, keys] = [itemsReply([0, 1, 2, 3].map(commandEntry)), itemsReply([{ item: { type: "agentMessage", id: "reply", text: KEYS_TEXT } }])];
+  const world = fakeAppServerWorld((request) => (JSON.stringify(request).includes(KEYS_SESSION_ID) ? keys : commands)(request));
   let connector: Awaited<ReturnType<typeof buildConnector>> | undefined;
   let testFailure: unknown;
   try {
-    await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "transcript-limits-secret-16" }), "utf8");
+    await writeFile(credentialPath, JSON.stringify({ nodeId, secret: MACHINE_SECRET }), "utf8");
     await writeClaudeSession(join(fixtureRoot, "claude"));
+    await writeSessionsWithKeys(fixtureRoot);
     await new Promise<void>((resolve, reject) => {
       daemon.server.once("error", reject);
       daemon.server.listen(apiSocket.socketPath, resolve);
@@ -205,6 +222,13 @@ void test("a connector built from config serves transcript.read at the configure
       undefined,
       world.server,
     );
+    const { readers } = (connector as unknown as { options: { transcript: { readers: Record<string, TranscriptReader> } } }).options.transcript;
+    await context.test("the readers of a connector built from config mask its own credential and its gateway key", async () => {
+      for (const vendor of ["claude", "codex", "gemini"]) {
+        const page = await readers[vendor]?.read({ sessionId: KEYS_SESSION_ID, direction: "before", limit: 5, signal: context.signal });
+        assert.deepEqual(page?.entries.map(({ item }) => item.kind === "agent" && item.text), ["‹redacted› and ‹redacted›"], vendor);
+      }
+    });
     connector.start();
     assert.ok(await waitUntil(() => frames.some((frame) => frame.type === "connector.feed.status"), CONNECTOR_TEST_HANG_CEILING_MS), "the connector reached its feed");
     const hello = frames.find((frame) => frame.type === "connector.hello");
