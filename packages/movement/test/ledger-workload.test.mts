@@ -156,7 +156,7 @@ const [command, ...args] = argv.slice(argv.indexOf("--") + 1);
 require("node:child_process").spawnSync(command, args, { stdio: "inherit" });
 `);
   chmodSync(ledger, 0o755);
-  // The command reports the mark it runs under, then stays until the push's end takes it along.
+  // The command reports the mark it runs under, then stays until the push ends and takes it along.
   const command = `require('node:fs').writeFileSync(process.argv[1], require('node:child_process')
     .execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' })); setInterval(() => {}, 1000)`;
   const push = spawn(process.execPath, ["--input-type=module", "-e", `
