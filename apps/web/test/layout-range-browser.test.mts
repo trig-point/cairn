@@ -385,6 +385,7 @@ void test("a photo that returns after the composer is gone says it was not added
     await show("gone");
     await returnPhoto(camera);
     await page.getByText("Photo not added").waitFor();
+    assert.equal(await page.locator("textarea").count(), 0);
   });
 });
 
