@@ -684,6 +684,9 @@ function hasUnqualifiedManagedRoute(kind: string, expected: SpawnRequester["expe
   return expected !== undefined && (kind === "muse" || (kind === "gemini" && !isGeminiGatewayRoute(expected.route)));
 }
 
+/** A refusal, or what a paid Codex start takes with it. */
+type LaunchCheck = string | Readonly<{ paidRoute: ManagedRoute }> | undefined;
+
 const PAID_MODELS_UNREAD = "The paid key's model list could not be read.";
 
 /** A paid Codex start takes its key's route, which the machine does not report among its own. */
@@ -1592,24 +1595,13 @@ export class SpawnHandler {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    let paidRoute: ManagedRoute | undefined;
-    let refusal = ownRouteRefusal(message, route, requester);
-    let thisMachine = false;
-    if (refusal === undefined && message.paidKey === undefined) refusal = this.routeRefusal(message, route);
-    else if (refusal === undefined) {
-      refusal = await this.paidRefusal(message, message.paidKey!, requester);
-      thisMachine = refusal === NO_PAID_GATEWAY;
-      if (refusal === undefined && message.kind === "codex") {
-        const asked = await this.paidCodexAnswer(message, message.paidKey!, placed);
-        if (typeof asked === "string") {
-          refusal = asked;
-          thisMachine = asked === PAID_MODELS_UNREAD;
-        } else paidRoute = asked;
-      }
+    const checked: LaunchCheck = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
+      ? this.routeRefusal(message, route) : await this.paidLaunch(message, message.paidKey, requester, placed));
+    if (typeof checked === "string") {
+      const thisMachine = checked === NO_PAID_GATEWAY || checked === PAID_MODELS_UNREAD;
+      return { kind: "error", response: this.startRefusal(message, checked, thisMachine) };
     }
-    if (refusal !== undefined) {
-      return { kind: "error", response: this.startRefusal(message, refusal, thisMachine) };
-    }
+    const paidRoute = checked?.paidRoute;
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
       return {
@@ -1662,6 +1654,13 @@ export class SpawnHandler {
     if (requester.profile != null) return "A pinned profile cannot use a paid key.";
     if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
     return await this.#paidKeyRefusalFor(message.nodeId, name);
+  }
+
+  private async paidLaunch(message: AgentSpawnMessage, name: string, requester: SpawnRequester, placed: boolean): Promise<LaunchCheck> {
+    const refusal = await this.paidRefusal(message, name, requester);
+    if (refusal !== undefined || message.kind !== "codex") return refusal;
+    const asked = await this.paidCodexAnswer(message, name, placed);
+    return typeof asked === "string" ? asked : { paidRoute: asked };
   }
 
   /** Asked before anything is made: the model has to be served, and the start takes the route of the answer. */

@@ -4426,6 +4426,10 @@ export class ActionExecutor {
     return account;
   }
 
+  private unreadCodexFile(kind: string): "unread" | undefined {
+    return kind === "codex" && this.codexSessionRoute !== undefined ? "unread" : undefined;
+  }
+
   private startAccount(requestId: string,
     { kind, resumeSessionId, paidKey, relayed, expectedRoute }: AgentStartActionPayload): LaunchAccount {
     const resumed = resumeSessionId !== undefined;
@@ -4438,8 +4442,7 @@ export class ActionExecutor {
     const named = local === undefined ? paidKey : local.ranHere === true ? local.settings?.paidKey : undefined;
     let account: LaunchAccount;
     try {
-      account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named,
-        kind === "codex" && this.codexSessionRoute !== undefined ? "unread" : undefined);
+      account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named, this.unreadCodexFile(kind));
     } catch (error: unknown) {
       if (!(error instanceof PaidStartRefusal)) throw error;
       if (error.recorded === undefined) this.onDiagnostic(`paid record unreadable for ${resumeSessionId ?? ""}`, error);
