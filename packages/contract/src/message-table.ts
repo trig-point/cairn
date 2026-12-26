@@ -3074,6 +3074,8 @@ export const wireMessageTable = {
       epoch: epochField,
       sequence: sequenceField,
       full: paneFrameFullField,
+      // A repaint of the whole screen sent with full false: the page draws it at its own geometry.
+      redraw: { kind: "literal", value: true, optional: true },
       geometry: paneGeometryField,
       epochReason: paneEpochReasonField,
       data: base64BytesField,
