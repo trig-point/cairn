@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
+import { PromptContent } from "@cairn/chat-view/sentImages";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
@@ -18,6 +19,8 @@ import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
+import { AttachImageButton, AttachmentStrip, imageInputHandlers } from "../../features/agent/components/PromptAttachments.tsx";
+import { DraftImageList, encodedBatch, type DraftImageSnapshot } from "../../features/send/index.ts";
 
 const lateReceiptPollWindowMs = 30_000;
 const lateReceiptPollStarts = new WeakMap<object, { attempt: string; startedAt: number }>();
@@ -124,6 +127,10 @@ function AskOutcome({ ask }: { ask: OperatorAsk }): React.JSX.Element {
   const sending = ask.delivery === "sending" || director?.delivery === "sending";
   return <>
     <p className="whitespace-pre-wrap break-words"><strong>Answer</strong><br />{ask.answer ?? "No answer"}</p>
+    {ask.answerImages?.length ? <PromptContent item={{
+      kind: "you", itemId: ask.id, revision: 0, recordedAt: ask.updatedAt, text: "",
+      clip: { clipped: false }, abandoned: false, images: ask.answerImages,
+    }} /> : null}
     {ask.status === "answered" && <p role="status">
       {director !== undefined && <strong>Posting agent · </strong>}{deliveryStatus(ask.delivery)}
       {ask.deliveryReason !== undefined && <> · {ask.deliveryReason}</>}
@@ -332,9 +339,14 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const [reply, setReply] = useState("");
   const [selectedOption, setSelectedOption] = useState<AskOptionSelection>();
   const [reviewed, setReviewed] = useState<string>();
+  const [images] = useState(() => new DraftImageList({ create: file => URL.createObjectURL(file), revoke: url => URL.revokeObjectURL(url) }));
+  const imageDraft = useSyncExternalStore(images.subscribe, () => images.snapshot);
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
   const detail = useAskDetail(askId);
   const answer = useAskWrite();
   const ask = detail.data?.ask;
+  useEffect(() => () => { images.dispose(); }, [images]);
+  useEffect(() => { if (ask?.status === "answered") images.dispose(); }, [ask?.status, images]);
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
   const disabled = answer.isPending || changed;
@@ -356,7 +368,17 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
           {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
           <AskReply ask={ask} prepared={ask.command && preparedAnswer(ask.command.nodeId, ask.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}
             setSelectedOption={setSelectedOption} disabled={disabled}
-            submit={(reply, option) => answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt })} />
+            images={{
+              ...imageDraft, notice: imageNotice,
+              add: files => { if (files.length > 0) void images.add(files).then(setImageNotice); },
+              remove: id => { images.remove(id); setImageNotice(null); },
+            }}
+            submit={(reply, option) => {
+              if (images.snapshot.reading) return;
+              const attachments = encodedBatch(images.snapshot.drafts);
+              answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt,
+                ...(attachments === undefined ? {} : { attachments: [...attachments] }) });
+            }} />
           {answer.isError && <p role="alert">{answer.error.message}</p>}
         </>}
       </>}
@@ -364,6 +386,11 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
 }
 
 type AskOptionSelection = { choice: string; updatedAt: string };
+type AskReplyImages = DraftImageSnapshot & Readonly<{
+  notice: string | null;
+  add: (files: readonly File[]) => void;
+  remove: (id: string) => void;
+}>;
 
 type AskReplyProps = {
   ask: Pick<OperatorAsk, "options" | "updatedAt">;
@@ -374,28 +401,39 @@ type AskReplyProps = {
   selectedOption: AskOptionSelection | undefined;
   setSelectedOption: (value: AskOptionSelection | undefined) => void;
   disabled: boolean;
+  images?: AskReplyImages;
   submit: (reply: string, option?: string) => void;
 };
 
-export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSelectedOption, disabled, submit }: AskReplyProps): React.JSX.Element {
+export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSelectedOption, disabled, images, submit }: AskReplyProps): React.JSX.Element {
   const choices = [...new Set([...ask.options, ...(prepared === undefined ? [] : [prepared])])];
   const option = selectedOption?.updatedAt === ask.updatedAt && choices.includes(selectedOption.choice)
     ? selectedOption.choice
     : undefined;
   const answer = [option, reply.trim()].filter(Boolean).join(": ");
   const tooLong = [...answer].length > 20_000;
-  const canSend = !disabled && answer.length > 0 && !tooLong;
-  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}>
+  const canSend = !disabled && !images?.reading && answer.length > 0 && !tooLong;
+  const input = images === undefined ? undefined : imageInputHandlers(!disabled, images.add);
+  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
+    onDragOver={input?.onDragOver} onDrop={input?.onDrop}>
     <div className="flex flex-wrap gap-2">
       {choices.map(choice => <Button key={choice} type="button"
         variant={choice === option ? "default" : "outline"}
         className="h-auto max-w-full whitespace-normal wrap-anywhere" disabled={disabled} aria-pressed={choice === option}
         onClick={() => setSelectedOption(choice === option ? undefined : { choice, updatedAt: ask.updatedAt })}>{choice}</Button>)}
     </div>
-    <label className="grid gap-1">Reply
-      <textarea className="rounded border border-border bg-transparent p-2" rows={4} maxLength={20_000} value={reply} onChange={event => setReply(event.target.value)} />
-    </label>
+    <div>
+      {images !== undefined && <AttachmentStrip attachments={images.drafts} disabled={disabled} onRemove={images.remove} />}
+      <div className="flex items-end gap-2">
+        <label className="grid min-w-0 flex-1 gap-1">Reply
+          <textarea className="rounded border border-border bg-transparent p-2" rows={4} maxLength={20_000} value={reply}
+            onChange={event => setReply(event.target.value)} onPaste={input?.onPaste} />
+        </label>
+        {images !== undefined && <AttachImageButton visible disabled={disabled} onFiles={images.add} sizeClass="size-11" />}
+      </div>
+    </div>
     <Button className="w-fit" type="submit" disabled={!canSend}>Send reply</Button>
     {tooLong && <p role="status">Reply too long</p>}
+    {images?.notice && <p role="status">{images.notice}</p>}
   </form>;
 }

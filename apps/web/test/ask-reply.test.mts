@@ -10,6 +10,7 @@ import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, laneOrchestrator } from "./support/fleet-dashboard-page.mts";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames, storedAsk, TEXT, TITLE, WHEN, withPage } from "./support/ask-page.mts";
+import { createOperatorAskTransport } from "../src/features/transport/operator-asks.ts";
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
@@ -256,6 +257,51 @@ void test("only a complete, empty list says no orchestrators are open", () => {
  * stepped clock. Ticket replies are intercepted at the network and definition requests are recorded.
  */
 launchBrowser();
+
+void test("an image answer waits 120 seconds for the host to save it", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const bridge = createOperatorAskTransport(() => true);
+  bridge.connect();
+  const answer = { action: "answer" as const, id: storedAsk.id, answer: "See image", updatedAt: storedAsk.updatedAt };
+  const text = assert.rejects(bridge.client.request(answer), /Ask request timed out/u);
+  let imageSettled = false;
+  const image = assert.rejects(bridge.client.request({ ...answer, attachments: [{ data: "iVBORw0KGgo=" }] })
+    .finally(() => { imageSettled = true; }), /Ask request timed out/u);
+  context.mock.timers.tick(10_000);
+  await text;
+  context.mock.timers.tick(109_999);
+  await Promise.resolve();
+  assert.equal(imageSettled, false);
+  context.mock.timers.tick(1);
+  await image;
+});
+
+void test("an ask reply keeps its images through reconnect and sends them with the chosen option", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [storedAsk] }, async page => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    const send = page.getByRole("button", { name: "Send reply" });
+    await reply.waitFor();
+    assert.equal(await page.getByRole("button", { name: "Attach image" }).count(), 1);
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const jpeg = Buffer.from([255, 216, 255, 224]);
+    await page.locator("[data-prompt-attachment-input]").setInputFiles({ name: "first.png", mimeType: "image/png", buffer: png });
+    await reply.evaluate((box, bytes) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([Uint8Array.from(bytes)], "second.jpg", { type: "image/jpeg" }));
+      box.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, [...jpeg]);
+    await page.getByRole("button", { name: "Remove second.jpg" }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    await page.evaluate(() => window.storyAsks!.connect());
+    await page.getByRole("button", { name: "Remove second.jpg" }).waitFor();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await send.click();
+    const frame = await nextFrame(page, "operator.ask.request");
+    assert.deepEqual(frame.operation, { action: "answer", id: storedAsk.id, answer: "Retry", option: "Retry",
+      updatedAt: storedAsk.updatedAt, attachments: [png, jpeg].map(bytes => ({ data: bytes.toString("base64") })) });
+  }));
 
 const DEFINITION = "The file is still open.";
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
