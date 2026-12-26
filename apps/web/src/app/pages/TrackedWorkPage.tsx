@@ -78,6 +78,12 @@ function LinearAccessLink({ children }: { readonly children: string }): React.JS
     : <Link className={className} to="/settings" hash={LINEAR_ACCESS_ID}>{children}</Link>;
 }
 
+/** The line in place of a project: why the selected one has no content yet, or that there is none. */
+function noProjectLine(answers: boolean, shown: TrackedWorkPage["selection"]["kind"], statusLine: React.JSX.Element | null): React.JSX.Element {
+  if (!answers) return statusLine ?? <p role="status" className="tracked-work__empty">{LOADING}</p>;
+  return <p className="tracked-work__empty">{shown === "missing" ? "Project not found" : "No projects"}</p>;
+}
+
 /** The tracked work page: a director's projects on the rail, the selected project in the center, a status per source below. */
 export function TrackedWorkPageView({ page: read, status = null, onSelectProject, onRegister, onRemove, readSlice, onRefresh, selection, selecting = false, fleetAgents = null, orchestrators, onOpenProjectTicket, arrival }: TrackedWorkPageViewProps): React.JSX.Element {
   // The shell drops the rail on a phone, so the list sits above the selected project.
@@ -109,10 +115,8 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
       {onRegister === undefined ? null : <TrackProjectForm onRegister={onRegister} />}
     </>
   );
-  const view = !answers
-    ? statusLine ?? <p role="status" className="tracked-work__empty">{LOADING}</p>
-    : entry === undefined
-    ? <p className="tracked-work__empty">{page.selection.kind === "missing" ? "Project not found" : "No projects"}</p>
+  const view = entry === undefined || !answers
+    ? noProjectLine(answers, page.selection.kind, statusLine)
     : detail === null
       ? <ProjectView entry={entry} orchestrators={orchestrators} issues={tooLarge !== null && <p className="tracked-work__empty">{TOO_LARGE}</p>} mapUnavailable={TOO_LARGE} notSetUp={notSetUp} />
       : summary !== null && readSlice !== undefined
