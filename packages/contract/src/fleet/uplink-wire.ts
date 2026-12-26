@@ -485,6 +485,7 @@ export const UPLINK_REFUSAL_CODES = [
   "prompt-image-draft-held",
   // or the pane's agent or screen could not be read.
   "prompt-pane-unread",
+  "prompt-image-proof-unavailable",
   "unrouted-agy",
   "agy-could-not-check",
   ...TRANSCRIPT_REFUSAL_CODES,

@@ -2853,6 +2853,7 @@ export class ActionExecutor {
     try {
       const agent = payload.expectedAgent !== undefined || images !== undefined
         ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
+      const occupant = promptImageOccupant(payload, agent);
       const claudeImages = images !== undefined && classifyPaneAgent(agent) === "claude";
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
@@ -2862,7 +2863,7 @@ export class ActionExecutor {
         firstBriefTarget = await this.refuseUnlessComposerReady(entry, payload.paneId, first);
       }
       if (claudeImages) {
-        const result = await this.executeClaudeImagePrompt(entry, payload, images.result, claudeOccupantOf(agent));
+        const result = await this.executeClaudeImagePrompt(entry, payload, images.result, occupant);
         return transcriptMark === undefined ? result : { ...result, transcriptMark };
       }
       prompted = await this.writeAgentPrompt(entry, payload.paneId, images?.text ?? payload.text);
@@ -8332,6 +8333,14 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 }
 
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
+
+function promptImageOccupant(payload: PromptInputActionPayload, agent: unknown): ClaudeOccupant | undefined {
+  const occupant = claudeOccupantOf(agent);
+  if (payload.attachments !== undefined && payload.verifySubmission === true && occupant === undefined) {
+    throw new ActionRefusalError("prompt-image-proof-unavailable", "Image submission proof unavailable");
+  }
+  return occupant;
+}
 
 /** A Claude Code agent with a known session; without one, nothing proves the pane still hosts it. */
 function claudeOccupantOf(agent: unknown): ClaudeOccupant | undefined {
