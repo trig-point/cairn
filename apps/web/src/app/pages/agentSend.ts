@@ -98,6 +98,19 @@ export function sendPromptForAgent(
   return sendTransport.sendPrompt(sendKeyForAgent(agent), inputEpoch(leaseState), prompt, attachments);
 }
 
+/** Runs one send and names the record it began, so a refusal is matched to this message alone. */
+export function namedSend(
+  store: Pick<SendTransportContextValue["store"], "list">,
+  key: Readonly<{ nodeId: string; sessionId: string }>,
+  send: () => SendSubmissionResult,
+): SendSubmissionResult {
+  const earlier = new Set(store.list(key.nodeId, key.sessionId).map((record) => record.requestId));
+  const result = send();
+  if (result !== true) return result;
+  const begun = store.list(key.nodeId, key.sessionId).find((record) => !earlier.has(record.requestId));
+  return begun === undefined ? result : { requestId: begun.requestId };
+}
+
 export function sendPromptForStartingAgent(
   agent: Pick<AgentRow, "machine" | "id" | "occurrenceId" | "inputReady">,
   feedState: FeedState,

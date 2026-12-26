@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after, before } from "node:test";
 
-import { heldImageSendOutcome, type RecentSend } from "../src/features/agent/surfaceState.ts";
+import { chromium, type Browser, type Page } from "playwright";
+
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+
+import { namedSend } from "../src/app/pages/agentSend.ts";
+import { heldSendOutcome, type RecentSend } from "../src/features/agent/surfaceState.ts";
+import { SendStateStore } from "../src/features/send/state.ts";
 import type { DraftAttachment } from "../src/features/send/attachments.ts";
 import { DraftImageList, type ImageFile } from "../src/features/send/draftImages.ts";
 
@@ -119,10 +126,187 @@ function recentSend(overrides: Partial<RecentSend>): RecentSend {
 }
 
 void test("an unconfirmed image send keeps its line for the composer and never restores the draft", () => {
-  const held = { text: "look at this", imageCount: 1, earlierRequestIds: new Set<string>() };
   assert.deepEqual(
-    heldImageSendOutcome(held, [recentSend({ status: "unconfirmed", deliveryNote: "Still in the agent's input box" })]),
+    heldSendOutcome("send-new", [recentSend({ status: "unconfirmed", deliveryNote: "Still in the agent's input box" })]),
     { kind: "settled", notice: "Still in the agent's input box" },
   );
-  assert.deepEqual(heldImageSendOutcome(held, [recentSend({ status: "pending", deliveryNote: "start not observed" })]), { kind: "settled" });
+  assert.deepEqual(heldSendOutcome("send-new", [recentSend({ status: "pending", deliveryNote: "start not observed" })]), { kind: "settled" });
+});
+
+void test("a refusal after part of a long message reached the pane never brings the message back", () => {
+  const errorMessage = "Failed to deliver session keys to pane p1: refused; 1 of 3 key writes already reached the pane before the refusal";
+  assert.deepEqual(heldSendOutcome("send-new", [recentSend({ status: "failed", errorMessage })]), { kind: "settled" });
+});
+
+void test("a send is named by the record it began, though an earlier one has the same text", () => {
+  const store = new SendStateStore({ now: () => "2026-10-06T10:00:00Z" });
+  const key = { nodeId: "machine-a", sessionId: "session-a" };
+  const begin = (requestId: string): true => {
+    store.begin({ requestId, kind: "prompt", ...key, text: "same" });
+    return true;
+  };
+  begin("first");
+  assert.deepEqual(namedSend(store, key, () => begin("second")), { requestId: "second" });
+  assert.equal(namedSend(store, key, () => false), false);
+});
+
+let browser: Browser;
+
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+});
+
+after(async () => {
+  await browser.close();
+});
+
+/** The composer of agent A, with agent B beside it and buttons for what the machine replies. */
+async function withComposer(run: (page: Page, box: Composer) => Promise<void>): Promise<void> {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      harness.mountComposerDraftsFixture(host);
+    }, sharedWebTestServerUrl());
+    const input = page.getByRole("combobox", { name: "Message to the agent" });
+    await input.waitFor();
+    await run(page, {
+      input,
+      send: async (text) => {
+        await input.fill(text);
+        await input.press("Enter");
+      },
+      press: (name) => page.getByRole("button", { name, exact: true }).click(),
+      holds: async (text) => {
+        await page.waitForFunction((expected) => document.querySelector<HTMLTextAreaElement>("#agent-send-prompt")?.value === expected, text);
+      },
+    });
+  } finally {
+    await page.close();
+  }
+}
+
+type Composer = Readonly<{
+  input: ReturnType<Page["getByRole"]>;
+  send: (text: string) => Promise<void>;
+  press: (name: string) => Promise<void>;
+  holds: (text: string) => Promise<void>;
+}>;
+
+void test("a refused text comes back into an empty box with its short reason", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Look.");
+    await box.holds("");
+    await box.press("Refuse A's send");
+    await box.holds("Look.");
+    await page.getByText("a menu or question is open", { exact: true }).waitFor();
+  });
+});
+
+void test("a refused text leaves newer text alone, stays named, and comes back once the box is empty", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("First.");
+    await box.input.fill("Newer text.");
+    await box.press("Refuse A's send");
+    await page.getByText("Not sent: First.", { exact: true }).waitFor();
+    assert.equal(await box.input.inputValue(), "Newer text.");
+    await box.input.fill("");
+    await box.holds("First.");
+    assert.equal(await page.getByText("Not sent: First.", { exact: true }).count(), 0);
+  });
+});
+
+void test("refused messages come back in the order they were sent, though a later one followed", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("First.");
+    await box.send("Second.");
+    await box.press("Refuse A's oldest send");
+    await box.holds("First.");
+    await box.input.fill("");
+    await box.press("Refuse A's send");
+    await box.holds("Second.");
+    assert.equal(await page.getByText("Not sent: Second.", { exact: true }).count(), 0);
+  });
+});
+
+void test("two refused messages both come back, the first one first", async () => {
+  await withComposer(async (_page, box) => {
+    await box.send("First.");
+    await box.send("Second.");
+    await box.press("Refuse A's send");
+    await box.holds("First.");
+    await box.input.press("Enter");
+    await box.holds("Second.");
+  });
+});
+
+void test("of two messages with the same text only the refused one comes back", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Same.");
+    await box.send("Same.");
+    await box.press("Refuse A's oldest send");
+    await box.holds("Same.");
+    await box.input.fill("");
+    await box.press("Lose A's sends");
+    await box.press("Open draft-agent-b");
+    await box.press("Open draft-agent-a");
+    await box.holds("");
+    assert.equal(await page.getByText("Not sent: Same.", { exact: true }).count(), 0);
+  });
+});
+
+void test("a message whose delivery is unknown never comes back", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Maybe.");
+    await box.press("Lose A's sends");
+    await box.press("Refuse A's send");
+    await box.send("Next.");
+    await box.press("Refuse A's send");
+    await box.holds("Next.");
+    await box.input.fill("");
+    await box.holds("");
+    assert.equal(await page.getByText("Not sent: Maybe.", { exact: true }).count(), 0);
+  });
+});
+
+void test("a refused prompt that returns under a question is not sent as its answer", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("A prompt.");
+    await box.press("Ask A a question");
+    await box.press("Refuse A's send");
+    await box.holds("A prompt.");
+    await box.input.press("Enter");
+    await page.getByText("Question changed.", { exact: true }).waitFor();
+    assert.equal(await page.locator("[data-story-sends]").textContent(), "draft-agent-a:A prompt.:0 images");
+  });
+});
+
+void test("a refusal that arrives under another agent waits for its own", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("For A.");
+    await box.press("Open draft-agent-b");
+    await box.press("Refuse A's send");
+    await box.holds("");
+    await box.press("Open draft-agent-a");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await box.holds("For A.");
+  });
+});
+
+void test("a refused slash command stays gone", async () => {
+  await withComposer(async (_page, box) => {
+    await box.send("/model opus");
+    await box.holds("");
+    await box.press("Refuse A's send");
+    await box.send("Next.");
+    await box.press("Refuse A's send");
+    await box.holds("Next.");
+    await box.input.fill("");
+    await box.holds("");
+  });
 });

@@ -769,7 +769,7 @@ function PromptWithImagesSurface(): React.JSX.Element {
               sentAt: "2026-09-03T16:43:00",
               status: "sent",
             }]);
-            return true;
+            return { requestId };
           },
         })}
       />

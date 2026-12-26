@@ -168,9 +168,18 @@ function useFixtureSource(snapshot: FleetSnapshot): FleetSource {
 }
 
 function refusedRecord(record: RecentSend): RecentSend {
-  return record.status === "sent"
-    ? { ...record, status: "failed", errorCode: "internal", errorMessage: "Images could not be saved on the machine." }
-    : record;
+  if (record.status !== "sent") return record;
+  const errorMessage = record.attachmentCount === undefined
+    ? "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: a menu or question is open"
+    : "Images could not be saved on the machine.";
+  return { ...record, status: "failed", errorCode: "internal", errorMessage };
+}
+
+const lostRecord = (record: RecentSend): RecentSend => (record.status === "sent" ? { ...record, status: "unknown" } : record);
+
+function refusedOldest(records: readonly RecentSend[]): readonly RecentSend[] {
+  const oldest = records.find((record) => record.status === "sent");
+  return records.map((record) => (record === oldest ? refusedRecord(record) : record));
 }
 
 function ComposerDraftsPage(): React.JSX.Element {
@@ -188,6 +197,10 @@ function ComposerDraftsPage(): React.JSX.Element {
   const source = useFixtureSource(snapshot);
   const openAgent = openAgentId === null ? undefined : snapshot.agents.find((agent) => agent.id === openAgentId);
   const paneRecords = openAgent === undefined ? [] : records.get(openAgent.paneId) ?? [];
+  const [asked, setAsked] = useState(false);
+  const changeA = (change: (current: readonly RecentSend[]) => readonly RecentSend[]): void => {
+    setRecords((current) => new Map([...current, [agentA.paneId, change(current.get(agentA.paneId) ?? [])]]));
+  };
   return (
     <FleetSourceProvider source={source}>
       <ComposerDraftReleaser />
@@ -201,12 +214,10 @@ function ComposerDraftsPage(): React.JSX.Element {
           {(Object.keys(feedEvents) as FeedEventName[]).map((eventName) => (
             <button key={eventName} onClick={() => setSnapshot((current) => feedEvents[eventName](current))} type="button">{eventName}</button>
           ))}
-          <button
-            onClick={() => setRecords((current) => new Map([...current, [agentA.paneId, (current.get(agentA.paneId) ?? []).map(refusedRecord)]]))}
-            type="button"
-          >
-            Refuse A's send
-          </button>
+          <button onClick={() => changeA((current) => current.map(refusedRecord))} type="button">Refuse A's send</button>
+          <button onClick={() => changeA(refusedOldest)} type="button">Refuse A's oldest send</button>
+          <button onClick={() => changeA((current) => current.map(lostRecord))} type="button">Lose A's sends</button>
+          <button onClick={() => setAsked(true)} type="button">Ask A a question</button>
         </nav>
         <output className="p-2" data-story-sends>{sends.join("|")}</output>
         {openAgent === undefined ? <p data-fixture-home>Home</p> : (
@@ -222,6 +233,8 @@ function ComposerDraftsPage(): React.JSX.Element {
             leaseState={leaseState}
             machineFeed={machineFeed}
             sends={paneRecords}
+            question={asked && openAgent.id === agentA.id ? { id: "fixture-question", acceptsText: true } : null}
+            onAnswer={(_questionId, answer) => setSends((previous) => [...previous, `answer:${answer}`])}
             terminal={{
               frameState: "attached",
               droppedOutput: false,
@@ -244,7 +257,7 @@ function ComposerDraftsPage(): React.JSX.Element {
                 status: "sent",
               };
               setRecords((current) => new Map([...current, [openAgent.paneId, [...(current.get(openAgent.paneId) ?? []), record]]]));
-              return true;
+              return { requestId };
             }}
           />
         )}

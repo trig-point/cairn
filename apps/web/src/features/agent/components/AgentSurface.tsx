@@ -215,7 +215,7 @@ interface PromptInputProps {
   sendRoute: string;
   /** Offered only on the ordinary prompt route to a machine and sidecar that both take images. */
   attachmentsAvailable?: boolean | undefined;
-  /** Tracks this agent's sends to check whether an image send was refused before anything was typed. */
+  /** Tracks this agent's sends to check whether one was refused before anything was typed. */
   sends?: readonly RecentSend[] | undefined;
   placeholder?: string | undefined;
   /** Replaces the send button's label while the lease is yours. */
@@ -1032,7 +1032,7 @@ function PromptInput({
     onDraftEdit();
     draft.route = null;
     replacePrompt("");
-    images.holdForSend(prompt.trim(), sends);
+    images.holdForSend(prompt.trim(), sendRoute, typeof submissionResult === "object" ? submissionResult.requestId : undefined);
   };
 
 
@@ -1152,7 +1152,15 @@ function PromptInput({
       ) : null}
       {actionButton}
       {noticeTarget === null ? null : createPortal(
-        <>{statusNotice}{stopNotice(keyboardOutcome, stopIsPending, stopIsVisible)}</>,
+        <>
+          {statusNotice}
+          {images.refused.map((refused) => (
+            <span className="min-w-0 truncate text-step--1 text-caution" data-refused-send="" key={refused.requestId} role="status" title={`${refused.notice}: ${refused.text}`}>
+              Not sent: {refused.text || "images"}
+            </span>
+          ))}
+          {stopNotice(keyboardOutcome, stopIsPending, stopIsVisible)}
+        </>,
         noticeTarget,
       )}
     </form>
