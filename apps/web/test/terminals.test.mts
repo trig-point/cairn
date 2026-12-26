@@ -1157,10 +1157,10 @@ void test("the kill dialog names no terminal while the only other terminal is st
   const { paneId, terminalId, ...opening } = { ...ROW, nodeId: "orbit", state: "pending" };
   assert.ok(paneId !== undefined && terminalId !== undefined);
   await page.evaluate((row) => window.terminalPage.list(row), opening);
+  await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
   await page.locator('[data-walk="agent-kill"]').click();
   const dialog = page.getByLabel("Kill confirmation");
   await dialog.waitFor();
-  await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
   assert.equal(await dialog.getByText(/closes terminal/u).count(), 0);
   await page.close();
 });
@@ -1176,11 +1176,97 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
     assert.ok(agent !== undefined, "the fixture has the agent");
     await page.evaluate((row) => window.terminalPage.list(row),
       { ...ROW, nodeId: agent.machine, paneId: inside ? agent.paneId : "another-pane" });
+    await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
     await page.locator('[data-walk="agent-kill"]').click();
     const dialog = page.getByLabel("Kill confirmation");
     await dialog.waitFor();
-    await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
     assert.equal(await dialog.getByText("This closes terminal build").count(), inside ? 1 : 0);
+    await page.close();
+  }
+});
+
+void test("Kill confines input until it is dismissed or confirmed", async () => {
+  const page = await wheeledAgentTerminal(0);
+  try {
+    const kill = page.locator('[data-walk="agent-kill"]');
+    const dialog = page.getByLabel("Kill confirmation");
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    const confirm = dialog.getByRole("button", { name: "Confirm" });
+    const focused = (button: typeof kill) => button.evaluate((element) => element === document.activeElement);
+    const composer = page.locator('[data-walk="agent-composer"]');
+    const box = await composer.boundingBox();
+    assert.ok(box);
+
+    await kill.click();
+    assert.equal(await focused(cancel), true);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(confirm), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await focused(cancel), true);
+
+    await dialog.focus();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await focused(composer), false);
+    const terminal = page.locator(".xterm-helper-textarea");
+    await terminal.focus();
+    assert.equal(await focused(terminal), false);
+    await page.keyboard.type("blocked");
+    await page.keyboard.press("Enter");
+    assert.equal(await dialog.isVisible(), true);
+    assert.equal(await composer.inputValue(), "");
+    assert.deepEqual(await sentOf(page, "agent.keys"), []);
+    assert.deepEqual(await sentOf(page, "agent.paste"), []);
+
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
+    await kill.click();
+    await cancel.click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+
+    await kill.click();
+    await confirm.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal((await sentOf(page, "agent.kill")).length, 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("Kill can be cancelled after a machine join is answered", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true });
+  try {
+    await page.locator('[data-walk="agent-kill"]').click();
+    const kill = page.getByLabel("Kill confirmation");
+    await kill.waitFor();
+    await page.evaluate(() => window.terminalPage.join());
+    const approve = page.getByRole("button", { name: "Approve" });
+    await approve.waitFor();
+    const box = await approve.boundingBox();
+    assert.ok(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.deepEqual((await sentOf(page, "fleet.join.answer")).map((message) => message.decision), ["approve"]);
+    await approve.waitFor({ state: "hidden" });
+    await kill.getByRole("button", { name: "Cancel" }).click();
+    await kill.waitFor({ state: "hidden" });
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("Kill closes when the agent leaves the fleet", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
+  try {
+    await page.locator('[data-walk="agent-kill"]').click();
+    const dialog = page.getByLabel("Kill confirmation");
+    await dialog.waitFor();
+    await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, false));
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+  } finally {
     await page.close();
   }
 });

@@ -42,8 +42,9 @@ return.
 ## Close it
 
 Press **Close** on the terminal's row and confirm. The shell and everything running in it end.
-Killing an agent that runs inside a plain terminal closes that terminal too, and the confirmation
-says so.
+On an agent page, press **Kill** to open the confirmation dialog, then press **Confirm**.
+Press **Cancel** or **Escape** to return to the agent without ending it. Killing an agent that runs
+inside a plain terminal closes that terminal too, and the dialog says so.
 
 ## Two limits
 
