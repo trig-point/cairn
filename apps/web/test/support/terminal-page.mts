@@ -37,7 +37,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   if (failDisplay) {
     await page.addInitScript(() => {
-      const append = Node.prototype.appendChild;
+      const append = Object.getOwnPropertyDescriptor(Node.prototype, "appendChild")?.value as typeof Node.prototype.appendChild;
       Node.prototype.appendChild = function <Child extends Node>(child: Child): Child {
         if (child instanceof Element && child.classList.contains("xterm")) throw new Error("Terminal display unavailable");
         return append.call(this, child) as Child;
