@@ -15,6 +15,7 @@ import {
 } from "../src/transcript/claude/mapping.ts";
 import { itemIdFor } from "../src/transcript/indexed-paging.ts";
 import type { ClaudeFileSystem } from "../src/transcript/claude/file-reader.ts";
+import { transcriptMask } from "../src/transcript/mask.ts";
 import { TranscriptReadRefusal, TranscriptReaderRegistry } from "../src/transcript/registry.ts";
 
 const SESSION_ID = "00000000-0000-4000-8000-00000000abcd";
@@ -54,6 +55,7 @@ async function withSession(options: SessionOptions, run: (session: Session) => P
   await mkdir(toolResults, { recursive: true });
   const diagnostics: string[] = [];
   const reader = new ClaudeTranscriptReader({
+    openMask: transcriptMask([]),
     claudeHome,
     inlineClipBytes: options.inlineClipBytes ?? DEFAULT_INLINE_CLIP_BYTES,
     onDiagnostic: (line) => diagnostics.push(line),
@@ -566,7 +568,7 @@ void test("the reader from config reads sessions under the user's .claude direct
     const projectDirectory = join(homeDirectory, ".claude", "projects", "test-project");
     await mkdir(projectDirectory, { recursive: true });
     await writeFile(join(projectDirectory, `${SESSION_ID}.jsonl`), `${JSON.stringify(chain([await prompt("from the default home")])[0])}\n`);
-    const reader = claudeTranscriptReaderFromConfig({ inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES }, homeDirectory, () => undefined, {});
+    const reader = claudeTranscriptReaderFromConfig({ inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES }, homeDirectory, () => undefined, transcriptMask([]), {});
     assert.deepEqual(summary(await readAll(reader)), ["you:from the default home"]);
   } finally {
     await rm(homeDirectory, { recursive: true, force: true });
@@ -773,7 +775,7 @@ void test("on a machine that sets CLAUDE_CONFIG_DIR, the reader from config read
     const projectDirectory = join(configDirectory, "projects", "test-project");
     await mkdir(projectDirectory, { recursive: true });
     await writeFile(join(projectDirectory, `${SESSION_ID}.jsonl`), `${JSON.stringify(chain([await prompt("from CLAUDE_CONFIG_DIR")])[0])}\n`);
-    const reader = claudeTranscriptReaderFromConfig({ inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES }, homeDirectory, () => undefined, { CLAUDE_CONFIG_DIR: configDirectory });
+    const reader = claudeTranscriptReaderFromConfig({ inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES }, homeDirectory, () => undefined, transcriptMask([]), { CLAUDE_CONFIG_DIR: configDirectory });
     assert.deepEqual(summary(await readAll(reader)), ["you:from CLAUDE_CONFIG_DIR"]);
   } finally {
     await rm(configDirectory, { recursive: true, force: true });
@@ -891,6 +893,7 @@ for (const mode of ["history", "follow"] as const) {
       assert.equal(new Set(ids).size, expected.length);
       await session.write([{ type: "file-history-snapshot" }, ...records]);
       const freshReader = new ClaudeTranscriptReader({
+        openMask: transcriptMask([]),
         claudeHome: session.claudeHome,
         inlineClipBytes: DEFAULT_INLINE_CLIP_BYTES,
         onDiagnostic: (line) => session.diagnostics.push(line),

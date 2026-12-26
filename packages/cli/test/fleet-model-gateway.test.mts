@@ -434,7 +434,8 @@ void test("an own-logins host gains a gateway on a rerun without --overwrite, ch
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
   const gained = await json<CairnConfigInput>(host.configPath);
   assert.equal(gained.modelRelay?.gatewayNodeId, "gateway-node");
-  delete gained.modelRelay; delete gained.tunnel.relayHostname; delete gained.connector?.modelGateway;
+  assert.deepEqual(gained.sidecar.providerUsage, { codex: { mode: "managed" } });
+  delete gained.modelRelay; delete gained.tunnel.relayHostname; delete gained.connector?.modelGateway; delete gained.sidecar.providerUsage;
   assert.deepEqual(gained, ownLogins, "adding the gateway changed another config value");
 }));
 

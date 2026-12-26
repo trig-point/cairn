@@ -7,6 +7,7 @@ import type { TranscriptItem } from "@cairn/contract/fleet";
 import { CAIRN_CODEX_SESSION_LINE } from "../src/codex-thread.ts";
 import { GeminiFileReaderError, readGeminiSessionAfter } from "../src/transcript/gemini/file-reader.ts";
 import { GeminiTranscriptReader } from "../src/transcript/gemini/mapping.ts";
+import { transcriptMask } from "../src/transcript/mask.ts";
 import { TranscriptReadRefusal, TranscriptReaderRegistry } from "../src/transcript/registry.ts";
 
 const SESSION_ID = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
@@ -39,7 +40,7 @@ void test("maps user prompts, assistant text, and checkpoints while counting ski
       { step_index: 7, type: "CHECKPOINT", created_at: "2026-12-09T14:00:07Z", summary: "Compacted" },
     ]);
     const diagnostics: string[] = [];
-    const reader = new GeminiTranscriptReader({ geminiHome, inlineClipBytes: CLIP, onDiagnostic: (m) => diagnostics.push(m) });
+    const reader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: (m) => diagnostics.push(m) });
     const signal = new AbortController().signal;
 
     const first = await reader.read({ sessionId: SESSION_ID, direction: "before", limit: 3, envelopeBytes: 128, signal });
@@ -82,7 +83,7 @@ function command(line: string): Call {
 }
 
 function readerFor(geminiHome: string, inlineClipBytes = CLIP): GeminiTranscriptReader {
-  return new GeminiTranscriptReader({ geminiHome, inlineClipBytes, onDiagnostic: () => {} });
+  return new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes, onDiagnostic: () => {} });
 }
 
 // The reader's items oldest first, as a chat opened now shows them.
@@ -209,7 +210,7 @@ void test("readItem returns the full result of a clipped agy tool call and refus
 void test("falls back to transcript.jsonl, refuses symlinked files, and handles empty sessions and readItem", async () => {
   await withGeminiHome(async (geminiHome) => {
     const signal = new AbortController().signal;
-    const emptyReader = new GeminiTranscriptReader({ geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => {} });
+    const emptyReader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => {} });
     const empty = await emptyReader.read({ sessionId: SESSION_ID, direction: "before", limit: 10, envelopeBytes: 128, signal });
     assert.deepEqual(empty, { entries: [], cursor: "g1.none", reachedEnd: true });
 
@@ -229,6 +230,7 @@ void test("falls back to transcript.jsonl, refuses symlinked files, and handles 
     );
 
     const symlinkReader = new GeminiTranscriptReader({
+      openMask: transcriptMask([]),
       geminiHome,
       inlineClipBytes: CLIP,
       onDiagnostic: () => {},
@@ -249,7 +251,7 @@ void test("falls back to transcript.jsonl, refuses symlinked files, and handles 
 void test("TranscriptReaderRegistry dispatches gemini reads to the registered reader", async () => {
   await withGeminiHome(async (geminiHome) => {
     await writeTranscript(geminiHome, [{ step_index: 0, type: "USER_INPUT", created_at: "2026-12-09T14:00:00Z", content: "Hello" }]);
-    const registry = new TranscriptReaderRegistry({ gemini: new GeminiTranscriptReader({ geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => {} }) });
+    const registry = new TranscriptReaderRegistry({ gemini: new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: CLIP, onDiagnostic: () => {} }) });
     const page = await registry.readerFor("gemini").read({ sessionId: SESSION_ID, direction: "before", limit: 5, envelopeBytes: 128, signal: new AbortController().signal });
     assert.equal(page.entries.length, 1);
     assert.equal(page.entries[0]?.item.kind, "you");
@@ -275,7 +277,7 @@ void test("an agy prompt names its sent IDs from the whole record, and a dropped
     const input = (step: number, source: string, text: string) => ({ step_index: step, type: "USER_INPUT", source, content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
     const filePath = await writeTranscript(geminiHome, [input(0, "USER_EXPLICIT", `typed text ${sent}`), input(1, "SYSTEM", sent)]);
     const diagnostics: string[] = [];
-    const reader = new GeminiTranscriptReader({ geminiHome, inlineClipBytes: 8, onDiagnostic: (message) => diagnostics.push(message) });
+    const reader = new GeminiTranscriptReader({ openMask: transcriptMask([]), geminiHome, inlineClipBytes: 8, onDiagnostic: (message) => diagnostics.push(message) });
     assert.deepEqual((await itemsOf(reader)).map((item) => item.kind === "you" ? item.sentIds : null), [[{ id: "0123456789abcdef", offset: 12 }]]);
     await appendFile(filePath, `${JSON.stringify(input(2, "SYSTEM", sent))}\n`, "utf8");
     await itemsOf(reader);

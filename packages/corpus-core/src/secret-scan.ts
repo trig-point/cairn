@@ -25,21 +25,29 @@ export interface SecretPattern {
 	re: RegExp;
 }
 
+/** The label between `-----BEGIN ` and `-----` of a private key; an encrypted and a PGP key have their own. */
+export const PRIVATE_KEY_LABEL = "(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?";
+
 /** Credential patterns shared by the write scanner and the ordinary read redactor. */
 export const SECRET_PATTERNS: SecretPattern[] = [
 	{kind: "GitHub personal access token", re: /\bghp_[A-Za-z0-9]{36}\b/},
 	{kind: "GitHub fine-grained token", re: /\bgithub_pat_[A-Za-z0-9_]{60,}\b/},
 	{kind: "GitHub OAuth/app token", re: /\bgh[ous]_[A-Za-z0-9]{36}\b/},
+	{kind: "GitHub refresh token", re: /\bghr_[A-Za-z0-9]{36,}\b/},
+	// An installation token now holds its app id and a JWT; bounds keep a long hyphenated word cheap.
+	{kind: "GitHub installation token", re: /\bghs_[A-Za-z0-9]{1,20}_eyJ[A-Za-z0-9_-]{10,500}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/},
+	{kind: "Linear API key", re: /\blin_api_[A-Za-z0-9]{32,}\b/},
 	{kind: "AWS access key id", re: /\b(?:A[K]IA|ASIA)[0-9A-Z]{16}\b/},
 	{kind: "Slack token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/},
 	{kind: "Atlassian/Jira API token", re: /\bATATT[A-Za-z0-9_.\-=]{20,}\b/},
-	{kind: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}\b/},
+	{kind: "Google API key", re: /\bAIza[0-9A-Za-z_-]{35}(?:\b|(?!\w))/},
 	{kind: "Stripe secret key", re: /\bsk_(?:live|test)_[0-9A-Za-z]{16,}\b/},
 	// Anthropic MUST precede the generic OpenAI pattern below: an
 	// Anthropic key also matches the OpenAI shape, and scanForSecrets /
 	// redactSecrets attribute the FIRST matching pattern's kind, so the
 	// more-specific prefix has to win or an Anthropic key gets mislabeled "OpenAI".
 	{kind: "Anthropic API key", re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/},
+	{kind: "OpenRouter API key", re: /\bsk-or-v1-[A-Za-z0-9]{32,}\b/},
 	// OpenAI keys are hyphen/underscore-segmented (project, service-account and admin keys),
 	// so the value class must include `-`/`_`, not just alphanumerics.
 	{kind: "OpenAI API key", re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/},
@@ -47,7 +55,7 @@ export const SECRET_PATTERNS: SecretPattern[] = [
 	// also matches 40-hex git SHAs (ubiquitous in AIDB docs). The assignment
 	// pattern below catches it in its real form (`aws_secret_access_key = …`).
 	{kind: "JWT", re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/},
-	{kind: "PEM private key block", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/},
+	{kind: "PEM private key block", re: new RegExp(`-----BEGIN ${PRIVATE_KEY_LABEL}-----`)},
 	// Generic `…secret… = "longvalue"` / `…token…: longvalue` assignment. The
 	// sensitive substring may sit INSIDE a compound key (e.g.
 	// `aws_secret_access_key`), so there is no `\b` before it: match it as part

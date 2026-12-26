@@ -470,6 +470,14 @@
       "arguments": "launch",
       "reason": "withOwnCommandGroup: a parameter reaches uncancelledRunner"
     },
+    "packages/cli/src/member-install-config.ts#preflightMemberPrograms": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "preflightMemberPrograms: a parameter reaches keptMemberHerdr"
+    },
     "packages/cli/src/member-revoke.ts#installedMember": {
       "value": [
         ""
@@ -501,6 +509,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runProfileCommand: a parameter reaches localCodexProfile"
+    },
+    "packages/cli/src/recorded-herdr.ts#recordedHerdr": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "recordedHerdr: a parameter reaches readProgram"
     },
     "packages/cli/src/review-panel/command.ts#runCalibrationPanel": {
       "value": [
@@ -2346,6 +2362,26 @@
       "arguments": "launch",
       "reason": "startTrackedWork: a parameter reaches startWebhooks"
     },
+    "packages/sidecar/src/update-command.ts#updateCommands": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "updateCommands: hands out a PowerShell value; a parameter reaches updateCommandText"
+    },
+    "packages/sidecar/src/update-command.ts#updateCommandText": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "updateCommandText: hands out a PowerShell value; a parameter reaches a PowerShell string"
+    },
     "packages/sidecar/src/webhooks.ts#startWebhooks": {
       "value": [
         ""
@@ -2855,12 +2891,12 @@
       "reason": "captureLoggedToolProcess in runKeyTool"
     },
     "packages/cli/src/install-host.ts": {
-      "count": 106,
-      "reason": "admissionFrontDoor in timedHostAdmission; applyHostServices in installUnderLock; applyThenClearTunnelStrays in installUnderLock; checkedHostDirectories in directoriesAtStage; checkedHostServicePlans in planHostApplication; completeAdmission in completeHostAdmission; completeHostAdmission in installWithLock; confirmSidecarRestart in applyHostServices; createWindowsAgentCliResolver in applyHostServices (2); createWindowsAgentCliResolver in checkedHostServicePlans (2); createWindowsAgentCliResolver in completeHostAdmission; createWindowsAgentCliResolver in confirmSidecarRestart; createWindowsAgentCliResolver in finishHostReadiness (2); createWindowsAgentCliResolver in hostHerdrRestore; createWindowsAgentCliResolver in hostRestoreGuard; createWindowsAgentCliResolver in hostServiceManager (2); createWindowsAgentCliResolver in installGatewayAfterHostReadiness; createWindowsAgentCliResolver in installUnderLock (9); createWindowsAgentCliResolver in installWithLock (2); createWindowsAgentCliResolver in legacyHostInstallRefusal; createWindowsAgentCliResolver in planHostApplication (8); createWindowsAgentCliResolver in planOrInstallHost (4); createWindowsAgentCliResolver in preflightHost; createWindowsAgentCliResolver in publishWindowsHostConfigs (3); createWindowsAgentCliResolver in recordLauncherPin; createWindowsAgentCliResolver in resolveHostProgram; createWindowsAgentCliResolver in runHostInstall (3); createWindowsAgentCliResolver in saveHostConfigs (4); createWindowsAgentCliResolver in selectHostGatewayKinds; createWindowsAgentCliResolver in sweep; createWindowsAgentCliResolver in sweepWindowsHostStages; createWindowsAgentCliResolver in timedHostAdmission; createWindowsAgentCliResolver in windowsBeforeLock (2); createWindowsConfigWriteOperations in hostWriteOperations; createWindowsTaskServiceManager in hostServiceManager; directoriesAtStage in installUnderLock; directoriesAtStage in planHostApplication; finishHostReadiness in installUnderLock; hostAdmissionOptions in installAdmissionOptions; hostHerdrRestore in planHostApplication; hostRestoreGuard in installUnderLock; hostServiceManager in runHostInstall; inspectOwnedSidecar in confirmSidecarRestart; installAdmissionOptions in runHostInstall; installGatewayAfterHostReadiness in installUnderLock; installModelGateway in installGatewayAfterHostReadiness; installUnderLock in installWithLock; installWithLock in planOrInstallHost; legacyHostInstallRefusal in installWithLock; legacyHostInstallRefusal in runHostInstall; legacyHostInstallRefusal in windowsBeforeLock; loadSpawnRelayKey in finishHostReadiness; memberHerdrRestore in hostHerdrRestore; oldestLiveStart in oldestStart; planOrInstallHost in runHostInstall; preflightHost in planOrInstallHost; preflightLegacyCorpus in legacyHostInstallRefusal; publishWindowsHostConfigs in saveHostConfigs; readTaskJobProcesses in oldestLiveStart; recordLauncherPin in installWithLock; recordLauncherPin in runHostInstall; resolveHostProgram in preflightHost; retireHostCorpusSync in installUnderLock; saveHostConfigs in installUnderLock; secureWindowsPrivateDirectories in checkedHostDirectories; secureWindowsPrivateDirectories in windowsBeforeLock; selectHostGatewayKinds in planOrInstallHost; sweepTunnelStrays in sweep; sweepWindowsHostStages in installWithLock; sweepWindowsPublicationTemps in sweepWindowsHostStages; timedHostAdmission in installWithLock; timedHostAdmission in planOrInstallHost; verifyLegacyHostPlan in planHostApplication; verifyLegacyHostPlan in saveHostConfigs; windowsBeforeLock in planOrInstallHost"
+      "count": 114,
+      "reason": "admissionFrontDoor in timedHostAdmission; applyHostServices in installUnderLock; applyThenClearTunnelStrays in installUnderLock; checkedHostDirectories in directoriesAtStage; checkedHostServicePlans in planHostApplication; completeAdmission in completeHostAdmission; completeHostAdmission in installWithLock; confirmSidecarRestart in applyHostServices; createWindowsAgentCliResolver in applyHostServices (2); createWindowsAgentCliResolver in checkedHostServicePlans (2); createWindowsAgentCliResolver in completeHostAdmission; createWindowsAgentCliResolver in confirmSidecarRestart; createWindowsAgentCliResolver in finishHostReadiness (2); createWindowsAgentCliResolver in hostHerdrRestore; createWindowsAgentCliResolver in hostRestoreGuard; createWindowsAgentCliResolver in hostServiceManager (2); createWindowsAgentCliResolver in installGatewayAfterHostReadiness; createWindowsAgentCliResolver in installUnderLock (9); createWindowsAgentCliResolver in installWithLock (2); createWindowsAgentCliResolver in keptHostPrograms; createWindowsAgentCliResolver in legacyHostInstallRefusal; createWindowsAgentCliResolver in lookUpHostPrograms; createWindowsAgentCliResolver in planHostApplication (8); createWindowsAgentCliResolver in planOrInstallHost (4); createWindowsAgentCliResolver in preflightHost; createWindowsAgentCliResolver in publishWindowsHostConfigs (3); createWindowsAgentCliResolver in recordLauncherPin; createWindowsAgentCliResolver in resolveHostProgram; createWindowsAgentCliResolver in runHostInstall (3); createWindowsAgentCliResolver in saveHostConfigs (4); createWindowsAgentCliResolver in selectHostGatewayKinds; createWindowsAgentCliResolver in sweep; createWindowsAgentCliResolver in sweepWindowsHostStages; createWindowsAgentCliResolver in timedHostAdmission; createWindowsAgentCliResolver in windowsBeforeLock (2); createWindowsConfigWriteOperations in hostWriteOperations; createWindowsTaskServiceManager in hostServiceManager; directoriesAtStage in installUnderLock; directoriesAtStage in planHostApplication; finishHostReadiness in installUnderLock; hostAdmissionOptions in installAdmissionOptions; hostHerdrRestore in planHostApplication; hostRestoreGuard in installUnderLock; hostServiceManager in runHostInstall; inspectOwnedSidecar in confirmSidecarRestart; installAdmissionOptions in runHostInstall; installGatewayAfterHostReadiness in installUnderLock; installModelGateway in installGatewayAfterHostReadiness; installUnderLock in installWithLock; installWithLock in planOrInstallHost; keptHostPrograms in planHostApplication; keptHostPrograms in windowsBeforeLock; legacyHostInstallRefusal in installWithLock; legacyHostInstallRefusal in runHostInstall; legacyHostInstallRefusal in windowsBeforeLock; loadSpawnRelayKey in finishHostReadiness; lookUpHostPrograms in preflightHost; memberHerdrRestore in hostHerdrRestore; oldestLiveStart in oldestStart; pathHerdr in keptHostPrograms; planOrInstallHost in runHostInstall; preflightHost in planOrInstallHost; preflightLegacyCorpus in legacyHostInstallRefusal; publishWindowsHostConfigs in saveHostConfigs; readTaskJobProcesses in oldestLiveStart; recordedHerdr in keptHostPrograms; recordLauncherPin in installWithLock; recordLauncherPin in runHostInstall; resolveHostProgram in lookUpHostPrograms; resolveHostProgram in pathHerdr; retireHostCorpusSync in installUnderLock; saveHostConfigs in installUnderLock; secureWindowsPrivateDirectories in checkedHostDirectories; secureWindowsPrivateDirectories in windowsBeforeLock; selectHostGatewayKinds in planOrInstallHost; sweepTunnelStrays in sweep; sweepWindowsHostStages in installWithLock; sweepWindowsPublicationTemps in sweepWindowsHostStages; timedHostAdmission in installWithLock; timedHostAdmission in planOrInstallHost; verifyLegacyHostPlan in planHostApplication; verifyLegacyHostPlan in saveHostConfigs; windowsBeforeLock in planOrInstallHost"
     },
     "packages/cli/src/install-member.ts": {
-      "count": 93,
-      "reason": "apply in installMember; apply in withMemberInstallLock; applyFleetGateway in completeMemberAdmission; applyFleetGateway in settleGuidedAdmission; applyMemberModelRegistry in applyFleetGateway; applyMemberModelRegistry in installMemberUnderLock; applyMemberModelRegistry in settledRetainedMember; applyMemberServices in installMemberUnderLock; captureLoggedToolProcess in applyMemberModelRegistry; checkMemberGatewayPorts in installMemberUnderLock; checkWindowsFinalFiles in inspectCheckedMaterials; completeMemberAdmission in apply; createWindowsAgentCliResolver in resolveMemberContext (3); createWindowsConfigWriteOperations in resolveMemberContext; createWindowsTaskServiceManager in resolveMemberContext; holdThenTurnRestoreOff in installMemberUnderLock; inspectCheckedMaterials in installMember; inspectCheckedMaterials in installMemberUnderLock; installMember in runMemberInstall; installMemberBalancers in prepareGatewayPass; installMemberUnderLock in apply; installMemberUnderLock in applyFleetGateway; installModelGateway in installMemberBalancers; memberHerdrRestore in installMemberUnderLock; prepareGatewayPass in installMemberUnderLock; protectCairnFolder in withMemberInstallLock; protectPrivateDirectory in protectCairnFolder; readWindowsKeyDescriptor in checkWindowsFinalFiles (7); recoverInterruptedTakeOver in recoverTakeOverUnderLock; recoverTakeOverUnderLock in installMember; reportMemberAdmission in completeMemberAdmission; reportMemberAdmission in settleGuidedAdmission; resolveMemberContext in apply; resolveMemberContext in applyMemberServices; resolveMemberContext in holdThenTurnRestoreOff; resolveMemberContext in installMember (5); resolveMemberContext in installMemberBalancers; resolveMemberContext in installMemberUnderLock (23); resolveMemberContext in owned; resolveMemberContext in recoverTakeOverUnderLock (2); resolveMemberContext in reportMemberAdmission; resolveMemberContext in saveFleetGatewayCa; resolveMemberContext in setHerdrUserVariables; resolveMemberContext in withMemberInstallLock (3); saveFleetGatewayCa in prepareGatewayPass; securePrivateDirectory in saveFleetGatewayCa; secureWindowsPrivateDirectories in securePrivateDirectories; setHerdrUserVariables in installMemberUnderLock (2); settledRetainedMember in installMemberUnderLock; settleGuidedAdmission in installMember; takeOverMemberHerdr in apply; withMemberInstallLock in installMember; withMemberInstallLock in recoverTakeOverUnderLock; withMemberInstallLock in settleGuidedAdmission; withOwnCommandGroup in runMemberInstall"
+      "count": 95,
+      "reason": "apply in installMember; apply in withMemberInstallLock; applyFleetGateway in completeMemberAdmission; applyFleetGateway in settleGuidedAdmission; applyMemberModelRegistry in applyFleetGateway; applyMemberModelRegistry in installMemberUnderLock; applyMemberModelRegistry in settledRetainedMember; applyMemberServices in installMemberUnderLock; captureLoggedToolProcess in applyMemberModelRegistry; checkMemberGatewayPorts in installMemberUnderLock; checkWindowsFinalFiles in inspectCheckedMaterials; completeMemberAdmission in apply; createWindowsAgentCliResolver in resolveMemberContext (3); createWindowsConfigWriteOperations in resolveMemberContext; createWindowsTaskServiceManager in resolveMemberContext; holdThenTurnRestoreOff in installMemberUnderLock; inspectCheckedMaterials in installMember; inspectCheckedMaterials in installMemberUnderLock; installMember in runMemberInstall; installMemberBalancers in prepareGatewayPass; installMemberUnderLock in apply; installMemberUnderLock in applyFleetGateway; installModelGateway in installMemberBalancers; memberHerdrRestore in installMemberUnderLock; preflightMemberPrograms in installMember; prepareGatewayPass in installMemberUnderLock; protectCairnFolder in withMemberInstallLock; protectPrivateDirectory in protectCairnFolder; readWindowsKeyDescriptor in checkWindowsFinalFiles (7); recoverInterruptedTakeOver in recoverTakeOverUnderLock; recoverTakeOverUnderLock in installMember; reportMemberAdmission in completeMemberAdmission; reportMemberAdmission in settleGuidedAdmission; resolveMemberContext in apply; resolveMemberContext in applyMemberServices; resolveMemberContext in holdThenTurnRestoreOff; resolveMemberContext in installMember (5); resolveMemberContext in installMemberBalancers; resolveMemberContext in installMemberUnderLock (24); resolveMemberContext in owned; resolveMemberContext in recoverTakeOverUnderLock (2); resolveMemberContext in reportMemberAdmission; resolveMemberContext in saveFleetGatewayCa; resolveMemberContext in setHerdrUserVariables; resolveMemberContext in withMemberInstallLock (3); saveFleetGatewayCa in prepareGatewayPass; securePrivateDirectory in saveFleetGatewayCa; secureWindowsPrivateDirectories in securePrivateDirectories; setHerdrUserVariables in installMemberUnderLock (2); settledRetainedMember in installMemberUnderLock; settleGuidedAdmission in installMember; takeOverMemberHerdr in apply; withMemberInstallLock in installMember; withMemberInstallLock in recoverTakeOverUnderLock; withMemberInstallLock in settleGuidedAdmission; withOwnCommandGroup in runMemberInstall"
     },
     "packages/cli/src/install.ts": {
       "count": 14,
@@ -2903,8 +2939,12 @@
       "reason": "loadSpawnRelayKey in waitForReturn"
     },
     "packages/cli/src/member-herdr-take-over.ts": {
-      "count": 5,
-      "reason": "memberHerdrRestore in readTakeOver; memberHerdrRestore in recoverInterruptedTakeOver; readTakeOver in planMemberHerdrTakeOver; readTakeOver in takeOverMemberHerdr; uncancelledRunner in withOwnCommandGroup"
+      "count": 6,
+      "reason": "memberHerdrRestore in readTakeOver; memberHerdrRestore in recoverInterruptedTakeOver; preflightMemberPrograms in readTakeOver; readTakeOver in planMemberHerdrTakeOver; readTakeOver in takeOverMemberHerdr; uncancelledRunner in withOwnCommandGroup"
+    },
+    "packages/cli/src/member-install-config.ts": {
+      "count": 2,
+      "reason": "keptMemberHerdr in preflightMemberPrograms; recordedHerdr in keptMemberHerdr"
     },
     "packages/cli/src/member-revoke.ts": {
       "count": 1,
@@ -2925,6 +2965,10 @@
     "packages/cli/src/profile-command.ts": {
       "count": 2,
       "reason": "localCodexProfile in runProfileCommand; manageCodexProfile in localCodexProfile"
+    },
+    "packages/cli/src/recorded-herdr.ts": {
+      "count": 3,
+      "reason": "createSetupToolRuntime in readProgram (2); readProgram in recordedHerdr"
     },
     "packages/cli/src/review-panel/calibration-worker.ts": {
       "count": 1,
@@ -2999,8 +3043,8 @@
       "reason": "inspectCorpusInitialization in check; preflightCorpusBootstrapInputs in action; preflightCorpusBootstrapInputs in check; preflightCorpusBootstrapInputs in verifySetupLegacyCorpus; preflightLegacyCorpus in verifySetupLegacyCorpus; runCorpusCommand in action; verifySetupLegacyCorpus in action; verifySetupLegacyCorpus in check"
     },
     "packages/cli/src/setup-host-runtime.ts": {
-      "count": 47,
-      "reason": "captureLoggedToolProcess in command; checkInstalledHost in checkSetupHost; checkSetupGateway in readGateway; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (3); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare; createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; local in check; local in finish; prepareHostInstallConfig in prepare; readGateway in check; readGateway in read; readProtectedText in checkSetupHostConfig; readProtectedText in readConfig; runInstall in install; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
+      "count": 50,
+      "reason": "captureLoggedToolProcess in command; checkedHerdr in checkInstalledHost; checkInstalledHost in checkSetupHost; checkSetupGateway in readGateway; checkSetupHost in check; checkSetupHost in checkSetupHostConfig; checkSetupHostConfig in checkConfig; createSetupCliResolver in commandOptions; createSetupCommandRunner in check; createSetupCommandRunner in checkConfig; createSetupCommandRunner in checkedHerdr; createSetupCommandRunner in checkInstalledHost (6); createSetupCommandRunner in checkSetupHost (5); createSetupCommandRunner in checkSetupHostConfig (2); createSetupCommandRunner in commandOptions (3); createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in prepare; createWindowsAgentCliResolver in checkInstalledHost (4); createWindowsTaskServiceManager in checkSetupHost; install in createSetupHostRuntime; local in check; local in finish; prepareHostInstallConfig in prepare; readGateway in check; readGateway in read; readProtectedText in checkSetupHostConfig; readProtectedText in readConfig; recordedHerdr in checkedHerdr; runInstall in install; verifyLegacyHostPlan in checkInstalledHost; windowsUserEnvironment in install (4)"
     },
     "packages/cli/src/setup-host.ts": {
       "count": 27,
@@ -3015,8 +3059,8 @@
       "reason": "readAdmissionSnapshot in read; readProtectedText in read (2)"
     },
     "packages/cli/src/setup-member-runtime.ts": {
-      "count": 42,
-      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in read; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; uncancelledRunner in suppliedFor; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime (2); windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in read; windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
+      "count": 43,
+      "reason": "checkEmptyMember in checkSetupMember; checkSetupGateway in read; checkSetupMember in admission; checkSetupMember in check; checkSetupMemberCorpus in readCorpus; createSetupCliResolver in suppliedFor; createSetupCommandRunner in install; createSetupCommandRunner in keyRunner; createSetupCommandRunner in suppliedFor (3); memberAdmission in checkSetupMember (2); preflightMemberPrograms in checkSetupMember; readProtectedText in checkSetupMemberCorpus; readProtectedText in memberAdmission; readProtectedText in withAdmissionWait; resolveMemberContext in checkEmptyMember; resolveMemberContext in checkSetupMember (5); resolveMemberContext in legacySnapshots; resolveMemberContext in removeLegacySnapshots; runMemberInstall in install; uncancelledRunner in suppliedFor; windowsUserEnvironment in admission (2); windowsUserEnvironment in check (2); windowsUserEnvironment in checkSetupMember; windowsUserEnvironment in createSetupMemberRuntime (2); windowsUserEnvironment in install (2); windowsUserEnvironment in legacySnapshots (2); windowsUserEnvironment in read; windowsUserEnvironment in readCorpus; windowsUserEnvironment in removeLegacySnapshots (2); windowsUserEnvironment in withAdmissionWait"
     },
     "packages/cli/src/setup-member.ts": {
       "count": 2,
@@ -3075,8 +3119,8 @@
       "reason": "prepareWindowsToolJob in captureWindowsCooperativeToolProcess (2); prepareWindowsToolJob in start"
     },
     "packages/cli/src/setup-tools.ts": {
-      "count": 11,
-      "reason": "checkSetupTool in check; checkSetupTool in installSetupTool (2); checkTool in checkSetupTool; createSetupToolRuntime in action; createSetupToolRuntime in check; createSetupToolRuntime in checkSetupTool; createSetupToolRuntime in checkTool; createSetupToolRuntime in createSetupToolSteps; createSetupToolRuntime in installSetupTool; installSetupTool in action"
+      "count": 16,
+      "reason": "checkSetupTool in check; checkSetupTool in installSetupTool (2); checkTool in checkSetupTool; createSetupToolRuntime in action; createSetupToolRuntime in check; createSetupToolRuntime in checkSetupTool; createSetupToolRuntime in checkTool; createSetupToolRuntime in createSetupToolSteps; createSetupToolRuntime in installSetupTool; createWindowsTaskServiceManager in defaultToolManager; defaultToolManager in managedHerdr; installSetupTool in action; managedHerdr in action; managedHerdr in check; recordedHerdr in managedHerdr"
     },
     "packages/cli/src/setup/cloudflare-client.ts": {
       "count": 1,
@@ -3399,8 +3443,8 @@
       "reason": "captureRegistryReloadReporter in main; composeSidecar in apply; composeSidecar in main (2); createRequestedReload in main; readExactReloadConfig in main; reportRegistryReload in main; withSharedPowerShell in module scope"
     },
     "packages/sidecar/src/compose.ts": {
-      "count": 13,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; verifyReloadConfigDigest in reloadFleet"
+      "count": 15,
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (2); verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,
@@ -3429,6 +3473,10 @@
     "packages/sidecar/src/tracked-work-refresh.ts": {
       "count": 2,
       "reason": "startWebhooks in startTrackedWork (2)"
+    },
+    "packages/sidecar/src/update-command.ts": {
+      "count": 2,
+      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands"
     },
     "packages/sidecar/src/webhooks.ts": {
       "count": 5,
