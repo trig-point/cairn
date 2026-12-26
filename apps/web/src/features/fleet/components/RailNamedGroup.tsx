@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { waitsOnYou } from "../../../shared/fleet/derive.ts";
-import type { RailWidthBand } from "../../../shared/railWidth.ts";
 import { unitRows, type PlacedRailGroup, type RailUnit } from "../railGroupsPlacement.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
@@ -20,7 +19,6 @@ export interface RailNamedGroupProps {
   readonly placed: PlacedRailGroup;
   readonly expanded: boolean;
   readonly writable: boolean;
-  readonly band: RailWidthBand;
   readonly onToggle: (expanded: boolean) => void;
   readonly onRename: (name: string) => void;
   readonly onDelete: () => void;
@@ -32,7 +30,6 @@ export function RailNamedGroup({
   placed,
   expanded,
   writable,
-  band,
   onToggle,
   onRename,
   onDelete,
@@ -70,7 +67,7 @@ export function RailNamedGroup({
       >
         <span className="fleet-rail__row-primary">
           <span aria-hidden="true" className="fleet-rail__group-disclosure">{expanded ? "⌄" : "›"}</span>
-          <span className="name fleet-rail__row-name" title={band === "narrow" ? group.name : undefined}>
+          <span className="name fleet-rail__row-name" title={group.name}>
             {group.name}
           </span>
         </span>

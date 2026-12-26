@@ -1,5 +1,6 @@
 import { useRef } from "react";
 
+import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import {
   ContextMenu,
@@ -98,6 +99,7 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
             aria-haspopup="menu"
             aria-label="Row menu"
             className="rail-row-menu__button"
+            {...{ [TOUCH_EXEMPT_ATTRIBUTE]: FLEET_RAIL_TOUCH_EXEMPT_REASON }}
             data-rail-row-menu-button=""
             type="button"
             onClick={(clickEvent) => {

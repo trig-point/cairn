@@ -196,6 +196,7 @@ interface SurfaceTopBarProps {
 const NO_SENDS: readonly RecentSend[] = [];
 
 interface PromptInputProps {
+  pageRef: RefObject<HTMLDivElement | null>;
   /** This agent's unsent text and images, kept while another agent is open. */
   draft: ComposerDraft;
   /** Runs on every edit, so the agent shown becomes the draft's owner. */
@@ -920,6 +921,7 @@ function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): 
 }
 
 function PromptInput({
+  pageRef,
   customCommands,
   draft,
   onDraftEdit,
@@ -977,7 +979,8 @@ function PromptInput({
   }, [draft, prompt]);
   const images = useComposerImages({
     draft,
-    attachmentsAvailable,
+    pageRef,
+    attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
     onRouteChosen: () => {
       onDraftEdit();
       draft.route = sendRoute;
@@ -1422,6 +1425,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const promptInput = showPrompt ? (
     <PromptInput
       draft={composerDraft}
+      pageRef={pageRef}
       noticeTarget={noticeTarget}
       sentToPane={sentInComposer}
       outcomeShown={rowNotice !== null}

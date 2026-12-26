@@ -421,3 +421,28 @@ void test("a prompt that requires an idle empty composer is sent only to a conne
     assert.deepEqual(marks, offered ? [9] : []);
   }
 });
+
+void test("a marked command never reaches a machine lacking command support and a missing receipt stays unknown", async () => {
+  const sent: unknown[] = [];
+  let offered = false;
+  const authority = { dispatch: (...args: unknown[]) => {
+    sent.push(args[3]);
+    return { kind: "dispatched", settled: Promise.resolve({ settlement: { outcome: "unknown", reason: "timeout" } }) };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+    capabilitiesFor: () => ["agent.prompt", "agent.command.proof"], sessionCommandsFor: () => offered });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "claude-session", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1 },
+    expectedTerminalId: "terminal-a",
+    admit: () => ({ kind: "ok" }),
+  };
+  const send = () => remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "/model haiku", admission, undefined, undefined,
+    { requireIdleEmpty: { claudeSessionId: "claude-session", sessionCommand: true } });
+  await assert.rejects(send(), /Not supported/u);
+  assert.deepEqual(sent, []);
+  offered = true;
+  await assert.rejects(send(), { routerCode: "delivery-unconfirmed" });
+  assert.deepEqual(sent, [{ paneId: REMOTE_PANE_ID, text: "/model haiku",
+    expectedAgent: { terminalId: "terminal-a", sessionId: "claude-session" },
+    requireIdleEmpty: { claudeSessionId: "claude-session", sessionCommand: true } }]);
+});

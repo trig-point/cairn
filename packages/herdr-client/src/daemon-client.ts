@@ -179,8 +179,8 @@ export type DaemonRequestOptions = Readonly<{
    */
   onAdmitted?: (generation: number) => void;
   /**
-   * Writes the request in the same tick as connect, on the descriptor. Herdr sleeps about 100 ms or
-   * more when a new connection's first line is not there yet. Ignored for a Windows pipe.
+   * Opens the socket after the pre-write check, then writes on the descriptor or on Windows pipe
+   * connect. Herdr can sleep about 100 ms when a new connection opens without its first line.
    */
   writeWithConnect?: boolean;
 }>;
@@ -429,7 +429,7 @@ export class HerdrDaemonClient {
     const requestId = this.nextRequestId(method);
     const deadline = sharedDeadline ?? Deadline.after(this.callDeadlineMs, this.clock);
     return new Promise<DaemonResult>((resolve, reject) => {
-      const withConnect = admission?.writeWithConnect === true && !WINDOWS_PIPE_PATH.test(this.socketPath);
+      const withConnect = admission?.writeWithConnect === true;
       let socket: DaemonSocket | undefined;
       const openSocket = (): DaemonSocket | undefined => {
         try {
@@ -598,6 +598,11 @@ export class HerdrDaemonClient {
         if (!admitted()) return;
         const open = openSocket();
         if (open === undefined) return;
+        if (WINDOWS_PIPE_PATH.test(this.socketPath)) {
+          open.once("connect", () => write(open));
+          listen(open);
+          return;
+        }
         // Nothing slow from here to the write: Herdr looks for the line about 20 microseconds after connect.
         const descriptor = descriptorOf(open);
         const expired = deadline.expired();
