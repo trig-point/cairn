@@ -16,6 +16,10 @@ Related pages: [Agent states](agent-states.md) for the rail's words,
 The agent page has a **Terminal** and **Chat** switch. Chat shows the agent's conversation as
 messages instead of a terminal picture (`apps/web/src/features/chat/`).
 
+If the machine reconnects and the original launch is missing, the page follows the only agent
+with that conversation on the machine and keeps the selected view. A recorded departure still
+shows the departure page.
+
 - Each prompt names its sender. Yours read `You`, or `You · ask answer` when it is your reply to an
   ask, on the right. Prompts from other agents sit on the left and read `Your director`,
   `Your orchestrator`, `Director`, `Orchestrator` or `Lane`, followed by the sender's name and,
