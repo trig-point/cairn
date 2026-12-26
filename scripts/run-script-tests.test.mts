@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -19,6 +19,7 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
   cpSync(fileURLToPath(new URL("../packages/host-service/src/windows-child-environment.ts", import.meta.url)), join(fixtureRoot, "packages/host-service/src/windows-child-environment.ts"));
   mkdirSync(join(fixtureRoot, "test-support"));
   cpSync(fileURLToPath(new URL("../test-support/home-variables.mts", import.meta.url)), join(fixtureRoot, "test-support/home-variables.mts"));
+  cpSync(fileURLToPath(new URL("../test-support/test-run-temp.mts", import.meta.url)), join(fixtureRoot, "test-support/test-run-temp.mts"));
   cpSync(runnerSourcePath, fixtureRunnerPath);
   cpSync(fileURLToPath(new URL("./ci-nightly-selection.mts", import.meta.url)), join(fixtureScriptsDirectory, "ci-nightly-selection.mts"));
   cpSync(fileURLToPath(new URL("./run-package-tests.mts", import.meta.url)), join(fixtureScriptsDirectory, "run-package-tests.mts"));
@@ -31,16 +32,21 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
     mkdirSync(dirname(fixtureFilePath), { recursive: true });
     writeFileSync(fixtureFilePath, fileContents);
   }
+  const fixtureTemp = join(fixtureRoot, "temp");
+  mkdirSync(fixtureTemp);
   try {
-    const childEnvironment: NodeJS.ProcessEnv = { ...process.env, RUNNER_TEMP: fixtureRoot, ...environment };
+    const childEnvironment: NodeJS.ProcessEnv = { ...process.env, RUNNER_TEMP: fixtureRoot, TEMP: fixtureTemp, TMP: fixtureTemp, TMPDIR: fixtureTemp, ...environment };
     delete childEnvironment.NODE_TEST_CONTEXT;
+    delete childEnvironment.CAIRN_TEST_PROCESS_GUARD_DIR;
+    delete childEnvironment.CAIRN_TEST_PROCESS_GUARD_LOG;
     if (!("CAIRN_TEST_CONCURRENCY" in environment)) delete childEnvironment.CAIRN_TEST_CONCURRENCY;
-    return spawnSync(process.execPath, [fixtureRunnerPath], {
+    const result = spawnSync(process.execPath, [fixtureRunnerPath], {
       cwd: fixtureRoot,
       env: childEnvironment,
       encoding: "utf8",
       windowsHide: true,
     });
+    return { ...result, remainingTempEntries: readdirSync(fixtureTemp) };
   } finally {
     rmSync(fixtureRoot, { force: true, recursive: true });
   }
@@ -68,9 +74,18 @@ void test("runs a nested script test instead of skipping it", () => {
   assert.match(runnerOutput, /TEST_FILE_FINISHED scripts\/nested\/failing.test.mts failed ms=\d+/u); assert.match(runnerOutput, /TEST_FILE_FINISHED scripts\/passing.test.mts passed ms=\d+/u);
 });
 const concurrencyProbeSource = 'import test from "node:test"; void test("concurrency probe", () => { process.stdout.write(`CONCURRENCY ${process.execArgv.find((argument) => argument.startsWith("--test-concurrency=")) ?? "none"}\\n`); });\n';
-void test("caps script test concurrency by default", () => {
-  const runnerResult = runRunnerFixture({ "probe.test.mts": concurrencyProbeSource });
+const tempProbeSource = `
+  import { mkdtempSync } from "node:fs";
+  import { tmpdir } from "node:os";
+  import { join } from "node:path";
+  void test("leaves a fixture for the runner", () => {
+    mkdtempSync(join(tmpdir(), "fixture-"));
+  });
+`;
+void test("caps script test concurrency by default and cleans up test temp folders", () => {
+  const runnerResult = runRunnerFixture({ "probe.test.mts": concurrencyProbeSource + tempProbeSource });
   assert.equal(runnerResult.status, 0, runnerResult.stderr);
+  assert.deepEqual(runnerResult.remainingTempEntries, []);
   assert.match(runnerResult.stdout, new RegExp(`CONCURRENCY --test-concurrency=${defaultTestConcurrency()}\n`, "u"));
 });
 void test("uses CAIRN_TEST_CONCURRENCY for script tests", () => {

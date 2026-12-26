@@ -55,7 +55,8 @@ export function createRunDirectory(): string {
 export function runTempEnvironment(directory: string): Record<string, string> {
   const temp = join(directory, tempSubdirectory);
   if (process.platform !== "win32") return { TMPDIR: temp };
-  const variables: Record<string, string> = { TEMP: temp, TMP: temp };
+  const variables = Object.create(null) as Record<string, string>;
+  Object.assign(variables, { TEMP: temp, TMP: temp });
   for (const name of Object.keys(process.env)) {
     if (/^(?:TEMP|TMP)$/iu.test(name)) variables[name] = temp;
   }

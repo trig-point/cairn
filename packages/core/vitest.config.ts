@@ -8,6 +8,7 @@ export default defineConfig({
 	test: {
 		environment: "node",
 		globals: false,
+		globalSetup: "../../test-support/test-run-temp.mts",
 		maxWorkers: readTestConcurrency(),
 		testTimeout: readTestTimeout(),
 		...vitestShard(["src/**/*.test.ts"]),
