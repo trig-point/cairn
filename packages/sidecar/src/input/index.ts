@@ -2355,7 +2355,7 @@ export class SessionInputHandler {
     const slash = isSlashPrompt(message.prompt);
     const { sender } = context;
     if (slash && !sendsAtOnce({ origin, occurrenceId: message.occurrenceId, sender })) return { count: undefined };
-    const { menuOpen, ...baseline } = slash
+    const { menuOpen, read, ...baseline } = slash
       ? await this.#readOccurrenceBaseline(message, paneId, deliveryText)
       : await this.#readPromptBaseline(message, paneId, deliveryText, context);
     // A menu Herdr does not report as blocked would take the text as its answer, so these refuse at once.
@@ -2364,6 +2364,12 @@ export class SessionInputHandler {
       if (await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
       return { count: createError(message.requestId, "operator-session-required",
         `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: a menu is open on screen`) };
+    }
+    // An unread screen may hold a menu, and an ask's answer gets no later screen check.
+    const agent = this.#occupantOf(message.nodeId, message.occurrenceId);
+    if (sender?.via === "ask" && read !== true && agent !== undefined && agent.agentStatus !== "working") {
+      return { count: createError(message.requestId, "operator-session-required",
+        `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${PANE_UNREAD_TEXT}`) };
     }
     return slash ? { count: undefined } : baseline;
   }
@@ -2514,12 +2520,13 @@ export class SessionInputHandler {
     return this.#activity?.watchSession(message.nodeId, message.sessionId, watch.observe, occurrence);
   }
 
-  async #readOccurrenceBaseline({ nodeId, occurrenceId }: OccurrenceTarget, paneId: string, prompt: string, timeoutMs = this.#deliveryTimeoutMs): Promise<{ count: number | undefined; note?: string; menuOpen?: true }> {
+  async #readOccurrenceBaseline({ nodeId, occurrenceId }: OccurrenceTarget, paneId: string, prompt: string, timeoutMs = this.#deliveryTimeoutMs): Promise<{ count: number | undefined; note?: string; menuOpen?: true; read?: true }> {
+    let read = false;
     try {
       let menuOpen = false;
       const claudePane = this.#occupantOf(nodeId, occurrenceId)?.agentKind === "claude";
-      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { menuOpen = readComposer(screen, claudePane) === "menu"; }, timeoutMs);
-      const menu = menuOpen ? { menuOpen: true as const } : {};
+      const count = await this.#readBaseline(nodeId, paneId, prompt, true, (screen) => { read = true; menuOpen = readComposer(screen, claudePane) === "menu"; }, timeoutMs);
+      const menu = { ...(menuOpen ? { menuOpen: true as const } : {}), ...(read ? { read: true as const } : {}) };
       return count === undefined ? { count, note: `could not establish a prompt text baseline in pane ${paneId}`, ...menu } : { count, ...menu };
     } catch (failure: unknown) {
       // A missing baseline disables text confirmation, while working evidence can still settle the write.

@@ -86,7 +86,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
         if (report === undefined) for (const listener of workingListeners) listener(true);
       },
     },
-    observer: { readRecent: () => { onRead?.(); return Promise.resolve(pane === undefined ? screen : stripVTControlCharacters(pane.recent ?? pane.screen)); } },
+    observer: { readRecent: () => { onRead?.(); return pane?.unreadable ? Promise.reject(new Error("read failed")) : Promise.resolve(pane === undefined ? screen : stripVTControlCharacters(pane.recent ?? pane.screen)); } },
     activity: {
       watchSession: (_nodeId, _sessionId, listener) => {
         listener(report !== undefined);
@@ -507,6 +507,28 @@ void test("a report refused for anything but a readable occupied line ends at on
     await drainMicrotasks();
     assert.deepEqual([payloads, replies.filter(reply => reply.type === "lease.granted").length], [[], 1], label);
   }
+});
+
+void test("neither a report nor an ask's answer is typed into an open picker whose screen cannot be read", hang, async () => {
+  const picker = () => ({ ...restingPane("claude", readPromptFixture("live-boxes/claude-2.1.289-model-picker-ansi.txt")), unreadable: true });
+  const { reports, payloads, logs } = noticeReportPath("", false, true, () => [], picker());
+  const replies: ServerMessage[] = [];
+  reports.submit(reportMessage, { ...senderContext, peerCapabilities: ["report.queued"], send: reply => { replies.push(reply); } });
+  await drainMicrotasks();
+  assert.deepEqual(payloads, []);
+  assert.partialDeepStrictEqual(replies.at(-1), { type: "report.status", status: "queued", held: true });
+  assert.match(logs.at(-1) ?? "", /^report held: .*the pane could not be read/u);
+
+  const pane = picker();
+  const answer = remotePort({ outcome: "ok" });
+  const send = () => handlerOver(answer.remote, "waiting", "", undefined, undefined, undefined, pane).handleClientMessage(promptMessage("occurrence-a"),
+    OWNER_ID, undefined, undefined, undefined, "operator", undefined, undefined, undefined, { receiptOnly: true, sender: { kind: "operator", via: "ask" } });
+  assert.partialDeepStrictEqual(await send(), { type: "error", code: "operator-session-required" });
+  assert.deepEqual(answer.payloads, []);
+  pane.status = "working";
+  void send();
+  await drainMicrotasks();
+  assert.equal(answer.payloads.length, 1, "a working agent takes the answer as before");
 });
 
 void test("a held first brief waits for a connector that redials long after the first try", hang, async () => {
