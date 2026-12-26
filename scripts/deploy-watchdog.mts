@@ -30,15 +30,17 @@ export type Deps = {
   readHost: (digest: string | undefined) => HostReading;
   readAddress: () => Promise<AddressReading>;
   send: (text: string) => Promise<void>;
+  sendAgents?: (text: string) => Promise<void>;
 };
 /** One thing that is wrong. `key` names the incident, so the same one alerts once. */
 type Incident = { key: string; what: string; release?: string | undefined };
 type Update = { digest: string; release: string };
 /**
  * `open` holds the conditions that stand and were alerted, `reported` the update events already alerted,
- * which never come back, `pending` the alerts not yet accepted, and `update` one still without a result.
+ * which never come back, and `update` one still without a result. Host readiness reads `pending`
+ * as the phone queue, since agent delivery goes through the host.
  */
-type Outbox = { open: string[]; reported: string[]; pending: string[]; update?: Update };
+type Outbox = { open: string[]; reported: string[]; pending: string[]; pendingAgents?: string[]; update?: Update };
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -190,7 +192,8 @@ export async function runCycle(machine: Machine, deps: Deps) {
   await mkdir(machine.folder, { recursive: true, mode: 0o700 });
   const outboxFile = alertsPath(machine.folder);
   const outbox = { reported: [], ...(await readJson(outboxFile) ?? { open: [], pending: [] }) as Partial<Outbox> } as Outbox;
-  if (!Array.isArray(outbox.open) || !Array.isArray(outbox.reported) || !Array.isArray(outbox.pending)) {
+  const pendingAgents = outbox.pendingAgents === undefined ? [] : outbox.pendingAgents;
+  if (![outbox.open, outbox.reported, outbox.pending, pendingAgents].every(Array.isArray)) {
     throw new Error(`${outboxFile} is not an alert queue`);
   }
 
@@ -215,19 +218,41 @@ export async function runCycle(machine: Machine, deps: Deps) {
   outbox.reported = [...outbox.reported, ...events.map((incident) => incident.key)].slice(-REPORTED_KEPT);
   if (seen.settled) delete outbox.update;
   const alerts = [...events, ...added];
-  if (alerts.length > 0) outbox.pending.push(alertText(alerts, deps.now()));
+  if (alerts.length > 0) {
+    const text = alertText(alerts, deps.now());
+    outbox.pending.push(text);
+    if (deps.sendAgents !== undefined) {
+      outbox.pendingAgents = pendingAgents;
+      pendingAgents.push(text);
+    }
+  }
   // Saved before sending, so a cycle that dies while sending keeps the alert.
   await writeJson(outboxFile, outbox);
 
-  let sendFailure: string | undefined;
-  for (const text of [...outbox.pending]) {
-    try { await deps.send(text); }
-    catch (error) { sendFailure = message(error); break; }
-    outbox.pending.shift();
-    await writeJson(outboxFile, outbox);
-  }
+  const sendFailure = await sendPending(outboxFile, outbox, pendingAgents, deps);
   await writeJson(lastCyclePath(machine.folder), { finishedAt: new Date(deps.now()).toISOString() });
-  return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome, unsent: outbox.pending.length, sendFailure };
+  return { incidents: [...seen.events, ...seen.conditions].map((incident) => incident.what), outcome: seen.outcome,
+    unsent: outbox.pending.length + pendingAgents.length, sendFailure };
+}
+
+async function sendPending(outboxFile: string, outbox: Outbox, pendingAgents: string[], deps: Deps): Promise<string | undefined> {
+  let saved = Promise.resolve();
+  const drain = async (pending: string[], send: Deps["send"] | undefined): Promise<string | undefined> => {
+    if (send === undefined) return pending.length > 0 ? "command missing" : undefined;
+    for (const text of [...pending]) {
+      try { await send(text); }
+      catch (error) { return message(error); }
+      pending.shift();
+      // Both queues share one file, so only one send can save its progress at a time.
+      saved = saved.then(() => writeJson(outboxFile, outbox));
+      await saved;
+    }
+    return undefined;
+  };
+  const [phoneFailure, agentFailure] = await Promise.all([drain(outbox.pending, deps.send), drain(pendingAgents, deps.sendAgents)]);
+  const failures = [phoneFailure, agentFailure === undefined ? undefined : `agents: ${agentFailure}`]
+    .filter((failure) => failure !== undefined);
+  return failures.length === 0 ? undefined : failures.join("; ");
 }
 
 function readHost(sshHost: string, digest: string | undefined): HostReading {
@@ -276,7 +301,7 @@ async function readAddress(machine: Machine): Promise<AddressReading> {
 function sendAlert(command: string[], text: string): Promise<void> {
   const [program = "", ...args] = command;
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { stdio: ["pipe", "ignore", "ignore"], timeout: SEND_TIMEOUT_MS, windowsHide: true });
+    const child = spawn(program, args, { stdio: ["pipe", "ignore", "ignore"], timeout: SEND_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true });
     child.on("error", reject);
     child.on("close", (code) => { if (code === 0) resolve(); else reject(new Error(`alert command exited ${String(code)}`)); });
     child.stdin.on("error", (error) => { console.error(`alert command closed its input: ${error.message}`); });
@@ -288,11 +313,13 @@ async function main(): Promise<number> {
   const { values } = parseArgs({ options: { config: { type: "string" } } });
   if (values.config === undefined) throw new Error("usage: deploy-watchdog.mts --config <machine file>");
   const machine = readMachine(values.config);
+  const { agentCommand } = machine;
   const result = await runCycle(machine, {
     now: Date.now,
     readHost: (digest) => readHost(machine.sshHost, digest),
     readAddress: () => readAddress(machine),
     send: (text) => sendAlert(machine.alertCommand, text),
+    ...(agentCommand === undefined ? {} : { sendAgents: (text: string) => sendAlert(agentCommand, text) }),
   });
   console.log(JSON.stringify({ at: new Date().toISOString(), ...result }));
   return result.incidents.length === 0 && result.unsent === 0 ? 0 : 1;
