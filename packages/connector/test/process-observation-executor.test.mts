@@ -29,6 +29,7 @@ import {
 } from "../src/actions/executor.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "../src/actions/unrouted-gemini.ts";
+import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { takeGeminiArguments } from "../src/gemini-launch-claim.ts";
@@ -38,6 +39,7 @@ import { geminiChildEnvironment, type GeminiChildEnvironment } from "../src/gemi
 import type { LaunchMarker } from "../src/managed-pane-launch.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
 import { readWindowsProcessStatuses, type WindowsStatusRead } from "../src/windows-process-end.ts";
+import { ManualTimer } from "./support/manual-timer.mts";
 import { expectedGetterRows, statusScriptWithUncertainGetters } from "./support/windows-status-fixture.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -199,6 +201,122 @@ async function turns(count = 5): Promise<void> {
     await Promise.resolve();
   }
 }
+
+async function switchEndFixture(context: test.TestContext, options: {
+  platform?: NodeJS.Platform;
+  extraRows?: readonly ProcessTableRow[];
+  answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
+} = {}) {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const clock = new StepClock();
+  clock.advance(20_000);
+  const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
+  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default" } as const;
+  const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
+    workspace_id: "w1", cwd: folder, agent_status: "idle",
+    agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } };
+  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["claude.exe"] }] };
+  let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
+  const link = { send: (text: string) => {
+    const frame = parseConnectorFrame(text);
+    if (frame.type === "connector.action.reply") reply.resolve(frame);
+  } };
+  const calls: number[][] = [];
+  const reads: string[] = [];
+  const diagnostics: string[] = [];
+  const executor = new ActionExecutor({
+    platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 10_000, maxOutstandingActions: 1,
+    isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
+    client: { request: (_node, method) => {
+      reads.push(method);
+      if (method === "agent.list") return Promise.resolve({ agents: [listed] });
+      if (method === "agent.get") return Promise.resolve({ agent: listed });
+      if (method === "pane.get") return Promise.resolve({ pane: listed });
+      if (method === "pane.read") {
+        clock.advance(2_000);
+        return Promise.resolve({ read: { text: "──────────────\n❯\n──────────────" } });
+      }
+      assert.equal(method, "pane.process_info");
+      return Promise.resolve({ process_info: info });
+    } },
+    identities: createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
+      timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
+      startMuseSessionServer: () => assert.fail("no Muse") }).port,
+    startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
+    switchClaudeSessions: () => Promise.resolve(new Map([[11, sessionId]])),
+    seedTrust: () => Promise.resolve("already-trusted"),
+    sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
+    ownSignIn: () => true, agentCliPresence: () => ({ claude: "present" }),
+    processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
+      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(11, 10, "claude"), row(12, 11, "helper"), ...(options.extraRows ?? [])])) },
+    endProcesses: (targets, bounds) => {
+      calls.push(targets.map(({ pid }) => pid));
+      if (options.answer !== undefined) return options.answer(targets, bounds);
+      return Promise.resolve({ ended: [11], failures: ["12: no process"] });
+    },
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  context.after(() => executor.stop());
+  const ask = (payload: unknown) => {
+    reply = Promise.withResolvers();
+    executor.receive(request("agent.switch", payload, 10_000), link);
+    return reply.promise;
+  };
+  assert.equal((await ask(wish)).outcome, "ok");
+  return { end: () => ask({ step: "end", switchId: wish.switchId }),
+    cancel: () => ask({ step: "cancel", switchId: wish.switchId }), calls, diagnostics, reads, clock };
+}
+
+void test("a Windows end refuses another child of the shell before dispatching any signal", async (context) => {
+  const { end, calls } = await switchEndFixture(context, { extraRows: [row(13, 10, "editor")] });
+  const reply = await end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason, {
+    code: "launch-precondition-failed", cause: "Shell has another child",
+  });
+  assert.deepEqual(calls, []);
+});
+
+void test("a Windows end succeeds when Claude ended and a captured child was already gone", async (context) => {
+  const { end, calls, diagnostics } = await switchEndFixture(context);
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual(calls, [[11, 12]]);
+  assert.equal(diagnostics.some((message) => message.includes("descendant") && message.includes("12")), true);
+});
+
+void test("a POSIX end reads the screen last and sends one SIGTERM to Claude", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  const { end, reads } = await switchEndFixture(context, { platform: "darwin" });
+  assert.equal((await end()).outcome, "ok");
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual(reads.slice(-2), ["agent.get", "pane.read"]);
+  assert.deepEqual(signal.mock.calls.map(({ arguments: args }) => args), [[11, "SIGTERM"]]);
+});
+
+void test("a Windows end whose helper ended nothing releases the saved reservation", async (context) => {
+  let attempts = 0;
+  const { end, cancel, calls } = await switchEndFixture(context, { answer: () => Promise.resolve(
+    attempts++ === 0 ? { ended: [], failures: ["11: Kill failed"] } : { ended: [11], failures: [] },
+  ) });
+  const refused = await end();
+  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "Could not end Claude" });
+  assert.equal((await end()).outcome, "ok");
+  assert.deepEqual(calls, [[11, 12], [11, 12]]);
+  assert.equal((await cancel()).outcome, "refused");
+});
+
+void test("a Windows end that starts after the screen deadline releases Cancel", async (context) => {
+  let deadline: number | undefined;
+  const { end, cancel, clock, reads } = await switchEndFixture(context, { answer: (_targets, bounds) => {
+    deadline = bounds?.deadlineAtMs;
+    clock.advance(5_000);
+    return Promise.resolve({ ended: [], failures: [], late: true as const });
+  } });
+  const refused = await end();
+  assert.deepEqual([deadline, reads.slice(-2)], [27_000, ["agent.get", "pane.read"]]);
+  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
+  assert.equal((await cancel()).outcome, "ok");
+});
 
 void test("a capture runs in its own pool: a full main pool does not refuse it, and a full pool does not refuse a close", async () => {
   const { executor, link, replies, client } = world({ maxOutstandingActions: 1, maxObservationActions: 1 });

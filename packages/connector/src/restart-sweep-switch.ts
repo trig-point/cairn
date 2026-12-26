@@ -194,7 +194,8 @@ export class SwitchStarts {
   private async mark(saved: SavedSwitch, { paneId, terminalId }: ListedPane): Promise<boolean> {
     await this.sweep.switches.update(saved.id, (current) => {
       if (current.state !== "waiting") return undefined;
-      return { ...without(current, "detail"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
+      // The end that stopped the old process has nothing left to say.
+      return { ...without(current, "detail", "endSentAtMs", "endSettled"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
     });
     const stored = await this.sweep.switches.read(saved.id);
     return stored?.state === "starting" && stored.written === true;

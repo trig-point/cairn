@@ -1785,3 +1785,11 @@ void test("an unknown home proves no other process, and a conversation shown in 
     assert.deepEqual(await made.standing(), expected);
   }
 });
+
+void test("a switch ended by End is started once and keeps nothing of the end", async (context) => {
+  const made = await switchRig(context, goneSwitch({ endSentAtMs: 1, endSettled: true }));
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  const now = (await made.stored()).switch;
+  assert.deepEqual([made.state.started.length, now?.state, now?.endSentAtMs, now?.endSettled], [1, "starting", undefined, undefined]);
+});

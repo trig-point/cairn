@@ -67,6 +67,21 @@ void test("a never-seen directory under the spawn root gets the trust entry", as
   }
 });
 
+void test("a trust check for a permission switch leaves the Claude settings alone", async () => {
+  const sandbox = await makeSandbox();
+  try {
+    const state = join(sandbox.home, ".claude.json");
+    const original = await readFile(fixturePath, "utf8");
+    await writeFile(state, original);
+    assert.equal(await seedClaudeTrust({ kind: "claude", workingDirectory: sandbox.spawnRoot, spawnRoot: sandbox.spawnRoot,
+      homeDirectory: sandbox.home, acceptBypass: true, checkOnly: true }), "seeded");
+    assert.equal(await readFile(state, "utf8"), original);
+    await assert.rejects(readFile(join(sandbox.home, ".claude", "settings.json"), "utf8"), { code: "ENOENT" });
+  } finally {
+    await sandbox.cleanup();
+  }
+});
+
 void test("a directory outside the spawn root is never written", async () => {
   const sandbox = await makeSandbox();
   try {

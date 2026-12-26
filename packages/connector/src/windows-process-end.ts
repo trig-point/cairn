@@ -17,21 +17,47 @@ const START_TOLERANCE_MS = 0.002;
  * Reading `Handle` makes .NET open one handle and cache it, so `StartTime` and `Kill()` both act on it.
  * Windows PowerShell's ConvertFrom-Json emits an array as one object, so it is assigned before the loop.
  */
-function endScript(targets: readonly WindowsProcessIdentity[]): string {
-  return `$ended = @(); $failures = @()
+function endScript(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): string {
+  return `$ended = @(); $failures = @(); $late = $false
+$deadline = ${options === undefined ? "$null" : String(Math.floor(options.deadlineAtMs))}
+$isRoot = $null -ne $deadline
+$connector = $null
+if ($isRoot) {
+  if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $deadline) {
+    Emit @{ status = 'done'; ended = @(); failures = @(); late = $true }
+    return
+  }
+  try {
+    $connector = [Diagnostics.Process]::GetProcessById(${String(options?.connectorPid ?? 0)})
+    $null = $connector.Handle
+  } catch {
+    Emit @{ status = 'done'; ended = @(); failures = @(); late = $false }
+    return
+  }
+}
 $targets = ConvertFrom-Json ${quote(JSON.stringify(targets))}
 foreach ($target in $targets) {
+  $process = $null
   try {
     $process = [Diagnostics.Process]::GetProcessById([int]$target.pid)
     $null = $process.Handle
     $startedAtMs = ($process.StartTime.ToUniversalTime().Ticks - 621355968000000000) / 10000.0
-    if ([Math]::Abs($startedAtMs - [double]$target.startedAtMs) -lt ${String(START_TOLERANCE_MS)}) {
+    if ([Math]::Abs($startedAtMs - [double]$target.startedAtMs) -lt ${String(START_TOLERANCE_MS)} -and
+        ($null -eq $deadline -or -not $connector.HasExited)) {
+      if ($null -ne $deadline -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $deadline) {
+        $late = $isRoot
+        break
+      }
       $process.Kill()
       $ended += [int]$target.pid
     }
   } catch { $failures += ([string]$target.pid + ': ' + $_.Exception.Message) }
+  finally { if ($null -ne $process) { $process.Dispose() } }
+  if ($isRoot -and $ended.Count -eq 0) { break }
+  $isRoot = $false
 }
-Emit @{ status = 'done'; ended = @($ended); failures = @($failures) }
+if ($null -ne $connector) { $connector.Dispose() }
+Emit @{ status = 'done'; ended = @($ended); failures = @($failures); late = $late }
 `;
 }
 
@@ -223,20 +249,26 @@ export async function readWindowsProcessStartedAtMs(pid: number, timeoutMs: numb
   return row?.kind === "identity" ? row.startedAtMs : undefined;
 }
 
-export type WindowsProcessEnding = Readonly<{ ended: readonly number[]; failures: readonly string[] }>;
+export type WindowsProcessEnding = Readonly<{ ended: readonly number[]; failures: readonly string[]; late?: true }>;
+export type WindowsSwitchEnd = Readonly<{ deadlineAtMs: number; connectorPid: number }>;
 
 /**
  * Ends each process whose start time, read through the handle that ends it, still matches; a pid
  * another process has taken is left running. A process that has already exited is a failure here.
  */
-export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], runTool?: ToolRunner): Promise<WindowsProcessEnding> {
-  const outcome = await runScript(runTool, END_OPERATION, endScript(targets));
+export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd, runTool?: ToolRunner): Promise<WindowsProcessEnding> {
+  const outcome = await runScript(runTool, END_OPERATION, endScript(targets, options));
   if ("failure" in outcome) {
     throw new Error(`${outcome.failure.step}: ${outcome.failure.message}`);
   }
-  const { ended, failures } = outcome.answer;
+  const { status, ended, failures, late } = outcome.answer;
+  if (options !== undefined && (status !== "done" || !Array.isArray(ended) || !Array.isArray(failures)
+    || ended.some((pid: unknown) => typeof pid !== "number") || failures.some((failure: unknown) => typeof failure !== "string"))) {
+    throw new Error("Invalid Windows end reply");
+  }
   return {
     ended: Array.isArray(ended) ? ended.filter((pid): pid is number => typeof pid === "number") : [],
+    ...(late === true ? { late: true } : {}),
     failures: Array.isArray(failures) ? failures.filter((failure): failure is string => typeof failure === "string") : [],
   };
 }

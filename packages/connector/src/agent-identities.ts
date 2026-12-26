@@ -86,8 +86,10 @@ export type SavedSwitch = AgentSwitch & Readonly<{
   deadlineAtMs: number;
   expectedRoute?: ManagedRoute;
   paidKey?: string;
-  /** An end was sent; until it has settled, no cancel. */
+  /** Reserved before sending End. Cancel waits while it can still take effect. */
   endSentAtMs?: number;
+  /** A fresh reading after recovery found the original process alive. Keep the receipt for repeats. */
+  endSettled?: true;
   goneAtMs?: number;
   /** A start line may have reached the pane. */
   written?: true;
@@ -526,7 +528,7 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
 
 /** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */
 export function switchInEffect(saved: SavedSwitch): boolean {
-  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.goneAtMs === undefined);
+  return saved.state === "starting" || (saved.state === "waiting" && saved.endSentAtMs !== undefined && saved.endSettled !== true && saved.goneAtMs === undefined);
 }
 
 /** A closed switch is dismissed, an open one closed. `unmark` also removes the restore mark, for a missing agent. */
@@ -882,6 +884,7 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     ...(route === undefined ? {} : { expectedRoute: route.data }),
     ...(paidKey === undefined ? {} : { paidKey }),
     ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
+    ...(value.endSettled === true && endSentAtMs !== undefined ? { endSettled: true as const } : {}),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     ...(value.written === true ? { written: true as const } : {}),
   } };

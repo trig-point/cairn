@@ -190,6 +190,33 @@ export function captureProcessTree(options: Readonly<{
   return { status: "observed", shellPid, agent, processes };
 }
 
+/** Windows keeps a child's original parent PID even after that number is reused. */
+export function switchWindowsBranch(tree: Extract<ProcessCapture, { status: "observed" }>, rootPid: number):
+  readonly Readonly<{ pid: number; startedAtMs: number }>[] | "outside" | undefined {
+  const byPid = new Map(tree.processes.map((member) => [member.pid, member]));
+  const parents = new Set<number>();
+  let root = byPid.get(rootPid);
+  while (root !== undefined && root.pid !== tree.shellPid) {
+    const parent = byPid.get(root.parentPid);
+    if (parent?.identity.kind !== "valid" || root.identity.kind !== "valid" || root.identity.startedAtMs < parent.identity.startedAtMs) return undefined;
+    parents.add(parent.pid);
+    root = parent;
+  }
+  if (root?.pid !== tree.shellPid || parents.size === 0) return undefined;
+  const allowed = new Set([rootPid]);
+  const descendants: { pid: number; startedAtMs: number }[] = [];
+  for (const member of tree.processes) {
+    if (parents.has(member.pid) || member.pid === rootPid) continue;
+    if (!allowed.has(member.parentPid)) return "outside";
+    const parent = byPid.get(member.parentPid);
+    if (parent?.identity.kind !== "valid" || member.identity.kind !== "valid"
+      || member.identity.startedAtMs < parent.identity.startedAtMs) return undefined;
+    allowed.add(member.pid);
+    descendants.push({ pid: member.pid, startedAtMs: member.identity.startedAtMs });
+  }
+  return descendants;
+}
+
 /**
  * A member alive at the capture dies after it, so its replacement starts after it too; the two
  * starts can round to the same value only when the member started within two units of the capture,
