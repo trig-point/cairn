@@ -1,15 +1,26 @@
 import type { AgentSwitchActionPayload, AgentSwitchActionResult, RawAgentSnapshot } from "@cairn/contract/fleet";
 
-import { shownSwitch, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch } from "./agent-identities.ts";
-import type { AgentIdentityPort } from "./actions/executor.ts";
+import {
+  shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
+  type SavedSwitch, type SaveSwitchOutcome,
+} from "./agent-identities.ts";
 import { markFolders } from "./agent-identity-binder.ts";
 import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
+
+/** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
+export type SwitchStore = Readonly<{
+  herdrSession: string;
+  read(): Promise<AgentIdentityStoreRead>;
+  saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>) => Promise<SaveSwitchOutcome>;
+  cancelSwitch?: (switchId: string) => Promise<CancelSwitchOutcome>;
+  updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
+}>;
 
 /** How long the checked process may stay alive before the switch is given up. */
 export const SWITCH_STOP_DEADLINE_MS = 15 * 60_000;
 
 export type AgentSwitchDependencies = Readonly<{
-  identities: AgentIdentityPort;
+  identities: SwitchStore;
   listAgents(): Promise<readonly RawAgentSnapshot[]>;
   processInfo(paneId: string): Promise<unknown>;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
@@ -44,7 +55,7 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
 }
 
 export type SwitchSettleDependencies = Readonly<{
-  identities: AgentIdentityPort;
+  identities: SwitchStore;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
   processExists(pid: number): boolean;
   nowMs(): number;

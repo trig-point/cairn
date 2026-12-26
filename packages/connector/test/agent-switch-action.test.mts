@@ -9,7 +9,6 @@ import type { AgentSwitchActionPayload, RawAgentSnapshot } from "@cairn/contract
 import {
   cancelAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, saveAgentSwitch, updateAgentSwitch,
 } from "../src/agent-identities.ts";
-import type { AgentIdentityPort } from "../src/actions/executor.ts";
 import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
 
 const save = { step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "term-1", sessionId: "session-1",
@@ -29,7 +28,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
       saveSwitch: async (candidate) => await saveAgentSwitch(path, candidate),
       cancelSwitch: async (switchId) => await cancelAgentSwitch(path, switchId),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
-    } as AgentIdentityPort,
+    },
     listAgents: () => Promise.resolve(agents),
     processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
       foreground_processes: [{ pid: 11, argv: ["claude"] }] }),
