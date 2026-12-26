@@ -64,6 +64,10 @@
       "types": "./dist/publication.d.ts",
       "import": "./dist/publication.js"
     },
+    "./secret-shapes": {
+      "types": "./dist/secret-shapes.d.ts",
+      "import": "./dist/secret-shapes.js"
+    },
     "./write-forwarding": {
       "types": "./dist/write-forwarding.d.ts",
       "import": "./dist/write-forwarding.js"

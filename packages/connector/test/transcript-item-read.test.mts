@@ -17,6 +17,9 @@ import { FleetConnector, type FleetConnectorOptions } from "../src/index.ts";
 import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 import { CodexAppServerError, type CodexAppServerCall } from "../src/transcript/codex/app-server.ts";
 import { CodexTranscriptReader } from "../src/transcript/codex/mapping.ts";
+import { GeminiTranscriptReader } from "../src/transcript/gemini/mapping.ts";
+import { outputSliceOf } from "../src/transcript/indexed-paging.ts";
+import { transcriptMask, type MaskedText } from "../src/transcript/mask.ts";
 import {
   TranscriptReaderRegistry,
   TranscriptReadRefusal,
@@ -72,8 +75,7 @@ class OutputReader implements TranscriptReader {
     if (output === undefined) {
       return Promise.reject(new TranscriptReadRefusal("not-found", "no such item"));
     }
-    const full = Buffer.from(output, "utf8");
-    return Promise.resolve({ bytes: full.subarray(request.offset, request.offset + request.maxBytes), totalBytes: full.length });
+    return Promise.resolve(outputSliceOf(output as MaskedText, request.offset, request.maxBytes));
   }
 }
 
@@ -107,7 +109,7 @@ function executorWith(
   });
 }
 
-type SentReply = Readonly<{ reply: ConnectorActionReplyFrame; frameBytes: number }>;
+type SentReply = Readonly<{ reply: ConnectorActionReplyFrame; frameBytes: number; text: string }>;
 
 async function replyTo(executor: ActionExecutor, request: ConnectorActionRequestFrame): Promise<SentReply> {
   const frames: string[] = [];
@@ -123,7 +125,7 @@ async function replyTo(executor: ActionExecutor, request: ConnectorActionRequest
   executor.receive(request, link as ActionControlLink);
   await answered;
   const text = frames[0] as string;
-  return { reply: parseConnectorFrame(text) as ConnectorActionReplyFrame, frameBytes: Buffer.byteLength(text, "utf8") };
+  return { reply: parseConnectorFrame(text) as ConnectorActionReplyFrame, frameBytes: Buffer.byteLength(text, "utf8"), text };
 }
 
 type WholeRead = Readonly<{ text: string; frames: number[]; lastFlags: boolean[]; totalBytes: number }>;
@@ -268,6 +270,7 @@ async function withClaudeSession(run: (session: ClaudeSession) => Promise<void>)
   await mkdir(toolResults, { recursive: true });
   const diagnostics: string[] = [];
   const reader = new ClaudeTranscriptReader({
+    openMask: transcriptMask([]),
     claudeHome,
     inlineClipBytes: INLINE_CLIP_BYTES,
     replyFrameBytes: REPLY_FRAME_BYTES,
@@ -290,15 +293,15 @@ async function withClaudeSession(run: (session: ClaudeSession) => Promise<void>)
 
 const TIME = "2026-09-30T02:55:09.428Z";
 
-function toolTurn(toolKey: string, result: JsonRecord | undefined): JsonRecord[] {
+function toolTurn(toolKey: string, result: JsonRecord | undefined, command = "seq", prompt = `run ${toolKey}`): JsonRecord[] {
   const records: JsonRecord[] = [
-    { type: "user", uuid: `${toolKey}-prompt`, parentUuid: null, timestamp: TIME, message: { role: "user", content: `run ${toolKey}` } },
+    { type: "user", uuid: `${toolKey}-prompt`, parentUuid: null, timestamp: TIME, message: { role: "user", content: prompt } },
     {
       type: "assistant",
       uuid: `${toolKey}-call`,
       parentUuid: `${toolKey}-prompt`,
       timestamp: TIME,
-      message: { id: `msg-${toolKey}`, role: "assistant", content: [{ type: "tool_use", id: toolKey, name: "Bash", input: { command: "seq" } }] },
+      message: { id: `msg-${toolKey}`, role: "assistant", content: [{ type: "tool_use", id: toolKey, name: "Bash", input: { command } }] },
     },
   ];
   if (result !== undefined) {
@@ -471,6 +474,7 @@ function commandEntry(id: string, status: "inProgress" | "completed", output: st
 
 function codexReaderOver(thread: FakeThread, listed = true): CodexTranscriptReader {
   return new CodexTranscriptReader({
+    openMask: transcriptMask([]),
     server: { call: thread.call },
     threadListed: () => Promise.resolve(listed),
     onDiagnostic: () => undefined,
@@ -500,6 +504,60 @@ void test("a Codex thread with nothing written yet is not-found, and one a pane 
   assert.equal(refusalOf(unlisted.reply), "not-found");
   const listed = await replyTo(executorWith({ codex: codexReaderOver(thread, true) }), itemRequest("listed", { vendor: "codex", sessionId: THREAD_ID, itemId }));
   assert.equal(refusalOf(listed.reply), "reader-version-unsupported");
+});
+
+// A made-up key, repeated so that a cut anywhere lands inside one.
+const CUT_KEY = `gh${"p_"}${"aB3dE6gH9k".repeat(4).slice(0, 36)}`;
+const KEY_LINE = `echo ${`${CUT_KEY} `.repeat(8)}`;
+const KEY_PROMPT = `use ${CUT_KEY}\n[cairn-sender: your-lane id=0123456789abcdef]\ngo`;
+const KEY_OUTPUT = `${CUT_KEY}\n`.repeat(12_000);
+const MASKED_OUTPUT = "‹redacted›\n".repeat(12_000);
+
+void test("no reply of any vendor shows part of a key at the summary, inline or chunk cut", async () => {
+  await withClaudeSession(async (session) => {
+    const storedPath = join(session.toolResults, "toolu_stored.txt");
+    await writeFile(storedPath, KEY_OUTPUT);
+    await session.write([
+      ...toolTurn("toolu_inline", inlineResult("toolu_inline", KEY_OUTPUT), KEY_LINE, KEY_PROMPT),
+      ...toolTurn("toolu_stored", storedResult("toolu_stored", storedPath), KEY_LINE, KEY_PROMPT),
+    ]);
+    const logs = join(session.claudeHome, "gemini", "brain", SESSION_ID, ".system_generated", "logs");
+    await mkdir(logs, { recursive: true });
+    await writeFile(join(logs, "transcript_full.jsonl"), [
+      { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: KEY_PROMPT },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: KEY_LINE, tool_calls: [{ name: "run_command", args: { CommandLine: KEY_LINE } }] },
+      { step_index: 2, type: "GENERIC", content: KEY_OUTPUT },
+    ].map((record) => `${JSON.stringify(record)}\n`).join(""));
+    const codex = codexReaderOver(new FakeThread([
+      finishedEntry({ type: "userMessage", id: "prompt", content: [{ type: "text", text: KEY_PROMPT }] }),
+      finishedEntry({ type: "agentMessage", id: "reply", text: KEY_LINE }),
+      finishedEntry({ ...commandEntry("call_key", "completed", KEY_OUTPUT).item, command: KEY_LINE }),
+    ]));
+    const gemini = new GeminiTranscriptReader({
+      geminiHome: join(session.claudeHome, "gemini"), inlineClipBytes: INLINE_CLIP_BYTES, onDiagnostic: () => undefined, openMask: transcriptMask([]),
+    });
+    const executor = executorWith({ claude: session.reader, codex, gemini }, [], 90_000);
+    for (const [vendor, sessionId, toolCount] of [["claude", SESSION_ID, 2], ["codex", THREAD_ID, 1], ["gemini", SESSION_ID, 1]] as const) {
+      const page = await replyTo(executor, { ...itemRequest(vendor, {}), action: "transcript.read", payload: { sessionId, vendor, direction: "before", limit: 50 } });
+      assert.ok(page.reply.outcome === "ok" && page.reply.action === "transcript.read", vendor);
+      for (let start = 0; start + 8 <= CUT_KEY.length; start += 1) {
+        assert.equal(page.text.includes(CUT_KEY.slice(start, start + 8)), false, `${vendor}: characters ${String(start)} on`);
+      }
+      const { items } = page.reply.result;
+      const prompt = items.find((item) => item.kind === "you");
+      assert.ok(prompt?.kind === "you", vendor);
+      assert.equal(prompt.text, KEY_PROMPT.replace(CUT_KEY, "‹redacted›"), vendor);
+      assert.equal(prompt.sentIds?.[0]?.offset, prompt.text.indexOf("cairn-sender:"), `${vendor}: the sender offset counts masked text`);
+      const tools = items.filter((item) => item.kind === "tool");
+      assert.equal(tools.length, toolCount, vendor);
+      for (const tool of tools) {
+        assert.deepEqual(tool.clip.clipped && tool.clip.totalBytes, Buffer.byteLength(MASKED_OUTPUT), vendor);
+        const read = await readWhole(executor, { vendor, sessionId, itemId: tool.itemId });
+        assert.ok(read.text === MASKED_OUTPUT && read.frames.length > 1, `${vendor}: the chunks join to the masked whole`);
+        assert.equal(read.totalBytes, Buffer.byteLength(MASKED_OUTPUT), vendor);
+      }
+    }
+  });
 });
 
 function finishedEntry(item: Record<string, unknown>): VendorEntry {

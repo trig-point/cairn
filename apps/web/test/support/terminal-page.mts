@@ -13,6 +13,7 @@ export type Wire = Readonly<{ type: string; requestId: string; [field: string]: 
 declare global {
   interface Window {
     terminalAskedRows?: number;
+    terminalScreenOnlyReads?: number;
     terminalPage: Readonly<{
       sent: Wire[];
       closed: () => number;
@@ -96,6 +97,10 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       fleetSource: source, leaseTransport: { store: leases, claimLease: () => false, releaseLease: () => false },
       paneRecentTransport: answeringRecentTransport(() => {
         sent.push({ type: "agent.recent", requestId: "" });
+        if ((window.terminalScreenOnlyReads ?? 0) > 0) {
+          window.terminalScreenOnlyReads! -= 1;
+          return { kind: "rows", text: "", truncated: true, coverage: "screen-only" };
+        }
         return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
       }),
       // An agent's keys leave through the send path, not the pane's socket.
