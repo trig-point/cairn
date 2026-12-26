@@ -331,8 +331,9 @@
   line-height: calc(var(--step-0) * 1.45);
 }
 
-.fleet-rail__line-part {
-  margin-inline-end: 0.5ch;
+/* Spacing goes before a part: a margin after the last one can pass the edge and draw an ellipsis. */
+.fleet-rail__line-part ~ .fleet-rail__line-part {
+  margin-inline-start: 0.5ch;
 }
 
 .fleet-rail__lane-line [data-drop][hidden],
