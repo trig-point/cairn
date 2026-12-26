@@ -1146,6 +1146,36 @@ void test("a paid start carries the key's name to the connector, and only for th
   assert.deepEqual([subscription.asked, subscription.port.startOptions.map((options) => "paidKey" in options)], [[], [false]]);
 });
 
+void test("a paid start Cairn places says why no machine took it", async () => {
+  const route = { label: "Cairn gateway", revision: "a".repeat(64) };
+  const unusable = "Launch route unavailable (unreadable)";
+  const rows = [
+    { why: "Only the operator can start on a paid key.", requester: { fromLane: true, operator: false } },
+    { why: "A paid key starts Claude only.", kind: "codex" },
+    { why: "A pinned profile cannot use a paid key.", requester: { profile: "work" } },
+    { why: "This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
+    { why: unusable, reading: unusable },
+  ];
+  for (const { why, requester = {}, kind = "claude", refusal, reading } of rows) {
+    const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, paidKeyRefusalFor: () => Promise.resolve(refusal),
+      machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
+      startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+      ...(reading === undefined ? {} : { launchRouteFor: () => ({ route: "unusable" as const, reason: "unreadable" as const }) }),
+      placement: { nodes: () => [nodeId], read: () => reading ?? { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    try {
+      const anywhere = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", paidKey: "work", workingDirectory: ".",
+        placement: { mode: "automatic", version: "1", startId: "44a3b319-dded-49aa-b61e-47eca196ffcc" } },
+        { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester });
+      assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: why }, why);
+    } finally { pool.close(); }
+  }
+});
+
 void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
   const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },

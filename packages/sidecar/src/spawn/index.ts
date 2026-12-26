@@ -47,7 +47,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
-import { isNoAccountRefusal, isPaidKeyRefusal } from "../gateway-accounts.ts";
+import { isNoAccountRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -699,6 +699,8 @@ export class SpawnHandler {
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
+  /** Refusals of a paid start, which a placement says itself rather than "No eligible machine". */
+  readonly #paidRefusals = new WeakSet<ErrorMessage>();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -1010,7 +1012,11 @@ export class SpawnHandler {
     try {
       const reading = placementPort.read(message.nodeId, message.kind);
       if (message.kind === "gemini" && (typeof reading === "string" || !isGeminiGatewayRoute(reading.route))) return "gemini-unqualified";
-      if (typeof reading === "string") return reading;
+      if (typeof reading === "string") {
+        // An unusable route ends a paid start before any preflight, and no other machine's key answers for it.
+        const unusable = message.paidKey !== undefined && this.#launchRouteFor?.(message.nodeId, message.kind)?.route === "unusable";
+        return unusable ? this.startRefusal(message, reading) : reading;
+      }
       const expectedRoute = message.kind === "gemini" ? { kind: message.kind, route: reading.route } : undefined;
       const preflight = await this.preflightSpawn(message, { ...requester, requestId: message.requestId,
         ...(expectedRoute === undefined ? {} : { expectedRoute }) });
@@ -1057,7 +1063,7 @@ export class SpawnHandler {
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
       ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
-        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message) || isPaidKeyRefusal(candidate.message)))
+        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message) || this.#paidRefusals.has(candidate)))
       : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
@@ -1562,7 +1568,7 @@ export class SpawnHandler {
     const refusal = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
       ? this.routeRefusal(message, route) : await this.paidRefusal(message, message.paidKey, requester));
     if (refusal !== undefined) {
-      return { kind: "error", response: this.preSendError(message, "validation-failed", refusal) };
+      return { kind: "error", response: this.startRefusal(message, refusal) };
     }
     const parentResolution = this.resolveParent(message);
     if (parentResolution.kind === "refused") {
@@ -1594,6 +1600,12 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private startRefusal(message: AgentSpawnMessage, refusal: string): ErrorMessage {
+    const response = this.preSendError(message, "validation-failed", refusal);
+    if (message.paidKey !== undefined) this.#paidRefusals.add(response);
+    return response;
   }
 
   private routeRefusal(message: AgentSpawnMessage, route: LaunchRoute | undefined): string | undefined {
