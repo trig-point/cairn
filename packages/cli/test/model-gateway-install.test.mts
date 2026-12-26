@@ -5798,7 +5798,7 @@ for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped }
   });
 }
 
-const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: (gateway: Stoppable) => void | Promise<void>; code: number; says: readonly string[]; up?: readonly string[] }>[] = [
+const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: (gateway: Stoppable) => void | Promise<void>; code: number; says: readonly string[]; up?: readonly string[]; step?: string }>[] = [
   { label: "brings every server back and waits for its answer", code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
   { label: "names a server that never answers", silent: "gemini", code: 1, says: ["No answer from: cliproxyapi."] },
   { label: "brings back a codex-lb whose owner named its image by ID", arrange: ({ save, gateway }) => save({ resources: namedImage(gateway.resources) }), code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
@@ -5808,7 +5808,7 @@ const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: 
     const ports = codex.ports;
     Object.assign(codex, { running: true, ports: {} });
     clock.schedule(() => { Object.assign(codex, { running: false, ports }); }, 70_000);
-  }, code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
+  }, code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."], step: "cairn: waiting for codex-lb to close or answer (0s)\n" },
   { label: "names a server that keeps restarting, although its port answers", arrange: ({ adapter, codex }) => { codex.restarting = true; answerFor(codex, adapter); },
     code: 1, says: ["No answer from: codex-lb."], up: [...ALL_GATEWAYS, "other"] },
 ];
@@ -5817,7 +5817,7 @@ function answerFor(server: FakeContainer, adapter: FakeDockerAdapter): void {
   adapter.containers.set("other", { ...server, name: "other", containerId: "e".repeat(64), volume: "other-data", running: true, restarting: false });
 }
 
-for (const { label, silent, arrange, code, says, up = ALL_GATEWAYS } of startCases) void test(`gateway start ${label}`, async (t) => {
+for (const { label, silent, arrange, code, says, up = ALL_GATEWAYS, step } of startCases) void test(`gateway start ${label}`, async (t) => {
   const gateway = await stoppable(t);
   for (const container of gateway.adapter.containers.values()) container.running = false;
   await arrange?.(gateway);
@@ -5827,7 +5827,9 @@ for (const { label, silent, arrange, code, says, up = ALL_GATEWAYS } of startCas
     asked.add(kind);
     return first || kind === silent ? Promise.resolve(false) : gateway.context.probe!(kind, port, limit);
   };
-  assert.equal(await runModelGatewayStopCommand(["start"], { ...gateway.context, probe }), code);
+  const shown: string[] = [];
+  assert.equal(await runModelGatewayStopCommand(["start"], { ...gateway.context, probe, progress: { write: (text) => { shown.push(text); }, isTerminal: false } }), code);
+  if (step !== undefined) assert.ok(shown.includes(step), shown.join(""));
   assert.deepEqual(gateway.output, says);
   assert.deepEqual(upNow(gateway), up);
 });

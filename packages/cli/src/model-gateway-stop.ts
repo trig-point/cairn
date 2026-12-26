@@ -11,6 +11,7 @@ import { docker, limited, MoveProblem, reason, survivingSignals, whileInterrupti
 
 const STOP = "cairn model-gateway stop";
 const START = "cairn model-gateway start";
+const PORT_CHECK_MILLISECONDS = 3_000;
 const NOTHING_STOPPED = "Nothing was stopped. Do not stop WSL.";
 const NO_GATEWAY_STOPPED = "No gateway was stopped. Do not stop WSL.";
 const STOP_UNKNOWN = `Do not stop WSL. Run: ${START}`;
@@ -197,9 +198,31 @@ async function startAgain(run: StopRun, judged: readonly StoppedServer[], allEnd
 async function start(run: StopRun): Promise<number> {
   const { servers, gone } = await readServers(run);
   for (const name of gone) run.context.print(`${name} is gone.`);
-  const silent = await startAndWait(run, servers.filter((server) => !isUp(server.state)), servers);
+  const ended = await waitForClosing(run, servers.filter((server) => isUp(server.state)));
+  const silent = await startAndWait(run, servers.filter((server) => !isUp(server.state) || ended.includes(server)), servers);
   run.context.print(silent.length > 0 ? `No answer from: ${names(silent)}.` : `Running: ${names(servers)}.`);
   return silent.length + gone.length > 0 ? 1 : 0;
+}
+
+/** The servers that ended meanwhile: a stop whose window was closed can still be ending one that Docker calls running. */
+async function waitForClosing(run: StopRun, up: readonly Server[]): Promise<readonly Server[]> {
+  const answers = (server: Server, limit: number) => (run.context.probe ?? answersOnPort)(server.kind, server.port, limit);
+  const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map((server) => answers(server, PORT_CHECK_MILLISECONDS))));
+  const silent = up.filter((_server, index) => !answering[index]);
+  if (silent.length === 0) return [];
+  return installWait(run, `waiting for ${names(silent)} to close or answer`, run.clock, async () => {
+    const begun = run.clock.now();
+    const ended = await Promise.all(silent.map(async (server) => {
+      const deadline = begun + MODEL_GATEWAY_STOP_SECONDS[server.kind] * 1000;
+      while (true) {
+        const state = await readState(run.adapter, server.state.id, true);
+        if (typeof state === "object" && !isUp(state)) return true;
+        if (run.clock.now() >= deadline || await answers(server, PORT_CHECK_MILLISECONDS)) return false;
+        await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
+      }
+    }));
+    return silent.filter((_server, index) => ended[index]);
+  });
 }
 
 /** The servers that are not up, or do not answer on their port in time. A port alone proves nothing: another program can hold it. */
@@ -215,21 +238,11 @@ async function startAndWait(run: StopRun, down: readonly Server[], expected: rea
       run.context.print(`Docker could not start ${server.state.name}.`);
       return server;
     }));
+    const deadline = run.clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
     const answers = async (server: Server) => {
       if (refused.includes(server)) return false;
-      // A stop whose window was closed can still be ending a server that Docker calls running; it is started once it has ended.
-      let mayBeClosing = !down.includes(server);
-      let deadline = run.clock.now() + Math.max(TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, mayBeClosing ? MODEL_GATEWAY_STOP_SECONDS[server.kind] * 1000 : 0);
       while (true) {
         if (await (run.context.probe ?? answersOnPort)(server.kind, server.port, Math.max(1, deadline - run.clock.now())) && await isRunning(server)) return true;
-        if (mayBeClosing) {
-          const state = await readState(run.adapter, server.state.id, true);
-          if (typeof state === "object" && !isUp(state)) {
-            mayBeClosing = false;
-            await docker(run.adapter, ["container", "start", server.state.id], undefined);
-            deadline = run.clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
-          }
-        }
         if (run.clock.now() >= deadline) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
       }
