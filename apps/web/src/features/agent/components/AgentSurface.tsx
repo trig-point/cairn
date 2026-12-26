@@ -908,8 +908,8 @@ function composerStatusNotice(
   return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" data-outcome="" role="status" title={submissionNotice}>{submissionNotice}</span>;
 }
 
-function canTakeControlToStop(kind: AgentRow["agentKind"], takeoverAvailable: boolean | undefined): boolean {
-  return usesGuardedStop(kind) && takeoverAvailable === true;
+function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined): boolean {
+  return leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true);
 }
 
 function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, visible: boolean): ReactNode {
@@ -1400,7 +1400,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
   const stopIsVisible = stopsWithInterrupt(agent)
     && effectiveFeedState === "live"
-    && (leaseState?.kind === "yours" || canTakeControlToStop(agent.agentKind, takeoverAvailable))
+    && canControlStop(agent, leaseState, takeoverAvailable)
     && keyboardDisabledReason === null
     && onStop !== undefined;
   const effectiveTerminal = {
