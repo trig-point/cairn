@@ -1090,10 +1090,10 @@ void test("a guarded Windows pipe opens after the look and writes on connect", a
   client.setFeedGeneration(1);
   const send = (beforeWrite: () => Promise<void>) => client.request("node-local", "pane.send_text",
     { pane_id: "pane-t", text: "a" }, "ok", { writeWithConnect: true, beforeWrite });
-  await send(async () => { events.push("look"); });
+  await send(() => { events.push("look"); return Promise.resolve(); });
   assert.deepEqual(events, ["open", "connect", "ping", "look", "open", "connect", "pane.send_text"]);
   events.length = 0;
   const refusal = new Error("Composer busy");
-  await assert.rejects(send(async () => { events.push("look"); throw refusal; }), refusal);
+  await assert.rejects(send(() => { events.push("look"); return Promise.reject(refusal); }), refusal);
   assert.deepEqual(events, ["look"]);
 });
