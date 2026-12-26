@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -19,6 +19,7 @@ import type { InstallRecord, InstallOutcome } from "../src/install-shared-types.
 import { SteppedAdmissionClock, memberFixture, memberRequest } from "./member-install-fixture.mts";
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
+import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
@@ -176,6 +177,11 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public sessionReads: unknown[] = [];
   public sessionCalls: string[] = [];
   public passwordSetOnConfirmation = true;
+  /** The passwords codex-lb holds, by the login they belong to. */
+  public readonly codexPasswords = new Map<string, string>();
+  /** Answers of codex-lb's login setup that come before the ones its passwords give; an error is a stop at that point. */
+  public readonly codexLoginAnswers: (Readonly<Record<string, unknown>> | Error)[] = [];
+  public codexLoginSetups = 0;
   /** When set, the account script's own query runs against these rows. */
   public codexAccountStatuses?: readonly string[];
   public codexPresence: DockerCommandResult | Error = { exitCode: 0, stdout: "1\n" };
@@ -185,7 +191,7 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public readonly containerLabels = new Map<string, string>();
   /** A container's Docker health; absent means the shared health status. */
   public healthOf: ((containerId: string) => string | undefined) | undefined;
-  public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean }>[] = () => MOVE_ACCOUNTS;
+  public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean; type?: string }>[] | undefined = () => MOVE_ACCOUNTS;
   public readonly draining = new Set<string>();
 
   public run(argumentsList: readonly string[], outputMode: DockerOutputMode = "capture"): Promise<DockerCommandResult> {
@@ -212,6 +218,28 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   }
 
   public hostPath(path: string): Promise<string> { return Promise.resolve(path); }
+
+  /** codex-lb's login setup: it sets each missing password as codex-lb would, and answers with states only. A field, so the recording wrapper changes this object. */
+  public runWithInput = async (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal = new AbortController().signal,
+    output: (chunk: string, stream: "stdout" | "stderr") => void = () => undefined): Promise<DockerCommandResult> => {
+    this.calls.push({ argumentsList: [...argumentsList], outputMode: "capture" });
+    const given = JSON.parse(await input(signal)) as Partial<Record<"check" | "admin" | "operator" | "guest", { password: string }>> & { missing: readonly ("operator" | "guest")[] };
+    if (given.admin !== undefined) this.codexLoginSetups += 1;
+    const answer = this.codexLoginAnswers.shift();
+    if (answer instanceof Error) throw answer;
+    const state = (who: "admin" | "operator" | "guest") => {
+      if (!this.codexPasswords.has(who)) this.codexPasswords.set(who, given[who]!.password);
+      return this.codexPasswords.get(who) === given[who]!.password ? "ok" : "refused";
+    };
+    const said = new Map<string, unknown>(Object.entries(answer ?? {}));
+    if (answer === undefined && given.check !== undefined) said.set("operator", this.codexPasswords.get("operator") === given.check.password ? "ok" : "refused");
+    if (answer === undefined && given.admin !== undefined) said.set("admin", state("admin"));
+    const holds = (who: "operator" | "guest") => this.codexPasswords.get(who) === given[who]!.password ? "ok" : "refused";
+    if (answer === undefined && given.admin !== undefined) for (const who of given.missing) said.set(who, said.get("admin") === "ok" ? state(who) : holds(who));
+    if (this.codexPasswords.has("admin")) this.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+    output(JSON.stringify(Object.fromEntries(said)), "stdout");
+    return { exitCode: 0, stdout: "" };
+  };
 
   private inspectImage(argumentsList: readonly string[]): DockerCommandResult {
     if (this.imageInspectionFailure !== undefined) return this.imageInspectionFailure;
@@ -429,8 +457,11 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     if (this.findContainer(id)?.running !== true) return { exitCode: 1, stdout: "" };
     if (operation === "drain") this.draining.add(id);
     if (operation === "undrain") this.draining.delete(id);
+    const accounts = this.accountsOf(id);
+    // The script in the container exits 2 when TeamClaude gives no list.
+    if (operation === "status" && accounts === undefined) return { exitCode: 2, stdout: "" };
     return { exitCode: 0, stdout: JSON.stringify(operation === "status" ? { draining: this.draining.has(id), inFlight: 0,
-      accounts: this.accountsOf(id).map(({ name, status, disabled }) => ({ name, state: status, disabled: disabled === true })) } : { ok: true }) };
+      accounts: accounts!.map(({ name, status, disabled, type }) => ({ name, state: status, type: type ?? "oauth", disabled: disabled === true })) } : { ok: true }) };
   }
 
   private runQuotaProbe(script: string): DockerCommandResult {
@@ -624,7 +655,7 @@ void test("a company Claude account satisfies setup and reloads a running gatewa
 
 void test("CAI-2800 Enter waits for the password and account before continuing", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
+    const adapter = ownersCodexLb();
     adapter.codexPresence = { exitCode: 0, stdout: "0\n" };
     const record = emptyRecord();
     const output: string[] = [];
@@ -657,7 +688,7 @@ void test("CAI-2800 Enter waits for the password and account before continuing",
 });
 
 void test("codex-lb sign-in retry stops after three checks", async () => withTemporaryDirectory(async directory => {
-  const adapter = new FakeDockerAdapter();
+  const adapter = ownersCodexLb();
   adapter.passwordSetOnConfirmation = false;
   const questions: string[] = [], output: string[] = [];
   assert.equal(await installModelGateway({ adapter, record: { ...emptyRecord(), agentKinds: ["codex"] }, stateDirectory: directory,
@@ -745,6 +776,16 @@ function expectedContainer(name: string, image: string, volume: string, mountPat
   return { containerId: fakeContainerId(name, generation), name, image, restart: "always", ports: portBindings, networkMode: "bridge", effectivePorts: portBindings,
     volume, mountPath, volumeReadOnly: false,
     running: true, restarting: false, command: effectiveCommand, entrypoint };
+}
+
+const codexContainer = () => expectedContainer("codex-lb", CODEX_LB_IMAGE, "codex-lb-data", "/var/lib/codex-lb",
+  [{ hostPort: 2455, containerPort: 2455 }, { hostPort: 1455, containerPort: 1455 }]);
+
+/** A codex-lb Cairn did not create keeps its owner's password and bootstrap token. */
+function ownersCodexLb(): FakeDockerAdapter {
+  const adapter = new FakeDockerAdapter();
+  adapter.containers.set("codex-lb", codexContainer());
+  return adapter;
 }
 
 function fakeContainerId(name: string, generation = 1): string {
@@ -1154,7 +1195,7 @@ void test("guided login failure, interruption, skip and empty success never clai
 
 void test("codex guidance extracts only the complete first-run banner after TeamClaude login", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
+    const adapter = ownersCodexLb();
     adapter.accountFileExists = false;
     adapter.bootstrapLog = `${SECRET_SENTINEL}\n401 token=${"Z".repeat(43)}\n${BOOTSTRAP_BANNER_FIXTURE}\nignored token`;
     const output: string[] = [];
@@ -1182,7 +1223,7 @@ void test("empty, missing, malformed and reset bootstrap banners report incomple
     `${BOOTSTRAP_BANNER_FIXTURE}\n============================================\n  Dashboard bootstrap token (password-removed):\n  truncated`,
   ]) {
     await withTemporaryDirectory(async (directory) => {
-      const adapter = new FakeDockerAdapter();
+      const adapter = ownersCodexLb();
       adapter.bootstrapLog = log;
       const output: string[] = [];
       let signInRequired = false;
@@ -1480,9 +1521,9 @@ void test("fresh install uses pinned images, loopback ports, named volumes and r
     assert.equal(record.modelGateway?.resources.every((resource) => resource.created), true);
     assert.equal(record.modelGateway?.publicCaPath, join(directory, "model-gateway", "teamclaude-ca.pem"));
     assert.equal(output.join("\n").includes(SECRET_SENTINEL), false);
-    assert.ok(output.includes(`Bootstrap token: ${BOOTSTRAP_TOKEN_FIXTURE}`));
+    assert.ok(output.includes(`1. Sign in with the user name and password in ${codexLoginPaths(directory).operator}.`));
     assert.equal(output.some((line) => line.includes("public CA")), false);
-    assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "logs"), true);
+    assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "logs"), false);
     assert.equal(adapter.calls.some((call) => call.argumentsList[0] === "exec"), true);
     assert.equal(adapter.caReadCount, 1);
     assert.equal(adapter.containers.has("teamclaude-login"), false);
@@ -1857,9 +1898,9 @@ void test("Windows guided setup uses interactive login and filtered dashboard gu
       createPrivateDirectories: recordingPrivateDirectories(created) });
 
     assert.equal(problem, undefined);
-    assert.deepEqual(created, [[join(directory, "model-gateway")]], "the CA folder, which also holds the client key, was not created private");
+    assert.deepEqual([...new Set(created.flat())], [join(directory, "model-gateway")], "the CA folder, which also holds the client key and codex-lb's logins, was not created private");
     assert.ok(adapter.calls.some((call) => call.argumentsList.includes("login") && call.outputMode === "inherit"));
-    assert.ok(output.includes(`Bootstrap token: ${BOOTSTRAP_TOKEN_FIXTURE}`));
+    assert.ok(output.includes(`1. Sign in with the user name and password in ${codexLoginPaths(directory).operator}.`));
     assert.equal(output.some((line) => line.includes("rerun:")), false);
   });
 });
@@ -1872,7 +1913,10 @@ void test("Windows Docker commands run through WSL and export the CA through std
     // WSL reports POSIX paths whatever the host is.
     const translatedCaPath = posix.join("/mnt/wsl-fixture", "teamclaude-ca.pem");
     const programRunner = createWindowsDockerProgramRunner(calls, docker, hostCaPath, translatedCaPath);
-    const adapter = createModelGatewayDockerAdapter("win32", programRunner);
+    const adapter = createModelGatewayDockerAdapter("win32", programRunner, undefined, (program, argumentsList, input, signal, output) => {
+      calls.push({ program, argumentsList: [...argumentsList], outputMode: "capture" });
+      return docker.runWithInput(argumentsList.slice(2), input, signal, output);
+    });
     const output: string[] = [];
     const record = emptyRecord();
     const plan = { teamClaudeName: "teamclaude-win-test", teamClaudeVolume: "teamclaude-win-test-data",
@@ -2071,7 +2115,7 @@ for (const pulled of [false, true]) void test(`${pulled ? "freshly pulled" : "al
 
 void test("A5 password reset selects the newer supported banner through guided install", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
+    const adapter = ownersCodexLb();
     const resetTokenFixture = Buffer.alloc(32, 7).toString("base64url");
     const resetBanner = BOOTSTRAP_BANNER_FIXTURE.replace("first-run", "password-removed").replace(BOOTSTRAP_TOKEN_FIXTURE, resetTokenFixture);
     adapter.bootstrapLog = `${BOOTSTRAP_BANNER_FIXTURE}\n${resetBanner}`;
@@ -2102,7 +2146,7 @@ for (const marker of [false, true]) void test(`A5 configured live session ignore
 
 void test("A2 delayed banner waits on stepped clock and confirms provider login", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
+    const adapter = ownersCodexLb();
     adapter.bootstrapReads = [{ exitCode: 0, stdout: "starting" }, { exitCode: 0, stdout: BOOTSTRAP_BANNER_FIXTURE }];
     const clock = new SteppedAdmissionClock();
     const output: string[] = [];
@@ -2117,7 +2161,7 @@ void test("A2 delayed banner waits on stepped clock and confirms provider login"
 
 void test("cold codex-lb waits for the dashboard before printing the token and sign-in steps", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
+    const adapter = ownersCodexLb();
     adapter.sessionReads = Array.from({ length: 3 }, () => new Error("connect ECONNREFUSED"));
     const clock = new SteppedAdmissionClock();
     const output: string[] = [];
@@ -2323,7 +2367,7 @@ function recordingBrowser(opens: string[], opened: boolean): DashboardBrowser {
 
 void test("CAI-3134 a terminal sign-in opens the dashboard, and the token never reaches the open command", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
+    const adapter = ownersCodexLb();
     const launches: string[][] = [];
     const dashboardBrowser = createDashboardBrowser({ platform: "darwin", environment: {}, isTerminal: true, start: (program, argumentsList) => {
       launches.push([program, ...argumentsList]);
@@ -2349,7 +2393,7 @@ void test("CAI-3134 a browser that does not open falls back to the highlighted a
   await withTemporaryDirectory(async (directory) => {
     const opens: string[] = [];
     const output: string[] = [];
-    assert.equal(await installModelGateway({ adapter: new FakeDockerAdapter(), record: emptyRecord(), stateDirectory: directory, platform: "darwin", rerunCommand: "unused",
+    assert.equal(await installModelGateway({ adapter: ownersCodexLb(), record: emptyRecord(), stateDirectory: directory, platform: "darwin", rerunCommand: "unused",
       clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, dashboardBrowser: recordingBrowser(opens, false), persist: () => Promise.resolve(),
       print: (line) => output.push(line), confirmCodexLogin: () => Promise.resolve(true) }), undefined);
     assert.deepEqual(opens, ["http://127.0.0.1:2455"]);
@@ -2364,7 +2408,7 @@ void test("CAI-3134 redirected output and a completed sign-in never open the bro
   await withTemporaryDirectory(async (directory) => {
     const opens: string[] = [];
     const redirected: string[] = [];
-    assert.equal(await installModelGateway({ adapter: new FakeDockerAdapter(), record: emptyRecord(), stateDirectory: directory, platform: "darwin", rerunCommand: "unused",
+    assert.equal(await installModelGateway({ adapter: ownersCodexLb(), record: emptyRecord(), stateDirectory: directory, platform: "darwin", rerunCommand: "unused",
       stdoutIsTerminal: false, dashboardBrowser: recordingBrowser(opens, true), persist: () => Promise.resolve(), print: (line) => redirected.push(line),
       confirmCodexLogin: () => Promise.resolve(true) }), "codex-lb login incomplete.");
     assert.deepEqual(opens, []);
@@ -2445,6 +2489,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     assert.equal(args.join(" ").includes(state.secret) && state.secret !== "", false);
     const emit = (value: string) => output?.(value, "stdout");
     if (args.includes("--mount")) return volumeResult(args, stdin, emit);
+    if (args.includes("python3")) return docker.runWithInput(args, () => Promise.resolve(stdin), signal, output);
     assert.equal(stdin.includes(state.secret.replace(/\r?\n$/u, "")), true);
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
     if (stdin.includes('request = "PUT"')) {
@@ -2924,10 +2969,11 @@ void test("a first install works on each kind until its setup is finished, and t
   const record = emptyRecord();
   const output: string[] = [];
   let codexSignIn = false;
+  const askForCodex = () => { output.push("asked for Codex"); return Promise.resolve(codexSignIn); };
   const run = () => { output.length = 0; return installModelGatewayProduction({ adapter, record, balancers: ["claude", "codex", "gemini"], platform: "darwin", stateDirectory: directory,
     rerunCommand: "unused", clock: new SteppedAdmissionClock(), stdoutIsTerminal: true, persist: async () => {}, print: (line) => { output.push(line); },
     confirmTeamClaudeLogin: () => { output.push("asked for Claude"); return Promise.resolve(true); }, confirmTeamClaudeCompany: () => { output.push("asked for a company"); return Promise.resolve(false); },
-    confirmCodexLogin: () => { output.push("asked for Codex"); if (codexSignIn) docker.sessionState = { bootstrapRequired: false, localPasswordConfigured: true }; return Promise.resolve(codexSignIn); },
+    confirmCodexLogin: askForCodex, confirmExistingCodexLogin: askForCodex,
     loginPrompt: () => Promise.resolve("no"), dashboardSessionTransport: () => Promise.resolve(docker.sessionState), dashboardBrowser: recordingBrowser([], true) }); };
   const asked = () => output.filter((line) => line.startsWith("asked"));
   docker.accountFileExists = false;
@@ -3736,7 +3782,8 @@ void test("a gateway record with a malformed TeamClaude update is refused", () =
     newImage: "new:2", newDigest: "new@sha256:2", accounts: [{ name: "a".repeat(64), state: "active", disabled: false }], keyRequired: true };
   const record = { publicCaPath: "/state/ca.pem", resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
   assert.equal(validModelGatewayRecord({ ...record, move }), true);
-  for (const change of [{ step: "done" }, { oldId: "teamclaude" }, { newId: "" }, { newImage: undefined }, { accounts: [] }, { accounts: [{ name: "a".repeat(64) }] }, { accounts: [{ name: "person@host", state: "active", disabled: false }] }, { keyRequired: undefined }]) {
+  assert.equal(validModelGatewayRecord({ ...record, move: { ...move, accounts: [] } }), true, "a gateway with no account");
+  for (const change of [{ step: "done" }, { oldId: "teamclaude" }, { newId: "" }, { newImage: undefined }, { accounts: [{ name: "a".repeat(64) }] }, { accounts: [{ name: "person@host", state: "active", disabled: false }] }, { keyRequired: undefined }]) {
     assert.equal(validModelGatewayRecord({ ...record, move: { ...move, ...change } }), false, JSON.stringify(change));
   }
 });
@@ -3858,6 +3905,209 @@ for (const [status, unattended, signedIn] of [["reauth_required", true, false], 
     assert.equal(record.modelGateway?.codexOnboarding?.confirmed === true, signedIn);
   }));
 }
+
+type CodexLogin = "admin" | "operator" | "guest";
+/** A codex-only gateway: `run` installs or reruns it, and `held` tells which login files codex-lb accepts. */
+function codexGateway(directory: string, adapter = new FakeDockerAdapter()) {
+  const record: InstallRecord = { ...emptyRecord(), agentKinds: ["codex"] };
+  const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
+  const paths = codexLoginPaths(directory), clock = new SteppedAdmissionClock(), output: string[] = [];
+  const passwords = async () => {
+    const saved = JSON.parse(await readFile(paths.saved, "utf8").catch(() => "{}")) as Partial<Record<CodexLogin, { password: string }>>;
+    return Object.values(saved).map(({ password }) => password);
+  };
+  const held = async () => (await Promise.all((["operator", "guest"] as const).map(async (who) => {
+    const text = await readFile(paths[who], "utf8").catch(() => undefined);
+    return text === undefined ? [] : [(JSON.parse(text) as { password: string }).password === adapter.codexPasswords.get(who) ? who : `${who} wrong`];
+  }))).flat();
+  const run = (options: Partial<Parameters<typeof installModelGateway>[0]> = {}) => {
+    output.length = 0;
+    return installModelGateway({ adapter, record, stateDirectory: directory, platform: "darwin", rerunCommand: "unused", clock, stdoutIsTerminal: true,
+      persist: () => Promise.resolve(), print: (line) => output.push(line), receipt: receiptSite(environment, "darwin", "model-gateway"),
+      confirmCodexLogin: () => Promise.resolve(true), confirmExistingCodexLogin: () => Promise.resolve(true), ...options });
+  };
+  return { adapter, record, environment, paths, clock, output, passwords, held, run };
+}
+
+void test("a new codex-lb gets Cairn's logins in private, recorded files, and no password is shown", async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  assert.equal(await gateway.run(), undefined);
+  const secrets = await gateway.passwords();
+  assert.equal(new Set(secrets).size, 3);
+  const operator = JSON.parse(await readFile(gateway.paths.operator, "utf8")) as object;
+  assert.deepEqual([Object.keys(operator).sort(), Object.keys(JSON.parse(await readFile(gateway.paths.guest, "utf8")) as object)], [["password", "username"], ["password"]]);
+  // The connector refuses a login file with a space in it.
+  for (const path of [gateway.paths.operator, gateway.paths.guest]) assert.match(await readFile(path, "utf8"), /^[\x21-\x7e]{1,1024}\n$/u);
+  if (process.platform !== "win32") for (const path of Object.values(gateway.paths)) assert.equal((await stat(path)).mode & 0o777, 0o600, path);
+  const receipt = await readReceipt(receiptPath(gateway.environment, "darwin")!);
+  assert.deepEqual(receipt?.entries.flatMap((entry) => entry.kind === "file" && entry.ownership === "created" ? [entry.path] : []).sort(), Object.values(gateway.paths).sort());
+  const shown = JSON.stringify([gateway.output, gateway.adapter.calls, gateway.record, receipt]);
+  assert.equal(secrets.some((secret) => shown.includes(secret)), false);
+  assert.equal(gateway.output.some((line) => line.startsWith("Bootstrap token")), false);
+  assert.equal(await gateway.run(), undefined);
+  assert.equal(gateway.adapter.codexLoginSetups, 1, "a finished login was set up again");
+}));
+
+for (const [stopped, answer, reached] of [["after the passwords are saved", new Error("stopped"), []], ["after the first password", { admin: "ok", failed: "users 500" }, ["admin"]],
+  ["after the Operator", { admin: "ok", operator: "ok", failed: "settings 500" }, ["admin", "operator"]]] as const) {
+  void test(`a codex-lb login setup stopped ${stopped} is finished by a rerun with the same passwords`, async () => withTemporaryDirectory(async (directory) => {
+    const gateway = codexGateway(directory);
+    const { adapter } = gateway;
+    adapter.codexLoginAnswers.push(answer);
+    const setUp = adapter.runWithInput;
+    adapter.runWithInput = async (argumentsList, input, signal, output) => setUp(argumentsList, async (inner) => {
+      const text = await input(inner);
+      if (adapter.codexLoginAnswers.length > 0) for (const who of reached) adapter.codexPasswords.set(who, (JSON.parse(text) as Record<CodexLogin, { password: string }>)[who].password);
+      return text;
+    }, signal, output);
+    assert.equal(await gateway.run(), "codex-lb login incomplete.");
+    if (answer instanceof Error) assert.ok(gateway.output.includes(`Missing: Operator and guest logins (no answer). Cairn's passwords are in ${gateway.paths.saved}.`), gateway.output.join("\n"));
+    const saved = await gateway.passwords();
+    assert.equal(saved.length, 3);
+    assert.deepEqual(await gateway.held(), reached.filter((who) => who !== "admin"));
+    assert.equal(await gateway.run(), undefined);
+    assert.deepEqual(await gateway.passwords(), saved);
+    assert.deepEqual(await gateway.held(), ["operator", "guest"]);
+  }));
+}
+
+for (const [whose, arrange] of [
+  ["whose password a person set", (adapter: FakeDockerAdapter) => { adapter.containers.set("codex-lb", codexContainer()); adapter.labelled.add("codex-lb"); adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true }; }],
+  ["that Cairn did not create", (adapter: FakeDockerAdapter) => { adapter.containers.set("codex-lb", codexContainer()); }],
+] as const) void test(`a codex-lb ${whose} gets no login from Cairn`, async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  arrange(gateway.adapter);
+  assert.equal(await gateway.run(), undefined);
+  assert.equal(gateway.adapter.codexLoginSetups, 0);
+  assert.deepEqual([await gateway.passwords(), await gateway.held()], [[], []]);
+}));
+
+void test("a codex-lb on its owner's image or an earlier pin gets no login from Cairn", async (context) => {
+  for (const image of ["owner", "earlier"] as const) await withTemporaryDirectory(async (directory) => {
+    const { adapter, server, record } = earlierCodex(context, directory, false);
+    if (image === "owner") {
+      Object.assign(server, { image: OWN_CODEX_IMAGE, imageId: OWN_CODEX_IMAGE });
+      adapter.builtImages.set(OWN_CODEX_IMAGE, '["/app/scripts/docker-entrypoint.sh"]|null|[]');
+    }
+    await memberRerun(adapter, record, directory, { stdoutIsTerminal: true, confirmCodexLogin: () => Promise.resolve(true), ...(image === "owner" ? { codexGatewayImage: OWN_CODEX_IMAGE } : {}) });
+    assert.equal(record.modelGateway?.codexOnboarding?.confirmed, true, image);
+    assert.equal(adapter.codexLoginSetups, 0, image);
+  });
+});
+
+void test("Cairn waits as long as codex-lb asks after refused logins, once", async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  gateway.adapter.codexLoginAnswers.push({ wait: 30 });
+  assert.equal(await gateway.run(), undefined);
+  assert.equal(gateway.clock.now(), 31_000);
+  assert.deepEqual(await gateway.held(), ["operator", "guest"]);
+  await rm(gateway.paths.guest);
+  gateway.adapter.codexLoginAnswers.push({ admin: "ok", wait: 30 }, { wait: 30 });
+  assert.equal(await gateway.run({ everyKind: true }), "codex-lb login incomplete.");
+  assert.equal(gateway.adapter.codexLoginSetups, 4);
+  assert.ok(gateway.output.includes(`Missing: guest login (codex-lb still limits logins, try again in a few minutes). Cairn's passwords are in ${gateway.paths.saved}.`), gateway.output.join("\n"));
+}));
+
+void test("a password somebody changed is tried once and left, and the sign-in goes on", async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  gateway.adapter.codexLoginAnswers.push(new Error("stopped"));
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  gateway.adapter.codexPasswords.set("admin", "changed by a person");
+  gateway.adapter.sessionState = { bootstrapRequired: false, localPasswordConfigured: true };
+  assert.equal(await gateway.run(), undefined);
+  assert.equal(gateway.adapter.codexLoginSetups, 2);
+  assert.ok(gateway.output.includes("codex-lb refused Cairn's saved admin password. Missing: Operator and guest logins."));
+  assert.ok(gateway.output.includes("1. Sign in with your dashboard password."));
+  assert.deepEqual([gateway.adapter.codexPasswords.get("admin"), await gateway.held()], ["changed by a person", []]);
+}));
+
+for (const [step, answer, missing, refused] of [
+  ["the Operator", { admin: "ok", failed: "users 500" }, "Operator and guest logins (users 500)", undefined],
+  ["the guest", { admin: "ok", operator: "ok", failed: "settings 500" }, "guest login (settings 500)", undefined],
+  ["the guest, with the Operator refused,", { admin: "ok", operator: "refused", failed: "settings 500" }, "guest login (settings 500)", "codex-lb refused Cairn's saved Operator password. Missing: Operator login."],
+] as const) void test(`a codex-lb setup that fails at ${step} names each missing login and the file with a password that works, then the retry`, async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  gateway.adapter.codexLoginAnswers.push(answer);
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  const expected = [`Missing: ${missing}. Sign in with the user name and password under "admin" in ${gateway.paths.saved}.`, "Retry: cairn model-gateway login"];
+  assert.deepEqual(gateway.output.slice(-2), expected);
+  if (refused !== undefined) assert.equal(gateway.output.at(-3), refused);
+}));
+
+for (const [state, arrange, step, refused] of [
+  ["the Operator password was changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed"); }, 'Sign in with the user name and password under "admin" in SAVED.', true],
+  ["both passwords were changed", ({ adapter }) => { adapter.codexPasswords.set("operator", "changed").set("admin", "changed"); }, "Sign in with your dashboard password.", true],
+  ["the Operator password was changed and the saved file deleted", async ({ adapter, paths }) => { adapter.codexPasswords.set("operator", "changed"); await rm(paths.saved); }, "Sign in with your dashboard password.", true],
+  ["only the saved file was deleted", ({ paths }) => rm(paths.saved), "Sign in with the user name and password in OPERATOR.", false],
+  ["codex-lb limits logins", ({ adapter }) => { adapter.codexLoginAnswers.push({ wait: 30 }); }, "Sign in with your dashboard password, or try the one in OPERATOR.", false],
+  ["the install record no longer names the container as Cairn's", ({ adapter, record }) => { delete record.modelGateway; adapter.labelled.clear(); }, "Sign in with your dashboard password, or try the one in OPERATOR.", false],
+] as readonly (readonly [string, (gateway: ReturnType<typeof codexGateway>) => unknown, string, boolean])[]) void test(`after ${state}, the sign-in step names only a password that works`, async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  assert.equal(await gateway.run(), undefined);
+  await arrange(gateway);
+  const before = [await readFile(gateway.paths.operator, "utf8"), await readFile(gateway.paths.guest, "utf8"), new Map(gateway.adapter.codexPasswords)];
+  assert.equal(await gateway.run({ everyKind: true }), undefined, gateway.output.join("\n"));
+  assert.deepEqual(gateway.output.filter((line) => line.includes("Sign in with")).map((line) => line.replace(/^1\. /u, "")), [step.replace("SAVED", gateway.paths.saved).replace("OPERATOR", gateway.paths.operator)]);
+  assert.equal(gateway.output.includes(`codex-lb refused the password in ${gateway.paths.operator}.`), refused);
+  assert.deepEqual([await readFile(gateway.paths.operator, "utf8"), await readFile(gateway.paths.guest, "utf8"), gateway.adapter.codexPasswords], before);
+}));
+
+void test("a reinstall over a codex-lb volume that uninstall left signs in with the saved file", async () => {
+  for (const container of ["kept", "gone", "changed", "with a new admin password"] as const) await withTemporaryDirectory(async (directory) => {
+    const gateway = codexGateway(directory), { adapter, paths } = gateway;
+    assert.equal(await gateway.run(), undefined);
+    const saved = await gateway.passwords();
+    // What that uninstall leaves: the volume, the saved file, and with Docker stopped the container too.
+    delete gateway.record.modelGateway;
+    for (const path of [paths.operator, paths.guest]) await rm(path);
+    if (container === "gone") adapter.containers.clear();
+    if (container === "changed") adapter.labelled.clear();
+    if (container === "with a new admin password") adapter.codexPasswords.set("admin", "changed");
+    assert.equal(await gateway.run(), undefined, container);
+    assert.deepEqual(await gateway.passwords(), saved);
+    assert.deepEqual(await gateway.held(), container === "changed" ? [] : ["operator", "guest"], container);
+    assert.ok(gateway.output.some((line) => line.endsWith(container === "changed" ? `or try the one under "admin" in ${paths.saved}.` : `user name and password in ${paths.operator}.`)), gateway.output.join("\n"));
+    assert.equal(gateway.output.some((line) => /missing|refused/iu.test(line)), false, gateway.output.join("\n"));
+  });
+});
+
+void test("a codex-lb made again without its data gets its logins again", async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  assert.equal(await gateway.run(), undefined);
+  gateway.adapter.containers.clear();
+  gateway.adapter.codexPasswords.clear();
+  gateway.adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false };
+  gateway.adapter.codexLoginAnswers.push({ admin: "ok", failed: "users 500" });
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  assert.deepEqual(await gateway.held(), [], "a login file of the old codex-lb stayed");
+  assert.equal(await gateway.run(), undefined);
+  assert.deepEqual(await gateway.held(), ["operator", "guest"]);
+}));
+
+void test("an unreadable saved file costs no finished login file", async () => withTemporaryDirectory(async (directory) => {
+  const gateway = codexGateway(directory);
+  assert.equal(await gateway.run(), undefined);
+  await writeFile(gateway.paths.saved, "{");
+  gateway.adapter.sessionState = { bootstrapRequired: true, localPasswordConfigured: false };
+  assert.equal(await gateway.run(), "codex-lb login incomplete.");
+  assert.ok(gateway.output.includes(`${gateway.paths.saved} cannot be read.`));
+  assert.deepEqual(await gateway.held(), ["operator", "guest"]);
+}));
+
+void test("saved codex-lb logins that are malformed or open to others are refused by name, without their text", async () => {
+  for (const [text, mode] of [[`{"admin":"${SECRET_SENTINEL}"}`, 0o600], [`${SECRET_SENTINEL}{`, 0o600], ["", 0o600], [SECRET_SENTINEL, 0o644]] as const) await withTemporaryDirectory(async (directory) => {
+    if (mode === 0o644 && process.platform === "win32") return;
+    const gateway = codexGateway(directory);
+    await mkdir(dirname(gateway.paths.saved), { mode: 0o700 });
+    await writeFile(gateway.paths.saved, text);
+    await chmod(gateway.paths.saved, mode);
+    assert.equal(await gateway.run(), "codex-lb login incomplete.");
+    assert.equal(gateway.output.find((line) => line.startsWith(gateway.paths.saved)), `${gateway.paths.saved} ${mode === 0o600 ? "cannot be read" : "is not private to this user"}.`);
+    assert.equal(gateway.output.join().includes(SECRET_SENTINEL), false);
+    assert.equal(await readFile(gateway.paths.saved, "utf8"), text);
+    assert.equal(gateway.adapter.codexLoginSetups, 0);
+  });
+});
 
 void test("the unattended first check reads a Codex gateway with only a dead account as absent", async (t) => withTemporaryDirectory(async (directory) => {
   const { adapter, record } = earlierCodex(t, directory, true);
@@ -4100,6 +4350,102 @@ const serving = ({ adapter }: Movable) => [...adapter.containers.values()].map((
 const oldBack = (gateway: Movable) => [["teamclaude", gateway.server.containerId, "always", true]];
 const newServing = [["teamclaude", newServerId, "always", true]];
 
+const PLACEHOLDER = { name: "cairn-placeholder", status: "active", type: "apikey", disabled: true };
+const PAID_KEY = { name: "paid-work", status: "active", type: "apikey", disabled: true };
+const NO_ACCOUNT_LINE = () => `TeamClaude now runs ${current().split(":").at(-1)}. It has no account yet.`;
+const counted = (count: number) => `TeamClaude now runs ${current().split(":").at(-1)} with ${count} account${count === 1 ? "" : "s"}.`;
+
+for (const [label, accounts, last] of [
+  ["only the placeholder", [PLACEHOLDER], NO_ACCOUNT_LINE],
+  ["an empty list", [], NO_ACCOUNT_LINE],
+  ["the placeholder beside two accounts", [PLACEHOLDER, ...MOVE_ACCOUNTS], () => counted(2)],
+  ["no usable account before the move", [PLACEHOLDER, MOVE_ACCOUNTS[1]!], () => counted(1)],
+  ["only a paid key", [PAID_KEY], NO_ACCOUNT_LINE],
+  ["a paid key, switched on, beside two accounts", [{ ...PAID_KEY, disabled: false }, ...MOVE_ACCOUNTS], () => counted(2)],
+  ["a person's signed-in account under the placeholder's name", [{ ...PLACEHOLDER, type: "oauth" }], () => counted(1)],
+  ["a person's switched-on key under the placeholder's name", [{ ...PLACEHOLDER, disabled: false }], () => counted(1)],
+] as const) {
+  void test(`update moves a TeamClaude with ${label}`, async (t) => {
+    const gateway = await movable(t);
+    gateway.adapter.accountsOf = () => accounts;
+    assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+    assert.deepEqual(serving(gateway), newServing);
+    assert.equal(gateway.output.at(-1), last());
+  });
+}
+
+void test("update puts back a TeamClaude with no account when the new server fails its check", async (t) => {
+  const gateway = await movable(t);
+  gateway.adapter.accountsOf = () => [PLACEHOLDER];
+  gateway.adapter.healthOf = (id) => id === newServerId ? "starting" : undefined;
+  assert.equal(await gateway.update(), 1);
+  assert.match(gateway.output.join("\n"), /did not become healthy/u);
+  assert.deepEqual(serving(gateway), oldBack(gateway), gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude runs ${gateway.pin.reference.split(":").at(-1)} again.`);
+  assert.equal((await gateway.saved()).move, undefined);
+});
+
+for (const type of ["oauth", "apikey"] as const) {
+  void test(`a person's ${type} account under the placeholder's name is missed when the new server loses it`, async (t) => {
+    const gateway = await movable(t);
+    const own = { ...PLACEHOLDER, type, disabled: type !== "apikey" };
+    gateway.adapter.accountsOf = (id) => id === newServerId ? [] : [own];
+    assert.equal(await gateway.update(), 1);
+    assert.match(gateway.output.join("\n"), /missing or changed/u);
+    assert.deepEqual(serving(gateway), oldBack(gateway));
+  });
+}
+
+void test("an update saved with the placeholder among its accounts is finished and counts only the others", async (t) => {
+  const gateway = await movable(t);
+  gateway.adapter.accountsOf = () => [PLACEHOLDER, ...MOVE_ACCOUNTS];
+  const points = await killPoints(gateway, () => undefined);
+  await restore(gateway, points.findLast((entry) => entry.step === "starting")!);
+  assert.equal((await gateway.saved()).move?.accounts.length, 3);
+  assert.equal(await gateway.update({}, ["update"]), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), counted(2));
+});
+
+void test("a person's switched-off sign-in under the placeholder's name is missed although the placeholder stays", async (t) => {
+  const gateway = await movable(t);
+  const own = { ...PLACEHOLDER, type: "oauth" };
+  gateway.adapter.accountsOf = (id) => id === newServerId ? [PLACEHOLDER] : [PLACEHOLDER, own];
+  assert.equal(await gateway.update(), 1, gateway.output.join("\n"));
+  assert.match(gateway.output.join("\n"), /missing or changed/u);
+  assert.deepEqual(serving(gateway), oldBack(gateway));
+});
+
+void test("a count that throws at the very end leaves the update finished, and its wait is shown", async (t) => {
+  const gateway = await movable(t);
+  const removed = () => gateway.adapter.calls.some((call) => call.argumentsList[1] === "rm" && call.argumentsList.at(-1) === gateway.server.containerId);
+  // A row without a name makes the read throw rather than answer "no list".
+  gateway.adapter.accountsOf = () => removed() ? [{ status: "active" } as { name: string; status: string }] : MOVE_ACCOUNTS;
+  const shown: string[] = [];
+  assert.equal(await gateway.update({ progress: { write: (line: string) => { shown.push(line); }, isTerminal: false } }), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude now runs ${current().split(":").at(-1)}.`);
+  assert.match(shown.join(""), /counting TeamClaude accounts/u);
+});
+
+void test("an update whose account list cannot be read at the very end says no number", async (t) => {
+  const gateway = await movable(t);
+  const removed = () => gateway.adapter.calls.some((call) => call.argumentsList[1] === "rm" && call.argumentsList.at(-1) === gateway.server.containerId);
+  gateway.adapter.accountsOf = () => removed() ? undefined : MOVE_ACCOUNTS;
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  assert.equal(gateway.output.at(-1), `TeamClaude now runs ${current().split(":").at(-1)}.`);
+});
+
+void test("the script in the container reports each account's type, which tells the placeholder apart", async (t) => {
+  const gateway = await movable(t);
+  assert.equal(await gateway.update(), 0, gateway.output.join("\n"));
+  const script = gateway.adapter.calls.find((call) => call.argumentsList.at(-1) === "status")!.argumentsList.at(-2)!;
+  const written = await new Promise<string>((resolve) => {
+    runInNewContext(script, { AbortSignal, JSON, Array, String,
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ accounts: [PLACEHOLDER], drain: { draining: false, inFlight: 0 } }) }),
+    process: { argv: ["node", "status"], stdout: { write: resolve }, exit: () => resolve("exited") } });
+  });
+  assert.deepEqual(JSON.parse(written), { draining: false, inFlight: 0, accounts: [{ name: PLACEHOLDER.name, state: "active", type: "apikey", disabled: true }] });
+});
+
 void test("update moves TeamClaude to the current pin and never prints an account", async (t) => {
   const gateway = await movable(t);
   gateway.adapter.missingImages.add(current());
@@ -4116,7 +4462,7 @@ void test("update moves TeamClaude to the current pin and never prints an accoun
 
 const untouched: readonly [string, (gateway: Movable) => Partial<GatewayUpdateContext> | void | Promise<void | Partial<GatewayUpdateContext>>, string[], RegExp][] = [
   ["an image that cannot be pulled", ({ adapter }) => { adapter.missingImages.add(current()); adapter.pullFailure = new Error("registry unreachable"); }, ["update", "--yes"], /could not pull/u],
-  ["an empty account list", ({ adapter }) => { adapter.accountsOf = () => []; }, ["update", "--yes"], /accounts could not be read/u],
+  ["an account list that cannot be read", ({ adapter }) => { adapter.accountsOf = () => undefined; }, ["update", "--yes"], /^The TeamClaude accounts could not be read; nothing changed\.$/mu],
   ["no terminal and no --yes", () => undefined, ["update"], /Add --yes/u],
   ["an answer of Enter", () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), ["update"], /Nothing changed/u],
   ["an unfinished setup", async ({ paths, record }) => { record.modelGateway = { ...record.modelGateway!, unfinished: ["claude"] }; await writeInstallRecord(paths.recordPath, record); }, ["update", "--yes"], /setup is not finished/u],
@@ -4223,8 +4569,9 @@ for (const [label, broken, steps] of [
   ["on the way forward", false, ["draining", "stopping", "renaming", "creating", "starting", "accepted"]],
   ["on the way back", true, ["draining", "stopping", "renaming", "creating", "starting", "returning"]],
 ] as const) {
-  void test(`an update killed ${label} is finished by the next one, from every saved step`, async (t) => {
+  for (const [holds, accounts] of [["accounts", MOVE_ACCOUNTS], ["only the placeholder", [PLACEHOLDER]]] as const) void test(`an update of a TeamClaude with ${holds}, killed ${label}, is finished by the next one, from every saved step`, async (t) => {
     const gateway = await movable(t);
+    gateway.adapter.accountsOf = () => accounts;
     const health = (id: string) => broken && id === newServerId ? "unhealthy" : undefined;
     const points = await killPoints(gateway, () => { gateway.adapter.healthOf = health; });
     assert.deepEqual([...new Set(points.map((point) => point.step))], steps);

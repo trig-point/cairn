@@ -2,19 +2,39 @@
 
 Settings, Providers, lists the accounts codex-lb holds, read directly from codex-lb. There you can add, rename and remove them, and sign one in again.
 
-## Before you add the login file
+## What the installer makes
 
-Anyone who can read the file can sign in to codex-lb as that user. With the Operator role they can:
+When Cairn installs a new codex-lb, it makes these logins itself. No password is shown. The files are in the `model-gateway` folder of Cairn's state folder, and the install prints the full path of the first one:
+
+| File | What it holds |
+| --- | --- |
+| `codex-lb-operator.json` | The user `cairn-settings` with the Operator role, for Settings |
+| `codex-lb-guest.json` | The guest password, for reading usage. Guest access is turned on. |
+| `codex-lb-logins.json` | Both of these and the first user, `admin`, who may change everything |
+
+Sign in to the codex-lb dashboard with the user name and password from `codex-lb-operator.json`. To manage users, use `admin` from `codex-lb-logins.json`.
+
+If the install stops halfway, run it again: it finishes these logins with the same passwords. Keep `codex-lb-logins.json`, because the rerun needs it. If you change the `admin` password before the logins are finished, Cairn cannot finish them.
+
+At each run the installer tries the Operator's password and names a file whose password still works. If it cannot check, it says to try the file. It never changes a password you have changed.
+
+Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below.
+
+Uninstalling Cairn deletes the three files together with codex-lb's Docker volume. If the volume stays, for example because Docker is stopped, uninstall keeps `codex-lb-logins.json` and names it: without it nobody can sign in to that codex-lb again. A later install uses the same file. Once the volume is gone, the next uninstall deletes the file.
+
+## Who can read the login files
+
+Only your user can open the files. Every program that runs as your user on the gateway machine can read them, agents included, and so can an administrator of that machine.
+
+Anyone who can read `codex-lb-logins.json` controls codex-lb completely. Anyone who can read the Operator's file can sign in to codex-lb as that user. With the Operator role they can:
 
 - add, rename and remove accounts
 - create a proxy API key
 - change gateway settings
 
-Every program that runs as your user on the gateway machine can read it, agents included.
-
 ## Set it up
 
-Do this on the gateway machine. Codex usage must already be configured there (`connector.providerUsage.codex`).
+Do this on the gateway machine. Codex usage must already be configured there (`connector.providerUsage.codex`). If the installer made `codex-lb-operator.json`, start at step 3 with that file.
 
 1. In the codex-lb dashboard, create a user with the Operator role. Choose a user name that no account in codex-lb uses as its name.
 2. Save that user in a file only you can read. The whole file is one line of plain ASCII with no space anywhere in it, at most 1,024 characters:
