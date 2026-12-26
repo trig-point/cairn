@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
 import { parseConnectorFrame, type AgentPaidModelReadResult } from "@cairn/contract/fleet";
+import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
@@ -1303,6 +1304,7 @@ void test("a placed paid Codex start asks its machine before a pane, and takes t
     ["served, a resume with no model", { resumeSessionId: "0195b7c4-4b1e-7d4a-9c1f-2f6c8f3a9b10" }, { answer: "served", route: paidRoute },
       { name: "work", sessionId: "0195b7c4-4b1e-7d4a-9c1f-2f6c8f3a9b10" }, undefined],
     ["not served", { model: "gpt-5.5" }, { answer: "not-served" }, { name: "work", model: "gpt-5.5" }, "This paid key does not serve that model."],
+    ["thrown", { model: "gpt-5.5" }, "thrown", { name: "work", model: "gpt-5.5" }, "The paid key's model list could not be read."],
     ["unreadable", { model: "gpt-5.5" }, { answer: "unreadable" }, { name: "work", model: "gpt-5.5" }, "The paid key's model list could not be read."],
   ] as const;
   for (const [name, extra, answer, question, refused] of rows) {
@@ -1317,8 +1319,13 @@ void test("a placed paid Codex start asks its machine before a pane, and takes t
     }();
     const asked: unknown[] = [];
     const handler = new SpawnHandler({ accountRefusalFor: () => "No Codex account on this gateway.",
-      paidKeyRefusalFor: () => Promise.resolve(undefined), resumeFor: () => true,
-      readPaidModel: (_nodeId, payload) => { asked.push(payload); return Promise.resolve(wire(answer)); },
+      // As the host builds it: it knows Claude's keys and routes only, so it holds none for Codex.
+      paidKeyRefusalFor: createPaidKeyRefusal({ launchRoutesFor: () => undefined, listAccounts: () => Promise.resolve(undefined) }),
+      resumeFor: () => true,
+      readPaidModel: (_nodeId, payload) => {
+        asked.push(payload);
+        return answer === "thrown" ? Promise.reject(new Error("link lost")) : Promise.resolve(wire(answer));
+      },
       machines: new FixedMachineDirectory(true), port, reservations: pool, allowedKinds: ["codex"],
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
       placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },

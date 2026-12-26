@@ -118,6 +118,8 @@ void test("a session file says it ran on a paid key by its provider or its last 
   const lines = (provider: string, ...models: string[]) => [{ type: "session_meta", payload: { model_provider: provider, instructions: "x".repeat(100_000) } },
     ...models.map(model => ({ type: "turn_context", payload: { model } }))].map(line => JSON.stringify(line)).join("\n") + "\n";
   const file = join(day, `rollout-x-${id}.jsonl`);
+  await writeFile(file, lines("cairn-gateway-paid", "gpt-5.5"));
+  assert.equal(await codexSessionRoute(home, id, AbortSignal.abort(), () => {}), "paid", "a second read that fails leaves the first line's answer");
   for (const [contents, expected] of [
     [lines("cairn-gateway", "gpt-5.5"), "ordinary"],
     [lines("openai"), "ordinary"],

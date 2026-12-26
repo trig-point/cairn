@@ -915,13 +915,15 @@ void test("a session made inside a paid Codex pane is recorded and marked once i
     ["after /new", [proven], true],
     ["its file comes late", ["unreadable", "paid", proven], true],
     ["its file names another key", [{ paidKey: "other" }], false],
+    ["after /new before the first turn, with the pane unbound", [proven], true, "01a0edd0-1c70-7811-96b6-2015f4e5bb86"],
   ] as const;
-  for (const [name, answers, recorded] of rows) {
+  for (const [name, answers, recorded, launchSession = CODEX_THREAD] of rows) {
     const directory = await mkdtemp(join(tmpdir(), "cairn-paid-pane-"));
     context.after(async () => await rm(directory, { recursive: true, force: true }));
     const path = join(directory, "agent-identities.json");
     const conversations = paidConversationsPath(directory);
-    const { cairnAgentId, ...stored } = record(CODEX_ID, "codex", CODEX_THREAD, { launchSettings: { permissionMode: "default", paidKey: "work" } });
+    const { cairnAgentId, ...stored } = record(CODEX_ID, "codex", launchSession, { launchTerminalId: "term-1", launchId: "launch-1",
+      launchSettings: { permissionMode: "default", paidKey: "work" } });
     await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
     const reader = new PaidPaneReader({ conversations, onDiagnostic: () => undefined, readProcessInfo: () => Promise.resolve({
       shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20,

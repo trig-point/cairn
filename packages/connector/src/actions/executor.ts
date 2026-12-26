@@ -4472,8 +4472,9 @@ export class ActionExecutor {
     } catch (error: unknown) {
       if (!(error instanceof PaidStartRefusal)) throw error;
       const local = this.localResumes.get(entry.request.requestId);
-      if (local !== undefined) local.paidRefused = true;
-      throw startRefusal(error.refusal);
+      if (local === undefined) throw startRefusal(error.refusal);
+      local.paidRefused = true;
+      throw startRefusal(PAID_NOT_THIS_AGENT);
     }
     if (named !== undefined) this.recordCodexSession(sessionId, named);
   }
@@ -4792,10 +4793,10 @@ export class ActionExecutor {
     return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
   }
 
-  private async paidModelReading(entry: PendingAction, name: string, model: string): Promise<AgentPaidModelReadResult> {
+  private async paidModelReading(entry: PendingAction, name: string, model: string,
+    waitMs = Math.floor(entry.deadline.remainingMs() / 2)): Promise<AgentPaidModelReadResult> {
     if (this.readPaidModel === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no paid model list");
     const limit = new AbortController();
-    const waitMs = Math.floor(entry.deadline.remainingMs() / 2);
     const cancelTimer = this.timer(() => limit.abort(), waitMs);
     try {
       return await this.readPaidModel(name, model, waitMs, AbortSignal.any([entry.abort.signal, limit.signal]));
@@ -4812,10 +4813,13 @@ export class ActionExecutor {
   /** The model a resume of this session would take: its file's, or else the one its last launch saved. */
   private async savedCodexModel(entry: PendingAction, sessionId: string): Promise<string | undefined> {
     const resume = { kind: "codex" as const, sessionId };
-    const changed = await this.sessionChange(entry, resume, undefined);
     const stored = await this.identities?.read();
     if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for codex session ${sessionId}.`);
-    return changed.model ?? (stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0]?.launchSettings?.model : undefined);
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
+    const launchedAtMs = currentLaunchAtMs(undefined, record);
+    const changed = await this.sessionChange(entry, resume, launchedAtMs);
+    return resumedModelAndEffort("codex", { settingsAreFallback: true }, record?.launchSettings,
+      { ...changed, newer: launchedAtMs !== undefined }).model;
   }
 
   /** A key or a model can go between the host's question and the start, so the start asks again. */
@@ -4825,16 +4829,22 @@ export class ActionExecutor {
     if (expectedRoute === undefined && own === undefined) return;
     // The same half of the start's time that one reading may take.
     const askAgainAboveMs = entry.deadline.remainingMs() / 2;
-    let { answer } = await this.paidModelReading(entry, account, model);
+    // Cairn's own start asks again, so one stalled read gets only part of the time there is for asking.
+    const ask = () => this.paidModelReading(entry, account, model,
+      own === undefined ? undefined : Math.floor((entry.deadline.remainingMs() - askAgainAboveMs) / 2));
+    let { answer } = await ask();
     // Right after an update or a Herdr restart the gateway's port may not answer yet.
     while (own !== undefined && answer === "unreadable" && entry.deadline.remainingMs() > askAgainAboveMs) {
       await this.pause(COMMAND_PROOF_POLL_MILLISECONDS, entry.abort.signal);
-      ({ answer } = await this.paidModelReading(entry, account, model));
+      ({ answer } = await ask());
     }
     if (answer === "served") return;
     if (own !== undefined) {
+      const cause = paidModelCause(account, answer);
+      // Only "not served" is final: an unreadable list is a passing refusal, which the restart sweep tries again.
+      if (answer === "unreadable") throw new ActionRefusalError("gateway-unreachable", cause, cause);
       own.paidRefused = true;
-      throw startRefusal(paidModelCause(account, answer));
+      throw startRefusal(cause);
     }
     throw startRefusal(answer === "not-served" ? "This paid key does not serve that model." : "The paid key's model list could not be read.");
   }

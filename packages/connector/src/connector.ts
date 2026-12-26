@@ -2341,9 +2341,11 @@ export class FleetConnector {
     if (event.event !== "agent.list" || paidConversationsPath === undefined || codexSessionRoute === undefined || store?.kind !== "ok") return;
     this.paidCodexPanes ??= new PaidCodexPaneSessions({ folder: paidConversationsPath, onDiagnostic: this.onDiagnostic,
       route: (sessionId, signal, note) => codexSessionRoute(sessionId, signal, undefined, note) });
-    for (const { agent, agent_session: session, cairn_agent_id: id } of event.agents) {
-      if (agent !== "codex" || session?.kind !== "id" || !id) continue;
-      const launchedOn = store.records.find((record) => record.cairnAgentId === id)?.launchSettings?.paidKey;
+    for (const { agent, agent_session: session, cairn_agent_id: id, terminal_id: terminalId } of event.agents) {
+      if (agent !== "codex" || session?.kind !== "id") continue;
+      // /new before the first turn leaves the launch unbound, so its terminal stands for it; the file still has to prove the key.
+      const launchedOn = store.records.find((record) => id ? record.cairnAgentId === id
+        : record.agentKind === "codex" && record.launchTerminalId === terminalId)?.launchSettings?.paidKey;
       if (launchedOn !== undefined) this.paidCodexPanes.observe(session.value, launchedOn);
     }
   }

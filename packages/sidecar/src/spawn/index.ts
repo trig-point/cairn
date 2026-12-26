@@ -1652,6 +1652,8 @@ export class SpawnHandler {
     if (requester.operator !== true) return "Only the operator can start on a paid key.";
     if (message.kind !== "claude" && message.kind !== "codex") return "A paid key starts Claude or Codex only.";
     if (requester.profile != null) return "A pinned profile cannot use a paid key.";
+    // OpenAI keys are not among the Claude accounts: the machine's answer about key and model proves a Codex start.
+    if (message.kind === "codex") return undefined;
     if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
     return await this.#paidKeyRefusalFor(message.nodeId, name);
   }
@@ -1670,7 +1672,12 @@ export class SpawnHandler {
     const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
     const payload = message.model === undefined ? asked : { name, model: message.model };
     if (payload === undefined) return "Choose a model for a paid key.";
-    const reading = await this.#readPaidModel?.(message.nodeId, payload);
+    let reading: AgentPaidModelReadResult | undefined;
+    try {
+      reading = await this.#readPaidModel?.(message.nodeId, payload);
+    } catch (error: unknown) {
+      this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`);
+    }
     if (reading?.answer === "served") return reading.route;
     return reading?.answer === "not-served" ? "This paid key does not serve that model." : PAID_MODELS_UNREAD;
   }

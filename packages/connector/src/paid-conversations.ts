@@ -65,7 +65,7 @@ export function paidStartAccount(folder: string | undefined, sessionId: string |
   // A session made inside a paid pane has no record: its own file has to name the same key.
   if (named !== undefined && (codexFile === "unread" || typeof codexFile === "object" && codexFile.paidKey === named)) return named;
   if (named === undefined || codexFile === "paid") throw new PaidStartRefusal(SESSION_UNRECORDED, null);
-  throw new PaidStartRefusal(codexFile === "unreadable" ? RECORD_UNREADABLE : "This conversation does not run on that paid key.", null);
+  throw new PaidStartRefusal(codexFile === "unreadable" ? "The Codex session file could not be read." : "This conversation does not run on that paid key.", null);
 }
 
 /** Codex has no hook: its session is put on the list before its pane starts. */

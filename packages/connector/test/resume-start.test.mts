@@ -3162,13 +3162,14 @@ async function paidBalancer(context: test.TestContext) {
 }
 
 const paidCodexWorld = async (context: test.TestContext, listed: string | undefined, file: "paid" | "ordinary" | "unreadable" | { paidKey: string } = "ordinary",
-  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string) => {
+  member: "configured" | "missing" = "configured", restoring = false, paneHome?: string, sessionSettings?: SessionSettingsReader) => {
   const asked: string[] = [];
   const homes: Array<string | undefined> = [];
   const balancer = await paidBalancer(context);
   const harness = await world(context, { gatewayMember: member, trustWorkspace: true, causes: true, paidCodex: true,
     balancerPort: balancer.port,
     newCodexThread: THREAD,
+    ...(sessionSettings === undefined ? {} : { sessionSettings }),
     // A restored Codex passes its hook-trust check only off Windows.
     ...(restoring ? { platform: "linux" as const, codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) } : {}),
     codexSessionRoute: (sessionId, _signal, codexHome) => { asked.push(sessionId); homes.push(codexHome); return Promise.resolve(file); } });
@@ -3354,7 +3355,7 @@ void test("a Codex session made inside a paid pane resumes only where the reques
     ["the file names another key", { paidKey: "other" }, "work", other],
     ["only one of provider and prefix", "paid", "work", unrecorded],
     ["an ordinary file", "ordinary", "work", other],
-    ["no file to read", "unreadable", "work", /paid record for this conversation cannot be read/u],
+    ["no file to read", "unreadable", "work", /Codex session file could not be read/u],
   ];
   const own = [{}, { unasked: true as const, name: "lane" }, { duringUpgrade: true as const, priorTerminalId: "term-old",
     legacySettings: { permissionMode: "default" as const, model: "gpt-5.5" } }];
@@ -3376,7 +3377,8 @@ void test("a Codex session made inside a paid pane resumes only where the reques
         launchSettings: { permissionMode: "default" as const, model: "gpt-5.5", ...(named === undefined ? {} : { paidKey: named }) } }), []);
       const resumed = local.resume({ ...restoreTarget(local.directory), ...start }, 0);
       if (refused === undefined) await resumed;
-      else await assert.rejects(resumed, (error: unknown) => error instanceof LocalResumeRefusal && error.paid, name);
+      else await assert.rejects(resumed, (error: unknown) => error instanceof LocalResumeRefusal && error.paid
+        && error.message.includes("Paid conversation: resume it in Cairn Web"), name);
       assert.equal(/cairn-gateway-paid/u.test(local.launched()), refused === undefined, name);
     }
   }
@@ -3388,6 +3390,7 @@ void test("a paid Codex agent that Cairn brings back stays closed with its key's
     ["not served", [{ status: 200, body: "{\"data\":[]}" }], /Paid key work does not serve that model\./u, 1],
     ["never readable", [{ status: 500, body: "{}" }], /Paid key work could not be asked for its models\./u, undefined],
     ["readable on the second try", [{ status: 500, body: "{}" }, served], undefined, 2],
+    ["answering after a stalled read", [undefined, served], undefined, 2],
   ] as const;
   for (const [name, answers, refused, questions] of rows) {
     const harness = await paidCodexWorld(context, "work", "ordinary", "configured", true);
@@ -3400,11 +3403,17 @@ void test("a paid Codex agent that Cairn brings back stays closed with its key's
     let settled = false;
     const outcome = harness.resume({ ...restoreTarget(harness.directory), unasked: true, name: "lane" }, 0)
       .then(() => undefined, (error: unknown) => error).finally(() => { settled = true; });
-    await until(() => { if (!settled && harness.clock.parked(250)) harness.clock.advance(250); return settled; }, name);
+    await until(() => {
+      // Time passes through a read that stalls, and otherwise only through the pause between two questions.
+      const stalled = answers[0] === undefined && asked <= 2 && asked > 0;
+      if (!settled && harness.clock.parked(stalled ? 60_000 : 250)) harness.clock.advance(250);
+      return settled;
+    }, name);
     const error = await outcome;
     if (refused === undefined) assert.equal(error, undefined, name);
     else {
-      assert.ok(error instanceof LocalResumeRefusal && error.paid, name);
+      assert.ok(error instanceof LocalResumeRefusal && error.paid === (name === "not served"), name);
+      assert.equal(error.code, name === "not served" ? "launch-precondition-failed" : "gateway-unreachable", name);
       assert.match(error.message, refused, name);
       assert.deepEqual(harness.daemon.starts, [], name);
     }
@@ -3425,6 +3434,14 @@ void test("a paid model question by session takes the model that session saved",
   assert.deepEqual((await ask(session)).result, { answer: "unreadable" });
   await recordAgentIdentity(harness.path, keptIdentity("codex", { launchSettings: { permissionMode: "default", model: "gpt-5.5" } }), []);
   assert.partialDeepStrictEqual((await ask(session)).result, { answer: "served", route: { label: "paid-work" } });
+
+  // A model picked in the file before the last launch is not the one a resume takes.
+  const relaunched = await paidCodexWorld(context, "work", "ordinary", "configured", false, undefined,
+    ({ sinceMs }) => Promise.resolve(sinceMs === undefined ? { model: "gpt-4" } : {}));
+  await recordAgentIdentity(relaunched.path, keptIdentity("codex", { launchedAtMs: 1, launchSettings: { permissionMode: "default", model: "gpt-5.5" } }), []);
+  relaunched.receive(session, "question-relaunched", "agent.paid-model.read" as never);
+  await relaunched.replied();
+  assert.partialDeepStrictEqual(relaunched.reply().result, { answer: "served" });
   const request = (payload: Readonly<Record<string, string>>) => parseSidecarFrame(JSON.stringify({ type: "connector.action.request",
     requestId: "question", nodeId: "node-a", fence: 1, daemonGeneration: 1, budgetMs: 5_000, action: "agent.paid-model.read", payload }));
   const wire = { name: "work", sessionId: "0195b7c4-4b1e-7d4a-9c1f-2f6c8f3a9b10" };

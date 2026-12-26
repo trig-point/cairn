@@ -43,13 +43,14 @@ async function sessionProvider(path: string): Promise<unknown> {
 
 export async function codexSessionRoute(codexHome: string, sessionId: string, signal: AbortSignal,
   onDiagnostic: (message: string) => void): Promise<CodexSessionRoute> {
+  let paidProvider = false;
   try {
     const path = await codexSessionFile(codexHome, sessionId) ?? await archivedSessionFile(codexHome, sessionId);
     if (path === undefined) {
       onDiagnostic(`no Codex session file for ${sessionId}`);
       return "unreadable";
     }
-    const paidProvider = await sessionProvider(path) === PAID_CODEX_PROVIDER;
+    paidProvider = await sessionProvider(path) === PAID_CODEX_PROVIDER;
     const { model } = await codexRolloutSettings(path, codexHome, { sessionId, signal });
     if (model === undefined || !PAID_MODEL_PREFIX.test(model)) return paidProvider ? "paid" : "ordinary";
     const named = paidKeyName.safeParse(model.slice("paid-".length, model.indexOf("/")));
@@ -57,6 +58,7 @@ export async function codexSessionRoute(codexHome: string, sessionId: string, si
   } catch (error: unknown) {
     // The code alone: a parse error quotes the file.
     onDiagnostic(`the Codex session file of ${sessionId} could not be read (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`);
-    return "unreadable";
+    // A first line that named the paid provider stands, so that no resume takes it to the subscription.
+    return paidProvider ? "paid" : "unreadable";
   }
 }
