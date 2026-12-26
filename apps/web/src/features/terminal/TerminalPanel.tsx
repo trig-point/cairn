@@ -7,6 +7,8 @@ import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal,
 import { useFleetSnapshot } from "../fleet/index.ts";
 import { PaneRecentProvider } from "../recent-history/index.ts";
 import { resolveSidecarWebSocketUrl } from "../transport/index.ts";
+import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../shared/ui/terminal-failure-notice.tsx";
+import { formatSocketFailure } from "./state-machine.ts";
 import { useTerminalPane } from "./TerminalPane.tsx";
 import { createTerminalWire, TERMINAL_PANE } from "./wire.ts";
 
@@ -40,6 +42,8 @@ export function TerminalPanel({ id, frame, waiting }: TerminalPanelProps): React
 }
 
 const SIGN_IN_AGAIN = "Sign in again";
+const TERMINAL_GONE = "Terminal is gone";
+const RECONNECTING = "Reconnecting to the terminal.";
 
 function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
   if (feed?.unavailable === "version-mismatch") {
@@ -57,7 +61,7 @@ function machineBlocker(feed: MachineFeed | undefined, machine: string): string 
 function attachBlocker(view: TerminalView, row: Terminal | undefined, feed: MachineFeed | undefined): string | undefined {
   if (view === undefined) return "Loading";
   if (view.denied) return SIGN_IN_AGAIN;
-  if (row === undefined) return view.problem ?? "Terminal is gone";
+  if (row === undefined) return view.problem ?? TERMINAL_GONE;
   const machine = machineBlocker(feed, feed?.machineName ?? row.nodeId);
   if (machine !== undefined) return machine;
   if (row.state === "pending") return "Terminal is still opening";
@@ -66,13 +70,16 @@ function attachBlocker(view: TerminalView, row: Terminal | undefined, feed: Mach
 }
 
 function TerminalNotice({ line, onRetry }: Readonly<{
-  line: string | undefined;
+  line: TerminalConnectionFailure | string | undefined;
   onRetry: (() => void) | undefined;
 }>): React.JSX.Element | null {
   if (line === undefined && onRetry === undefined) return null;
   return (
     <div className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 border-b border-border bg-surface px-2 py-0.5">
-      <p className="m-0 min-w-0 flex-1 text-step--1 text-caution" role={line === "Loading" ? "status" : "alert"}>{line}</p>
+      <div className="min-w-0 flex-1 text-step--1 text-caution">
+        {typeof line === "object" ? <TerminalFailureNotice failure={line} wrap />
+          : <p className="m-0" role={line === "Loading" || line === RECONNECTING ? "status" : "alert"}>{line}</p>}
+      </div>
       {onRetry === undefined ? null
         : <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" onClick={onRetry}>Retry</button>}
     </div>
@@ -81,10 +88,11 @@ function TerminalNotice({ line, onRetry }: Readonly<{
 
 /** A stream that stopped with an error: the page holds its socket until the terminal can be attached again. */
 function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined, blocker: string | undefined) {
-  const [stop, setStop] = useState<Readonly<{ reason: string | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
+  const [stop, setStop] = useState<Readonly<{ reason: TerminalConnectionFailure | undefined; signedOut: boolean; away: boolean }> | undefined>(undefined);
   const [inputProblem, setInputProblem] = useState<string | undefined>(undefined);
   const wire = useMemo(() => createTerminalWire(id, (code, reason) => {
-    setStop({ reason, signedOut: code === "unauthorized", away: false });
+    const failure = formatSocketFailure({ type: "server-error", code, message: reason });
+    setStop({ reason: code === "not-found" ? { ...failure, line: TERMINAL_GONE } : failure, signedOut: code === "unauthorized", away: false });
   }, setInputProblem), [id]);
   // Only the list says that a terminal is gone, and it stays gone while the list is read again.
   const missing = view !== undefined && view.denied !== true && view.problem === undefined && row === undefined;
@@ -103,13 +111,13 @@ function useStreamStop(id: string, view: TerminalView, row: Terminal | undefined
 function shownLine({ signedOut, gone, reason, current, paneError }: Readonly<{
   signedOut: boolean;
   gone: boolean;
-  reason: string | undefined;
+  reason: TerminalConnectionFailure | undefined;
   current: string | undefined;
-  paneError: string | null;
-}>): string | undefined {
+  paneError: TerminalConnectionFailure | string | null;
+}>): TerminalConnectionFailure | string | undefined {
   if (signedOut) return SIGN_IN_AGAIN;
   // A gone terminal keeps the reason of its end; while it is listed, what the machine is doing comes first.
-  if (gone) return reason ?? "Terminal is gone";
+  if (gone) return reason === undefined ? TERMINAL_GONE : { ...reason, line: TERMINAL_GONE };
   return current ?? reason ?? paneError ?? undefined;
 }
 
@@ -121,8 +129,9 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
   const blocker = fleet === undefined
     ? "Loading"
     : attachBlocker(view, row, fleet.feeds.find((feed) => feed.machine === row?.nodeId));
-  const [started, setStarted] = useState(false);
-  if (blocker === undefined && !started) setStarted(true);
+  const [phase, setPhase] = useState<"waiting" | "started" | "shown">("waiting");
+  const started = phase !== "waiting";
+  if (blocker === undefined && !started) setPhase("started");
   const { wire, inputProblem, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
   const pane = useTerminalPane({
     ...TERMINAL_PANE,
@@ -137,6 +146,8 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
     // A terminal has no lease. Unclaimed, the pane sends its size on focus and on change, and never retries.
     leaseState: { kind: "unclaimed", epoch: 1 },
   });
+  if (pane.frameState === "attached" && phase !== "shown") setPhase("shown");
+  const reconnecting = phase === "shown" && pane.frameState !== "attached" ? RECONNECTING : undefined;
   // A list being read again says nothing about a terminal already on screen.
   const current = started && blocker === "Loading" ? undefined : blocker;
   const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: inputProblem ?? pane.protocolError });
@@ -147,7 +158,7 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
     <Frame
       row={row}
       pane={started ? pane.paneContent : null}
-      notice={<TerminalNotice line={line ?? pane.scrollbackLabel} onRetry={retry} />}
+      notice={<TerminalNotice line={line ?? reconnecting ?? pane.scrollbackLabel} onRetry={retry} />}
       keyRow={pane.keyRow}
       stopped={stop !== undefined}
       gone={gone}

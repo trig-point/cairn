@@ -45,6 +45,8 @@ import {
   type StopControl,
 } from "../../features/agent/index.ts";
 import {
+  DISPLAY_FAILURE,
+  formatMachineFailure,
   machineCanStreamPanes,
   terminalKeySequence,
   useTerminalPane,
@@ -250,11 +252,11 @@ function chatForAgent(
 
 function terminalProtocolError(
   feedState: FeedState,
-  protocolError: string | null,
-): string | null {
-  return feedState === "live"
+  protocolError: ReturnType<typeof useTerminalPane>["protocolError"],
+): ReturnType<typeof useTerminalPane>["protocolError"] {
+  return feedState === "live" || protocolError === DISPLAY_FAILURE
     ? protocolError
-    : `Terminal stream is unavailable. Agent feed is ${feedState}.`;
+    : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }
 
 function createAgentSurfaceProps({
@@ -332,6 +334,7 @@ function pausedAgentSurfaceProps(
   return {
     agent,
     machineFeed,
+    machineWaiting,
     currentUser: "",
     leaseOwner: null,
     leaseState: { ...createUnclaimedLeaseState(), resumePending: true },
