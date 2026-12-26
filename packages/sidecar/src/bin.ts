@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
-import { resolveInstallLockPath } from "@cairn/contract/install-config";
+import { loadConfig, readBootstrapUrl, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
@@ -92,9 +91,8 @@ async function main(): Promise<void> {
       );
     }
     const { composeSidecar } = await import("./compose.ts");
-    const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), (message) => {
-      process.stderr.write(`cairn-sidecar: warning: ${message}\n`);
-    });
+    const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
+    const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);
     const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
     let runtimeDigest: string | undefined;
     try {
@@ -103,11 +101,10 @@ async function main(): Promise<void> {
       process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
     }
     const { readLocalPushChecks } = await import("@cairn/connector");
-    const lockPath = resolveInstallLockPath();
     const sidecar = await composeSidecar(config, {
       releaseBuild,
+      bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),
       laneTemplatesPath: resolveLaneTemplatesPath(),
-      providerSettingsPaths: { settingsPath: join(dirname(lockPath), "provider-modes.json"), lockPath },
       readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal),
     });
     if (!shutdownRequested && process.connected) {

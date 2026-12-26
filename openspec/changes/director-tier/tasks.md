@@ -83,7 +83,7 @@ Each task is one Linear ticket in the project "Director tier". A PR task lands i
     { "task": "2.4", "ticket": "CAI-4952", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.5", "ticket": "CAI-4954", "noPr": null, "dependsOn": ["2.4"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.6", "ticket": "CAI-4953", "noPr": null, "dependsOn": ["2.1", "2.2", "2.3", "2.4"], "complexity": "judgment", "gate": "mutation" },
-    { "task": "3.1", "ticket": "CAI-6099", "noPr": null, "dependsOn": ["3.4"], "waitsFor": "The operator sets the role Orchestrator for one orchestrator in Cairn Web, so that a real post can be tried.", "complexity": "standard", "gate": "none" },
+    { "task": "3.1", "ticket": "CAI-6099", "noPr": null, "dependsOn": ["3.4"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5205", "noPr": null, "dependsOn": ["1.1", "3.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "3.3", "ticket": "CAI-5886", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.4", "ticket": "CAI-6653", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
