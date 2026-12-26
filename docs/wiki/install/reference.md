@@ -265,8 +265,7 @@ reached, so spawn one agent of each kind to check.
 
 Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
-refused with the reason if the gateway cannot take it. It is not available on Windows yet, where
-the start is refused. Without a Gemini gateway, each machine uses its own sign-in. A conversation
+refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
 keeps the route it began on. No default includes Gemini.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),

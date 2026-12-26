@@ -70,14 +70,10 @@ export class FleetGatewayFollower {
   }
 
   /** The one answer for a new Gemini start: the start itself and what the page is told both take it. */
-  public newGeminiStart(platform: NodeJS.Platform): NewGeminiStart {
+  public newGeminiStart(): NewGeminiStart {
     if (this.usesOwnSignIn()) return { route: "own-sign-in" };
     const served = this.servesGemini();
     if (served === false) return { route: "own-sign-in" };
-    const fleet = this.#acknowledgedGateway;
-    if (platform === "win32" && fleet?.mode === "gateway" && fleet.balancers?.includes("gemini") === true) {
-      return { route: "refused", reason: "gemini-marked-platform-unsupported" };
-    }
     const reason = this.#geminiStateRefusal(served);
     return reason === undefined ? { route: "gateway" } : { route: "refused", reason };
   }
@@ -94,8 +90,8 @@ export class FleetGatewayFollower {
   }
 
   /** The Gemini entry says what a new start does now. */
-  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined, platform: NodeJS.Platform): LaunchRoutes {
-    const start = this.newGeminiStart(platform);
+  public launchRoutes(routes: LaunchRoutes, gatewayReading: () => LaunchRoute | undefined): LaunchRoutes {
+    const start = this.newGeminiStart();
     if (start.route === "own-sign-in") return { ...routes, gemini: { route: "none" } };
     // The wire takes the table's key; who shows it looks the sentence up.
     const gemini = start.route === "refused" ? { route: "unusable" as const, reason: start.reason }
