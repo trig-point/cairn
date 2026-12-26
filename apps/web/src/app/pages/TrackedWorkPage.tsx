@@ -110,7 +110,7 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   const tooLarge = page.selection.kind === "too-large" ? page.selection.itemId : null;
   const answers = selection === undefined || hasAnswer(page, selection);
   // Without a project in the address the host answers with the rail's first row.
-  const selectedId = answers ? detail?.itemId ?? tooLarge : selection.project ?? page.rail[0]?.itemId;
+  const selectedId = answers ? detail?.itemId ?? tooLarge : selection.project ?? page.rail[0]?.itemId ?? null;
   const entry = page.rail.find((railEntry) => railEntry.itemId === selectedId);
   // A kept page may lack a ticket and names old list revisions, so both wait for the read that answers.
   const current = !selecting && status === null;
