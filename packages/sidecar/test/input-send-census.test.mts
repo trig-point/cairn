@@ -60,7 +60,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "operator input under the occurrence lease",
   "packages/sidecar/src/input/index.ts :: #pressEnterUnlessStarted :: this.#port.sendKeys :: ":
     "automatic first-prompt Enter, sessionless only",
-  "packages/sidecar/src/input/index.ts :: #handleValidatedMessage :: this.#port.sendText :: ":
+  "packages/sidecar/src/input/index.ts :: #typeSessionInput :: this.#port.sendText :: ":
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #deliverPrompt :: this.#port.submitPrompt :: ":
     "operator input under the session lease",

@@ -20,3 +20,8 @@ export const ATTACHMENT_REFUSED_TEXT = "The machine refused the images.";
 export const ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT = "Images sent; delivery unconfirmed.";
 export const SLASH_ATTACHMENT_TEXT = "Slash commands can't carry images.";
 export const PROMPT_HELD_TEXT = "Still in the agent's input box";
+export const MENU_OPEN_TEXT = "a menu or question is open";
+/** cairn-report matches this sentence to tell a busy target from a failed send. */
+export const NO_CLAUDE_COMPOSER_TEXT = "no ready Claude composer was recognised";
+export const NO_COMPOSER_TEXT = "no ready composer was recognised";
+export const PANE_UNREAD_TEXT = "the pane could not be read";
