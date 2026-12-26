@@ -572,22 +572,25 @@ export async function updateAgentSwitch(path: string, switchId: string, change: 
   }, () => undefined);
 }
 
-/** A launch process is written once, and not to a record that was relaunched since it was read. */
-function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
+/** Undefined where the record has nothing left to change. */
+function switchUpdated(current: StoredRecord, update: SwitchUpdate): StoredRecord | undefined {
   if ("switchHome" in update) {
     return current.switch === undefined ? undefined : { ...current, switch: { ...current.switch, home: { ...update.switchHome } } };
   }
-  if ("switchClosed" in update) {
-    if (update.switchClosed === "cancelled") {
-      const next = { ...current };
-      const kept = current.switch === undefined ? undefined : dismissedSwitch(current.switch);
-      if (kept === undefined) delete (next as { switch?: SavedSwitch }).switch;
-      else next.switch = kept;
-      return next;
-    }
-    const closed = switchLeftBehind(current);
-    return closed.switch === undefined ? undefined : { ...current, ...closed };
+  if (update.switchClosed === "cancelled") {
+    const next = { ...current };
+    const kept = current.switch === undefined ? undefined : dismissedSwitch(current.switch);
+    if (kept === undefined) delete (next as { switch?: SavedSwitch }).switch;
+    else next.switch = kept;
+    return next;
   }
+  const closed = switchLeftBehind(current);
+  return closed.switch === undefined ? undefined : { ...current, ...closed };
+}
+
+/** A launch process is written once, and not to a record that was relaunched since it was read. */
+function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
+  if ("switchHome" in update || "switchClosed" in update) return switchUpdated(current, update);
   if ("launchProcess" in update) {
     const stale = current.launchProcess !== undefined
       || current.launchId !== update.launchId
