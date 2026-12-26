@@ -264,6 +264,7 @@ void test("after Start the row reads as switching until the list says otherwise"
   await page.evaluate(() => { document.dispatchEvent(new Event("release")); });
   // The held answer is an "off" machine with nothing listed, so the block goes away.
   await page.getByRole("region").waitFor({ state: "detached" });
+  assert.equal(await asked(page), "member:read;member:start=id-here;");
   await page.close();
 });
 
@@ -271,18 +272,20 @@ void test("a machine with restarts off still lists its open switches", async () 
   const page = await blankPage();
   await mountBlock(page, { member: [{ ...listed(switched("here", "stopped", "w1:p1")), state: "off" }] });
   await page.getByRole("button", { name: "Start" }).waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 1);
   await page.close();
 });
 
 void test("a refused Cancel says so, and a closed switch leaves the entry dismissable", async () => {
   const page = await blankPage();
   const both = listed(switched("open", "waiting", "w1:p1"), switched("over", "closed", "w1:p2"));
-  await mountBlock(page, { member: [both, { ...both, refused: "busy" } as Reply, both] });
+  await mountBlock(page, { member: [both, { ...both, refused: "busy" }, both] });
   const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
   await row("over").getByText("Not switched: the agent did not stop").waitFor();
   await row("over").getByRole("button", { name: "Dismiss" }).waitFor();
   await row("open").getByRole("button", { name: "Cancel" }).click();
   await row("open").getByRole("alert").getByText("Not cancelled").waitFor();
+  assert.equal(await row("open").getByRole("button", { name: "Cancel" }).count(), 1);
   await page.close();
 });
 
@@ -297,5 +300,6 @@ void test("the list is read again when an agent's saved switch changes", async (
   await page.waitForFunction(() => document.body.dataset.asked === "member:read;".repeat(2));
   await change("closed");
   await page.waitForFunction(() => document.body.dataset.asked === "member:read;".repeat(3));
+  assert.equal(await asked(page), "member:read;".repeat(3));
   await page.close();
 });
