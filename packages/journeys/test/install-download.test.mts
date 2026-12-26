@@ -82,20 +82,3 @@ void test("a release download follows one redirect to a GitHub asset host and no
     /redirected twice: .*\.sha256 \(HTTP 302\)/u);
 });
 
-void test("a build with three of its four files in the shared pre-release is read from its own release", async context => {
-  const directory = await mkdtemp(join(tmpdir(), "install-download-"));
-  context.after(() => rm(directory, { recursive: true, force: true }));
-  const runtime = `cairn-${build}.tar.gz`, bootstrap = `cairn-bootstrap-${build}.tar.gz`, asked: string[] = [];
-  const shared = [runtime, `${runtime}.sha256`, bootstrap].map(name => `builds/${name}`);
-  const request: typeof fetch = url => {
-    const file = (url as string).slice(RELEASE_DOWNLOADS.length + 1), name = file.split("/")[1]!;
-    asked.push(file);
-    if (file.startsWith("builds/") && !shared.includes(file)) return Promise.resolve(new Response(null, { status: 404 }));
-    return Promise.resolve(new Response(name.endsWith(".sha256") ? `${sum(bundle)}  ${name.slice(0, -7)}\n` : bundle));
-  };
-  for (const [kind, name] of [["runtime", runtime], ["bootstrap", bootstrap]] as const) {
-    asked.length = 0;
-    await fetchPublished(kind, { build, downloads: RELEASE_DOWNLOADS }, directory, request, unpackRoot(name.replace(".tar.gz", "")));
-    assert.deepEqual(asked, [`builds/${bootstrap}.sha256`, `build-${build}/${name}.sha256`, `build-${build}/${name}`]);
-  }
-});

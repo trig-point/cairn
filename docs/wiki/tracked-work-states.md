@@ -175,6 +175,21 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 - **Under "Blocked by".** Such a task stays in the waiting list there while a direct prerequisite is not done or an outside event holds it (`BlockedBy`, `IssuesBottom.tsx`).
 - **On the command line.** `cairn tracked-work show` prints one line for each such task and for each task after one. `--json` gives them as `state`, `notRead` and `afterUnread`.
 
+## What happened after each recorded step
+
+For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
+
+- **What can be missing.** The list shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A very short lane can be missed. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.
+- **"Nothing new seen".** Nothing in the list falls into the time of the step. A lane that ran the whole time can still have been there.
+- **Times.** "First seen", "last seen" and "Seen merged" give the time Cairn saw it, not when it began or ended.
+- **Commits.** "Commit" beside a merge is the merge commit. "Head" is the pull request's own last commit.
+- **Two tickets.** Something that belongs to two tickets stands on both.
+- **"Not read", "not read since".** Cairn has no good reading of that source from after the step ended, so something can be missing. The time is that of the last good reading. While a step is in force, the newest reading must be good. A merged pull request needs no later reading.
+- **"At the latest".** Cairn did not see when the step ended. It ended by that time.
+- **"Commits that cannot be read".** That many stored commits are damaged. The others are shown.
+- **Length.** At most 50 steps are shown, fewer when they are long. The answer says how many were left out.
+- **"Could not read what happened".** The rest of the list is still complete.
+
 ## Blocking links the plan does not have
 
 The plan owns the order of its tasks, and nobody copies its dependencies into Linear. A project's Notes list a Linear blocking link only when the plan disagrees with it (`compare`, `packages/sidecar/src/tracked-work-keel-notes.ts`).

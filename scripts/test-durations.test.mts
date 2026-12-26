@@ -106,6 +106,11 @@ function withoutMarkers(name: string): DurationInput {
   return source;
 }
 const measurementOf = (source: DurationInput, name: string) => buildDurations(source).durations.provenance.coverage.find((entry) => entry.job === name)!.measurement;
+void test("the typecheck leg of build-test-cli needs no test file markers", () => {
+  const name = "build-test-cli (typecheck)";
+  assert.equal(measurementOf(withoutMarkers(name), name), "not-a-test-job");
+});
+
 void test("the typecheck leg of build-test-rest needs no test file markers", async () => {
   const name = "build-test-rest (typecheck)";
   assert.equal(measurementOf(withoutMarkers(name), name), "not-a-test-job");
