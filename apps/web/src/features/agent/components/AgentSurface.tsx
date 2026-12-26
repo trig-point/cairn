@@ -86,7 +86,7 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
-import { TerminalFailureNotice, type useTerminalPane } from "../../terminal/index.ts";
+import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
 import type { KeyboardStateStore } from "../../keyboard/index.ts";
@@ -106,7 +106,7 @@ export interface TerminalFrameProps {
   frameState: TerminalConnectionState;
   droppedOutput: boolean;
   paneContent: ReactNode;
-  protocolError: ReturnType<typeof useTerminalPane>["protocolError"];
+  protocolError: TerminalConnectionFailure | string | null;
   /** The stream has failed long enough for the page to show the failure; `onRetry` reopens it. */
   notConnected?: boolean;
   onRetry?: () => void;

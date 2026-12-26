@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ClientMessage, ServerMessage } from "@cairn/contract";
 import { CLIENT_HELLO_TIMEOUT_MILLISECONDS } from "@cairn/contract/protocol";
 import { FitAddon } from "@xterm/addon-fit";
@@ -6,6 +6,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import * as xtermModule from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useOptionalAuth } from "../../app/auth.ts";
+import type { TerminalConnectionFailure } from "../../shared/ui/terminal-failure-notice.tsx";
 
 import {
   createTerminalAdapter,
@@ -28,7 +29,6 @@ import {
   type PaneMachineEvent,
   type PaneMachineFailure,
   type PaneMachineState,
-  type TerminalConnectionFailure,
   type PaneLeaseReading,
   formatMachineFailure,
   formatSocketFailure,
@@ -347,22 +347,6 @@ function pressRowKey(
     }
     send(terminalKeySequence(key, { applicationCursor: terminal.modes.applicationCursorKeysMode, ctrl }));
   });
-}
-
-export function TerminalFailureNotice({ failure }: Readonly<{ failure: TerminalConnectionFailure }>): React.JSX.Element {
-  const detailsId = useId();
-  return (
-    <span className="min-w-0 text-caution" role="alert">
-      <button type="button" popoverTarget={detailsId}
-        className="max-w-full cursor-pointer truncate underline decoration-dotted underline-offset-2">
-        {failure.line}
-      </button>
-      <span id={detailsId} popover="auto"
-        className="fixed m-auto max-h-[80dvh] max-w-[min(24rem,90vw)] overflow-auto whitespace-normal break-words rounded border border-border bg-surface px-3 py-2 text-ink shadow [position-area:block-end]">
-        {failure.details}
-      </span>
-    </span>
-  );
 }
 
 function machineFailureForSocket(failure: SidecarSocketFailure): PaneMachineFailure {

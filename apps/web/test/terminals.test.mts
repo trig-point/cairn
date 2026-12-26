@@ -884,10 +884,11 @@ void test("a terminal server error opens its details by touch and keyboard", asy
   await trigger.waitFor();
   assert.equal(await details.isVisible(), false);
   await trigger.tap();
-  assert.equal(await details.isVisible(), true);
+  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+  await details.waitFor();
   await trigger.press("Escape");
   await details.waitFor({ state: "hidden" });
   await trigger.press("Enter");
-  assert.equal(await details.isVisible(), true);
+  await details.waitFor();
   await page.close();
 });

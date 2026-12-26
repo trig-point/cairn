@@ -1,4 +1,4 @@
-export { TerminalFailureNotice, useTerminalPane } from "./TerminalPane.tsx";
+export { useTerminalPane } from "./TerminalPane.tsx";
 export { formatMachineFailure } from "./state-machine.ts";
 export { TerminalPanel, type TerminalFrameProps } from "./TerminalPanel.tsx";
 export { terminalKeySequence } from "./keyRow.ts";

@@ -7,8 +7,9 @@ import { needsTerminalUpdate, useTerminalClient, useTerminalView, type Terminal,
 import { useFleetSnapshot } from "../fleet/index.ts";
 import { PaneRecentProvider } from "../recent-history/index.ts";
 import { resolveSidecarWebSocketUrl } from "../transport/index.ts";
-import { formatSocketFailure, type TerminalConnectionFailure } from "./state-machine.ts";
-import { TerminalFailureNotice, useTerminalPane } from "./TerminalPane.tsx";
+import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../shared/ui/terminal-failure-notice.tsx";
+import { formatSocketFailure } from "./state-machine.ts";
+import { useTerminalPane } from "./TerminalPane.tsx";
 import { createTerminalWire, TERMINAL_PANE } from "./wire.ts";
 
 /** What the caller's frame lays out. The row is the listed terminal, absent once it is gone. */

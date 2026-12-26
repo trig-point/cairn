@@ -6,6 +6,7 @@ import type {
   PaneResizedMessage,
   ServerMessage,
 } from "@cairn/contract";
+import type { TerminalConnectionFailure } from "../../shared/ui/terminal-failure-notice.tsx";
 import type { AgentSocketStatus, SidecarSocketFailure } from "../transport/index.ts";
 
 import {
@@ -37,8 +38,6 @@ export type PaneMachineFailure =
   | "reconnect-disabled"
   | "reconnect-exhausted"
   | "frame-too-large";
-
-export type TerminalConnectionFailure = Readonly<{ line: string; details: string }>;
 
 const FAILURE_COPY = {
   "hello-send-failed": ["Could not connect to the terminal.", "Hello send failed."],
