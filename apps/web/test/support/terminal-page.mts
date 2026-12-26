@@ -22,6 +22,8 @@ declare global {
       asked: () => boolean;
       drop: () => void;
       join: () => void;
+      holdHello: () => void;
+      helloAcknowledged: () => boolean;
       reconnect: () => void;
       machine: (fields: Partial<MachineFeed>) => void;
       agentFleet: (fields: Partial<MachineFeed>, listed?: boolean, returned?: boolean) => void;
@@ -37,9 +39,18 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, away = false }:
-    Readonly<{ path?: string; touch?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; away?: boolean }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, away = false }:
+    Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; away?: boolean }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
+  if (failDisplay) {
+    await page.addInitScript(() => {
+      const append = Object.getOwnPropertyDescriptor(Node.prototype, "appendChild")?.value as typeof Node.prototype.appendChild;
+      Node.prototype.appendChild = function <Child extends Node>(child: Child): Child {
+        if (child instanceof Element && child.classList.contains("xterm")) throw new Error("Terminal display unavailable");
+        return append.call(this, child) as Child;
+      };
+    });
+  }
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
@@ -113,6 +124,8 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       closed: socket.closed,
       asked: () => listRequestId !== "",
       drop: socket.drop,
+      holdHello: socket.holdHello,
+      helloAcknowledged: socket.helloAcknowledged,
       emit: socket.emit,
       list: (...terminals) => {
         transport.receive({ type: "terminal.list", requestId: listRequestId, terminals: terminals as TerminalRows });

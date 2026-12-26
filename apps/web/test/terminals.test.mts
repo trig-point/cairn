@@ -1271,6 +1271,28 @@ void test("Kill closes when the agent leaves the fleet", async () => {
   }
 });
 
+void test("a terminal server error opens its details by touch and keyboard", async () => {
+  const page = await mountTerminalPage(undefined, { touch: true, viewport: { width: 390, height: 844 } });
+  await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  const attach = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "error", requestId: attach.requestId, code: "feed-unavailable", message: "Shell session expired" });
+  const trigger = page.getByRole("button", { name: "The host reported a terminal error." });
+  const details = page.getByText("Server error (feed-unavailable): Shell session expired");
+  await trigger.waitFor();
+  assert.equal(await trigger.evaluate((element) => getComputedStyle(element).whiteSpace), "normal");
+  assert.ok((await trigger.boundingBox())!.height >= 44);
+  assert.equal(await details.isVisible(), false);
+  await trigger.tap();
+  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+  await details.waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "Terminal error details" }).getByText("The host reported a terminal error.").count(), 1);
+  await trigger.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  await trigger.press("Enter");
+  await details.waitFor();
+  await page.close();
+});
+
 const qualifiedAgent = "/agents/session-invoice-retry?node=orbit&occurrence=occurrence-invoice-retry";
 
 void test("an open working agent keeps its screen and draft while its machine is away", async () => {
@@ -1290,10 +1312,18 @@ void test("an open working agent keeps its screen and draft while its machine is
   await draft.fill("/");
   const picker = page.locator("#agent-slash-picker");
   await picker.waitFor();
+  await emit(page, { type: "pane.resync-required", paneId, epoch: 1, sequence: 1,
+    epochReason: "frame-too-large", reason: "frame-too-large" });
+  const failure = page.getByRole("button", { name: /Reload to reconnect/ });
+  await failure.waitFor();
   await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
   const notice = page.getByText("orbit is not connected", { exact: true }).first();
   await notice.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
   assert.equal(await notice.isVisible(), true);
+  assert.equal(await page.getByText("orbit is not connected", { exact: true }).count(), 1);
+  assert.equal(await failure.count(), 0);
+  assert.equal(await page.getByText("Machine feed unreachable", { exact: true }).count(), 0);
+  assert.equal(await page.locator("[data-terminal-state-line]").count(), 0);
   assert.equal(await screen.isVisible(), true);
   assert.equal(await draft.inputValue(), "/");
   assert.equal(await draft.isDisabled(), true);

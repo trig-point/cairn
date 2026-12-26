@@ -95,7 +95,7 @@ export class BoardPasses {
     for (const item of listed) {
       await yieldToEventLoop();
       if (signal.aborted) return;
-      this.#tryProject(item, staleAfterMs, memory, run);
+      store.withObservationRows(() => this.#tryProject(item, staleAfterMs, memory, run));
     }
     this.#endLeft(memory, run, isListRead && !setting.unreadable.includes("limit") ? listedNow : undefined);
     this.#counted = run.counted;
