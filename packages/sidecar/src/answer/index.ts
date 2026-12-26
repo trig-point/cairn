@@ -1556,7 +1556,8 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
   return classifyCodexComposer(rows.map((row) => row.raw))?.idle === true;
 }
 
-const MUSE_COMPOSER_RULE = /^─{2,} Voice input \(⌥ \+ v to start\) ─{10,}$/u;
+// The hint names the key of its platform: the first form is the Mac's, the second is Windows'.
+const MUSE_COMPOSER_RULE = /^─{2,} Voice input \((?:⌥ \+ v|Alt\+V) to start\) ─{10,}$/u;
 const MUSE_FOOTER = /^[^·]+ · [^·]+ · [^·]+ · (?:Auto-review|Launch overrides)$/u;
 const MUSE_ACTIVITY = /^[◈◇] .+ \([^()]+ · esc to interrupt\)$/u;
 
