@@ -20,7 +20,7 @@ Use these steps on a PC without Docker Desktop.
    sudo systemctl enable --now docker.service
    ```
 
-5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. Back in PowerShell, run `wsl --terminate Ubuntu` to pick up the group change.
+5. In Ubuntu, run `sudo usermod -aG docker "$USER"`. Setup uses Docker as your Linux user without sudo. Back in PowerShell, run `wsl --terminate Ubuntu` to pick up the group change. If this machine already runs a gateway, run `cairn model-gateway stop` first, and go on only when it says `You can stop WSL now.`
 6. In PowerShell, run `wsl.exe --exec docker run --rm hello-world`. Once it prints `Hello from Docker!`, you can run Cairn setup.
 
 ## Get the bootstrap

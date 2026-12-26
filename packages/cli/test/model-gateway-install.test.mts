@@ -14,6 +14,7 @@ import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
+import { runModelGatewayStopCommand, type GatewayStopContext } from "../src/model-gateway-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
 import { validModelGatewayRecord, type ModelGatewayResourceRecord } from "../src/model-gateway-record.ts";
 import type { InstallRecord, InstallOutcome, MemberInstallRequest } from "../src/install-shared-types.ts";
@@ -37,7 +38,7 @@ import { probeAdmission } from "../src/admission-probe.ts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { receiptSite } from "../src/install-receipt-writes.ts";
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { runInstall, runMemberInstall } from "./support/isolated-install-commands.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
@@ -133,6 +134,9 @@ type FakeContainer = {
   restarting: boolean;
   /** Docker's word for the state; absent means one that says nothing more than the two above. */
   status?: string;
+  /** How the last run ended, as `container inspect` reports it. */
+  exitCode?: number;
+  outOfMemory?: boolean;
   command: readonly string[] | null;
   entrypoint: readonly string[] | null;
   extraMounts?: readonly Readonly<{ Type: string; Name?: string; Destination: string; RW: boolean }>[];
@@ -198,6 +202,9 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   public healthOf: ((containerId: string) => string | undefined) | undefined;
   public accountsOf: (containerId: string) => readonly Readonly<{ name: string; status: string; disabled?: boolean; type?: string }>[] | undefined = () => MOVE_ACCOUNTS;
   public readonly draining = new Set<string>();
+  /** What a stop leaves of a container, by name; absent means a clean end. */
+  public readonly endings = new Map<string, Partial<FakeContainer>>();
+  public syncWsl: () => Promise<DockerCommandResult | undefined> = () => Promise.resolve(undefined);
 
   public run(argumentsList: readonly string[], outputMode: DockerOutputMode = "capture"): Promise<DockerCommandResult> {
     this.calls.push({ argumentsList: [...argumentsList], outputMode });
@@ -322,19 +329,15 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   }
 
   private startContainer(argumentsList: readonly string[]): DockerCommandResult {
-    const container = this.findContainer(argumentsList[2] ?? "");
-    if (container === undefined) return { exitCode: 1, stdout: "" };
-    container.running = true;
-    container.effectivePorts = structuredClone(container.ports);
-    return { exitCode: 0, stdout: "" };
+    const containers = argumentsList.slice(2).map((id) => this.findContainer(id));
+    for (const container of containers) if (container !== undefined) Object.assign(container, { running: true, exitCode: 0, outOfMemory: false, effectivePorts: structuredClone(container.ports) });
+    return { exitCode: containers.includes(undefined) ? 1 : 0, stdout: "" };
   }
 
   private stopContainer(argumentsList: readonly string[]): DockerCommandResult {
-    const container = this.findContainer((argumentsList[2] === "--time" ? argumentsList.at(-1) : argumentsList[2]) ?? "");
-    if (container === undefined) return { exitCode: 1, stdout: "" };
-    container.running = false;
-    container.restarting = false;
-    return { exitCode: 0, stdout: "" };
+    const containers = argumentsList.slice(2).filter((argument, index, rest) => argument !== "--time" && rest[index - 1] !== "--time").map((id) => this.findContainer(id));
+    for (const container of containers) if (container !== undefined) Object.assign(container, { running: false, restarting: false, exitCode: 0 }, this.endings.get(container.name));
+    return { exitCode: containers.includes(undefined) ? 1 : 0, stdout: "" };
   }
 
   private removeContainer(argumentsList: readonly string[]): DockerCommandResult {
@@ -368,7 +371,8 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
   private listContainers(argumentsList: readonly string[]): DockerCommandResult {
     const filter = argumentsList[argumentsList.indexOf("--filter") + 1] ?? "";
     if (filter.startsWith("volume=")) {
-      const users = [...this.containers.values()].filter((container) => `volume=${container.volume}` === filter);
+      const users = [...this.containers.values()].filter((container) => `volume=${container.volume}` === filter
+        && (argumentsList.includes("--all") || container.running || container.restarting));
       return { exitCode: 0, stdout: users.map((container) => `${container.name}\n`).join("") };
     }
     if (filter.startsWith("id=") || filter.startsWith("label=")) {
@@ -394,6 +398,10 @@ class FakeDockerAdapter implements ModelGatewayDockerAdapter {
     }
     if (this.malformedContainerInspection) return { exitCode: 0, stdout: "not-a-container-inspection" };
     if (format === "{{.Id}} {{.Config.Image}}") return { exitCode: 0, stdout: `${container.containerId} ${container.image}\n` };
+    if (format.includes(".State.ExitCode")) {
+      const status = container.restarting ? "restarting" : container.running ? "running" : "exited";
+      return { exitCode: 0, stdout: [container.containerId, `/${container.name}`, container.restart, status, container.exitCode ?? 0, container.outOfMemory ?? false, `${container.volume} `].join("|") };
+    }
     if (format.includes(".Config.Labels")) return { exitCode: 0, stdout: `${container.containerId} ${this.labelled.has(container.name) ? "1" : ""}\n` };
     // Docker leaves an empty Tmpfs out of its answer, and a template that names it then fails.
     if (format.includes(".HostConfig.Tmpfs") && container.tmpfs === undefined) return { exitCode: 1, stdout: "" };
@@ -4478,10 +4486,11 @@ for (const { label, answers, running, unfinished } of [
   adapter.accountFileExists = false;
   const record: InstallRecord = { ...emptyRecord(), agentKinds: ["claude"] };
   const run = adapter.run.bind(adapter);
-  const stop = ["container", "stop", fakeContainerId("teamclaude")];
+  const stop = ["container", "stop", fakeContainerId("teamclaude"), "--time", String(MODEL_GATEWAY_STOP_SECONDS.claude)];
   let stops = 0;
   adapter.run = (argumentsList, mode) => {
     if (argumentsList[1] !== "stop") return run(argumentsList, mode);
+    assert.deepEqual(argumentsList, stop);
     stops += 1;
     if (stops === 1) process.emit("SIGINT");
     return stops > 1 && answers ? run(argumentsList, mode) : Promise.resolve({ exitCode: 130, stdout: "" });
@@ -5615,4 +5624,166 @@ void test("a rerun on a gateway with only a paid key, or only the placeholder, l
     assert.equal(output.some(line => accounts.some(account =>
       [account.name, "accessToken" in account ? account.accessToken : account.apiKey].some(value => value !== undefined && line.includes(value)))), false);
   }));
+});
+
+/** All three gateways running and recorded, as the stop and start commands find them. */
+async function stoppable(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-gateway-stop-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state") };
+  const paths = resolveHostInstallPaths(environment, "");
+  const adapter = new FakeDockerAdapter();
+  adapter.syncWsl = () => Promise.resolve({ exitCode: 0, stdout: "" });
+  const claude = expectedContainer("teamclaude", TEAMCLAUDE_IMAGE, "teamclaude-data", "/data", [{ hostPort: 3456, containerPort: 3456 }]);
+  const codex = codexContainer();
+  const gemini = expectedContainer("cliproxyapi", GEMINI_IMAGE, "cliproxyapi-data", "/data", [{ hostPort: 8317, containerPort: 8317 }]);
+  for (const container of [claude, codex, gemini]) adapter.containers.set(container.name, container);
+  const entry = ({ name, image, volume, ports, containerId }: FakeContainer) => ({ kind: "container", name, image, volume, containerId, created: true,
+    ports: Object.values(ports).map(([binding]) => Number(binding!.HostPort)) }) as const;
+  const gateway = { balancers: ["claude", "codex", "gemini"], publicCaPath: teamClaudeCaPath(paths.cairnState), resources: [claude, codex, gemini].map(entry) } as NonNullable<InstallRecord["modelGateway"]>;
+  const save = (changes: Partial<typeof gateway>) => writeInstallRecord(paths.recordPath, { ...emptyRecord(), modelGateway: { ...gateway, ...changes } });
+  await save({});
+  const output: string[] = [];
+  const clock = new SteppedAdmissionClock();
+  const context: GatewayStopContext = { environment, adapter, clock, print: (line) => output.push(line), stdinIsTerminal: false, progress: { write: () => undefined, isTerminal: false },
+    probe: (_kind, port) => Promise.resolve([...adapter.containers.values()].some((container) => container.running && Object.values(container.ports).some(([binding]) => binding!.HostPort === String(port)))) };
+  /** The stop of the servers takes this long, and its Docker client ends early at the limit or at Ctrl+C. */
+  const stopTakes = (milliseconds: number, interrupt = false) => {
+    const run = adapter.run.bind(adapter);
+    adapter.run = async (argumentsList, mode, signal?: AbortSignal) => {
+      if (argumentsList[1] !== "stop" || !argumentsList.includes("-1")) return run(argumentsList, mode);
+      const before = [...adapter.containers.values()].map((container) => [container, container.running] as const);
+      const result = await run(argumentsList, mode);
+      if (interrupt) process.emit("SIGINT");
+      else clock.step(milliseconds);
+      if (signal?.aborted !== true && !interrupt) return result;
+      for (const [container, running] of before) if (container === codex && !interrupt) container.running = running;
+      return { exitCode: 1, stdout: "" };
+    };
+  };
+  return { adapter, claude, codex, gemini, entry, gateway, save, paths, output, clock, context, stopTakes };
+}
+
+type Stoppable = Awaited<ReturnType<typeof stoppable>>;
+const ALL_GATEWAYS = ["teamclaude", "codex-lb", "cliproxyapi"];
+const INTERRUPT_HINT = "If this is interrupted, run: cairn model-gateway start";
+const NOTHING_STOPPED = "Nothing was stopped. Do not stop WSL.";
+const CLEAN = [INTERRUPT_HINT, "You can stop WSL now."];
+const ALL_AGAIN = ["Running again: teamclaude, codex-lb, cliproxyapi.", "Run again: cairn model-gateway stop"];
+const upNow = ({ adapter }: Stoppable) => [...adapter.containers.values()].filter((container) => container.running || container.restarting).map((container) => container.name);
+/** The gateways each stop call named; a sign-in helper is stopped at once, and is no gateway. */
+const gatewayStops = ({ adapter }: Stoppable) => adapter.calls.map((call) => call.argumentsList).filter((args) => args[1] === "stop" && args.includes("-1"))
+  .map((args) => [...adapter.containers.values()].filter((container) => args.includes(container.containerId)).map((container) => container.name));
+
+type StopCase = Readonly<{
+  label: string;
+  arrange?: (gateway: Stoppable, t: TestContext) => Partial<GatewayStopContext> | void | Promise<Partial<GatewayStopContext> | void>;
+  args?: readonly string[];
+  code: number;
+  says: readonly string[];
+  /** What runs afterwards. */
+  up: readonly string[];
+  /** What the one stop call named; none means there was no stop call. */
+  stopped?: readonly string[];
+}>;
+
+const stopCases: readonly StopCase[] = [
+  { label: "closes all gateways, a slow codex-lb too", arrange: ({ stopTakes }) => stopTakes(56_000), code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "starts again after a server ended by the signal", arrange: ({ adapter }) => { adapter.endings.set("codex-lb", { exitCode: 143 }); }, code: 1,
+    says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 143).", ...ALL_AGAIN, "Data may be damaged: codex-lb."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "names a killed server that does not come back", code: 1, up: ALL_GATEWAYS, stopped: ALL_GATEWAYS,
+    arrange: ({ adapter, context }) => { adapter.endings.set("codex-lb", { exitCode: 137 }); return { probe: (kind, port, limit) => kind === "codex" ? Promise.resolve(false) : context.probe!(kind, port, limit) }; },
+    says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 137).", "Running again: teamclaude, cliproxyapi.", "Did not come back: codex-lb.", "Data may be damaged: codex-lb."] },
+  { label: "names a server that ran out of memory", arrange: ({ adapter }) => { adapter.endings.set("teamclaude", { outOfMemory: true }); }, code: 1,
+    says: [INTERRUPT_HINT, "teamclaude ran out of memory.", ...ALL_AGAIN, "Data may be damaged: teamclaude."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "does not call an unreadable server clean", arrange: ({ adapter, codex }) => { failDocker(adapter, (args) => args[1] === "inspect" && args.at(-1) === codex.containerId && !codex.running); },
+    code: 1, says: [INTERRUPT_HINT, "codex-lb could not be checked.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "leaves a server that is still closing at the deadline", arrange: ({ stopTakes }) => stopTakes(MODEL_GATEWAY_STOP_SECONDS.codex * 1000), code: 1,
+    says: [INTERRUPT_HINT, "codex-lb: Still closing. Do not stop WSL. Run cairn model-gateway start once it has ended.", "Running again: teamclaude, cliproxyapi."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "starts again when WSL cannot save its files", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve({ exitCode: 1, stdout: "" }); }, code: 1,
+    says: [INTERRUPT_HINT, "WSL could not save its files.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "is clean when nothing ran, and names a bad last end", arrange: ({ claude, codex, gemini }) => { for (const server of [claude, codex, gemini]) server.running = false; codex.exitCode = 1; }, code: 0,
+    args: ["stop"], says: ["codex-lb was already down (exit code 1).", "You can stop WSL now."], up: [] },
+  { label: "does not start a server that was down before", arrange: ({ adapter, gemini }) => { gemini.running = false; adapter.endings.set("codex-lb", { exitCode: 143 }); }, code: 1,
+    says: [INTERRUPT_HINT, "codex-lb did not close cleanly (exit code 143).", "Running again: teamclaude, codex-lb.", ALL_AGAIN[1]!, "Data may be damaged: codex-lb."],
+    up: ["teamclaude", "codex-lb"], stopped: ["teamclaude", "codex-lb"] },
+  { label: "stops a restart loop without judging it", arrange: ({ adapter, gemini }) => { Object.assign(gemini, { running: false, restarting: true }); adapter.endings.set("cliproxyapi", { exitCode: 1 }); }, code: 0,
+    says: [INTERRUPT_HINT, "Kept restarting, not checked: cliproxyapi.", "You can stop WSL now."], up: [], stopped: ALL_GATEWAYS },
+  { label: "stops an owner's container by its name", arrange: ({ save, gateway }) => save({ resources: gateway.resources.map((entry) => entry.name === "codex-lb" ? { ...entry, containerId: "f".repeat(64), created: false } : entry) }),
+    code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "stops a Gemini that is no longer selected", arrange: ({ save }) => save({ balancers: ["claude", "codex"] }), code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "names a recorded server that is gone", arrange: ({ adapter }) => { adapter.containers.delete("cliproxyapi"); }, code: 0,
+    says: ["cliproxyapi is gone.", ...CLEAN], up: [], stopped: ["teamclaude", "codex-lb"] },
+  { label: "refuses a record without a server", arrange: ({ save }) => save({ resources: [{ kind: "volume", name: "teamclaude-data", created: true }] }), code: 1,
+    says: ["No gateway server is here.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "refuses a foreign container on a gateway volume", arrange: ({ adapter, codex }) => { adapter.containers.set("mine", { ...codex, name: "mine", containerId: "e".repeat(64) }); }, code: 1,
+    says: ["mine uses the gateway volume codex-lb-data. Stop it first.", NOTHING_STOPPED], up: [...ALL_GATEWAYS, "mine"] },
+  { label: "refuses while a TeamClaude update is open", arrange: ({ save, claude }) => save({ move: { step: "stopping", oldId: claude.containerId, oldImage: "old:1", oldDigest: "old@sha256:1", newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } }),
+    code: 1, says: ["A TeamClaude update is not finished. Run: cairn model-gateway update", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "refuses while another run holds the lock", arrange: async ({ paths }, t) => {
+    const attempt = await tryTakeRunLock(paths.lockPath, "another run");
+    assert.equal(attempt.kind, "held");
+    t.after(() => { if (attempt.kind === "held") attempt.lock.release(); });
+  }, code: 1, says: ["Model gateway is busy.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "ends a Docker check that never answers", arrange: ({ clock }) => ({ adapter: createModelGatewayDockerAdapter("win32", (_program, _args, _mode, signal) => new Promise((resolve) => {
+      const end = () => resolve({ exitCode: 1, stdout: "" });
+      // With no limit on the check it answers, and the stop goes on.
+      if (signal === undefined) return resolve({ exitCode: 0, stdout: "1" });
+      if (signal.aborted) return end();
+      signal.addEventListener("abort", end);
+      clock.step(60_000);
+    })) }), code: 1, says: ["Docker is missing or unreachable. Native Docker: exit 1 (no server version). WSL Docker: exit 1 (no server version).", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "sends no second stop after Ctrl+C and starts again", arrange: ({ stopTakes }) => stopTakes(0, true), code: 1, says: [INTERRUPT_HINT, "Interrupted.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "names a server that WSL will not bring back", arrange: ({ codex }) => { codex.restart = "unless-stopped"; }, code: 0,
+    says: [...CLEAN, "codex-lb: run cairn model-gateway start when WSL is back."], up: [], stopped: ALL_GATEWAYS },
+  { label: "says nothing of WSL when Docker is not in it", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve(undefined); }, code: 0,
+    says: [INTERRUPT_HINT, "Gateways stopped.", "Start them with: cairn model-gateway start"], up: [], stopped: ALL_GATEWAYS },
+  { label: "stops a running sign-in helper first", arrange: async ({ adapter, claude, entry, gateway, save }) => {
+    const helper = { ...claude, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {} };
+    adapter.containers.set(helper.name, helper);
+    await save({ resources: [...gateway.resources, entry(helper)] });
+  }, code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "asks before it stops anything", args: ["stop"], arrange: () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), code: 1,
+    says: ["Requests through the gateways fail until they run again.", "Not confirmed.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+  { label: "needs --yes without a terminal", args: ["stop"], code: 1, says: ["Add --yes to run without a terminal.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+];
+
+for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped } of stopCases) {
+  void test(`gateway stop ${label}`, async (t) => {
+    const gateway = await stoppable(t);
+    const changes = await arrange?.(gateway, t);
+    assert.equal(await runModelGatewayStopCommand(args, { ...gateway.context, ...changes }), code, gateway.output.join("\n"));
+    assert.deepEqual(gateway.output, says);
+    assert.deepEqual(upNow(gateway), up);
+    assert.deepEqual(gatewayStops(gateway), stopped === undefined ? [] : [stopped]);
+  });
+}
+
+for (const { label, silent, code, says } of [
+  { label: "brings every server back and waits for its answer", silent: undefined, code: 0, says: "Running: teamclaude, codex-lb, cliproxyapi." },
+  { label: "names a server that never answers", silent: "gemini", code: 1, says: "No answer from: cliproxyapi." },
+]) void test(`gateway start ${label}`, async (t) => {
+  const gateway = await stoppable(t);
+  for (const container of gateway.adapter.containers.values()) container.running = false;
+  const asked = new Set<string>();
+  const probe: GatewayStopContext["probe"] = (kind, port, limit) => {
+    const first = !asked.has(kind);
+    asked.add(kind);
+    return first || kind === silent ? Promise.resolve(false) : gateway.context.probe!(kind, port, limit);
+  };
+  assert.equal(await runModelGatewayStopCommand(["start"], { ...gateway.context, probe }), code);
+  assert.deepEqual(gateway.output, [says]);
+  assert.deepEqual(upNow(gateway), ALL_GATEWAYS);
+});
+
+void test("the files of WSL are saved through wsl.exe, and only when Docker runs there", async () => {
+  for (const native of [false, true]) {
+    const calls: string[] = [];
+    const adapter = createModelGatewayDockerAdapter("win32", (program, argumentsList) => {
+      calls.push([program, ...argumentsList].join(" "));
+      return Promise.resolve(program === "docker" && !native ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: "27.0" });
+    });
+    assert.equal((await adapter.syncWsl!())?.exitCode, native ? undefined : 0);
+    assert.equal(calls.includes("wsl.exe --exec sync"), !native);
+  }
 });
