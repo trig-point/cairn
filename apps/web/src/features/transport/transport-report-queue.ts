@@ -43,13 +43,11 @@ export function createTransportReportQueue(clock: ReportClock, warn: () => void)
   const pending = new Map<string, Entry>();
   let carrier: ((payload: string) => void) | undefined;
   let awaiting: Entry | undefined;
-
   const remove = (requestId: string, entry: Entry): void => {
     pending.delete(requestId);
     if (entry.timer !== undefined) clock.clearTimeout(entry.timer);
     if (awaiting === entry) awaiting = undefined;
   };
-
   const pump = (): void => {
     const now = clock.now();
     if (awaiting !== undefined && now >= Math.min(awaiting.retryAt, awaiting.expires)) awaiting = undefined;

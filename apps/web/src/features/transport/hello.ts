@@ -74,9 +74,11 @@ export async function probeSidecarReachability(
   const signal = sessionSignal === undefined ? controller.signal : AbortSignal.any([controller.signal, sessionSignal]);
   if (signal.aborted) return { reading: "unreachable", status };
   const deadline = setTimeout(() => controller.abort(), SIDECAR_REACHABILITY_TIMEOUT_MS);
-  const expired = Promise.withResolvers<SidecarReachability>();
-  const onAbort = (): void => expired.resolve("unreachable");
-  signal.addEventListener("abort", onAbort, { once: true });
+  let onAbort: (() => void) | undefined;
+  const expired = new Promise<SidecarReachability>((resolve) => {
+    onAbort = () => resolve("unreachable");
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
   const read = async (): Promise<SidecarReachability> => {
     try {
       const healthUrl = new URL(SIDECAR_HEALTHZ_PATH, new URL(socketUrl, pageOrigin));
@@ -105,10 +107,10 @@ export async function probeSidecarReachability(
     }
   };
   try {
-    return { reading: await Promise.race([read(), expired.promise]), status };
+    return { reading: await Promise.race([read(), expired]), status };
   } finally {
     clearTimeout(deadline);
-    signal.removeEventListener("abort", onAbort);
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
   }
 }
 

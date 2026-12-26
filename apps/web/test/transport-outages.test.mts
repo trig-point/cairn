@@ -39,7 +39,7 @@ function setup(status: SidecarHealthStatus | (() => SidecarHealthStatus | Promis
     for (;;) {
       const next = [...timers].sort((left, right) => left[1].due - right[1].due)[0];
       if (next === undefined || next[1].due > target) break;
-      now = next[1].due;
+      now = Math.max(now, next[1].due);
       timers.delete(next[0]);
       next[1].callback();
     }
@@ -56,7 +56,7 @@ function setup(status: SidecarHealthStatus | (() => SidecarHealthStatus | Promis
   };
   subscribe();
   terminal.authenticated();
-  return { reporter, fleet, terminal, endpoint, subscribe, step, reports, probes, warnings, ack, recoverTerminal };
+  return { reporter, fleet, terminal, endpoint, subscribe, step, reports, probes, warnings, ack, recoverTerminal, delayTimers: (ms: number) => { now += ms; } };
 }
 
 void test("together losses share one report with fleet source and the first recovery time", async () => {
@@ -74,6 +74,19 @@ void test("together losses share one report with fleet source and the first reco
   assert.partialDeepStrictEqual(run.reports[0], {
     source: "fleet", startedAtMs: 1_000_000, durationMs: 1_000, closeCode: 1006, closeReason: "redacted",
   });
+});
+
+void test("a sibling cannot join after recovery even when the timer is delayed", async () => {
+  const run = setup();
+  run.terminal.lost();
+  run.terminal.authenticated();
+  run.delayTimers(2_000);
+  run.fleet.lost();
+  run.subscribe();
+  await run.step(2_000);
+  run.ack(0);
+  assert.deepEqual(run.reports.map(({ source }) => source), ["terminal", "fleet"]);
+  assert.notEqual(run.reports[0]?.requestId, run.reports[1]?.requestId);
 });
 
 void test("a sibling lost ten seconds later needs endpoint evidence to join", async () => {

@@ -51,7 +51,6 @@ export function createTransportReporter(env: ReportClock & {
   let lifetime = new AbortController();
   let answerNumber = 0;
   let carrier: SocketState | undefined;
-
   const cancelRecovery = (state: SocketState): void => {
     if (state.recovery !== undefined) env.clearTimeout(state.recovery.timer);
     state.recovery = undefined;
@@ -68,7 +67,6 @@ export function createTransportReporter(env: ReportClock & {
     queue?.clear();
     queue = undefined;
   };
-
   return {
     socket(endpoint: string, source: Source, accessSession = false) {
       const state: SocketState = { authenticated: false, answered: 0 };
@@ -108,7 +106,6 @@ export function createTransportReporter(env: ReportClock & {
         };
         state.recovery = { at: recovered, complete, timer: env.setTimeout(() => run(complete), RECOVERY_HOLD_MS) };
       };
-
       return {
         authenticated: () => run(authenticated),
         subscribed: (capable: boolean, send: (payload: string) => void) => run(() => {
@@ -123,9 +120,11 @@ export function createTransportReporter(env: ReportClock & {
         }),
         answered: () => run(() => { if (state.authenticated) state.answered = ++answerNumber; }),
         lost: (event?: Pick<CloseEvent, "code" | "reason">) => run(() => {
-          const recovery = state.recovery;
+          const started = env.now();
+          const due = [...sockets].flatMap(({ recovery }) => recovery !== undefined
+            && started - recovery.at >= RECOVERY_HOLD_MS ? [recovery] : []);
+          due.sort((left, right) => left.at - right.at).forEach(({ complete }) => complete());
           disconnect();
-          if (recovery !== undefined && env.now() - recovery.at >= RECOVERY_HOLD_MS) recovery.complete();
           const wasAuthenticated = state.authenticated;
           state.authenticated = false;
           if (queue === undefined) return;
@@ -137,7 +136,6 @@ export function createTransportReporter(env: ReportClock & {
             return;
           }
           if (!wasAuthenticated) return;
-          const started = env.now();
           const offline = env.offline();
           let outage = [...open].reverse().find((candidate) => candidate.endpoint === endpoint
             && state.answered <= candidate.answerCutoff
