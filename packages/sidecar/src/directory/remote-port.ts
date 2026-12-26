@@ -279,8 +279,8 @@ export class RemoteDirectoryResolver implements DirectoryResolverPort {
 
   public async resolve(message: DirectoryResolveMessage): Promise<ServerMessage> {
     const found = await this.lookUp(message);
-    return resolveResponse(message, "reason" in found && found.reason === FOLDER_UNASKED ? { reason: "invalid" }
-      : found as Exclude<FolderLookup, Readonly<{ reason: typeof FOLDER_UNASKED }>>);
+    if (!("reason" in found)) return resolveResponse(message, found);
+    return resolveResponse(message, { reason: found.reason === FOLDER_UNASKED ? "invalid" : found.reason });
   }
 
   /** Like `resolve`, keeping apart a machine that could not be asked. */
