@@ -92,7 +92,7 @@ function frameOf(data: RawData): Record<string, unknown> {
   return JSON.parse(decodeSocketText(data)) as Record<string, unknown>;
 }
 
-function agentList(status: string, extra?: readonly RawAgentSnapshot[]): string {
+function agentList(status: string, extra?: readonly RawAgentSnapshot[], interactiveReady?: boolean): string {
   return serializeFrame({
     type: "connector.feed",
     event: {
@@ -102,6 +102,7 @@ function agentList(status: string, extra?: readonly RawAgentSnapshot[]): string 
         terminal_id: "lane-target-terminal", agent_status: status, agent: "claude", name: "lane-target",
         agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: SESSION_ID },
         pane_id: PANE_ID, workspace_id: "lane-target-workspace",
+        ...(interactiveReady === undefined ? {} : { interactive_ready: interactiveReady }),
         ...(extra === undefined ? {} : { role: "orchestrator" }),
       }, ...extra ?? []],
     },
@@ -149,6 +150,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     parentSet?: true;
     closesLanes?: true;
     screenOf?: (paneId: string) => string | undefined;
+    interactiveReady?: boolean;
     terminalPane?: true;
     savedLanes?: readonly (object | undefined)[];
     killTiming?: Partial<CairnConfig["kill"]>;
@@ -301,7 +303,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     await waitFor(() => fenceRequested, "the lane machine's fence request");
-    control.send(agentList("idle"));
+    control.send(agentList("idle", undefined, report?.interactiveReady));
     return control;
   };
   const control = await openControl("lane-control");
@@ -1803,10 +1805,17 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, receipt.attemptId)).status, "written");
 });
 
-void test("a report to an idle agent whose screen holds a draft waits and is not typed", async (context) => {
-  const draft = await readFile(new URL("./fixtures/prompt/claude-mac-typed-suggestion-ansi.txt", import.meta.url), "utf8");
-  const world = await startWorld(context, undefined, { screenOf: () => draft });
+void test("a report is held for a ready idle agent with a draft even when the feed says waiting", async (context) => {
+  const draft = await readFile(new URL("./fixtures/prompt/claude-2.1.358-windows-named-draft-ansi.txt", import.meta.url), "utf8");
+  const world = await startWorld(context, undefined, { screenOf: () => draft, interactiveReady: true });
   const lane = await openLane(world, undefined, OTHER_SECRET, ["report.queued"]);
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "lane-feed" }));
+  const state = () => lane.messages.findLast(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  await waitFor(() => {
+    const observed = state();
+    return observed?.type === "agent.state" && (observed.state === "waiting" || observed.unknownReason === "prompt-unrecognized");
+  }, "the feed read the draft");
+  assert.partialDeepStrictEqual(state(), { state: "waiting", questionId: null });
   laneReport(lane, "00000021");
   const typed = () => world.actionRequests.some(request => request.action === "agent.prompt");
   await waitFor(() => typed() || lane.messages.some(message => message.type === "report.status" && message.held === true), "the report is held or typed");

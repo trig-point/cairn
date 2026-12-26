@@ -68,6 +68,7 @@ export function readFleet(
   stampBlockOf: (nodeId: string) => StampBlock | undefined,
   machineNameFor: (nodeId: string) => string | undefined = () => undefined,
   isConnected: (nodeId: string) => boolean = () => false,
+  { screenOnly = false }: { screenOnly?: boolean } = {},
 ): FleetReading {
   const fresh = new Set<string>();
   const stamping = new Set<string>();
@@ -91,14 +92,17 @@ export function readFleet(
     if (block === undefined) stamping.add(nodeId);
     else silent(nodeId, block);
   }
-  const roster = fresh.size === 0 ? [] : feed.getRoster({ completedOnly: true }).filter(({ nodeId }) => fresh.has(nodeId));
+  const roster = fresh.size === 0 ? [] : feed.getRoster({ completedOnly: true, screenOnly }).filter(({ nodeId }) => fresh.has(nodeId));
   return { roster, stamping, notReporting };
 }
 
 /** Reads the lanes with the host's own sources. The host runs this code, so it is always on; a remote machine has a protocol only while it is connected. */
-export function fleetReader(feed: Parameters<typeof readFleet>[0], sources: StampSources, machineNameFor: (nodeId: string) => string | undefined): () => FleetReading {
+export function fleetReader(
+  feed: Parameters<typeof readFleet>[0], sources: StampSources, machineNameFor: (nodeId: string) => string | undefined,
+  options?: Parameters<typeof readFleet>[4],
+): () => FleetReading {
   const isConnected = (nodeId: string) => nodeId === sources.hostNodeId || sources.protocolOf(nodeId) !== undefined;
-  return () => readFleet(feed, stampCheck(sources), machineNameFor, isConnected);
+  return () => readFleet(feed, stampCheck(sources), machineNameFor, isConnected, options);
 }
 
 /** Finds the one issue a ticket key names across every tracked project, or undefined when none or several do. */
