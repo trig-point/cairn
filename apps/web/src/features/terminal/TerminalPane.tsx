@@ -6,6 +6,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import * as xtermModule from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useOptionalAuth } from "../../app/auth.ts";
+import type { TerminalConnectionFailure } from "../../shared/ui/terminal-failure-notice.tsx";
 
 import {
   createTerminalAdapter,
@@ -29,11 +30,15 @@ import {
   type PaneMachineFailure,
   type PaneMachineState,
   type PaneLeaseReading,
+  DISPLAY_FAILURE,
+  formatMachineFailure,
+  formatSocketFailure,
   holderResizePending,
   paneLeaseChangedEvent,
   paneNotConnected,
   resizeRefusalShown,
   resizeReplyMatches,
+  visiblePaneSendFailure,
   watchdogDetachNotFound,
 } from "./state-machine.ts";
 import type { PaneFrameEpochReason } from "./reducer.ts";
@@ -81,7 +86,6 @@ import {
 
 const PANE_STREAM_STALL_WINDOW_MS = 60_000;
 const PANE_RESIZE_REPLY_TIMEOUT_MS = 5_000;
-const TERMINAL_CONNECTION_ERROR = "Terminal stream is unavailable.";
 const CONNECTOR_WAIT_NOTICE = "Waiting for this machine's connector to reconnect.";
 const CONNECTOR_WAIT_OVERDUE_NOTICE = `Connector not back after ${String(
   CLIENT_HELLO_TIMEOUT_MILLISECONDS / 1_000,
@@ -98,6 +102,7 @@ export interface UseTerminalPaneOptions extends PaneConnectionConfig {
   /** An Access session proves itself on the upgrade, so the pane socket dials with no token. */
   readonly credentialless?: boolean;
   readonly enabled?: boolean;
+  readonly inputPaused?: boolean;
   /**
    * False while the machine has no connector to stream from. The pane then holds its dial and says
    * it is waiting, and attaches once this turns true. Omitted reads as ready.
@@ -141,7 +146,7 @@ export interface UseTerminalPaneResult {
   readonly paneContent: React.JSX.Element;
   /** The touch key row for the page to place; null without a touch screen. */
   readonly keyRow: React.JSX.Element | null;
-  readonly protocolError: string | null;
+  readonly protocolError: TerminalConnectionFailure | string | null;
   /** The stream has failed long enough to show the failure; `retry` reopens it at once. */
   readonly notConnected: boolean;
   readonly retry: () => void;
@@ -361,51 +366,11 @@ function pressRowKey(
   });
 }
 
-function formatMachineFailure(failure: PaneMachineFailure): string {
-  if (failure === "hello-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Hello send failed.`;
-  }
-  if (failure === "parse-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Parse failed.`;
-  }
-  if (failure === "ack-mismatch") {
-    return `${TERMINAL_CONNECTION_ERROR} Hello acknowledgement mismatch.`;
-  }
-  if (failure === "version-mismatch") {
-    return `${TERMINAL_CONNECTION_ERROR} Hello protocol version mismatch.`;
-  }
-  if (failure === "server-error") {
-    return `${TERMINAL_CONNECTION_ERROR} Server error.`;
-  }
-  if (failure === "terminal-creation-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Terminal creation failed.`;
-  }
-  if (failure === "attach-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Attach send failed.`;
-  }
-  if (failure === "detach-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Detach send failed.`;
-  }
-  if (failure === "resize-send-failed") {
-    return `${TERMINAL_CONNECTION_ERROR} Resize send failed.`;
-  }
-  if (failure === "reconnect-disabled") {
-    return `${TERMINAL_CONNECTION_ERROR} Reconnect is disabled.`;
-  }
-  if (failure === "reconnect-exhausted") {
-    return `${TERMINAL_CONNECTION_ERROR} Reconnect attempts exhausted.`;
-  }
-  if (failure === "frame-too-large") {
-    return `${TERMINAL_CONNECTION_ERROR} A frame was too large to send.`;
-  }
-  return `${TERMINAL_CONNECTION_ERROR} Socket connection failed.`;
-}
-
-function formatSocketFailure(failure: SidecarSocketFailure): string {
-  if (failure.type === "server-error") {
-    return `${TERMINAL_CONNECTION_ERROR} Server error (${failure.code}): ${failure.message}`;
-  }
-  return formatMachineFailure(failure.type);
+function paneNotice(frameState: PaneMachineState["connectionState"], failure: TerminalConnectionFailure | null,
+  waitingForConnector: boolean, connectorWaitOverdue: boolean) {
+  if (failure === DISPLAY_FAILURE) return { frameState: "detached" as const, protocolError: failure };
+  const waiting = connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE;
+  return { frameState, protocolError: waitingForConnector ? waiting : failure };
 }
 
 function machineFailureForSocket(failure: SidecarSocketFailure): PaneMachineFailure {
@@ -460,6 +425,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     token,
     credentialless,
     enabled,
+    inputPaused = false,
     machineReady,
     reconnect,
     reconnectDelayMs,
@@ -470,8 +436,27 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     nativeColumns,
     harness,
   } = options;
+  const inputPausedRef = useRef(inputPaused);
+  useLayoutEffect(() => { inputPausedRef.current = inputPaused; }, [inputPaused]);
   const wireRef = useRef(options.wire);
   wireRef.current = options.wire;
+  useEffect(() => {
+    const preventFileNavigation = (event: DragEvent): void => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    };
+    const rejectFileDragOutsideTargets = (event: DragEvent): void => {
+      if (!event.defaultPrevented && event.dataTransfer?.types.includes("Files")) {
+        event.dataTransfer.dropEffect = "none";
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", rejectFileDragOutsideTargets);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", rejectFileDragOutsideTargets);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
   const coarsePointer = useCoarsePointer();
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const stickyCtrlRef = useRef<StickyCtrl | undefined>(undefined);
@@ -480,10 +465,10 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const createdTerminalRef = useRef<xtermModule.Terminal | undefined>(undefined);
   const terminalHostElementRef = useRef<HTMLDivElement | null>(null);
   const composedInputRef = useRef<ComposedInput>(NO_COMPOSED_INPUT);
-  // A new target agent or pane, or the row hiding, lets Ctrl go.
+  // A control key held before a pause must not reach the resumed pane.
   useEffect(() => {
     stickyCtrl.release();
-  }, [coarsePointer, nodeId, occurrenceId, paneId, sessionId, stickyCtrl]);
+  }, [coarsePointer, inputPaused, nodeId, occurrenceId, paneId, sessionId, stickyCtrl]);
   useEffect(
     () => releaseCtrlOnLeavingPane(ctrlHeld, () => terminalHostElementRef.current?.parentElement, stickyCtrl.release),
     [ctrlHeld, stickyCtrl],
@@ -537,7 +522,10 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   useEffect(() => terminalFontSizeStore.subscribe(() => {
     terminalAdapterRef.current?.setFontSize(terminalFontSizeStore.getSize());
   }), [terminalFontSizeStore]);
-  const [protocolError, setProtocolError] = useState<string | null>(null);
+  const [protocolError, setProtocolError] = useState<TerminalConnectionFailure | null>(null);
+  const reportConnectionFailure = useCallback((failure: TerminalConnectionFailure | null): void => {
+    setProtocolError((previous) => previous === DISPLAY_FAILURE ? previous : failure);
+  }, []);
 
   // Passive like the controller's retarget below, so both move in one flush and no keystroke falls between them.
   useEffect(() => {
@@ -705,6 +693,10 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         && transition.frame?.outcome === "applied")) {
       quietStreamCheckStartedRef.current = false;
     }
+    if (previousState.attachCount !== currentState.attachCount || event.type === "config-changed"
+      || event.type === "retry") {
+      reportConnectionFailure(null);
+    }
     if (transition.frame?.outcome === "applied") {
       if (event.type === "server-message" && event.message.type === "pane.snapshot") {
         if (watchdogOwnsWakeProbeRef.current) resetWakeProbe();
@@ -712,32 +704,21 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         wakeProbe.noteLiveFrame();
       }
       restartStallTimerRef.current?.();
-      if (transition.frame.reset) setProtocolError(null);
+      if (transition.frame.reset) reportConnectionFailure(null);
     }
     if (currentState.note === "frame-too-large"
       || currentState.note === "reconnect-exhausted"
       || currentState.note === "reconnect-disabled") {
-      setProtocolError(formatMachineFailure(currentState.note));
-    }
-    if (
-      event.type === "socket-authenticated"
-      || (event.type === "socket-status" && event.status === "authenticated")
-    ) {
-      setProtocolError(null);
+      reportConnectionFailure(formatMachineFailure(currentState.note));
     }
 
-    if (
-      currentState.note === "attach-send-failed"
-      || currentState.note === "detach-send-failed"
-      || currentState.note === "resize-send-failed"
-    ) {
-      setProtocolError(formatMachineFailure(currentState.note));
-    }
+    const sendFailure = visiblePaneSendFailure(currentState);
+    if (sendFailure !== undefined) reportConnectionFailure(formatMachineFailure(sendFailure));
 
     if (previousState !== currentState) {
       setMachineState(currentState);
     }
-  }, [resetWakeProbe, wakeProbe]);
+  }, [reportConnectionFailure, resetWakeProbe, wakeProbe]);
 
   // A page whose window kept the focus is told by nothing else that the operator is back at it. An
   // unanswered size waits, and a "reverted" one is not sent again against the window that holds the shell.
@@ -850,7 +831,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     if (failure.type !== "server-error" || currentState === undefined
       || (!holderResizePending(currentState, failure.requestId)
         && !watchdogDetachNotFound(currentState, failure.code, failure.requestId))) {
-      setProtocolError(formatSocketFailure(failure));
+      reportConnectionFailure(formatSocketFailure(failure));
     }
     const nativeGeometry = nativeGeometryRef.current;
     handleMachineEvent({
@@ -864,7 +845,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
           }
         : {}),
     });
-  }, [handleMachineEvent, wakeProbe]);
+  }, [handleMachineEvent, reportConnectionFailure, wakeProbe]);
 
   const resizeRequestId = machineState.latestResizeSend?.requestId;
   const awaitingResize = holderResizePending(machineState, resizeRequestId);
@@ -912,7 +893,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
   const handleTerminalCreationFailure = useCallback((): void => {
     pendingFramesRef.current = [];
     pendingTerminalResetRef.current = false;
-    setProtocolError(formatMachineFailure("terminal-creation-failed"));
+    setProtocolError(DISPLAY_FAILURE);
     handleMachineEvent({ type: "terminal-creation-failed" });
   }, [handleMachineEvent]);
 
@@ -1031,6 +1012,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     }
     if (wireRef.current !== undefined) terminalAdapter.shrinkToFrames();
     terminalAdapterRef.current = terminalAdapter;
+    setProtocolError((previous) => previous === DISPLAY_FAILURE ? null : previous);
     createdTerminalRef.current = createdTerminal;
     composedInputRef.current = trackComposedInput(createdTerminal?.textarea, stickyCtrl);
     terminalDataSubscriptionRef.current = terminalAdapter.onData(handleTerminalData);
@@ -1077,6 +1059,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
         host: terminalHost,
         terminal: createdTerminal,
         clipboard: browserClipboard,
+        canStartPaste: () => !inputPausedRef.current,
         // Frames are redrawn screens, so xterm never sees the pane turn bracketed paste on; both
         // pages bracket every paste.
         bracketed: () => true,
@@ -1133,6 +1116,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     onAuthenticated: handleSocketAuthenticated,
     onFailure: handleSocketFailure,
     onMessage: handleSocketMessage,
+    onOpen: () => reportConnectionFailure(null),
     onReconnectAttempt: setSocketAttempts,
     signInExpiry,
     ...(enabled === undefined && machineReady === undefined
@@ -1286,11 +1270,11 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     }
   }, [handleMachineEvent, nodeId, occurrenceId, paneId, sessionId]);
 
-  const currentFrameState = machineState.connectionState;
+  const notice = paneNotice(machineState.connectionState, protocolError, waitingForConnector, connectorWaitOverdue);
   const keyRow = touchKeyRow(coarsePointer, harness, ctrlHeld, handleRowKey);
   const paneContent = (
     <TerminalPaneContent
-      frameState={currentFrameState}
+      frameState={notice.frameState}
       epochReason={machineState.epochReason}
       terminalHostRef={attachTerminalHost}
       onTerminalKeyDown={handleTerminalFontSizeKeyDown}
@@ -1303,15 +1287,12 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
 
   return {
     connectionState: machineState.connectionState,
-    frameState: currentFrameState,
+    ...notice,
     droppedOutput: machineState.droppedOutput,
     epochReason: machineState.epochReason,
     scrollbackLabel,
     paneContent,
     keyRow,
-    protocolError: waitingForConnector
-      ? connectorWaitOverdue ? CONNECTOR_WAIT_OVERDUE_NOTICE : CONNECTOR_WAIT_NOTICE
-      : protocolError,
     notConnected: !waitingForConnector && paneNotConnected(machineState, socketAttempts),
     retry,
   };

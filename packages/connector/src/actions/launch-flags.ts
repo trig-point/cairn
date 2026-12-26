@@ -43,7 +43,9 @@ export type StandardLaunchRoute = Readonly<{ accepted: true; flags: readonly str
 
 export type GeminiGatewayLaunchRoute = Readonly<{ accepted: true; flags: readonly string[]; childEnv: GeminiChildEnvironment;
   managedRoute: ManagedRoute; gateway?: true; release?: never; recordSession?: never; settle?: never; verifySettings?: never; resumesRecorded?: () => void;
-  verify: () => Promise<StartRefusalCause | undefined> }>;
+  verify: () => Promise<StartRefusalCause | undefined>;
+  /** Windows: the launch folder this start protected, so that its launcher does not protect it again. */
+  launchRoot?: string }>;
 
 export type LaunchRouteOutcome =
   | StandardLaunchRoute

@@ -1,5 +1,7 @@
+import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
-import { paidAccount, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
+import { PaidPaneReader } from "../src/model-gateway/paid-panes.ts";
+import { recordedPaidKey, paidConversationsPath, writePaidHook } from "../src/paid-conversations.ts";
 import { Worker } from "node:worker_threads";
 import { writeCodexDefault } from "../src/model-gateway/codex-default.ts";
 import { channel } from "node:diagnostics_channel";
@@ -1090,14 +1092,10 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(route.report("gemini"), { route: "unusable", reason: "gateway-key-unsafe" });
   chmodSync(paths.keyPath, 0o600);
-  const windows = new GatewayLaunchRoute({ ...options, platform: "win32", windowsPrivacy: {
-    fileIsPrivate: () => Promise.resolve(true), makePrivateDirectory: () => Promise.resolve(true),
-    writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
-  } });
-  await windows.prepare();
-  assert.deepEqual(windows.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
-  assert.partialDeepStrictEqual(await windows.launchArgs("gemini", "pane"),
-    { accepted: false, startCause: "Gemini gateway does not support Windows yet." });
+  const elsewhere = new GatewayLaunchRoute({ ...options, platform: "freebsd" });
+  assert.deepEqual(elsewhere.report("gemini"), { route: "unusable", reason: "gemini-marked-platform-unsupported" });
+  assert.partialDeepStrictEqual(await elsewhere.launchArgs("gemini", "pane"),
+    { accepted: false, startCause: "Gemini gateway needs macOS, Linux or Windows." });
 });
 
 type GeminiMachine = Readonly<{ platform?: NodeJS.Platform; registered?: string | undefined; onboarding?: string;
@@ -1133,7 +1131,7 @@ void test("the reported Gemini route names what is wrong with agy, as the start 
 
 void test("each reason this machine refuses a Gemini gateway start has its own cause", async context => {
   for (const [name, machine, expected] of [
-    ["Windows", { platform: "win32" }, { startCause: "Gemini gateway does not support Windows yet." }],
+    ["another system", { platform: "freebsd" }, { startCause: "Gemini gateway needs macOS, Linux or Windows." }],
     ["agy path", { registered: undefined }, { startCause: "agy path is not registered." }],
     ["no first-run file", { onboarding: "" }, { code: "gemini-never-opened" }],
     ["first run unfinished", { onboarding: '{"onboardingComplete":false}' }, { code: "gemini-never-opened" }],
@@ -1817,7 +1815,7 @@ void test("the paid hook marks the pane only for a session on record, and stops 
     const row = `${sessionId} ${event} ${source} ${name}`;
     const ran = await run(sessionId, event, source, name);
     assert.deepEqual([ran.code, ran.said, ran.blocked], [0, said, said !== ""], row);
-    assert.deepEqual([paidAccount(folder, sessionId), existsSync(marker)], [recorded, marked], row);
+    assert.deepEqual([recordedPaidKey(folder, sessionId), existsSync(marker)], [recorded, marked], row);
   }
   const blocked = join(paths.root, "a-file");
   writeFileSync(blocked, "");
@@ -1892,61 +1890,117 @@ void test("a paid lane's port names its key only while its marker is there, also
   assert.equal(existsSync(join(`${paths.routeDirectory}.ran`, basename(resumed.flags[1] ?? ""))), false);
 });
 
-void test("the feed marks a Claude as paid from its pane's settings and its recorded session, and no other", async (context) => {
+void test("a row is paid only where the process in its pane now was started on the recorded key", async (context) => {
   const paths = scratch(context);
-  const open = paidRoute(context, paths, 18456);
-  let route = open();
-  const paid = await route.launchArgs("work", "claude", "w1:p1");
-  assert.ok(paid.accepted);
-  assert.ok((await route.launchArgs(null, "claude", "w1:p2")).accepted);
-  const marker = join(`${paths.routeDirectory}.ran`, basename(paid.flags[1] ?? ""));
   const recorded = "11111111-1111-4111-8111-111111111111";
-  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
-  writeFileSync(join(paidConversationsPath(paths.root), recorded), "work");
-  const marks = () => {
-    const rows = [["w1:p1", recorded], ["w1:p1", "22222222-2222-4222-8222-222222222222"], ["w1:p2", recorded]] as const;
-    const listed: RawFeedEvent = { event: "agent.list", agents: rows.map(([pane, value]) =>
-      ({ ...agentIn(pane), agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value } })) };
-    let carried: (string | undefined)[] = [];
-    route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
-      if (event.event === "agent.list") carried = event.agents.map((agent) => agent.paid_key);
-    }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
-    return carried;
+  const conversations = paidConversationsPath(paths.root);
+  mkdirSync(conversations, { recursive: true });
+  writeFileSync(join(conversations, recorded), "work");
+  const settings = (name: string, content: object) => {
+    writeFileSync(join(paths.root, name), JSON.stringify(content));
+    return join(paths.root, name);
   };
-  assert.deepEqual(marks(), ["work", undefined, undefined], "before its marker: the record alone says which key");
-  mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, "");
-  assert.deepEqual(marks(), ["work", undefined, undefined]);
-
-  paid.settle?.();
-  for (const held of [true, false]) {
-    route.stop();
-    const holder = createServer().listen(portOf(paid.flags), "127.0.0.1");
-    await once(holder, "listening");
-    if (!held) await new Promise((done) => holder.close(done));
-    route = open();
-    route.recover();
-    await route.prepare();
-    assert.deepEqual(marks(), ["work", undefined, undefined], held ? "a port that cannot reopen keeps its key" : "reopened");
-    if (held) await new Promise((done) => holder.close(done));
-  }
+  const paid = settings("paid.json", { cairnPaidKey: "work", cairnPaidMarker: join(paths.root, "marker") });
+  const ordinary = settings("ordinary.json", {});
+  const leader = (pid: number, argv: readonly string[]) => ({ shell_pid: 10, foreground_process_group_id: pid, foreground_processes: [{ pid, argv }] });
+  const codex = (...flags: string[]) => leader(20, ["codex", "resume", recorded, ...flags]);
+  let info: unknown;
+  const reader = new PaidPaneReader({ conversations, readProcessInfo: () => Promise.resolve(info), onDiagnostic: () => undefined });
+  /** The row and the record's key after a list that has seen this process. */
+  const listed = async (kind: "claude" | "codex", process: unknown) => {
+    info = process;
+    const event: RawFeedEvent = { event: "agent.list", agents: [{ ...agentIn("w1:p1"), agent: kind, cairn_agent_id: "bound-agent",
+      cairn_agent_id_status: "bound", agent_session: { source: `herdr:${kind}`, agent: kind, kind: "id", value: recorded } }] };
+    reader.apply(event);
+    await new Promise((done) => setImmediate(done));
+    const stamped = reader.apply(event);
+    await new Promise((done) => setImmediate(done));
+    assert.ok(stamped.event === "agent.list");
+    return [stamped.agents[0]?.paid_key ?? stamped.agents[0]?.paid_record, reader.seen(stamped.agents)[0]?.paidSeen.key];
+  };
+  const claude = (pid: number, ...flags: string[]) => leader(pid, ["C:\\Tools\\claude.exe", ...flags]);
+  const rows: readonly (readonly [string, "claude" | "codex", unknown, readonly unknown[]])[] = [
+    ["the paid agent", "claude", claude(20, "--settings", paid), ["work", "work"]],
+    ["an ordinary agent in its pane, on its conversation", "claude", claude(30, "--settings", ordinary), ["unmatched", null]],
+    ["a claude typed by hand in its terminal", "claude", claude(40), ["unmatched", null]],
+    ["a shim's shell in front, naming the paid file", "claude", leader(50, ["cmd.exe", "/c", "claude", "--settings", paid]), ["unmatched", null]],
+    ["a settings file that is gone", "claude", claude(60, "--settings", join(paths.root, "gone.json")), ["unreadable", undefined]],
+    ["no argument list", "claude", { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20 }] }, ["unreadable", undefined]],
+    ["a paid Codex", "codex", codex("-c", "model_provider='cairn-gateway-paid'", "-m", "paid-work/gpt-5.5"), [undefined, "work"]],
+    ["an ordinary Codex on a paid conversation", "codex", codex(), [undefined, null]],
+  ];
+  for (const [name, kind, process, expected] of rows) assert.deepEqual(await listed(kind, process), expected, name);
 });
 
-void test("a paid lane whose marker is gone and whose record cannot be read is listed as unreadable", async (context) => {
+void test("an answer about a process that has since left marks nothing", async (context) => {
   const paths = scratch(context);
-  const route = paidRoute(context, paths, 18457)();
-  const paid = await route.launchArgs("work", "claude", "w1:p1");
-  assert.ok(paid.accepted);
-  const session = "11111111-1111-4111-8111-111111111111";
-  mkdirSync(paidConversationsPath(paths.root), { recursive: true });
-  writeFileSync(join(paidConversationsPath(paths.root), session), "not a key name!");
-  const listed: RawFeedEvent = { event: "agent.list", agents: [{ ...agentIn("w1:p1"),
-    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: session } }] };
-  let carried: unknown[] = [];
-  route.tapFeed({ nodeId: "node-a", subscribe: (listener) => { listener(listed); return () => undefined; } }).subscribe((event) => {
-    if (event.event === "agent.list") carried = event.agents.map((agent) => [agent.paid_key, agent.paid_record]);
-  }, { open: () => undefined, close: () => undefined, inventorySession: () => undefined } as never);
-  assert.deepEqual(carried, [[undefined, "unreadable"]]);
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  const conversations = paidConversationsPath(paths.root);
+  mkdirSync(conversations, { recursive: true });
+  writeFileSync(join(conversations, recorded), "work");
+  const paid = join(paths.root, "paid.json");
+  writeFileSync(paid, JSON.stringify({ cairnPaidKey: "work", cairnPaidMarker: join(paths.root, "marker") }));
+  const asked: ((info: unknown) => void)[] = [];
+  const reader = new PaidPaneReader({ conversations, onDiagnostic: () => undefined,
+    readProcessInfo: () => new Promise((answer) => asked.push(answer)) });
+  const list = (...agents: ReturnType<typeof agentIn>[]) => reader.apply({ event: "agent.list", agents });
+  const conversation = { ...agentIn("w1:p1"), agent_session: { source: "herdr:claude", agent: "claude", kind: "id" as const, value: recorded } };
+
+  list(conversation);
+  list();
+  asked[0]!({ shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, argv: ["claude", "--settings", paid] }] });
+  await new Promise((done) => setImmediate(done));
+  const next = list(conversation);
+  assert.ok(next.event === "agent.list");
+  assert.deepEqual([next.agents[0]?.paid_key, next.agents[0]?.paid_record], [undefined, "unreadable"]);
+});
+
+/** A paid conversation's reader, with the reads left for the test to answer and a clock it steps. */
+function heldReader(context: TestContext) {
+  const paths = scratch(context);
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  const conversations = paidConversationsPath(paths.root);
+  mkdirSync(conversations, { recursive: true });
+  writeFileSync(join(conversations, recorded), "work");
+  const paid = join(paths.root, "paid.json");
+  writeFileSync(paid, JSON.stringify({ cairnPaidKey: "work", cairnPaidMarker: join(paths.root, "marker") }));
+  const asked: ((info: unknown) => void)[] = [];
+  const clock = { nowMs: 0 };
+  const reader = new PaidPaneReader({ conversations, onDiagnostic: () => undefined, now: () => clock.nowMs,
+    readProcessInfo: () => new Promise((answer) => asked.push(answer)) });
+  const conversation = { ...agentIn("w1:p1"), cairn_agent_id: "bound-agent", cairn_agent_id_status: "bound" as const,
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id" as const, value: recorded } };
+  const list = () => {
+    const stamped = reader.apply({ event: "agent.list", agents: [conversation] });
+    assert.ok(stamped.event === "agent.list");
+    return { mark: stamped.agents[0]?.paid_key ?? stamped.agents[0]?.paid_record, seen: reader.seen(stamped.agents) };
+  };
+  const answer = async () => {
+    asked.at(-1)!({ shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, argv: ["claude", "--settings", paid] }] });
+    await new Promise((done) => setImmediate(done));
+  };
+  return { list, answer, clock, record: join(conversations, recorded) };
+}
+
+void test("a reading that the lists did not renew stops counting, and one slow read does not", async (context) => {
+  const { list, answer, clock } = heldReader(context);
+  list();
+  await answer();
+  assert.equal(list().mark, "work");
+  // A read slower than one list, and a burst of lists while it is on its way, leave a healthy row alone.
+  assert.equal(list().mark, "work");
+  assert.equal(list().mark, "work");
+  clock.nowMs = 5_000;
+  assert.equal(list().mark, "unreadable", "the process may be another by now");
+});
+
+void test("a paid record that cannot be read changes nothing in the agent's record", async (context) => {
+  const { list, answer, record } = heldReader(context);
+  list();
+  await answer();
+  assert.deepEqual(list().seen.map((update) => update.paidSeen.key), ["work"]);
+  writeFileSync(record, "not a key name!");
+  assert.deepEqual(list().seen, []);
 });
 
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
@@ -2028,4 +2082,35 @@ void test("a paid Codex launch without a gateway route is refused, never sent to
   const table = new LaunchRouteTable({ codex: { label: "codex-lb", modelProvider: "codex-lb" } });
   const outcome = await launchArgsBilling("work", table, undefined, "codex", "w1:p1", 1_000, paths.files, paths.root);
   assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid Codex key needs this machine's Gemini gateway route."]);
+});
+
+void test("on Windows the Gemini settings sit in the protected launch folder and must stay private", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const paths = scratch(context);
+  const configPath = join(paths.root, "herdr.toml");
+  writeFileSync(configPath, "[session]\nresume_agents_on_restore = false\n");
+  const restore = new HerdrRestoreGate(() => ({ configPath, executable: process.execPath, installConfigDirectory: paths.root }),
+    (path) => Promise.resolve({ path }), () => Promise.resolve(true));
+  let settingsArePrivate = true;
+  const protectedFolders: string[] = [];
+  const route = new GatewayLaunchRoute({ ports: { gemini: 18453 }, clientKeyPath: paths.keyPath, routeDirectory: paths.routeDirectory,
+    geminiIngressPortPath: join(dirname(paths.routeDirectory), "gemini-port"), geminiRestoreGate: restore, platform: "win32",
+    windowsPrivacy: {
+      fileIsPrivate: path => Promise.resolve(!path.endsWith("agy-gateway-settings.json") || settingsArePrivate),
+      makePrivateDirectory: path => { protectedFolders.push(path); mkdirSync(path, { recursive: true }); return Promise.resolve(true); },
+      writePrivateFile: (target, text) => { writeFileSync(target, text, { flag: "wx" }); return Promise.resolve(true); },
+    } });
+  context.after(() => route.stop());
+  await route.prepare();
+  await route.startGeminiIngress();
+  restore.generationChanged(7);
+  const launch = await route.launchArgs("gemini", "pane");
+  assert.ok(launch.accepted && launch.childEnv !== undefined, JSON.stringify(launch));
+  const folder = join(dirname(paths.routeDirectory), "gemini-windows");
+  assert.deepEqual(launch.flags, ["--no-server", "--settings", join(folder, "agy-gateway-settings.json")]);
+  assert.ok(protectedFolders.includes(folder));
+  assert.equal(await launch.verify(), undefined);
+  settingsArePrivate = false;
+  assert.equal(await launch.verify(), GEMINI_GATEWAY_REFUSALS["route-target-invalid"]);
 });

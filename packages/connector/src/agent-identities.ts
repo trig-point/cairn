@@ -2,7 +2,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -29,6 +29,8 @@ export type SavedLaunchSettings = Readonly<{
   permissionMode: "default" | "bypass";
   /** The start's role: null is a proven none, and an absent field is unknown. */
   agentRole?: AgentRole | null;
+  /** The paid key that this launch was started on. Absent is a launch on no key, or one that nobody saved. */
+  paidKey?: string;
 }>;
 
 /** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
@@ -123,7 +125,10 @@ export type IdentityHintUpdate = Readonly<{
   lastName?: string;
 }>;
 
-export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate;
+/** The paid key the record's conversation was last seen running on, read from its process; null is none. */
+export type PaidSeenUpdate = Readonly<{ cairnAgentId: string; paidSeen: Readonly<{ tuple: ProviderTuple; key: string | null }> }>;
+
+export type IdentityUpdate = IdentityHintUpdate | LaunchProcessUpdate | AttachmentUpdate | PaidSeenUpdate;
 
 /** What one complete list changes, worked out from the records read under the store's lock. */
 export type IdentityDecision = (records: readonly AgentIdentityRecord[]) => readonly IdentityUpdate[];
@@ -241,8 +246,11 @@ export async function registerAgentIdentity(
       const launch = { ...launchFieldsOf(candidate) };
       delete launch.launchProcess;
       delete launch.githubRepoVerified;
+      // A paid key is the launch's own: another launch of this conversation does not take it over.
+      const { paidKey, ...earlier } = record.launchSettings ?? {};
       const refreshed = replaceLaunchFields(record, {
-        ...launch, launchSettings: { ...record.launchSettings, ...candidate.launchSettings },
+        ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
+          ...candidate.launchSettings },
         ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
           ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
         ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
@@ -422,6 +430,14 @@ export async function rewriteIdentityHints(
   }, () => undefined);
 }
 
+function seenOn(record: StoredRecord, { tuple, key }: PaidSeenUpdate["paidSeen"]): StoredRecord | undefined {
+  const { launchSettings } = record;
+  if (launchSettings === undefined || !sameProviderTuple(record.tuple, tuple) || (launchSettings.paidKey ?? null) === key) return undefined;
+  const { paidKey, ...settings } = launchSettings;
+  void paidKey;
+  return { ...record, launchSettings: { ...(settings as SavedLaunchSettings), ...(key === null ? {} : { paidKey: key }) } };
+}
+
 /** A launch process is written once, and not to a record that was relaunched since it was read. */
 function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRecord | undefined {
   if ("launchProcess" in update) {
@@ -431,11 +447,14 @@ function updatedRecord(current: StoredRecord, update: IdentityUpdate): StoredRec
       || !sameProviderTuple(current.tuple, update.tuple);
     return stale ? undefined : { ...current, launchProcess: { ...update.launchProcess } };
   }
+  if ("paidSeen" in update) return seenOn(current, update.paidSeen);
   if ("attached" in update) {
     if (update.attached !== null) return { ...current, attached: { ...update.attached } };
     const unmarked = { ...current };
     delete (unmarked as { attached?: AttachedMark }).attached;
-    return unmarked;
+    // The agent left, so its paid key ends with it: what opens the conversation next is another run.
+    const { paidKey, ...settings } = current.launchSettings ?? {};
+    return paidKey === undefined ? unmarked : { ...unmarked, launchSettings: settings as SavedLaunchSettings };
   }
   return {
     ...current,
@@ -558,8 +577,9 @@ function storedOf(record: AgentIdentityRecord): StoredRecord {
 
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
   if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
-  const { model, effort } = value;
+  const { model, effort, paidKey } = value;
   if (model !== undefined && !isText(model)) return undefined;
+  if (paidKey !== undefined && !paidKeyName.safeParse(paidKey).success) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
   const role = parseSavedRole(value);
   if (role === undefined) return undefined;
@@ -568,6 +588,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
+    ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),
     ...role,
   };
 }

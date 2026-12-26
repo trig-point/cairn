@@ -101,7 +101,8 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS directed_crews (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA +
+      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" +
+      "CREATE TABLE IF NOT EXISTS transport_reports (id TEXT PRIMARY KEY, payload TEXT);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");
     migrateReviewClaims(db);
     return db;

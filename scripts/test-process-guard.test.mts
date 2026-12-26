@@ -1,10 +1,11 @@
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import test, { afterEach, beforeEach, describe } from "node:test";
+import { createRunDirectory } from "../test-support/test-run-temp.mts";
 import { appendStart, caseTracker, countingSpawn, countingSync, describeStart, isolatedLocalAppData, isolatedWindowsVariables, isolateWindowsHome, isPowerShell, judgeStarts, readStartAllowances, staleStartAllowances, startsKey } from "./test-process-guard.mts";
 
 const guard = new URL("./test-process-guard.mts", import.meta.url).href;
@@ -25,12 +26,46 @@ function runTestFile(source: string) {
     delete environment["CAIRN_TEST_PROCESS_GUARD_DIR"];
     delete environment["CAIRN_TEST_PROCESS_GUARD_LOG"];
     delete environment["NODE_TEST_CONTEXT"];
+    Object.assign(environment, { TEMP: directory, TMP: directory, TMPDIR: directory });
     const run = spawnSync(process.execPath, ["--import", guard, "--test", "--test-reporter=spec", probe], { cwd: directory, env: environment, encoding: "utf8", windowsHide: true });
     return { status: run.status, output: `${run.stdout}\n${run.stderr}` };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+void test("the next run removes only stale guard directories", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-guard-sweep-"));
+  const fresh = "cairn-test-guard-Fresh1";
+  const lookalike = "cairn-test-guard-Wrong12";
+  const stale = "cairn-test-guard-Stale1";
+  const link = "cairn-test-guard-Link01";
+  const file = "cairn-test-guard-File01";
+  const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  try {
+    const old = new Date(0);
+    const target = join(directory, lookalike);
+    const sentinel = join(target, "keep");
+    mkdirSync(target);
+    writeFileSync(sentinel, "keep");
+    mkdirSync(join(directory, fresh));
+    mkdirSync(join(directory, stale));
+    writeFileSync(join(directory, file), "");
+    symlinkSync(target, join(directory, link), "junction");
+    symlinkSync(target, join(directory, stale, "nested-link"), "junction");
+    for (const path of [target, join(directory, stale), join(directory, file)]) utimesSync(path, old, old);
+    Object.assign(process.env, { TEMP: directory, TMP: directory, TMPDIR: directory });
+    const runDirectory = createRunDirectory();
+    assert.deepEqual(readdirSync(directory).sort(), [fresh, lookalike, link, file, basename(runDirectory)].sort());
+    assert.equal(readFileSync(sentinel, "utf8"), "keep");
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 /** Runs a probe file under its own guard, as a test file runs under `node --test --import`. */
 function runProbe(source: string) {

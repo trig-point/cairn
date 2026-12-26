@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rmdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rmdir, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { ModelBalancerId } from "@cairn/contract/config";
@@ -13,12 +13,32 @@ export type SetupSelection = Readonly<{
 }>;
 // The bootstrap loads this file before any package is installed, so the list cannot be imported.
 const GATEWAY_KINDS = { claude: true, codex: true, gemini: true } satisfies Record<ModelBalancerId, true>;
+const isGatewayKind = (name: unknown): name is ModelBalancerId => typeof name === "string" && Object.hasOwn(GATEWAY_KINDS, name);
+/** The fleet's gateways as this host's config has them. */
+export type InstalledGateways = Readonly<{ kinds: ModelBalancerId[]; machine: string; relayHostname: string | undefined }>;
 type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
 
 export function setupSelectionPath(environment: NodeJS.ProcessEnv): string {
   const root = environment.XDG_CONFIG_HOME || join(environment.HOME || homedir(), ".config");
   if (!isAbsolute(root)) throw new Error("Set XDG_CONFIG_HOME to an absolute directory.");
   return join(root, "cairn", "setup-selection.json");
+}
+
+type RelayConfig = { modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string } };
+/** A missing or unreadable config reads as none; setup's answers step reports an unreadable one. */
+export async function readInstalledGateways(environment: NodeJS.ProcessEnv): Promise<InstalledGateways | undefined> {
+  const config = await readFile(join(dirname(setupSelectionPath(environment)), "config.json"), "utf8")
+    .then((content) => JSON.parse(content) as RelayConfig | null).catch((error: unknown) => ({ unreadable: error }));
+  if (config === null || "unreadable" in config || config.modelRelay === undefined) return undefined;
+  const { balancers = ["claude", "codex"], gatewayNodeId } = config.modelRelay;
+  if (typeof gatewayNodeId !== "string" || !Array.isArray(balancers) || balancers.length === 0 || !balancers.every(isGatewayKind)) return undefined;
+  return { kinds: balancers, machine: gatewayNodeId, relayHostname: config.tunnel?.relayHostname };
+}
+
+/** Enter on saved answers keeps the installed gateways, which flags may have changed since. */
+export function keepInstalledGateways(saved: SetupSelection | undefined, installed: InstalledGateways | undefined): SetupSelection | undefined {
+  return saved?.role !== "host" || installed === undefined ? saved
+    : { ...saved, gatewayKinds: installed.kinds, modelGatewayMachine: saved.modelGatewayMachine ?? installed.machine };
 }
 
 async function readPrivateJson(path: string): Promise<unknown> {
@@ -119,7 +139,7 @@ export function readSetupSelection(raw: unknown): SetupSelection {
     || (value.join !== undefined && typeof value.join !== "string")) throw new Error("Invalid setup selection.");
   if (value.gatewayKinds !== undefined && !Array.isArray(value.gatewayKinds)) throw new Error("Invalid gateway selection.");
   const gatewayKinds: ModelBalancerId[] = value.gatewayKinds ?? (value.modelGatewayMachine === null ? [] : ["claude", "codex"]);
-  if (gatewayKinds.some(kind => !Object.hasOwn(GATEWAY_KINDS, kind))
+  if (!gatewayKinds.every(isGatewayKind)
     || new Set(gatewayKinds).size !== gatewayKinds.length
     || (value.role === "host" && (gatewayKinds.length === 0) !== (value.modelGatewayMachine === null))) throw new Error("Invalid gateway selection.");
   return { role: value.role, nodeId: value.nodeId, agents: [...value.agents], modelGatewayMachine: value.modelGatewayMachine,
@@ -162,17 +182,26 @@ function printSetupSelection(selection: SetupSelection, print: (line: string) =>
   if (selection.join !== undefined) print(`Join payload: ${selection.join}`);
 }
 
-async function askGatewaySelection(prompt: Prompt, ask: (question: string, fallback: string) => Promise<string>, signal: AbortSignal,
-  nodeId: string, saved?: SetupSelection): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
-  const savedGateway = saved?.modelGatewayMachine;
-  const fallback = savedGateway == null || savedGateway === saved?.nodeId ? nodeId : savedGateway;
-  const gatewayKinds: ModelBalancerId[] = [];
-  for (const agent of ["claude", "codex"] as const) {
-    const enabled = saved?.gatewayKinds?.includes(agent) ?? savedGateway !== null;
-    if (await askSelectionYesNo(prompt, `Gateway for ${agent === "claude" ? "Claude Code" : "Codex"}?`, enabled, signal)) gatewayKinds.push(agent);
+async function askGatewayKinds(ask: (question: string, fallback: string) => Promise<string>, offered: ModelBalancerId[], removable: boolean): Promise<ModelBalancerId[]> {
+  const fallback = offered.join(", ") || "none";
+  let question = "Which model gateways (claude, codex, gemini or none)?";
+  for (;;) {
+    const answer = await ask(question, fallback);
+    if (answer === fallback) return [...offered];
+    const names = answer.toLowerCase().split(/[\s,]+/u).filter(name => name !== "");
+    if (names.length > 0 && names.every(isGatewayKind)) return Object.keys(GATEWAY_KINDS).filter(isGatewayKind).filter(kind => names.includes(kind));
+    if (names.join() !== "none") continue;
+    if (removable) return [];
+    question = "An installed gateway can't be removed. Which ones (claude, codex or gemini)?";
   }
-  // Setup never asks about Gemini, so a saved choice passes through.
-  if (saved?.gatewayKinds?.includes("gemini")) gatewayKinds.push("gemini");
+}
+
+async function askGatewaySelection(ask: (question: string, fallback: string) => Promise<string>,
+  nodeId: string, saved?: SetupSelection, installed?: InstalledGateways): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
+  const savedGateway = saved?.modelGatewayMachine ?? installed?.machine;
+  const fallback = savedGateway === undefined || savedGateway === saved?.nodeId ? nodeId : savedGateway;
+  const offered = saved?.gatewayKinds ?? installed?.kinds ?? (saved?.modelGatewayMachine === null ? [] : ["claude", "codex"]);
+  const gatewayKinds = await askGatewayKinds(ask, offered, installed === undefined);
   const modelGatewayMachine = gatewayKinds.length === 0 ? null : await ask("Gateway machine's node ID?", fallback);
   return { gatewayKinds, modelGatewayMachine };
 }
@@ -187,18 +216,18 @@ function textAsker(prompt: Prompt, signal: AbortSignal): (question: string, fall
 }
 
 /**
- * A saved host's selection with only the gateway questions asked (`cairn setup --add-gateway`); undefined when no agent uses one.
+ * A saved host's selection with only the gateway questions asked (`cairn setup --add-gateway`); undefined when the answer is none.
  * `current` holds answers already given in this run, offered again as defaults.
  */
 export async function askAddedGateway(prompt: Prompt, signal: AbortSignal, saved: Pick<SetupSelection, "nodeId" | "agents">,
-  current?: Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">): Promise<SetupSelection | undefined> {
-  const gateway = await askGatewaySelection(prompt, textAsker(prompt, signal), signal, saved.nodeId, current === undefined ? undefined : { ...current, role: "host", nodeId: saved.nodeId, agents: saved.agents });
+  current?: Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">, installed?: InstalledGateways): Promise<SetupSelection | undefined> {
+  const gateway = await askGatewaySelection(textAsker(prompt, signal), saved.nodeId, current === undefined ? undefined : { ...current, role: "host", nodeId: saved.nodeId, agents: saved.agents }, installed);
   return gateway.modelGatewayMachine === null ? undefined : readSetupSelection({ role: "host", nodeId: saved.nodeId, agents: saved.agents, ...gateway });
 }
 
 export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, signal: AbortSignal,
   joined?: { modelGatewayMachine: string | null }, previous?: SetupSelection, join?: string, print?: (line: string) => void,
-  readJoin?: JoinDetailsReader): Promise<SetupSelection> {
+  readJoin?: JoinDetailsReader, installed?: InstalledGateways): Promise<SetupSelection> {
   if (print !== undefined && previous !== undefined && (join === undefined || join === previous.join)) {
     printSetupSelection(previous, print);
     if (await askSelectionYesNo(prompt, "Use these answers?", true, signal)) return readSetupSelection(previous);
@@ -218,5 +247,5 @@ export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, s
     const destination = joined ?? selectionJoinDestination(payload!);
     return readSetupSelection({ role: "member", nodeId, agents, modelGatewayMachine: destination.modelGatewayMachine, ...(payload === undefined ? {} : { join: payload }) });
   }
-  return readSetupSelection({ role: "host", nodeId, agents, ...await askGatewaySelection(prompt, ask, signal, nodeId, saved) });
+  return readSetupSelection({ role: "host", nodeId, agents, ...await askGatewaySelection(ask, nodeId, saved, installed) });
 }

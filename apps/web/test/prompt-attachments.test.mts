@@ -82,7 +82,10 @@ function bridgeFixture(sidecarCapabilities: readonly string[], sidecarProtocolVe
   bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
   const hello = JSON.parse(sentPayloads.at(-1) ?? "null") as { type: string; requestId: string; capabilities: string[] };
   assert.equal(hello.type, "hello");
-  assert.deepEqual(hello.capabilities, [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role", "agent.kind.gemini", "lease.renew"]);
+  assert.deepEqual(hello.capabilities, [
+    PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role",
+    "agent.kind.gemini", "lease.renew", "transport.drop",
+  ]);
   deliver(fixture, {
     type: "hello.ack",
     requestId: hello.requestId,
@@ -219,4 +222,36 @@ void test("a prompt to one of two panes sharing a session keeps its occurrence a
   const first = JSON.parse(fixture.sentPayloads[0] ?? "null") as Record<string, unknown>;
   assert.equal(first.occurrenceId, "occurrence-second");
   assert.deepEqual(first.attachments, batch);
+});
+
+void test("a session command needs both capability reports and is never resent after disconnect", async () => {
+  const capability = "agent.session-command";
+  const key = { ...leaseKey, targetOccurrenceId: "occurrence-command" };
+  const text = "/model  haiku ";
+  const legacy = bridgeFixture([]);
+  deliver(legacy, { type: "agent.feed.status", nodeId: key.nodeId, status: "feed-available", sessionCommands: true });
+  assert.equal(legacy.bridge.sessionCommandsAvailable(key.nodeId), false);
+  assert.deepEqual(legacy.sentPayloads, []);
+
+  const fixture = bridgeFixture([capability]);
+  deliver(fixture, { type: "agent.feed.status", nodeId: key.nodeId, status: "feed-available" });
+  assert.equal((await fixture.bridge.sendSessionCommand(key, 4, text)).outcome, "refused");
+  assert.deepEqual(fixture.sentPayloads, []);
+  deliver(fixture, { type: "agent.feed.status", nodeId: key.nodeId, status: "feed-available", sessionCommands: true });
+  assert.equal(fixture.bridge.sessionCommandsAvailable(key.nodeId), true);
+  const result = fixture.bridge.sendSessionCommand(key, 4, text);
+  const command = JSON.parse(fixture.sentPayloads[0] ?? "null") as Record<string, unknown>;
+  assert.partialDeepStrictEqual(command, { type: "session.prompt", sessionCommand: true, prompt: text, occurrenceId: key.targetOccurrenceId });
+  fixture.bridge.callbacks.onClose({} as CloseEvent);
+  assert.equal((await result).outcome, "unknown");
+  fixture.bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
+  const reconnect = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as { type: string; requestId: string };
+  assert.equal(reconnect.type, "hello");
+  deliver(fixture, { type: "hello.ack", requestId: reconnect.requestId, protocolVersion: PROTOCOL_VERSION_MAX,
+    protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [capability],
+    ownerId: "operator", nodeId: key.nodeId });
+  deliver(fixture, { type: "agent.feed.status", nodeId: key.nodeId, status: "feed-available", sessionCommands: true });
+  assert.equal(fixture.bridge.sessionCommandsAvailable(key.nodeId), true);
+  assert.equal(fixture.sentPayloads.filter((payload) => (JSON.parse(payload) as { sessionCommand?: unknown }).sessionCommand === true).length, 1);
+  fixture.bridge.callbacks.onClose({} as CloseEvent);
 });

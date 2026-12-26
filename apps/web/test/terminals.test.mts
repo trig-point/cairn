@@ -1157,10 +1157,10 @@ void test("the kill dialog names no terminal while the only other terminal is st
   const { paneId, terminalId, ...opening } = { ...ROW, nodeId: "orbit", state: "pending" };
   assert.ok(paneId !== undefined && terminalId !== undefined);
   await page.evaluate((row) => window.terminalPage.list(row), opening);
+  await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
   await page.locator('[data-walk="agent-kill"]').click();
   const dialog = page.getByLabel("Kill confirmation");
   await dialog.waitFor();
-  await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
   assert.equal(await dialog.getByText(/closes terminal/u).count(), 0);
   await page.close();
 });
@@ -1176,11 +1176,211 @@ void test("the kill dialog names the terminal for an agent inside one, and only 
     assert.ok(agent !== undefined, "the fixture has the agent");
     await page.evaluate((row) => window.terminalPage.list(row),
       { ...ROW, nodeId: agent.machine, paneId: inside ? agent.paneId : "another-pane" });
+    await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
     await page.locator('[data-walk="agent-kill"]').click();
     const dialog = page.getByLabel("Kill confirmation");
     await dialog.waitFor();
-    await page.getByRole("complementary", { name: "Fleet" }).getByText("build").first().waitFor();
     assert.equal(await dialog.getByText("This closes terminal build").count(), inside ? 1 : 0);
     await page.close();
   }
+});
+
+void test("Kill confines input until it is dismissed or confirmed", async () => {
+  const page = await wheeledAgentTerminal(0);
+  try {
+    const kill = page.locator('[data-walk="agent-kill"]');
+    const dialog = page.getByLabel("Kill confirmation");
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    const confirm = dialog.getByRole("button", { name: "Confirm" });
+    const focused = (button: typeof kill) => button.evaluate((element) => element === document.activeElement);
+    const composer = page.locator('[data-walk="agent-composer"]');
+    const box = await composer.boundingBox();
+    assert.ok(box);
+
+    await kill.click();
+    assert.equal(await focused(cancel), true);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(confirm), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await focused(cancel), true);
+
+    await dialog.focus();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await focused(composer), false);
+    const terminal = page.locator(".xterm-helper-textarea");
+    await terminal.focus();
+    assert.equal(await focused(terminal), false);
+    await page.keyboard.type("blocked");
+    await page.keyboard.press("Enter");
+    assert.equal(await dialog.isVisible(), true);
+    assert.equal(await composer.inputValue(), "");
+    assert.deepEqual(await sentOf(page, "agent.keys"), []);
+    assert.deepEqual(await sentOf(page, "agent.paste"), []);
+
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
+    await kill.click();
+    await cancel.click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+
+    await kill.click();
+    await confirm.click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal((await sentOf(page, "agent.kill")).length, 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("Kill can be cancelled after a machine join is answered", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true });
+  try {
+    await page.locator('[data-walk="agent-kill"]').click();
+    const kill = page.getByLabel("Kill confirmation");
+    await kill.waitFor();
+    await page.evaluate(() => window.terminalPage.join());
+    const approve = page.getByRole("button", { name: "Approve" });
+    await approve.waitFor();
+    const box = await approve.boundingBox();
+    assert.ok(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.deepEqual((await sentOf(page, "fleet.join.answer")).map((message) => message.decision), ["approve"]);
+    await approve.waitFor({ state: "hidden" });
+    await kill.getByRole("button", { name: "Cancel" }).click();
+    await kill.waitFor({ state: "hidden" });
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("Kill closes when the agent leaves the fleet", async () => {
+  const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry" });
+  try {
+    await page.locator('[data-walk="agent-kill"]').click();
+    const dialog = page.getByLabel("Kill confirmation");
+    await dialog.waitFor();
+    await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, false));
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(await sentOf(page, "agent.kill"), []);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a terminal server error opens its details by touch and keyboard", async () => {
+  const page = await mountTerminalPage(undefined, { touch: true, viewport: { width: 390, height: 844 } });
+  await page.evaluate((row) => window.terminalPage.list(row), ROW);
+  const attach = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "error", requestId: attach.requestId, code: "feed-unavailable", message: "Shell session expired" });
+  const trigger = page.getByRole("button", { name: "The host reported a terminal error." });
+  const details = page.getByText("Server error (feed-unavailable): Shell session expired");
+  await trigger.waitFor();
+  assert.equal(await trigger.evaluate((element) => getComputedStyle(element).whiteSpace), "normal");
+  assert.ok((await trigger.boundingBox())!.height >= 44);
+  assert.equal(await details.isVisible(), false);
+  await trigger.tap();
+  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+  await details.waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "Terminal error details" }).getByText("The host reported a terminal error.").count(), 1);
+  await trigger.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  await trigger.press("Enter");
+  await details.waitFor();
+  await page.close();
+});
+
+const qualifiedAgent = "/agents/session-invoice-retry?node=orbit&occurrence=occurrence-invoice-retry";
+
+void test("an open working agent keeps its screen and draft while its machine is away", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, agentKind: "claude" });
+  await page.evaluate(() => window.terminalPage.ask(null));
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+  await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+    epochReason: "resubscribe", geometry, data: Buffer.from("last screen").toString("base64") });
+  const screen = page.locator(".xterm-rows").getByText("last screen");
+  await screen.waitFor();
+  const draft = page.locator("textarea:not(.xterm-helper-textarea)");
+  const stop = page.getByRole("button", { name: "stop agent", exact: true });
+  await stop.click();
+  const keysBefore = await sentOf(page, "agent.keys");
+  assert.equal(keysBefore.length, 1);
+  await draft.fill("/");
+  const picker = page.locator("#agent-slash-picker");
+  await picker.waitFor();
+  await emit(page, { type: "pane.resync-required", paneId, epoch: 1, sequence: 1,
+    epochReason: "frame-too-large", reason: "frame-too-large" });
+  const failure = page.getByRole("button", { name: /Reload to reconnect/ });
+  await failure.waitFor();
+  await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
+  const notice = page.getByText("orbit is not connected", { exact: true }).first();
+  await notice.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await notice.isVisible(), true);
+  assert.equal(await page.getByText("orbit is not connected", { exact: true }).count(), 1);
+  assert.equal(await failure.count(), 0);
+  assert.equal(await page.getByText("Machine feed unreachable", { exact: true }).count(), 0);
+  assert.equal(await page.locator("[data-terminal-state-line]").count(), 0);
+  assert.equal(await screen.isVisible(), true);
+  assert.equal(await draft.inputValue(), "/");
+  assert.equal(await draft.isDisabled(), true);
+  assert.equal(await picker.count(), 0);
+  assert.equal(await page.getByRole("button", { name: /^(kill|stop agent)$/iu }).count(), 0);
+  await page.locator(".xterm-helper-textarea").press("A");
+  assert.deepEqual(await sentOf(page, "agent.keys"), keysBefore);
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  assert.equal(await send.isDisabled(), true);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }));
+  const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
+  await waiting.or(stop).waitFor();
+  assert.equal(await waiting.isVisible(), true);
+  await page.locator(".xterm-helper-textarea").press("B");
+  assert.deepEqual(await sentOf(page, "agent.keys"), keysBefore);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, true, true));
+  await page.waitForFunction(() => window.terminalPage.agentRoute().includes("occurrence=occurrence-returned"));
+  assert.equal(await picker.count(), 0);
+  assert.equal(await draft.inputValue(), "/");
+  await stop.click();
+  await nthSent(page, "agent.keys", 2);
+  await send.click();
+  assert.equal((await nthSent(page, "agent.prompt", 1)).type, "agent.prompt");
+  await page.close();
+});
+
+void test("a page opened during a machine outage shows only the connection notice", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });
+  const notice = page.getByText("orbit is not connected", { exact: true }).first();
+  await notice.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await notice.isVisible(), true);
+  assert.equal(await page.locator(".xterm, textarea").count(), 0);
+  await page.close();
+});
+
+void test("an agent page waits for the list and then follows the returning launch", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });
+  await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }, true, true));
+  const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
+  await waiting.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await waiting.isVisible(), true);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, true, true));
+  await page.getByRole("tab", { name: "Terminal" }).or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Terminal" }).isVisible(), true);
+  await page.waitForFunction(() => window.terminalPage.agentRoute().includes("occurrence=occurrence-returned"));
+  await page.close();
+});
+
+void test("a complete list without the agent shows Agent not found", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, away: true });
+  await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }, false));
+  const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
+  await waiting.or(page.getByRole("region", { name: "Agent not found" })).waitFor();
+  assert.equal(await waiting.isVisible(), true);
+  await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, false));
+  await page.getByRole("region", { name: "Agent not found" }).waitFor();
+  await page.close();
 });

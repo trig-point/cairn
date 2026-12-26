@@ -173,6 +173,13 @@ void test("an unpinned standalone Claude resume starts at the original cwd after
   assert.equal(launch.profile, "unpinned");
   assert.equal(await launch.start(), 0);
   assert.deepEqual(JSON.parse(await readFile(join(cwd, "resumed.json"), "utf8")), { cwd, args: ["--resume", SESSION] });
+
+  // Nobody names a key to this resume, so a paid conversation starts nothing.
+  await rm(join(cwd, "resumed.json"));
+  await mkdir(join(root, "paid-sessions"), { recursive: true });
+  await writeFile(join(root, "paid-sessions", SESSION), "work");
+  await assert.rejects(async () => await launch.start(), /runs on paid key work\./u);
+  await assert.rejects(readFile(join(cwd, "resumed.json")), /ENOENT/u);
 });
 
 void test("an unreadable Claude store is refused as unreadable, never reported as not found", async () => {

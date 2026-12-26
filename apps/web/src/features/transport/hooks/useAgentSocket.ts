@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { transportReporter } from "../transport-outages.ts";
+import { protectReporting } from "../transport-report-queue.ts";
 
 const AGENT_SOCKET_SUBPROTOCOL = "herdr-e2ee-v1";
 
@@ -19,9 +21,10 @@ export interface AgentSocketCallbacks {
     event: Event,
     markAuthenticated: () => boolean,
     closeForReconnect: (immediate?: boolean) => void,
+    fleetSubscribed?: (capable: boolean) => void,
   ) => void;
   onAuthenticated?: () => void;
-  onMessage?: (event: MessageEvent) => void;
+  onMessage?: (event: MessageEvent, hostAnswered?: () => void) => void;
   onError?: (event: Event) => void;
   onClose?: (event: CloseEvent | undefined) => void;
   onDispose?: () => void;
@@ -44,6 +47,7 @@ export interface UseAgentSocketOptions {
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
   callbacks?: AgentSocketCallbacks;
+  reportTransport?: "fleet" | "terminal";
 }
 
 export interface UseAgentSocketResult {
@@ -76,6 +80,7 @@ export interface AgentSocketControllerOptions
   onStatusChange?: (status: AgentSocketStatus) => void;
   onSocketChange?: (socket: WebSocket | null) => void;
   environment?: AgentSocketEnvironment;
+  reporter?: typeof transportReporter;
   getCallbacks?: () => AgentSocketCallbacks | undefined;
 }
 
@@ -112,11 +117,16 @@ export function createAgentSocketController(
     reconnectDelayMs = DEFAULT_RECONNECT_DELAY_MS,
     maxReconnectAttempts = Number.POSITIVE_INFINITY,
     callbacks,
+    reportTransport,
+    reporter = transportReporter,
     onStatusChange = () => undefined,
     onSocketChange = () => undefined,
     environment = browserSocketEnvironment,
     getCallbacks,
   } = options;
+  const report = reportTransport === undefined ? undefined
+    : protectReporting(() => reporter.socket(url, reportTransport, credentialless === true));
+  let reportedLoss: WebSocket | null = null;
   let disposed = false;
   let intentionalClose = false;
   let started = false;
@@ -190,7 +200,14 @@ export function createAgentSocketController(
     }, normalizedDelayMs);
   };
 
+  const recordLoss = (event?: CloseEvent): void => {
+    if (intentionalClose || reportedLoss === currentSocket) return;
+    reportedLoss = currentSocket;
+    protectReporting(() => report?.lost(event));
+  };
+
   const detachSocket = (event?: CloseEvent): void => {
+    recordLoss(event);
     currentSocket = null;
     onSocketChange(null);
     readCallbacks()?.onClose?.(event);
@@ -214,6 +231,7 @@ export function createAgentSocketController(
     }
 
     currentSocket = nextSocket;
+    reportedLoss = null;
     onSocketChange(nextSocket);
     let authenticated = false;
     // Detaching first makes the stalled socket's late events stale, so only this path schedules the retry.
@@ -239,6 +257,7 @@ export function createAgentSocketController(
       }
 
       authenticated = true;
+      if (reportTransport === "terminal") protectReporting(() => report?.authenticated());
       const completedReconnectAttempt = reconnectAttempt;
       reconnectAttempt = 0;
       setStatus("authenticated");
@@ -259,7 +278,10 @@ export function createAgentSocketController(
         return;
       }
       if (immediate) reconnectNow();
-      else nextSocket.close();
+      else {
+        recordLoss();
+        nextSocket.close();
+      }
     };
     closeCurrentSocketForReconnect = closeForReconnect;
 
@@ -274,7 +296,12 @@ export function createAgentSocketController(
 
       clearHandshakeTimer();
       setStatus("open");
-      readCallbacks()?.onOpen?.(event, markSocketAuthenticated, closeForReconnect);
+      const fleetSubscribed = reportTransport === "fleet" ? (capable: boolean): void => {
+        if (currentSocket === nextSocket && authenticated && !intentionalClose && reportedLoss !== nextSocket) {
+          protectReporting(() => report?.subscribed(capable, (payload) => nextSocket.send(payload)));
+        }
+      } : undefined;
+      readCallbacks()?.onOpen?.(event, markSocketAuthenticated, closeForReconnect, fleetSubscribed);
     };
 
     nextSocket.onmessage = (event) => {
@@ -286,7 +313,9 @@ export function createAgentSocketController(
         return;
       }
 
-      readCallbacks()?.onMessage?.(event);
+      readCallbacks()?.onMessage?.(event, () => {
+        if (currentSocket === nextSocket && reportedLoss !== nextSocket) protectReporting(() => report?.answered());
+      });
     };
 
     nextSocket.onerror = (event) => {
@@ -341,6 +370,7 @@ export function createAgentSocketController(
       return;
     }
 
+    protectReporting(() => report?.discard());
     readCallbacks()?.onDispose?.();
     disposed = true;
     intentionalClose = true;
@@ -373,7 +403,10 @@ export function createAgentSocketController(
   };
 
   const close = (): void => {
-    if (!intentionalClose) readCallbacks()?.onIntentionalClose?.();
+    if (!intentionalClose) {
+      protectReporting(() => report?.discard());
+      readCallbacks()?.onIntentionalClose?.();
+    }
     intentionalClose = true;
     clearReconnectTimer();
     clearHandshakeTimer();
@@ -443,6 +476,7 @@ export function useAgentSocket(
     reconnectDelayMs = DEFAULT_RECONNECT_DELAY_MS,
     maxReconnectAttempts = Number.POSITIVE_INFINITY,
     callbacks,
+    reportTransport,
   } = options;
   const callbacksRef = useRef<AgentSocketCallbacks | undefined>(callbacks);
   const controllerRef = useRef<AgentSocketController | null>(null);
@@ -465,6 +499,7 @@ export function useAgentSocket(
       reconnect,
       reconnectDelayMs,
       maxReconnectAttempts,
+      ...(reportTransport === undefined ? {} : { reportTransport }),
       onStatusChange: setStatus,
       onSocketChange: setSocket,
       getCallbacks: () => callbacksRef.current,
@@ -485,6 +520,7 @@ export function useAgentSocket(
     protocols,
     reconnect,
     reconnectDelayMs,
+    reportTransport,
     token,
     url,
   ]);

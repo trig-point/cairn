@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
+import { deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -76,6 +76,14 @@ export function SpawnPage(): React.JSX.Element {
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
     onSuccess: (templates) => queryClient.setQueryData(["spawn", "lane-templates"], templates),
+  });
+  const editTemplate = useMutation({
+    mutationFn: (edit: Readonly<{ id: string; to?: string }>) => edit.to === undefined
+      ? deleteLaneTemplate({ accessToken, id: edit.id })
+      : renameLaneTemplate({ accessToken, id: edit.id, to: edit.to }),
+    onSuccess: (templates) => queryClient.setQueryData(["spawn", "lane-templates"], templates),
+    // Another tab may have changed the list, so a refusal reads it again.
+    onError: () => queryClient.invalidateQueries({ queryKey: ["spawn", "lane-templates"] }),
   });
   const spawnTransport = useSpawnTransport();
   const [choice, setChoice] = useState<"agent" | "terminal">("agent");
@@ -211,6 +219,11 @@ export function SpawnPage(): React.JSX.Element {
                 isError: templatesQuery.isError,
                 isSaving: saveTemplate.isPending,
                 saveError: saveTemplate.isError ? "Could not save" : null,
+                editError: !editTemplate.isError ? null
+                  : editTemplate.variables.to === undefined ? "Could not delete"
+                    : editTemplate.error instanceof LaneTemplateError ? editTemplate.error.message : "Could not rename",
+                onRename: (id, to) => editTemplate.mutate({ id, to }),
+                onDelete: (id) => editTemplate.mutate({ id }),
               }}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
               onSubmit={(draft, previousRequestId) => {

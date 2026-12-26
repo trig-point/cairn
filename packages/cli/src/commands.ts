@@ -9,6 +9,7 @@ import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { configuredCodexGatewayImage, GatewayImageUnreadable } from "./gateway-docker-endpoint.ts";
 import { installModelGateway } from "./model-gateway-install.ts";
+import { WindowsPasteCancelled } from "./setup-handoffs.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
@@ -121,7 +122,8 @@ function parseGatewayCommand(args: readonly string[]) {
   return { variant, keyChange, report, retryLine: `Retry: cairn model-gateway ${retried}` };
 }
 
-async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string): Promise<1> {
+async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string): Promise<1 | 130> {
+  if (error instanceof WindowsPasteCancelled) { print(error.message); return 130; }
   if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
   if (error instanceof GatewayImageUnreadable) { print(error.message); print(retryLine); return 1; }
   // A refused record keeps the prior one, so a retry is safe; an unconfirmed one must be checked first.

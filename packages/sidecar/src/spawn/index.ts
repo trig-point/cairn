@@ -47,7 +47,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
-import { isNoAccountRefusal } from "../gateway-accounts.ts";
+import { isNoAccountRefusal, isPaidKeyRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -212,9 +212,15 @@ function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
 
 type PlacementOffer = NonNullable<AgentSpawnPlacementMessage["offer"]>;
 
+function placementOffer(nodeId: string, startId: string, { kind, paidKey }: AgentSpawnManagedMessage,
+  route: ManagedRoute): PlacementOffer {
+  return { nodeId, startId, kind, route, ...(paidKey === undefined ? {} : { paidKey }) };
+}
+
 function matchesPlacementOffer(confirmation: PlacementOffer | undefined, offer: PlacementOffer): boolean {
   return confirmation?.nodeId === offer.nodeId && confirmation.startId === offer.startId
-    && confirmation.kind === offer.kind && sameManagedRoute(confirmation.route, offer.route);
+    && confirmation.kind === offer.kind && confirmation.paidKey === offer.paidKey
+    && sameManagedRoute(confirmation.route, offer.route);
 }
 
 function refusedPlacementStatus(error: ReservationRefused, reservation: LaneReservation | undefined): "consumed" | "reusable" {
@@ -263,6 +269,10 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   }
   if (!(error instanceof ReservationRefused)) throw error;
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
+}
+
+function legacyReserve(claim: ReturnType<SpawnHandler["claimReservation"]>, message: AgentSpawnMessage): (() => LaneReservation) | undefined {
+  return claim === undefined || "reply" in claim ? undefined : () => claim.reserve(undefined, undefined, message.numberTakenName);
 }
 
 /** The `onStartRefused` code of a claim that another start holds. */
@@ -767,7 +777,7 @@ export class SpawnHandler {
     try {
       claim = requester.admissionClaim ?? this.claimReservation(message, requester);
       if (claim !== undefined && "reply" in claim) return claim.reply;
-      result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, claim?.reserve);
+      result = await this.spawn(message, { ...requester, requestId: message.requestId }, progress, legacyReserve(claim, message));
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
       result = error instanceof StartDispatched ? spawnError(message.requestId, "spawn-failed", error.message, DISPATCH_UNCONFIRMED)
@@ -910,11 +920,11 @@ export class SpawnHandler {
       }
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
-      const offer = { nodeId, startId: placement.startId, kind: selected.kind, route };
+      const offer = placementOffer(nodeId, placement.startId, selected, route);
       if (claim === undefined || !matchesPlacementOffer(confirmation, offer)) {
         return response("confirm", { offer });
       }
-      reservation = claim.reserve(nodeId, route);
+      reservation = claim.reserve(nodeId, route, request.numberTakenName);
       return await this.startPlacedAgent(candidate, offer, placementPort, reservation, requester, progress, response, browserOutcome, onRefusal);
     } catch (error) {
       return managedPlacementError(response, requestId, error, reservation, nodeId, browserOutcome, requester.onStartRefused);
@@ -1051,7 +1061,7 @@ export class SpawnHandler {
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0
       ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate
-        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message)))
+        && (candidate.fieldPath === "parentAgentId" || isNoAccountRefusal(candidate.message) || isPaidKeyRefusal(candidate.message)))
       : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
@@ -1097,6 +1107,7 @@ export class SpawnHandler {
     // Revocation can arrive while directory resolution is pending.
     if (spawnRequester.isCurrent?.() === false) return this.preSendError(message, "machine-not-connected", "Source disconnected");
     const reservation = reserve?.();
+    if (reservation !== undefined) message = { ...message, name: reservation.name() };
     spawnRequester = { ...spawnRequester, launchRecord: this.launchFor(message) };
     if (reservation !== undefined) {
       spawnRequester = { ...spawnRequester, reservation, replyFields: this.spawnReplyFields(message, parentResolution), onPaneClosed: (pane) => {
