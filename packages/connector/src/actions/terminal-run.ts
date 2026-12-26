@@ -54,5 +54,5 @@ export function readTerminalRun(text: string, nonce: string): TerminalRunReadAct
     if (output.at(-1) === "") output.pop();
     return { ended: true, exitCode, output: lastBytes(output.join("\n"), TERMINAL_RUN_OUTPUT_BYTES) };
   }
-  return { ended: false };
+  return rows.includes(`${nonce}:start:`) ? { ended: false, startSeen: true } : { ended: false };
 }
