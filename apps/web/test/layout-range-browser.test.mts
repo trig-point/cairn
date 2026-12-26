@@ -304,7 +304,7 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
       stale: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "stale" as const } },
     }[next];
     await act(() => held.surfaceRoot!.render(createElement(AgentSurface, {
-      ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: record("answer"), ...changes,
+      ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: (_questionId: string, answer: string) => { record("answer")(answer); }, ...changes,
     })));
   }, { origin: sharedWebTestServerUrl(), next: state });
   await show("ready");
