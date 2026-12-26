@@ -1,5 +1,6 @@
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
+import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
 import type { CommandProofReader } from "../claude-command-proof.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
@@ -379,7 +380,8 @@ export type ActionExecutorOptions = Readonly<{
   launchRoute?: (account: LaunchAccount, kind: string, paneId: string, waitMs: number, workingDirectory?: string, managed?: boolean, requireGateway?: boolean) => LaunchRouteOutcome | Promise<LaunchRouteOutcome>;
   paidConversationsPath?: string;
   /** Read for a Codex resume with no paid record, in the resumed agent's Codex home; undefined is the connector's own. */
-  codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined) => Promise<CodexSessionRoute>;
+  codexSessionRoute?: (sessionId: string, signal: AbortSignal, codexHome: string | undefined,
+    onDiagnostic?: (message: string) => void) => Promise<CodexSessionRoute>;
   /** The canonical machine's publisher. Absent, corpus.write is neither offered nor run. */
   corpusPublisher?: CorpusPublisherPort;
   reviewRoundCheckpoint?: ReviewRoundCheckpointQuery | undefined;
@@ -539,7 +541,7 @@ export type ProcessTablePort = Readonly<{
 
 type PendingAction = {
   /** A Codex resume with no paid record, until its file has been looked at. */
-  codexSession?: { sessionId: string };
+  codexSession?: { sessionId: string; named?: string };
   /** A resume replaces it once, to add the saved model and effort. */
   request: ConnectorActionRequestFrame;
   readonly link: ActionControlLink;
@@ -925,7 +927,8 @@ const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
-  if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT)) return reason.cause;
+  if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
+    || reason.cause?.startsWith("Paid key "))) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
   if (reason.code === "gateway-unreachable") {
@@ -1611,7 +1614,7 @@ export class ActionExecutor {
       case "agent.settings.read":
         return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.paid-model.read":
-        return await this.paidModelReading(entry, entry.request.payload.name, entry.request.payload.model);
+        return await this.requestedPaidModel(entry, entry.request.payload);
       case "agent.switch":
         return await this.executeAgentSwitch(entry, entry.request.payload);
       case "agent.restarts":
@@ -4415,11 +4418,16 @@ export class ActionExecutor {
   /** The paid key of this start; a Codex resume with none is noted, so that its file is looked at. */
   private noteStartAccount(entry: PendingAction, payload: AgentStartActionPayload): LaunchAccount {
     const account = this.startAccount(entry.request.requestId, payload);
-    if (payload.kind === "codex" && payload.resumeSessionId !== undefined && account === null) {
-      entry.codexSession = { sessionId: payload.resumeSessionId };
+    const session = payload.resumeSessionId;
+    if (payload.kind === "codex" && session !== undefined && (account === null || recordedPaidKey(this.paidConversationsPath, session) === null)) {
+      entry.codexSession = { sessionId: session, ...(account === null ? {} : { named: account }) };
     }
     if (account !== null) entry.paidKey = account;
     return account;
+  }
+
+  private unreadCodexFile(kind: string): "unread" | undefined {
+    return kind === "codex" && this.codexSessionRoute !== undefined ? "unread" : undefined;
   }
 
   private startAccount(requestId: string,
@@ -4434,7 +4442,7 @@ export class ActionExecutor {
     const named = local === undefined ? paidKey : local.ranHere === true ? local.settings?.paidKey : undefined;
     let account: LaunchAccount;
     try {
-      account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named);
+      account = paidStartAccount(this.paidConversationsPath, resumeSessionId, named, this.unreadCodexFile(kind));
     } catch (error: unknown) {
       if (!(error instanceof PaidStartRefusal)) throw error;
       if (error.recorded === undefined) this.onDiagnostic(`paid record unreadable for ${resumeSessionId ?? ""}`, error);
@@ -4458,10 +4466,26 @@ export class ActionExecutor {
     if (session === undefined || this.codexSessionRoute === undefined) return;
     delete entry.codexSession;
     const route = await this.codexSessionRoute(session.sessionId, entry.abort.signal, codexHome);
-    if (route === "ordinary" || route === "unreadable") return;
-    const local = this.localResumes.get(entry.request.requestId);
-    if (local !== undefined) local.paidRefused = true;
-    throw startRefusal("This Codex session ran on a paid key that has no record.");
+    const { sessionId, named } = session;
+    try {
+      paidStartAccount(this.paidConversationsPath, sessionId, named, route);
+    } catch (error: unknown) {
+      if (!(error instanceof PaidStartRefusal)) throw error;
+      const local = this.localResumes.get(entry.request.requestId);
+      if (local === undefined) throw startRefusal(error.refusal);
+      local.paidRefused = true;
+      throw startRefusal(PAID_NOT_THIS_AGENT);
+    }
+    if (named !== undefined) this.recordCodexSession(sessionId, named);
+  }
+
+  private recordCodexSession(sessionId: string, account: string): void {
+    try {
+      recordPaidSession(this.paidConversationsPath!, sessionId, account);
+    } catch (error: unknown) {
+      this.onDiagnostic(`paid record not written for ${sessionId}`, error);
+      throw startRefusal("This paid agent's session could not be recorded.");
+    }
   }
 
   /** For a paid Codex start: the model under the key's prefix, and the record a new agent needs before its pane. */
@@ -4477,14 +4501,7 @@ export class ActionExecutor {
       || !resumed && (payload.cairnAgentId === undefined || this.identities === undefined)) {
       throw startRefusal("A paid Codex agent needs a model and a recorded session.");
     }
-    const recordSession = (sessionId: string): void => {
-      try {
-        recordPaidSession(folder, sessionId, account);
-      } catch (error: unknown) {
-        this.onDiagnostic(`paid record not written for ${sessionId}`, error);
-        throw startRefusal("This paid agent's session could not be recorded.");
-      }
-    };
+    const recordSession = (sessionId: string): void => this.recordCodexSession(sessionId, account);
     // A Codex start is never on the Gemini route, whose outcome is the other kind.
     return { route: { ...route as StandardLaunchRoute, flags: [...route.flags, "-c", `model='${model}'`], recordSession },
       launchFlags: launch.flags };
@@ -4776,10 +4793,10 @@ export class ActionExecutor {
     return { ...launched, ...(effortAuto === true ? { effortAuto } : {}) };
   }
 
-  private async paidModelReading(entry: PendingAction, name: string, model: string): Promise<AgentPaidModelReadResult> {
+  private async paidModelReading(entry: PendingAction, name: string, model: string,
+    waitMs = Math.floor(entry.deadline.remainingMs() / 2)): Promise<AgentPaidModelReadResult> {
     if (this.readPaidModel === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no paid model list");
     const limit = new AbortController();
-    const waitMs = Math.floor(entry.deadline.remainingMs() / 2);
     const cancelTimer = this.timer(() => limit.abort(), waitMs);
     try {
       return await this.readPaidModel(name, model, waitMs, AbortSignal.any([entry.abort.signal, limit.signal]));
@@ -4788,11 +4805,47 @@ export class ActionExecutor {
     }
   }
 
+  private async requestedPaidModel(entry: PendingAction, { name, model, sessionId }: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult> {
+    const saved = model ?? await this.savedCodexModel(entry, sessionId);
+    return saved === undefined ? { answer: "unreadable" } : await this.paidModelReading(entry, name, saved);
+  }
+
+  /** The model a resume of this session would take: its file's, or else the one its last launch saved. */
+  private async savedCodexModel(entry: PendingAction, sessionId: string): Promise<string | undefined> {
+    const resume = { kind: "codex" as const, sessionId };
+    const stored = await this.identities?.read();
+    if (stored?.kind === "unreadable") this.onDiagnostic(`Saved model unreadable for codex session ${sessionId}.`);
+    const record = stored?.kind === "ok" ? sessionRecords(stored.records, resume)[0] : undefined;
+    const launchedAtMs = currentLaunchAtMs(undefined, record);
+    const changed = await this.sessionChange(entry, resume, launchedAtMs);
+    return resumedModelAndEffort("codex", { settingsAreFallback: true }, record?.launchSettings,
+      { ...changed, newer: launchedAtMs !== undefined }).model;
+  }
+
   /** A key or a model can go between the host's question and the start, so the start asks again. */
   private async requirePaidModel(entry: PendingAction, account: LaunchAccount, { kind, model, expectedRoute }: AgentStartActionPayload): Promise<void> {
-    if (typeof account !== "string" || kind !== "codex" || expectedRoute === undefined || model === undefined) return;
-    const { answer } = await this.paidModelReading(entry, account, model);
+    if (typeof account !== "string" || kind !== "codex" || model === undefined) return;
+    const own = this.localResumes.get(entry.request.requestId);
+    if (expectedRoute === undefined && own === undefined) return;
+    // The same half of the start's time that one reading may take.
+    const askAgainAboveMs = entry.deadline.remainingMs() / 2;
+    // Cairn's own start asks again, so one stalled read gets only part of the time there is for asking.
+    const ask = () => this.paidModelReading(entry, account, model,
+      own === undefined ? undefined : Math.floor((entry.deadline.remainingMs() - askAgainAboveMs) / 2));
+    let { answer } = await ask();
+    // Right after an update or a Herdr restart the gateway's port may not answer yet.
+    while (own !== undefined && answer === "unreadable" && entry.deadline.remainingMs() > askAgainAboveMs) {
+      await this.pause(COMMAND_PROOF_POLL_MILLISECONDS, entry.abort.signal);
+      ({ answer } = await ask());
+    }
     if (answer === "served") return;
+    if (own !== undefined) {
+      const cause = paidModelCause(account, answer);
+      // Only "not served" is final: an unreadable list is a passing refusal, which the restart sweep tries again.
+      if (answer === "unreadable") throw new ActionRefusalError("gateway-unreachable", cause, cause);
+      own.paidRefused = true;
+      throw startRefusal(cause);
+    }
     throw startRefusal(answer === "not-served" ? "This paid key does not serve that model." : "The paid key's model list could not be read.");
   }
 

@@ -1,3 +1,4 @@
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -1567,20 +1568,22 @@ async function composeStartedSidecar(
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
   // Built once the asks are, further down.
   const failedSwitchAsks: { current?: FailedSwitchAsks } = {};
+  const restartPort = new RemoteRestartPort({
+    authority: machineAuthority,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    startDeadlineMs: config.spawn.startTimeoutMilliseconds,
+    timer: options.fenceReadinessTimer,
+    clock: options.fenceReadinessClock,
+  });
+  const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
     onStartFailed: failed => { void failedSwitchAsks.current?.post(failed); },
     ...bulkMoves?.restartAdmission(leases),
     feed: consumer,
     leases,
-    port: new RemoteRestartPort({
-      authority: machineAuthority,
-      capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
-      callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
-      startDeadlineMs: config.spawn.startTimeoutMilliseconds,
-      timer: options.fenceReadinessTimer,
-      clock: options.fenceReadinessClock,
-    }),
+    port: restartPort,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
@@ -1607,6 +1610,7 @@ async function composeStartedSidecar(
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     accountRefusalFor,
     paidKeyRefusalFor,
+    readPaidModel,
     reservations,
     launchTarget,
     bulkMoves,
@@ -2723,6 +2727,7 @@ function composedSpawnHandler(options: Readonly<{
   bulkMoves: BulkMoves | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
+  readPaidModel: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
@@ -2828,6 +2833,7 @@ function composedSpawnHandler(options: Readonly<{
     },
     accountRefusalFor: options.accountRefusalFor,
     paidKeyRefusalFor: options.paidKeyRefusalFor,
+    readPaidModel: options.readPaidModel,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),

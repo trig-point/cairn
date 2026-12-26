@@ -514,9 +514,21 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.40. The account field, locked on the saved key of a listed resume and open on "Subscriptions" for one the list doesn't hold, the key in the confirmation, a line where the key list can't be read, and the guide.
 
-- [ ] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
+- [x] 7.41 A Codex agent can be started on a paid key, by a visible choice, and never changes to it by itself (CAI-6929)
 
-  Starts after 7.40 and 7.44. Host and page, as 7.40. Before a pane is made or an agent stopped, the host asks whether the key serves the chosen model. One short live run with a real key closes it, after 4.45; the operator is asked for that key only then.
+  Starts after 7.40 and 7.44. The contract, the connector and the host. Before a pane is made, the host asks whether the key serves the model, of the new start or saved with the conversation. An agent that Cairn brings back asks before its launch and stays closed with the key's name where the key cannot serve it. The start form and the guide are 7.57.
+
+- [ ] 7.57 The start form and the guide offer a paid key for a Codex agent (CAI-7139)
+
+  Starts after 7.41.
+
+- [ ] 7.58 OPS (no PR): one short real run of a Claude and a Codex agent, each on a paid key (CAI-7138)
+
+  Starts after 7.55 and 7.57. The operator is asked for the keys only then.
+
+- [ ] 7.59 A Gemini start on Windows tries its check again when it ran out of time (CAI-7129)
+
+- [ ] 7.60 The connector's saved-port test no longer fails when the system hands out the same free port again (CAI-7130)
 
 - [x] 7.43 Cairn remembers which Claude conversation uses a paid key, and every start and resume follows it or is refused (CAI-6943)
 
@@ -750,6 +762,10 @@ Their numbers are not used again.
     { "task": "7.53", "ticket": "CAI-7029", "noPr": null, "dependsOn": ["7.44"], "complexity": "judgment", "gate": "none" },
     { "task": "7.54", "ticket": "CAI-7034", "noPr": null, "dependsOn": ["7.51"], "complexity": "judgment", "gate": "none" },
     { "task": "7.55", "ticket": "CAI-7070", "noPr": null, "dependsOn": ["7.40"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.57", "ticket": "CAI-7139", "noPr": null, "dependsOn": ["7.41"], "complexity": "standard", "gate": "none" },
+    { "task": "7.58", "ticket": "CAI-7138", "noPr": "OPS", "dependsOn": ["7.55", "7.57"], "complexity": "standard", "gate": "none" },
+    { "task": "7.59", "ticket": "CAI-7129", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.60", "ticket": "CAI-7130", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.56", "ticket": "CAI-7099", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-6618", "noPr": "SPIKE", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-6617", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },

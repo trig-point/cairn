@@ -76,3 +76,7 @@
 - 2026-12-25 | 7.45 | removed | operator | Taken into 4.52.
 - 2026-12-25 | 7.56 | added | bug | On Dec 25 the limit held the whole fleet to 21 Codex connections, and the account preference had no effect.
 - 2026-12-26 | 7.55 | added | split | The start page of 7.40 became a task and pull request of its own
+- 2026-12-26 | 7.57 | added | split | The start form and guide of 7.41 became a task and pull request of their own.
+- 2026-12-26 | 7.58 | added | missed | The live run with a real key had no row of its own.
+- 2026-12-26 | 7.59 | added | bug | A Gemini start on Windows that ran out of time ended as unverified.
+- 2026-12-26 | 7.60 | added | bug | A connector test goes red when the system hands out the same free port again.
