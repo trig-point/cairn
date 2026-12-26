@@ -5,6 +5,7 @@ import type {
   TranscriptItem,
   UplinkRefusalCode,
 } from "@cairn/contract/fleet";
+import type { MaskedItem } from "./mask.ts";
 
 type TranscriptReadPayload = Extract<ConnectorActionRequestFrame, { action: "transcript.read" }>["payload"];
 
@@ -49,7 +50,7 @@ export type TranscriptReadRequest = Readonly<{
  * page short and still hand back a cursor that resumes at the first item it left out.
  */
 type TranscriptReaderEntry = Readonly<{
-  item: TranscriptItem;
+  item: MaskedItem;
   resumeCursor: string;
 }>;
 

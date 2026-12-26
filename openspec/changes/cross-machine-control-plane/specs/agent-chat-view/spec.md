@@ -203,6 +203,27 @@ A transcript read SHALL travel to the agent's machine over its connector as requ
 - **WHEN** a page contains an item whose text is larger than the inline limit
 - **THEN** the item arrives clipped with its full size stated, and no reply frame exceeds 128 KiB
 
+### Requirement: Keys in a transcript are masked before the text is cut
+The connector SHALL replace every key it recognizes with `‹redacted›` in each text that `transcript.read` and `transcript.item.read` return: prompts, replies, progress notes, tool names, input summaries, and tool outputs with their chunks. What a person typed is masked too. The whole text is masked before its first cut, and the cuts take only masked text, so a reader that skips the mask does not compile. Item IDs, paths, digests and cursors come from the raw record. Sender offsets, shown sizes, total sizes and chunk offsets count the masked text.
+
+A key is recognized in one of these ways:
+
+- It has a shape in the shared list (`packages/corpus-core/src/secret-scan.ts`), other than its last entry, the assignment to a field with a telling name. An OpenAI key needs a known segment such as `sk-proj-` or one unbroken run, so a package name starting with `sk-` stays.
+- It is a private key block. With an END line the block is masked up to that line and never past another BEGIN line. Without one, the header and the key's own lines are masked, and only when 40 or more base64 characters follow the header. A header quoted alone is left unchanged.
+- It is this machine's gateway key, by value and by the shape Cairn generates, or the connector's own credential, by value and in the base64url form it travels in. The gateway key file is read once per action, and a value read earlier stays masked.
+
+When the gateway key file is missing, unsafe or unreadable, the chat SHALL still be served, with one log line that names the reason and no value. A new key does not rebuild a session's index. A stored output is read and masked whole for each chunk; if its masked size changes between two chunks, the chat stops and says that the output changed size.
+
+Nothing is guessed from a field's name or from how random a value looks. These stay visible: secrets with no known shape, such as passwords; terminal screens; an ask's output; the transcript files themselves; conversation titles; a key broken by a hard line break or a color code; and the rest of a private key whose BEGIN line is not in the text. Codex 0.177.3 does not list an agent message that is still being written, so half a key cannot show that way.
+
+#### Scenario: A key where a text is cut
+- **WHEN** a key lies across the end of an input summary, of the inline clip or of an output chunk, in a Claude Code, Codex or Gemini session
+- **THEN** no reply holds any part of the key, and the output's chunks join to the masked whole
+
+#### Scenario: The gateway key file cannot be read
+- **WHEN** the operator opens a chat while the machine's gateway key file is missing
+- **THEN** the chat shows with every key of a known shape masked, and the connector's log says once that no gateway key could be masked by value
+
 ### Requirement: The chat view is accepted on both vendors on both machines
 The chat view SHALL be accepted only after a live run on the deployed plane in each of four cells, Claude Code and Codex on the Mac and on host-a, of these cases: (1) a command printing 1 to 1000 shows in full with the toggle on and as the reply with it off, back to the session start; (2) a prompt sent through the web shows at once as "sent, not yet received", then as the operator's message, and the reply follows within about two seconds of being written; (3) a permission prompt shows the waiting footer, with one click to the terminal and one back; (4) a session of tens of megabytes opens without freezing and pages older messages with the position held up to the 1,000-item cap, and a half-written last line never renders broken; (5) the Cairn agent session line, hook output, Claude system text, slash command records and compaction summaries do not render as conversation; (6) `/clear` in a Claude pane moves the chat to the new session with a divider; (7) a rewound Claude session shows the divider at the fork; (8) the thread reads like a text message, the operator's messages on the right and the agent's replies and tool rows on the left; (9) changing the refresh interval on the settings page changes how often the open chat asks, and the choice survives a reload. A case that cannot apply to a cell (for example `/clear` in a Codex pane) SHALL be recorded as not applicable with the reason, never as passed.
 

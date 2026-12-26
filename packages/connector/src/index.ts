@@ -277,7 +277,7 @@ export { readPosixProcessStartedAtMs } from "./process-table.ts";
 export { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 export { agentProcessId, agyPaneConversation, readLegacyLaunchSettings } from "./launch-readback.ts";
 export { createPaneReaders, stampAgentReadings, type AgentReadings } from "./agent-readings.ts";
-export { claudeTranscriptReaderFromConfig } from "./transcript/claude/mapping.ts";
+export { claudePermissionModeReaderFromConfig } from "./transcript/claude/mapping.ts";
 export { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
 export { herdrHookSequence } from "./actions/executor.ts";
 export { listedTupleOfAgentRecord, prepareLaunchIdentity, type LaunchIdentity, type LaunchIdentityRequest } from "./launch-identity.ts";
