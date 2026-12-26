@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import type { TerminalListMessage } from "@cairn/contract";
+import { JOIN_REQUESTS_CAPABILITY, PROTOCOL_VERSION_MIN, type TerminalListMessage } from "@cairn/contract";
 
 import type { FleetSnapshot, MachineFeed } from "../../src/shared/fleet/model.ts";
 import { browser } from "./launched-browser.mts";
@@ -41,7 +41,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, joinVersion, joinCapability }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../../src/features/lease/index.ts").LeaseStateStore;
@@ -50,6 +50,9 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       createPageStory: typeof import("../../src/app/pages/storySupport.tsx").createPageStory;
     }>;
     const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../../src/app/pages/storySupport.tsx");
+    const { LiveFleetSource } = await load("/src/shared/fleet/liveSource.ts") as typeof import("../../src/shared/fleet/liveSource.ts");
+    const joins = new LiveFleetSource();
+    joins.setNegotiatedVersion(joinVersion, [joinCapability]);
     const { JoinDialog } = await load("/src/app/components/JoinDialog.tsx") as typeof import("../../src/app/components/JoinDialog.tsx");
     const { KillStateStore } = await load("/src/features/kill/state.ts") as typeof import("../../src/features/kill/state.ts");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../../src/features/transport/terminals.ts");
@@ -86,10 +89,10 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       },
       join: () => {
         const seen = "2026-11-01T12:00:00.000Z";
-        source.push({ ...source.snapshot(), joinRequests: { state: "ready", requests: [{
+        joins.receive({ type: "fleet.join.requests", requests: [{
           requestId: "a".repeat(32), nodeId: "new-node", machineName: "New Machine", os: "darwin",
           comparisonValue: "0123-4567-89ab-cdef", firstSeen: seen, lastSeen: seen,
-        }] } });
+        }] });
       },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
@@ -138,12 +141,13 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         sent.push({ type: "agent.paste", requestId: "", input });
         return true;
       } },
-    }), createElement(JoinDialog, { source, answerJoin: (requestId, decision) => {
+    }), createElement(JoinDialog, { source: joins, answerJoin: (requestId, decision) => {
       sent.push({ type: "fleet.join.answer", requestId, decision });
-      source.push({ ...source.snapshot(), joinRequests: { state: "ready", requests: [] } });
+      joins.receive({ type: "fleet.join.requests", requests: [] });
       return true;
     } })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null });
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null,
+    joinVersion: PROTOCOL_VERSION_MIN, joinCapability: JOIN_REQUESTS_CAPABILITY });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
   return page;
