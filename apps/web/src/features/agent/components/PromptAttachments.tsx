@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";

@@ -328,6 +328,7 @@ void test("a photo still arrives when image support drops and returns while the 
     await show("ready");
     await camera.setFiles(PHOTO);
     await page.getByRole("img", { name: "photo.png" }).waitFor();
+    assert.equal(await page.getByText("Photo not added").count(), 0);
   });
 });
 
