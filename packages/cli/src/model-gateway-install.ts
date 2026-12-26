@@ -1,4 +1,4 @@
-import { ConfigPublicationError } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -18,6 +18,7 @@ import { memberGatewayRerunCommand } from "./install-command.ts";
 import { CAIRN_CREATED_LABEL, CODEX_SIGN_IN_OWED, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
+import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
 import { removeContainer, removeVolume } from "./uninstall-docker.ts";
@@ -97,6 +98,8 @@ type ModelGatewayResourceInputs = Readonly<{
   readCode?: (prompt: string, signal: AbortSignal) => Promise<string>;
   /** Makes the CA folder private on Windows; a test injects a replacement instead of calling PowerShell. */
   createPrivateDirectories?: (directories: readonly string[]) => Promise<void>;
+  /** Writes codex-lb's login files; on Windows production callers pass the private writer. */
+  writeOperations?: ConfigWriteOperations | undefined;
   /** Where each Docker object Cairn creates is recorded for uninstall; production callers always pass it. */
   receipt?: ReceiptSite;
 }>;
@@ -394,6 +397,7 @@ export async function installModelGateway(inputs: Readonly<{
   pasteFiles?: PasteFiles;
   readCode?: (prompt: string, signal: AbortSignal) => Promise<string>;
   createPrivateDirectories?: (directories: readonly string[]) => Promise<void>;
+  writeOperations?: ConfigWriteOperations | undefined;
   receipt?: ReceiptSite;
 }>): Promise<string | undefined> {
   const started = process.hrtime.bigint();
@@ -2088,10 +2092,10 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     kind: "codex-lb",
     name: override?.codexLbName ?? MODEL_GATEWAY_CONTAINER_NAMES.codex,
     image: CODEX_LB_IMAGE,
-    volume: override?.codexLbVolume ?? "codex-lb-data",
+    volume: override?.codexLbVolume ?? CODEX_LB_VOLUME,
     mountPath: "/var/lib/codex-lb",
     ports: [
-      { hostPort: override?.codexDashboardHostPort ?? CODEX_LB_HOST_PORT, containerPort: 2455 },
+      { hostPort: override?.codexDashboardHostPort ?? CODEX_LB_HOST_PORT, containerPort: CODEX_LB_CONTAINER_PORT },
       { hostPort: override?.codexOAuthHostPort ?? CODEX_LB_OAUTH_HOST_PORT, containerPort: 1455 },
     ],
     command: [],
@@ -2476,7 +2480,7 @@ function effectivePortDifferences(port: PortMapping, bindings: readonly Readonly
   return differences;
 }
 
-async function inspectVolume(adapter: ModelGatewayDockerAdapter, name: string): Promise<VolumeInventory | Readonly<{ reason: string }>> {
+export async function inspectVolume(adapter: ModelGatewayDockerAdapter, name: string): Promise<VolumeInventory | Readonly<{ reason: string }>> {
   const listing = await runCaptured(adapter, ["volume", "ls", "--filter", `name=^${name}$`, "--format", "{{.Name}}"]);
   if ("reason" in listing) return { reason: `Docker could not inspect named volume ${name}.` };
   const names = lines(listing.stdout);
@@ -2619,7 +2623,7 @@ async function finishCodexLogin(inputs: ModelGatewayResourceInputs, dashboardPor
 }
 
 async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string): Promise<string | undefined> {
-  const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === 2455)?.hostPort;
+  const dashboardPort = plan.codexLb.ports.find((port) => port.containerPort === CODEX_LB_CONTAINER_PORT)?.hostPort;
   if (dashboardPort === undefined) return "codex-lb dashboard unavailable.";
   const interruption = new AbortController();
   const { signal } = interruption;
@@ -2627,14 +2631,15 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
   // Ctrl+C aborts the whole step, so the retry prints and nothing reports success.
   process.on("SIGINT", onInterrupt);
   try {
+    const logins = await provisionCodexLogins(inputs, plan, containerId, dashboardPort, signal);
     const outcome = await installWait({ ...inputs, signal }, "checking codex-lb dashboard", inputs.clock ?? admissionClock, () => readCodexOutcome(inputs, containerId, dashboardPort, signal));
     let readiness = await confirmedCodexLoginReady(inputs, outcome.kind, dashboardPort, containerId, signal);
     const signIn = readiness === "not-ready" && canConfirmCodexLogin(outcome.kind);
-    await installWait({ ...inputs, signal }, "opening codex-lb dashboard", inputs.clock ?? admissionClock, () => showCodexDashboard(inputs, dashboardPort, signIn, signal));
-    printCodexSteps(inputs, outcome, signIn);
+    await installWait({ ...inputs, signal }, "opening codex-lb dashboard", inputs.clock ?? admissionClock, () => showCodexDashboard(inputs, dashboardPort, signIn && printsToTerminal(inputs), signal));
+    printCodexSteps(inputs, outcome, signIn, codexSignInStep(logins.signIn));
     if (signIn) {
       const prompt = "Finished codex-lb sign-in? [Y/n] ";
-      const confirm = (outcome.kind === "token-found" ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
+      const confirm = (outcome.kind === "token-found" || logins.firstPassword ? inputs.confirmCodexLogin : inputs.confirmExistingCodexLogin)
         ?? (() => confirmLogin(prompt, inputs.loginPrompt, signal));
       if (await abortableCodexPrompt(signal, () => confirm(signal))) {
         readiness = await finishCodexLogin(inputs, dashboardPort, containerId, signal);
@@ -2647,12 +2652,33 @@ async function guideCodexLogin(inputs: ModelGatewayResourceInputs, plan: ModelGa
     if (error instanceof ConfigPublicationError) throw error;
     if (isAbortError(error)) interruption.abort();
     // Dashboard responses and Docker diagnostics must stay private.
-    if (!signal.aborted) inputs.print("codex-lb setup could not be verified.");
+    if (!signal.aborted) inputs.print(error instanceof CodexLoginsProblem ? error.message : "codex-lb setup could not be verified.");
   } finally {
     process.removeListener("SIGINT", onInterrupt);
   }
   inputs.print(`Retry: ${loginRetryCommand(inputs)}`);
   return "codex-lb login incomplete.";
+}
+
+/** Only a codex-lb that Cairn created, on this Cairn's own pin, gets Cairn's logins. */
+async function provisionCodexLogins(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, containerId: string, dashboardPort: number,
+  signal: AbortSignal): Promise<Readonly<{ signIn?: CodexSignIn | undefined; firstPassword: boolean }>> {
+  if (inputs.codexGatewayImage !== undefined || earlierGatewayPinLine("codex", plan.codexLb.image) !== undefined
+    || !containerWasCreatedByCairn(inputs.record, plan.codexLb.name, containerId)) return { signIn: untriedCodexSignIn(inputs.stateDirectory), firstPassword: false };
+  const clock = inputs.clock ?? admissionClock;
+  const { receipt } = inputs;
+  return installWait({ ...inputs, signal }, "setting up codex-lb logins", clock, async () => {
+    const passwordSet = await waitForCodexDashboard(inputs, dashboardPort, clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, signal) === "configured";
+    const codexSignIn = await ensureCodexLogins({ adapter: inputs.adapter, containerId, stateDirectory: inputs.stateDirectory,
+      passwordSet, clock, signal, print: inputs.print, writeOperations: inputs.writeOperations,
+      makeFolderPrivate: () => createCaDirectory(inputs, plan.publicCaPath),
+      recordFile: async (path) => { if (receipt !== undefined) await recordInstallWrite(receipt, { kind: "file", path }, "created"); } });
+    return { signIn: codexSignIn, firstPassword: !passwordSet };
+  });
+}
+
+function printsToTerminal(inputs: Pick<ModelGatewayResourceInputs, "stdoutIsTerminal">): boolean {
+  return inputs.stdoutIsTerminal ?? process.stdout.isTTY === true;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -2702,7 +2728,7 @@ async function saveCodexConfirmation(inputs: ModelGatewayResourceInputs, contain
 async function readCodexOutcome(inputs: ModelGatewayResourceInputs, containerId: string, dashboardPort: number, signal: AbortSignal): Promise<CodexOutcome> {
   const result = await readCodexBootstrap(inputs, containerId, dashboardPort, signal);
   signal.throwIfAborted();
-  if (result.kind !== "configured" && !(inputs.stdoutIsTerminal ?? process.stdout.isTTY === true)) return { kind: "nonterminal" };
+  if (result.kind !== "configured" && !printsToTerminal(inputs)) return { kind: "nonterminal" };
   return result;
 }
 
@@ -2712,14 +2738,14 @@ function showCodexDashboard(inputs: ModelGatewayResourceInputs, dashboardPort: n
   return showBrowserPage(page, inputs.dashboardBrowser, inputs.print, signal);
 }
 
-function printCodexSteps(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome, signIn: boolean): void {
+function printCodexSteps(inputs: ModelGatewayResourceInputs, outcome: CodexOutcome, signIn: boolean, known: string): void {
   if (outcome.kind === "nonterminal") inputs.print("Bootstrap token is shown only in a terminal.");
   if (!signIn) {
-    if (outcome.kind === "configured") inputs.print("Sign in with your dashboard password.");
+    if (outcome.kind === "configured") inputs.print(known);
     return;
   }
   if (outcome.kind === "token-found") inputs.print(`Bootstrap token: ${outcome.token}`);
-  const password = outcome.kind === "token-found" ? "Set your own dashboard password, using the bootstrap token to get into codex-lb." : "Sign in with your dashboard password.";
+  const password = outcome.kind === "token-found" ? "Set your own dashboard password, using the bootstrap token to get into codex-lb." : known;
   for (const [index, step] of [password, "Open Accounts at the top.", "Click Add account and sign in with your ChatGPT account.", "Come back here and answer y."].entries()) inputs.print(`${index + 1}. ${step}`);
 }
 
@@ -2734,37 +2760,35 @@ async function clearCodexConfirmation(inputs: ModelGatewayResourceInputs, signal
   signal.throwIfAborted();
 }
 
+/** Docker can report the container running before the dashboard listens. */
+async function waitForCodexDashboard(inputs: ModelGatewayResourceInputs, dashboardPort: number, deadline: number, signal: AbortSignal): Promise<"configured" | "bootstrap-required"> {
+  const clock = inputs.clock ?? admissionClock;
+  for (let waiting = false; ; waiting = true) {
+    try { return await readCodexDashboardSetup(dashboardPort, clock, deadline, inputs.dashboardSessionTransport, signal); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (clock.now() >= deadline) throw error;
+      if (!waiting) inputs.print("Waiting for codex-lb to start.");
+    }
+    await clock.wait(Math.min(TEAMCLAUDE_HEALTH_POLL_MILLISECONDS, deadline - clock.now()), signal);
+  }
+}
+
 async function readCodexBootstrap(inputs: ModelGatewayResourceInputs, containerId: string, dashboardPort: number, signal: AbortSignal): Promise<CodexBootstrap> {
   const clock = inputs.clock ?? admissionClock;
   const deadline = clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
-  let waiting = false;
-  const readDashboard = async () => {
-    try { return await readCodexDashboardSetup(dashboardPort, clock, deadline, inputs.dashboardSessionTransport, signal); }
-    catch (error) {
-      // Docker can report the container running before the dashboard listens.
-      signal.throwIfAborted();
-      if (clock.now() >= deadline) throw error;
-      if (!waiting) { inputs.print("Waiting for codex-lb to start."); waiting = true; }
-      return undefined;
-    }
-  };
   while (true) {
-    const state = await readDashboard();
+    const state = await waitForCodexDashboard(inputs, dashboardPort, deadline, signal);
     signal.throwIfAborted();
-    if (state === undefined) {
-      await clock.wait(Math.min(TEAMCLAUDE_HEALTH_POLL_MILLISECONDS, deadline - clock.now()), signal);
-      continue;
-    }
     if (state === "configured") return { kind: "configured" };
     await clearCodexConfirmation(inputs, signal);
-    if (!(inputs.stdoutIsTerminal ?? process.stdout.isTTY === true)) return { kind: "pending" };
+    if (!printsToTerminal(inputs)) return { kind: "pending" };
     const result = await withinGatewayReadiness(clock, deadline, (operationSignal) => inputs.adapter.run(["logs", containerId], "capture", operationSignal), true, signal);
     if (result.exitCode !== 0) throw new Error("Bootstrap logs unavailable");
     const output = `${result.stdout}\n${result.stderr ?? ""}`;
     const token = parseCodexBootstrap(output);
     if (token !== undefined) {
-      const currentState = await readDashboard();
-      if (currentState !== undefined) return currentState === "configured" ? { kind: "configured" } : { kind: "token-found", token };
+      return await waitForCodexDashboard(inputs, dashboardPort, deadline, signal) === "configured" ? { kind: "configured" } : { kind: "token-found", token };
     }
     if (clock.now() >= deadline) {
       return { kind: "pending" };
