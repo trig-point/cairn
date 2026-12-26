@@ -1,0 +1,57 @@
+/* The row form of the Issues view: ticket, words and time on one line; a narrow window moves the words under the rest. */
+.tracked-next {
+  padding: var(--spacing-3) var(--spacing-5);
+  overflow-wrap: anywhere;
+}
+
+.tracked-next__line {
+  margin: 0;
+  padding: var(--spacing-1) 0;
+  font-size: var(--step--1);
+  color: var(--color-ink-2);
+}
+
+.tracked-next__rows,
+.tracked-next__seen {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tracked-next__row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) auto;
+  grid-template-areas: "ticket what since";
+  gap: var(--spacing-2);
+  align-items: baseline;
+  padding: var(--spacing-1) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.tracked-next__ticket { grid-area: ticket; }
+.tracked-next__what { grid-area: what; display: flex; flex-direction: column; }
+.tracked-next__muted { color: var(--color-ink-2); font-size: var(--step--1); }
+
+.tracked-next__after summary {
+  cursor: pointer;
+  padding: var(--spacing-2) 0;
+}
+
+.tracked-next__step {
+  padding: var(--spacing-1) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.tracked-next__seen {
+  padding-left: var(--spacing-3);
+  font-size: var(--step--1);
+  color: var(--color-ink-2);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 40rem) {
+  .tracked-next__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "ticket since" "what what";
+  }
+}

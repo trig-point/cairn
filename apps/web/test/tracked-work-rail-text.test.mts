@@ -3,8 +3,10 @@ import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
+import type { BoardList } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 
+import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { failedReadText, noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
@@ -115,4 +117,18 @@ void test("a project's row counts its waiting tickets with the oldest time, and 
   assert.deepEqual(lines({ ...none, waiting: 1, longestSince: "2026-12-22T12:00:00.000Z", judged: "readiness-not-confirmed" }),
     ["1 ready, no lane, oldest seen Dec 22, 7:00 AM ET", "Cannot tell if other tickets wait: plan or tickets not up to date"]);
   assert.deepEqual([lines({ ...none, judged: "yes" }), lines({ ...none, judged: "no-plan" }), lines(undefined)], [[], [], []]);
+});
+
+void test("CAI-6971: the stops line names the three most frequent that need a decision or are broken, and waits never hide them", () => {
+  const list: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0,
+    projects: [{ itemId: "muse", name: "Muse", named: true, recordedMs: 0, recordedPercent: 0, entries: [], leftOut: 0 }],
+    stops: [{ group: "waits", types: [{ type: "waits-for-task", count: 99 }] }, { group: "decision", types: [{ type: "draft", count: 2 }, { type: "no-class", count: 1 }] },
+      { group: "broken", types: [{ type: "lane-blocked", count: 4 }, { type: "a-newer-stop", count: 3 }] }] };
+  const groups = ["Waits: Waits for an earlier task 99", "Needs a decision: Pull request is a draft 2, No ticket class 1", "Broken: Lane is blocked 4, a-newer-stop 3"];
+  assert.deepEqual(boardStopsText(list), { line: "Stops, 7 days: Lane is blocked 4, a-newer-stop 3, Pull request is a draft 2", detail: groups });
+  assert.equal(boardStopsText({ ...list, stops: list.stops.slice(0, 1) })?.line, "Stops, 7 days: none need a decision or are broken");
+  assert.deepEqual(boardStopsText({ ...list, unreadable: ["projects"], projects: [] }), { line: "Stops, 7 days: not read", detail: [] });
+  assert.equal(boardStopsText({ ...list, projects: [{ itemId: "muse", name: "Muse", named: false, overLimit: false }] }), null);
+  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { line: "Stops, 7 days: not read", detail: "Retry" } }));
+  assert.match(markup, /<summary>Stops, 7 days: not read<\/summary>Retry<\/details>/u);
 });

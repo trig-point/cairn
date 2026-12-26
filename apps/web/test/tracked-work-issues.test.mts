@@ -4,9 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { Page } from "playwright";
-import { decodeTrackedWorkSummary, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, type BoardList, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
 import type { FleetAgent, IssuesView as IssuesViewComponent, orchestratorMenu as orchestratorMenuFunction, orchestratorNames as orchestratorNamesFunction, ProjectView as ProjectViewComponent, TaskOpenRequest } from "../src/features/tracked-work/index.ts";
+import { boardTabView } from "../src/features/tracked-work/boardList.ts";
 import { askOn } from "../src/features/tracked-work/issues/issuesModel.ts";
 import { pageFromSummary } from "../src/features/tracked-work/summaryPage.ts";
 import { ceiling, withBrowser } from "./layout-range-browser-helpers.mts";
@@ -553,4 +554,42 @@ void test("CAI-7088: an open list offers nothing to press from a failed read unt
     await more.waitFor();
     await closeDashboardPage(page);
   });
+});
+
+void test("CAI-6971: the Next steps tab says why it has no rows, and lists each entry and each step as the host saw it", () => {
+  const list: BoardList = {
+    readAt: "T9", unreadable: ["limit"], skipped: [], stops: [], damaged: ["CAI-9"], damagedLeftOut: 1,
+    projects: [
+      { itemId: "muse", name: "Muse", named: true, recordedMs: 3_600_000, recordedPercent: 0, leftOut: 2, entries: [
+        { ticket: null, kind: "stop", name: "plan-not-read", action: "read-plan", since: "T1" },
+        { ticket: "CAI-1", kind: "step", name: "start-build", action: null, since: "T2" },
+      ] },
+      { itemId: "tare", name: "Tare", named: false, overLimit: false },
+      { itemId: "late", name: "Late", named: false, overLimit: true },
+    ],
+    after: { leftOut: 3, damaged: 1, damagedCommits: 2, note: "Note.", steps: [
+      { ticket: "CAI-1", step: "start-build", about: "", firstSeen: "T2", until: null, untilAtLatest: false, seen: [], notRead: [{ source: "lanes", on: "m2", lastRead: "T3" }] },
+      { ticket: "CAI-2", step: "clean-up", about: "head abc", firstSeen: "T4", until: "T5", untilAtLatest: true, seen: [{ at: "T6", what: "merged", about: "abc" }], notRead: [] },
+    ] },
+  };
+  const fellBack = "Board setting fields that fell back: limit";
+  const view = boardTabView(list, "muse", (time) => time);
+  assert.deepEqual(view.notes, [fellBack, "Recorded 1 h of the last 7 days (0%)", "2 more left out", "Entries that cannot be read: CAI-9 and 1 more"]);
+  assert.deepEqual(view.rows?.map(({ ticket, what, clear, since }) => [ticket, what, clear, since]), [
+    [null, "Stop: Plan not read", "To clear: Get the plan read again", "since T1"],
+    ["CAI-1", "Step: Start the build", null, "since T2"],
+  ]);
+  assert.ok(view.after !== null && view.after !== "not-read");
+  assert.deepEqual([view.after.count, view.after.note, view.after.leftOut], [5, "Note.", ["3 more steps left out", "Recorded steps that cannot be read: 1", "Commits that cannot be read: 2"]]);
+  assert.deepEqual(view.after.steps.map(({ ticket, what, seen, notRead }) => [ticket, what, seen, notRead]), [
+    ["CAI-1", "Start the build, first seen T2, until now", ["Nothing new seen"], ["Lanes of m2 not read since T3"]],
+    ["CAI-2", "Clean up after the merge (head abc), first seen T4, until T5 at the latest", ["T6  Merged: abc"], []],
+  ]);
+  assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String).after, "not-read");
+  assert.equal(boardTabView({ ...list, after: undefined }, "muse", String).after, null);
+  for (const [itemId, change, line] of [["tare", {}, "The board setting does not name this project"], ["late", {}, "Over the limit"],
+    ["gone", {}, "Project not in the board's answer"], ["muse", { unreadable: ["projects"] }, "Named projects not read"]] as const) {
+    const none = boardTabView({ ...list, ...change }, itemId, String);
+    assert.deepEqual([none.notes.at(-1), none.rows, none.after], [line, null, null], line);
+  }
 });

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test, { before } from "node:test";
-import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ProjectDetail, SummaryDetail } from "@cairn/contract/tracked-work-page";
+import type { BoardList, ProjectDetail, SummaryDetail } from "@cairn/contract/tracked-work-page";
 
+import { boardQueryOptions } from "../src/features/tracked-work/boardList.ts";
 import { completedPage, listQueryOptions, loadList, TRACKED_WORK_LIST_KEY, type ListControl, type Paging, type PullRequestRow } from "../src/features/tracked-work/pagedLists.ts";
 import { requestFromSearch, ticketLookup, validateTrackedWorkSearch } from "../src/features/tracked-work/search.ts";
 import type { SliceReader, SliceReply } from "../src/features/transport/tracked-work.ts";
@@ -155,4 +156,25 @@ void test("CAI-6188: an arriving ticket opens as its task or itself, waits while
   assert.equal(look({ ...tracker, members: null }, identifier).kind, "wait");
   const steps = [undefined, list, { ...list, open: false, loaded: false }, { ...list, more: true }, { ...list, fetching: true }, { ...list, ready: false }, { ...list, failed: true, more: true }, { ...list, failed: true, open: false }];
   assert.deepEqual(steps.map((step) => look(tracker, "ACME-7", step).kind), ["absent", "absent", "show", "more", "wait", "wait", "absent", "show"]);
+});
+
+void test("CAI-6971: the board list is read at most once a minute, reads nothing while disabled, and a failed read is an error", async () => {
+  const list: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], projects: [], stops: [], damaged: [], damagedLeftOut: 0 };
+  const asked: (string | undefined)[] = [];
+  const client = new QueryClient();
+  const observe = async (project: string, enabled: boolean, reply: BoardList | null) => {
+    const observer = new QueryObserver(client, boardQueryOptions((id) => { asked.push(id); return Promise.resolve(reply); }, project, enabled));
+    const stop = observer.subscribe(() => undefined);
+    while (client.isFetching() > 0) await Promise.resolve();
+    const result = observer.getCurrentResult();
+    stop();
+    return [result.isError, result.data === undefined];
+  };
+  assert.deepEqual(await observe("closed", false, list), [false, true]);
+  assert.deepEqual(await observe("muse", true, list), [false, false]);
+  assert.deepEqual(await observe("muse", true, list), [false, false], "a tab opened again within the minute reads nothing");
+  assert.deepEqual(await observe("tare", true, null), [true, true], "a list not read is never an empty list");
+  assert.deepEqual(asked, ["muse", "tare"]);
+  const options = boardQueryOptions(() => Promise.resolve(list), "muse", true);
+  assert.deepEqual([options.refetchInterval, options.staleTime, options.refetchIntervalInBackground], [60_000, 60_000, false]);
 });

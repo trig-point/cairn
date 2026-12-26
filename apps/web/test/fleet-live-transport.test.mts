@@ -2451,3 +2451,25 @@ void test("CAI-5428: naming an orchestrator reads the page again once saved or u
   assert.equal(await tracked.reader.setOrchestrator("tracker", null), "refused");
   assert.match(requestId, /^web-tracked-orchestrator-/u);
 });
+
+void test("CAI-6971: a board read outlives a change of selection, and ends with null on an error reply, a lost connection or a left page", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const list = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], projects: [], stops: [], damaged: [], damagedLeftOut: 0 };
+  const sentId = () => lastSent(tracked.sent, "tracked-work.slice.get").requestId;
+  const answered = tracked.reader.readBoard("muse");
+  assert.deepEqual(JSON.parse(lastSent(tracked.sent, "tracked-work.slice.get").request), { list: "board", project: "muse" });
+  tracked.reader.select(select("tare"));
+  tracked.deliver(JSON.stringify({ type: "tracked-work.slice.snapshot", requestId: sentId(), slice: JSON.stringify(list) }));
+  assert.deepEqual(await answered, list);
+  const refused = tracked.reader.readBoard();
+  tracked.deliver(trackedError(sentId(), "internal"));
+  assert.equal(await refused, null);
+  const lost = tracked.reader.readBoard();
+  tracked.disconnect();
+  assert.equal(await lost, null);
+  tracked.connect();
+  const left = tracked.reader.readBoard();
+  tracked.leave();
+  assert.equal(await left, null);
+});

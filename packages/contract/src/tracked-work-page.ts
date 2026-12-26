@@ -532,6 +532,7 @@ export type ReviewTokenRow = ReviewTokensList["rows"][number];
 export const BOARD_WINDOW_DAYS = 7;
 /** A project the setting lists but the limit cuts, in the words the setting and the answer share. */
 export const BOARD_OVER_LIMIT_WORDS = "Over the limit";
+export const BOARD_NOT_NAMED_WORDS = "The board setting does not name this project";
 export const BOARD_RECORD_LIMITS_TEXT = "A change between two passes a minute apart can go unseen. A stop shorter than 5 minutes is not counted.";
 
 /** What the host saw on a ticket. A thing that it only saw says "seen": when it began is not known. */
@@ -704,20 +705,35 @@ const boardListSchema = zod.object({
 }).strict();
 export type BoardList = zod.output<typeof boardListSchema>;
 
-const wordsFor = (words: Readonly<Record<string, string>>, name: string): string => Object.hasOwn(words, name) ? words[name]! : name;
-const BOARD_GROUP_WORDS: Readonly<Record<string, string>> = { waits: "Waits", decision: "Needs a decision", broken: "Broken" };
+/** A name from a table above, or the name itself when no table has it. */
+export const boardWords = (words: Readonly<Record<string, string>>, name: string): string => Object.hasOwn(words, name) ? words[name]! : name;
+export const BOARD_GROUP_WORDS: Readonly<Record<string, string>> = { waits: "Waits", decision: "Needs a decision", broken: "Broken" };
 
-function boardProjectLines(project: BoardList["projects"][number], formatTime: (timestamp: string) => string): string[] {
+type BoardEntryRow = Extract<BoardList["projects"][number], { named: true }>["entries"][number];
+type BoardStepRow = BoardAfter["steps"][number];
+type FormatTime = (timestamp: string) => string;
+
+export const boardEntryText = ({ kind, name }: BoardEntryRow): string =>
+  kind === "step" ? `Step: ${boardWords(BOARD_STEP_WORDS, name)}` : `Stop: ${boardWords(BOARD_STOP_WORDS, name)}`;
+export const boardClearText = ({ action }: BoardEntryRow): string | null => action === null ? null : `To clear: ${boardWords(BOARD_ACTION_WORDS, action)}`;
+export const boardRecordedText = ({ recordedMs, recordedPercent }: Readonly<{ recordedMs: number; recordedPercent: number }>): string =>
+  `Recorded ${durationText(recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${recordedPercent}%)`;
+export const boardStepText = ({ step, about, firstSeen, until, untilAtLatest }: BoardStepRow, formatTime: FormatTime): string =>
+  `${boardWords(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`;
+export const boardSeenText = ({ at, what, about }: BoardStepRow["seen"][number], formatTime: FormatTime): string => `${formatTime(at)}  ${boardWords(BOARD_SEEN_WORDS, what)}: ${about}`;
+export const boardNotReadText = ({ source, on, lastRead }: BoardStepRow["notRead"][number], formatTime: FormatTime): string =>
+  `${boardWords(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`;
+
+function boardProjectLines(project: BoardList["projects"][number], formatTime: FormatTime): string[] {
   const title = `${project.name} (${project.itemId})`;
-  if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : "The board setting does not name this project"}`];
-  const rows = project.entries.map(({ ticket, kind, name, action, since }) => {
-    const what = kind === "step" ? `Step: ${wordsFor(BOARD_STEP_WORDS, name)}` : `Stop: ${wordsFor(BOARD_STOP_WORDS, name)}`;
-    const clear = action === null ? "" : `. To clear: ${wordsFor(BOARD_ACTION_WORDS, action)}`;
-    return `  ${ticket ?? "Whole project"}  ${what}, since ${formatTime(since)}${clear}`;
+  if (!project.named) return [title, `  ${project.overLimit ? BOARD_OVER_LIMIT_WORDS : BOARD_NOT_NAMED_WORDS}`];
+  const rows = project.entries.map((entry) => {
+    const clear = boardClearText(entry);
+    return `  ${entry.ticket ?? "Whole project"}  ${boardEntryText(entry)}, since ${formatTime(entry.since)}${clear === null ? "" : `. ${clear}`}`;
   });
   return [
     title,
-    `  Recorded ${durationText(project.recordedMs, "down")} of the last ${BOARD_WINDOW_DAYS} days (${project.recordedPercent}%)`,
+    `  ${boardRecordedText(project)}`,
     ...(rows.length === 0 && project.leftOut === 0 ? ["  No open step or stop recorded"] : rows),
     ...(project.leftOut === 0 ? [] : [`  ${project.leftOut} more left out`]),
   ];
@@ -728,10 +744,10 @@ function boardAfterLines({ steps, leftOut, damaged, damagedCommits, note }: Boar
     `What happened after each step of the last ${BOARD_WINDOW_DAYS} days:`,
     `  ${note}`,
     ...(steps.length + leftOut + damaged === 0 ? ["  No step recorded"] : []),
-    ...steps.flatMap(({ ticket, step, about, firstSeen, until, untilAtLatest, seen, notRead }) => [
-      `  ${ticket}  ${wordsFor(BOARD_STEP_WORDS, step)}${about === "" ? "" : ` (${about})`}, first seen ${formatTime(firstSeen)}, until ${until === null ? "now" : formatTime(until)}${untilAtLatest ? " at the latest" : ""}`,
-      ...(seen.length === 0 ? ["    Nothing new seen"] : seen.map(({ at, what, about: which }) => `    ${formatTime(at)}  ${wordsFor(BOARD_SEEN_WORDS, what)}: ${which}`)),
-      ...notRead.map(({ source, on, lastRead }) => `    ${wordsFor(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`),
+    ...steps.flatMap((step) => [
+      `  ${step.ticket}  ${boardStepText(step, formatTime)}`,
+      ...(step.seen.length === 0 ? ["    Nothing new seen"] : step.seen.map((seen) => `    ${boardSeenText(seen, formatTime)}`)),
+      ...step.notRead.map((source) => `    ${boardNotReadText(source, formatTime)}`),
     ]),
     ...(leftOut === 0 ? [] : [`  ${leftOut} more steps left out`]),
     ...(damaged === 0 ? [] : [`  Recorded steps that cannot be read: ${damaged}`]),
@@ -742,8 +758,8 @@ function boardAfterLines({ steps, leftOut, damaged, damagedCommits, note }: Boar
 /** The answer as text. */
 export function boardListLines(list: BoardList, formatTime: (timestamp: string) => string): string[] {
   const stops = list.stops.flatMap(({ group, types }) => [
-    `  ${wordsFor(BOARD_GROUP_WORDS, group)}${types.length === 0 ? ": none" : ""}`,
-    ...types.map(({ type, count: times }) => `    ${times}  ${wordsFor(BOARD_STOP_WORDS, type)}`),
+    `  ${boardWords(BOARD_GROUP_WORDS, group)}${types.length === 0 ? ": none" : ""}`,
+    ...types.map(({ type, count: times }) => `    ${times}  ${boardWords(BOARD_STOP_WORDS, type)}`),
   ]);
   const more = list.damagedLeftOut === 0 ? "" : ` and ${list.damagedLeftOut} more`;
   return [
@@ -875,11 +891,48 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
   ].join(". ") };
 }
 
+function directorWaitText(number: DirectorWait, formatTime: FormatTime): Readonly<{ line: string; detail: string }> {
+  const name = "Director waits";
+  if (number.state === "no-director") return { line: `${name}: no director`, detail: "No director is named" };
+  if (number.state === "not-read") return { line: `${name}: not read`, detail: "The stored messages could not be read" };
+  const { markedSince, answered, medianMs, longestMs, open, oldestOpenMs, notJudged } = number;
+  const parts = [`${answered} answered`,
+    ...(medianMs === null ? [] : [`median ${durationText(medianMs)}`]),
+    ...(longestMs === null ? [] : [`longest ${durationText(longestMs)}`]),
+    ...(open === 0 ? [] : [`${open} open${oldestOpenMs === null ? "" : `, oldest ${durationText(oldestOpenMs)}`}`])];
+  // With no message ever marked, zeros would read as a director who was never asked.
+  return { line: `${name}: ${markedSince === null && answered + open === 0 ? "no question marked yet" : parts.join(", ")}`, detail: [
+    `Last ${NUMBERS_WINDOW_DAYS} days`,
+    `Not judged: ${notJudged}`,
+    markedSince === null ? "No question marked yet" : `Questions marked since ${formatTime(markedSince)}`,
+    number.detail,
+  ].join(". ") };
+}
+
+function reviewedAtMergeText(number: ReviewedAtMerge): Readonly<{ line: string; detail: string }> {
+  const gaps = number.noAccess + number.notRead > 0 || number.incomplete;
+  const rest = number.state === "read" ? [`Commit not known: ${number.commitNotKnown}`, `Result not recorded: ${number.resultNotRecorded}`] : [];
+  const detail = [
+    `Last ${NUMBERS_WINDOW_DAYS} days, merged pull requests linked to a ticket`,
+    ...rest,
+    ...(number.noAccess === 0 ? [] : [`In a repository without access: ${number.noAccess}`]),
+    ...(number.notRead === 0 ? [] : [`Not read: ${number.notRead}`]),
+    ...(number.incomplete ? ["Some reads are missing or old"] : []),
+  ].join(". ");
+  if (number.state === "not-read") return { line: "Reviewed at merge: not read", detail };
+  const { atReviewed, atOther, neverReviewed, commitNotKnown, resultNotRecorded } = number;
+  const value = atReviewed + atOther + neverReviewed + commitNotKnown + resultNotRecorded === 0 ? "none merged"
+    : `${atReviewed} yes, ${atOther} other commit, ${neverReviewed} no round`;
+  return { line: `Reviewed at merge: ${value}${gaps ? " (incomplete)" : ""}`, detail };
+}
+
 /** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */
 export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
   [...(numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)]),
     ...(numbers?.reviewTokens === undefined ? [] : [reviewTokensText(numbers.reviewTokens, formatTime)]),
-    ...(numbers?.buildTokens === undefined ? [] : [buildTokensText(numbers.buildTokens, formatTime)])];
+    ...(numbers?.buildTokens === undefined ? [] : [buildTokensText(numbers.buildTokens, formatTime)]),
+    ...(numbers?.directorWait === undefined ? [] : [directorWaitText(numbers.directorWait, formatTime)]),
+    ...(numbers?.reviewedAtMerge === undefined ? [] : [reviewedAtMergeText(numbers.reviewedAtMerge)])];
 
 const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   request: trackedWorkPageRequestSchema,
