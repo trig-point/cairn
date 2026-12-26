@@ -41,6 +41,7 @@ import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
+import { MachineReports } from "./machine-reports.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
@@ -54,6 +55,7 @@ import {
   resolveFleetStateLockPaths,
   resolveFleetStatePath,
   resolveArchitectureStorePath,
+  resolveMachineReportsPath,
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   getProviderUsageSource,
@@ -1020,8 +1022,15 @@ async function composeStartedSidecar(
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const githubVault = githubAccessVault(cairnStateDirectory);
   const github = githubReaderFor(githubVault);
+  const machineReports = new MachineReports({
+    path: resolveMachineReportsPath(statePath),
+    admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
+    onDiagnostic: (message) => diagnostics(message),
+  });
+  const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
-    github, config, statePath, diagnostics, policy: lanePolicyFor(config), closeLock: closeRevocationStore,
+    github, config, statePath, diagnostics, policy: lanePolicyFor(config),
+    closeLock: async () => { await machineReports.written(); await releaseFleetStateLock(); },
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
   });
@@ -1088,6 +1097,7 @@ async function composeStartedSidecar(
             feed?.restateStatuses(feed.availability().keys());
           }
         },
+        saveMachineReport: (nodeId, generation, report) => machineReports.record(nodeId, generation, report),
         joinDestination: hostJoinDestination(config),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
@@ -1290,6 +1300,7 @@ async function composeStartedSidecar(
     closeRevokedLegs: (admittedGenerations) => {
       uplink?.closeRevokedLegs(admittedGenerations);
       gatewayKeys?.registryChanged();
+      machineReports.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {

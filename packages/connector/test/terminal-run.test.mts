@@ -26,6 +26,13 @@ void test("a marker counts only as a whole line", () => {
   assert.deepEqual(readTerminalRun(`${NONCE}:done:-2147483648:   \r\n`, NONCE), { ended: true, exitCode: -2147483648, output: "" });
 });
 
+void test("a run that has not ended says whether this read shows its start marker", () => {
+  assert.deepEqual(readTerminalRun(`PS> typed\n\n${NONCE}:start:  \r\nworking`, NONCE), { ended: false, startSeen: true });
+  for (const text of ["", "working", "other:start:", `PS> "\`n${NONCE}"+":start:"`, `x ${NONCE}:start:`]) {
+    assert.deepEqual(readTerminalRun(text, NONCE), { ended: false }, text);
+  }
+});
+
 void test("output is cut between the markers, at most the last 4 KB, on a character", () => {
   const screen = ["PS> typed", "", `${NONCE}:start:`, "one", "two", "", `${NONCE}:done:3:`, "PS> "].join("\n");
   assert.deepEqual(readTerminalRun(screen, NONCE), { ended: true, exitCode: 3, output: "one\ntwo" });

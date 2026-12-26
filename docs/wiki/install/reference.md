@@ -23,11 +23,13 @@ On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
 - For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
-- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints a `Bootstrap token:` line and four steps:
-  1. Set your own dashboard password, using the bootstrap token to get into codex-lb.
+- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
+  1. Sign in with the user name and password in the file it names. Setup made this login.
   2. Open Accounts at the top.
   3. Click Add account and sign in with your ChatGPT account.
   4. Come back and answer `y` at `Finished codex-lb sign-in? [Y/n]`.
+
+  For a codex-lb that has a password of yours, step 1 asks for that password. For one that Cairn did not create and that has no password yet, the terminal prints a `Bootstrap token:` line, and step 1 asks you to set a password with it. See [Codex accounts in Settings](../../codex-accounts-in-settings.md#what-the-installer-makes) for the files setup makes.
 
   If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
 
@@ -582,6 +584,10 @@ A release that counts merges at a commit nobody reviewed also stores each merged
 recorded reviews, on its next reads, with no store migration. An older release then fails every project's page and
 summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken
 before the upgrade.
+
+A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
+version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
+backup is then gone.
 
 ## Uninstall details
 

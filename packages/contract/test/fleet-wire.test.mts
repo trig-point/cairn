@@ -2601,6 +2601,13 @@ void test("terminal.run refuses a control character, a long command and a malfor
   assert.throws(() => reply("terminal.run.read", { ended: true, exitCode: 0, output: "x".repeat(4_097) }));
 });
 
+void test("a terminal.run.read result says that the start marker was seen only when the connector did", () => {
+  const resultOf = (result: object) => (parseConnectorFrame(JSON.stringify({
+    type: "connector.action.reply", requestId: "r", action: "terminal.run.read", outcome: "ok", result })) as { result: unknown }).result;
+  assert.deepEqual(resultOf({ ended: false, startSeen: true }), { ended: false, startSeen: true });
+  for (const startSeen of [undefined, false, "yes"]) assert.deepEqual(resultOf({ ended: false, startSeen }), { ended: false });
+});
+
 void test("an agent.start result keeps a repository key, parses without one and refuses a malformed one", () => {
   const parse = (result: object) => parseConnectorFrame(JSON.stringify({
     type: "connector.action.reply", requestId: "request-1", action: "agent.start", outcome: "ok",
@@ -2673,4 +2680,10 @@ void test("the Gemini gateway refusal table holds exactly these reasons and sent
     "conversation-unrecorded": "Gateway conversation was not recorded.",
     "conversations-unreadable": "Conversation records cannot be read.",
   });
+});
+
+void test("a connector's agent list keeps the shell's folder and the agent's own", () => {
+  const listed = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", cwd: "/work/one", foreground_cwd: "/work/one/wt" };
+  const event = parseRawFeedEvent({ event: "agent.list", agents: [listed] });
+  assert.deepEqual(event.event === "agent.list" ? [event.agents[0]?.cwd, event.agents[0]?.foreground_cwd] : [], ["/work/one", "/work/one/wt"]);
 });
