@@ -292,9 +292,12 @@ including `--template` for saved spawn templates.
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort.
 
-- **Templates** lists saved forms. Select one to start a lane from it, or fill the form and use
-  **Save this form as** with **Save template**. `cairn lane templates` lists the same templates,
-  and `cairn lane start --template <id>` uses one.
+- **Templates** lists saved forms. Select one, then **Confirm and start**, to start a lane from it,
+  or fill the form and use **Save this form as** with **Save template**. When the template name is
+  in use, the lane gets the next free one, such as `misc-2`. Select a template again while a start
+  waits to replace it; a confirmed start keeps running and shows its name. **Rename** and
+  **Delete** change the saved list; **Delete** asks first. `cairn lane templates` lists the same
+  templates, and `cairn lane start --template <id>` uses one.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
   it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
 - The **resume** list picks a past conversation in the chosen folder instead of

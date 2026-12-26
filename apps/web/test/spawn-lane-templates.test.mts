@@ -100,6 +100,9 @@ void test("a second saved start takes over from a waiting one, and a confirmed s
     store.receive({ type: "agent.spawn.placement", requestId, status: "confirm",
       offer: { nodeId: "mac", startId, kind: "codex", route: { label: "Own login", revision: "a".repeat(64) } } });
   };
+  // A start that already ended is not listed beside a later one.
+  assert.ok(store.prepareRequest(updateSpawnDraft(saved, "name", "earlier"), "earlier"));
+  store.receive({ type: "error", requestId: "earlier", code: "spawn-failed", message: "Start failed" });
   assert.ok(store.prepareRequest(saved, "waiting"));
   offer("waiting");
   const second = store.prepareRequest(saved, "first");

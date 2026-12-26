@@ -563,7 +563,7 @@ export class LaneReservations {
           throw new StartIdUsed("Start ID already used");
         }
         // No await between this choice and the store, so two starts cannot both take one name.
-        const claimedName = numberTakenName === true ? this.freeName(nodeId, name) : name;
+        const claimedName = numberTakenName === true ? this.freeName(nodeId, name, key) : name;
         row = { request: { requestId: storageId, nodeId, name: claimedName, kind }, ticket, principal, digest, id: reservation.id,
           phase: "held", createdAt: new Date().toISOString(),
           ...(!managed && this.policy === undefined ? { ticketOnly: true } : {}),
@@ -577,12 +577,12 @@ export class LaneReservations {
   }
 
   /** The name, else its first of nine numbered forms that no agent on the machine and no open start holds. */
-  private freeName(nodeId: string, name: string): string {
+  private freeName(nodeId: string, name: string, own: string): string {
     const live = this.#liveFleet?.(nodeId);
     const inventory = typeof live === "object" ? live : this.#observations.get(nodeId);
     const taken = new Set([
       ...(inventory?.agents ?? []).map((agent) => agent.agentName),
-      ...[...this.#charged.get(nodeId) ?? []].map((key) => this.#rows.get(key)!.request.name),
+      ...[...this.#charged.get(nodeId) ?? []].filter((key) => key !== own).map((key) => this.#rows.get(key)!.request.name),
     ]);
     for (let number = 1; number <= 10; number += 1) {
       const suffix = number === 1 ? "" : `-${number}`;

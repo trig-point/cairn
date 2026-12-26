@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { deleteLaneTemplate, renameLaneTemplate, requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
+import { deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -223,7 +223,8 @@ export function SpawnPage(): React.JSX.Element {
                 isSaving: saveTemplate.isPending,
                 saveError: saveTemplate.isError ? "Could not save" : null,
                 editError: !editTemplate.isError ? null
-                  : editTemplate.variables.to === undefined ? "Could not delete" : editTemplate.error.message,
+                  : editTemplate.variables.to === undefined ? "Could not delete"
+                    : editTemplate.error instanceof LaneTemplateError ? editTemplate.error.message : "Could not rename",
                 onRename: (id, to) => editTemplate.mutate({ id, to }),
                 onDelete: (id) => editTemplate.mutate({ id }),
               }}

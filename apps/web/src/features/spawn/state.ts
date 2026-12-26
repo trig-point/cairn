@@ -381,10 +381,8 @@ export function updateSpawnDraft(
         workingDirectory: "",
       };
     }
-    case "name": {
-      const { numberTakenName: _saved, ...typed } = currentDraft;
-      return { ...typed, name: fieldValue ?? "" };
-    }
+    case "name":
+      return { ...currentDraft, name: fieldValue ?? "", ...(currentDraft.numberTakenName === true ? { numberTakenName: false } : {}) };
     case "kind": {
       const nextKind = fieldValue ?? "";
       // A level the new harness does not accept would be refused at the connector, so it is
@@ -554,8 +552,8 @@ export class SpawnStateStore {
   private readonly now: () => string;
   private readonly onProtocolError: (error: Error) => void;
   private latest: string | null = null;
-  /** Requests a retry or a route confirmation carried on under a new ID. */
-  private readonly continued = new Set<string>();
+  /** Requests a later saved setup took the form from. */
+  private readonly aside = new Set<string>();
 
   public constructor(options: SpawnStateStoreOptions = {}) {
     this.now = options.now ?? (() => new Date().toISOString());
@@ -592,7 +590,7 @@ export class SpawnStateStore {
     const payload = continuing ?? draft;
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;
     const message = agentSpawnMessage(payload, requestId, continuing?.startId, confirmation);
-    return this.begin({ ...draftWithoutBypass(payload),
+    const recorded = this.begin({ ...draftWithoutBypass(payload),
       ...(payload.bypass === true ? { bypass: true } : {}),
       ...(payload.oneShot === true ? { oneShot: true } : {}),
       ...(payload.numberTakenName === true ? { numberTakenName: true } : {}),
@@ -600,13 +598,15 @@ export class SpawnStateStore {
       requestId,
       ...(message.type === "agent.spawn.managed" ? { startId: message.placement.startId } : {}),
       ...(confirmation === undefined ? {} : { confirmation }),
-    }) ? (previousRequestId !== undefined && this.continued.add(previousRequestId), message) : undefined;
+    });
+    if (recorded && takesOver) this.aside.add(activeId);
+    return recorded ? message : undefined;
   }
 
   /** Confirmed starts that a later one took the form from; each still reports its own result. */
   public startsBeside(requestId: string | null): readonly SpawnRecord[] {
     return [...this.records.values()].filter((record) => record.requestId !== requestId
-      && !this.continued.has(record.requestId)
+      && this.aside.has(record.requestId)
       // A managed start still waiting for its confirmation started nothing.
       && (record.startId === undefined || record.confirmation !== undefined));
   }
@@ -764,7 +764,7 @@ export class SpawnStateStore {
 
   public reset(): void {
     this.records.clear();
-    this.continued.clear();
+    this.aside.clear();
     this.latest = null;
     this.publish();
   }
