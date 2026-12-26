@@ -35,7 +35,7 @@ import { startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
-import { SentImageStore } from "./sent-images.ts";
+import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
@@ -1780,7 +1780,8 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews });
+    { configured: config.sidecar.directorCopyCrews },
+    sentImages === undefined ? undefined : { ready: () => sentImages.waitUntilReady() });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
@@ -2086,7 +2087,7 @@ async function composeStartedSidecar(
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
-      sentImages: { read: async imageId => await sentImages?.read(imageId), diagnostics },
+      sentImages: { read: async imageId => ASK_IMAGE_ID.test(imageId) ? asks.readImage(imageId) : await sentImages?.read(imageId), diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),

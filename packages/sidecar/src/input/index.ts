@@ -176,7 +176,7 @@ export interface DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string;
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }> }>,
   ): Promise<void>;
 }
@@ -2027,6 +2027,8 @@ export class SessionInputHandler {
       if (claim !== undefined) imagesSaved = await this.#saveSentImages(message, admission.origin, claim);
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
+      const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
+      const options = screenCheck(admission, message.requestId, idleEmpty);
       try {
         onPromptWriteIssued?.();
         claimKept = true;
@@ -2049,7 +2051,7 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          screenCheck(admission, message.requestId, idleEmpty),
+          askImages ? { ...options, requireImageSubmission: true } : options,
         );
       } catch (failure: unknown) {
         if (provesNothingTyped(failure)) {
@@ -2057,6 +2059,7 @@ export class SessionInputHandler {
         }
         // An image refusal is proven before typing unless it says the delivery is unconfirmed, which a held prompt does too.
         const refusedBeforeTyping = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
+        if (refusedBeforeTyping && askImages) onPromptNotTyped?.(false);
         if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
           claimKept = false;
         }

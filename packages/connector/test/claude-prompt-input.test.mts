@@ -106,6 +106,20 @@ void test("the prompt echoed as a new user turn above an empty composer is submi
   assert.equal(readPromptScreen(screen("image-prompt-submitted"), OPERATOR_PROMPT, EMPTY_BASELINE), "submitted");
 });
 
+void test("a submitted answer needs distinct evidence for each image", () => {
+  const prompt = { text: "Look at both", imagePaths: ["/state/first.png", "/state/second.png"] };
+  const turn = (markers: string) => composerScreen([], [`❯ ${markers}Look at both`, "  Attached image:", "  Attached image:"]);
+  assert.equal(readPromptScreen(turn("[Image #5]"), prompt, EMPTY_BASELINE), "unclear");
+  assert.equal(readPromptScreen(turn("[Image #5][Image #5]"), prompt, EMPTY_BASELINE), "unclear");
+  assert.equal(readPromptScreen(turn("[Image #5][Image #6]"), prompt, EMPTY_BASELINE), "submitted");
+});
+
+void test("an answer with paragraph breaks can be proved in one submitted turn", () => {
+  const prompt = { text: "Operator answer:\n\nFirst paragraph.\n\nSecond paragraph.", imagePaths: ["/state/one.png"] };
+  const turn = composerScreen([], ["❯ [Image #5]Operator answer:", "", "  First paragraph.", "", "  Second paragraph.", "  Attached image:"]);
+  assert.equal(readPromptScreen(turn, prompt, EMPTY_BASELINE), "submitted");
+});
+
 void test("a Bash permission prompt is never a composer, whatever sits above its rule", () => {
   const permission = screen("bash-permission-prompt");
   assert.equal(readPromptScreen(permission, PROBE_PROMPT, promptBaseline(permission)), "unclear");

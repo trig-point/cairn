@@ -584,6 +584,9 @@ export type OperatorAskRequestMessage = {
     answer: string;
     updatedAt: string;
     option?: string | undefined;
+    attachments?: Array<{
+      data: string;
+    }> | undefined;
   } | {
     action: "retry";
     id: string;
@@ -724,6 +727,12 @@ export type OperatorAskResultMessage = {
       options: Array<string>;
       updatedAt: string;
       answer: string | null;
+      answerImages?: Array<{
+        id: string;
+        type: "png" | "jpeg";
+        sizeBytes: number;
+        state: "kept" | "gone" | "not-kept";
+      }> | undefined;
       ticket?: string | undefined;
       reviewRound?: {
         repository: string;

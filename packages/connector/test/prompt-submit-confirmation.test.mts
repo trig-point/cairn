@@ -195,7 +195,7 @@ type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frame
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; verifySubmission?: true }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -212,7 +212,8 @@ function promptWorld(
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
-    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: [{ data: PNG_BASE64 }] };
+    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: [{ data: PNG_BASE64 }],
+      ...(options.verifySubmission === true ? { verifySubmission: true as const } : {}) };
   executor.receive({
     type: "connector.action.request",
     requestId: "prompt-1",
@@ -253,6 +254,12 @@ void test("an image prompt Claude Code took is confirmed with no extra Enter", h
   const world = promptWorld(new ScriptedDaemon("claude", [BEFORE_SCREEN, SUBMITTED_SCREEN]));
   assert.equal(submissionOf(await runUntilReply(world)), "confirmed");
   assert.deepEqual(world.daemon.methods(), ["pane.read", "agent.prompt", "pane.read"]);
+});
+
+void test("an image answer is refused before typing when the agent cannot prove submission", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("codex", [BEFORE_SCREEN]), { verifySubmission: true });
+  assert.equal((await runUntilReply(world))?.outcome, "refused");
+  assert.equal(world.daemon.methods().includes("agent.prompt"), false);
 });
 
 void test("a lost submit gets one Enter after the occupant is checked, and the prompt is typed once", hang, async () => {

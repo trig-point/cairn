@@ -6,7 +6,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import {
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
   APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH,
-  operatorAskResultSchema,
+  checkEncodedPromptAttachments, operatorAskResultSchema, promptAttachmentProblemText, type EncodedPromptAttachment,
   type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
 } from "@cairn/contract";
 import { TERMINAL_RUN_COMMAND_CHARACTERS } from "@cairn/contract/fleet";
@@ -14,6 +14,7 @@ import { openAskOutputs, removeOutput } from "./ask-output.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
+import { ASK_IMAGE_SCHEMA, askImageStore, reconcileAskImages } from "./sent-images.ts";
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -63,7 +64,7 @@ export type AskDelivery = {
   selectDirector(ref: DirectorDesignation["ref"], occurrenceId: string): Omit<DirectorDesignation, "updatedAt"> | undefined;
   /** "starting" names a pane whose agent has no session yet. */
   resolve: (machine: string, pane: string) => { target: AskTarget; githubRepo?: string | undefined } | "starting" | undefined;
-  send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean }, signal: AbortSignal, manualRetry: boolean,
+  send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean; attachments?: EncodedPromptAttachment[] }, signal: AbortSignal, manualRetry: boolean,
     saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed") => boolean,
     onLateDelivery: (result: DeliveryResult) => void, rebind: (owner: string | undefined) => boolean): Promise<DeliveryResult>;
   onError(error: Error): void;
@@ -101,7 +102,7 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS directed_crews (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA +
+      "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA + ASK_IMAGE_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");
     migrateReviewClaims(db);
     return db;
@@ -313,6 +314,7 @@ export function askOwner(credential: AdmittedCredential | undefined): string | u
 type KnowsMachine = (nodeId: string) => boolean;
 
 type AskDisposition = AskHandler & {
+  readImage(id: string): ReturnType<ReturnType<typeof askImageStore>["read"]>;
   close(): void;
   disconnect(context: RouterHandlerContext): void;
   openDatabase: () => DatabaseSync | undefined;
@@ -336,7 +338,8 @@ type AskDisposition = AskHandler & {
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
 
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
-  knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {}): AskDisposition {
+  knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
+  imageOptions: { limit?: number; ready?: () => Promise<void> } = {}): AskDisposition {
   const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
   const lifetime = new AbortController();
   const sending = new Set<string>();
@@ -344,6 +347,16 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
+  const images = askImageStore(path, imageOptions.limit);
+  let imagesWritable = hosted;
+  let imagePreparation: ReturnType<typeof images.prepare> | undefined;
+  if (hosted) {
+    try { reconcileAskImages(path); }
+    catch (error) {
+      imagesWritable = false;
+      delivery?.onError(new Error(`Answer image cleanup failed (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
+    }
+  }
   let outputs: DatabaseSync | undefined;
   const outputStore = () => outputs ??= openAskOutputs(outputPath, store());
 
@@ -383,10 +396,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   const retryReceipts = review === undefined || closed ? undefined : setInterval(flush, 5_000).unref();
   if (retryReceipts !== undefined) queueMicrotask(flush);
 
-  function deliver(ask: StoredAsk, manualRetry: boolean, director = false): void {
+  function deliver(ask: StoredAsk, manualRetry: boolean, director = false, attachments?: EncodedPromptAttachment[]): void {
     const recipient = director ? ask.directorDelivery : ask;
     if (delivery === undefined || recipient?.target === undefined || recipient.machine === undefined || ask.answer === null) return;
-    const message = { ...ask, recipientTarget: recipient.target, updatedAt: recipient.updatedAt, answer: ask.answer, recipientMachine: recipient.machine, director };
+    const message = { ...ask, recipientTarget: recipient.target, updatedAt: recipient.updatedAt, answer: ask.answer,
+      recipientMachine: recipient.machine, director, ...(attachments === undefined ? {} : { attachments }) };
     const key = deliveryKey(ask.id, director);
     sending.add(key);
     const settle = (result: DeliveryResult | { delivery: "sending" }, final = true): boolean => {
@@ -400,7 +414,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
           if (current?.updatedAt !== recipient.updatedAt || (current.delivery !== "unconfirmed" && current.delivery !== "sending"
             && (current.delivery !== "not-delivered" || current.deliveryCheckedAt !== undefined))) return false;
           if (!final && current.delivery === result.delivery) return true;
-          const deliveryReason = final && result.delivery === "not-delivered" ? result.deliveryReason ?? "Delivery failed" : undefined;
+          const deliveryReason = result.delivery === "not-delivered" && final ? result.deliveryReason ?? "Delivery failed"
+            : result.delivery === "unconfirmed" ? ("deliveryReason" in result ? result.deliveryReason : undefined) ?? (attachments && "Image submission unconfirmed") : undefined;
           const updated = { ...current, ...result, deliveryReason, deliveryCheckedAt: final ? new Date().toISOString() : undefined };
           const record = director ? { ...latest, directorDelivery: updated } : updated;
           store.prepare("UPDATE asks SET record = ? WHERE id = ?").run(JSON.stringify(record), ask.id);
@@ -423,7 +438,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     };
     const reportError = (error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
-      delivery.onError(new Error(`Ask ${ask.id} delivery could not be settled: ${reason}`, { cause: error }));
+      delivery.onError(attachments === undefined ? new Error(`Ask ${ask.id} delivery could not be settled: ${reason}`, { cause: error })
+        : new Error(`Ask ${ask.id} image delivery could not be settled`));
     };
     void (async () => {
       try {
@@ -474,10 +490,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     }
   }
 
-  function dispatchAskAnswer(ask: StoredAsk, manualRetry: boolean): void {
+  function dispatchAskAnswer(ask: StoredAsk, manualRetry: boolean, attachments?: EncodedPromptAttachment[]): void {
     if (ask.reviewReceipt === "pending") flush();
-    if (ask.delivery === "sending") deliver(ask, manualRetry);
-    if (ask.directorDelivery?.delivery === "sending") deliver(ask, manualRetry, true);
+    if (ask.delivery === "sending") deliver(ask, manualRetry, false, attachments);
+    if (ask.directorDelivery?.delivery === "sending") deliver(ask, manualRetry, true, attachments);
   }
 
   async function handleAsk(request: OperatorAskRequestMessage & { operation: Exclude<AskOperation, AnswerOperation | DirectorOperation> }, context: RouterHandlerContext): Promise<void> {
@@ -497,20 +513,42 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       if (result !== undefined && "code" in result) return fail(result.code, result.message);
       verified = result;
     }
+    const incoming = operation.action === "answer" ? operation.attachments : undefined;
+    if (incoming !== undefined) {
+      const problem = checkEncodedPromptAttachments(incoming);
+      if (problem !== undefined) return fail("validation-failed", promptAttachmentProblemText(problem));
+      if (!imagesWritable) return fail("internal", "Answer images unavailable");
+      try { await (imagePreparation ??= images.prepare(imageOptions.ready?.())); }
+      catch (error) {
+        imagesWritable = false;
+        delivery?.onError(new Error(`Answer image folder unavailable (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
+        return fail("internal", "Answer images unavailable");
+      }
+      if (!current() || !isLiveOperator(context)) return fail("unauthorized", "Ask access denied");
+    }
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
-    const outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine }, sending);
+    let outcome: AskOutcome;
+    try {
+      outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine }, sending, images);
+    } catch (error) {
+      if (incoming === undefined && operation.action !== "retry") throw error;
+      if (incoming !== undefined) imagesWritable = false;
+      delivery?.onError(new Error(`Answer image store unavailable (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
+      return fail("internal", "Answer images unavailable");
+    }
     if ("code" in outcome) return fail(outcome.code, outcome.message);
     // A settled ask keeps no output.
     if (outcome.changed && outcome.ask.status !== "open") {
       // The answer is committed, so it is still delivered. The next start removes what stays.
       try { removeOutput(outputStore(), outcome.ask.id); } catch (error: unknown) { delivery?.onError(new Error("Ask output not removed", { cause: error })); }
     }
-    if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry");
+    if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry", outcome.attachments);
     const ask = outcome.ask;
     const run = askRunFor(latestRun(database, ask.id), operator);
-    const detail = askSchema.parse({ ...ask, run, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
+    const refs = operator && isLiveOperator(context) ? images.refs(database, ask.id) : [];
+    const detail = askSchema.parse({ ...ask, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
       detail.directorDelivery.retryableDelivery = false;
     }
@@ -569,7 +607,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (!closed) changeStartupAsk(store(), id, () => ({ body }));
   }
 
-  return { kind: "handler", disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+  return { kind: "handler", readImage(id) {
+    if (closed) return undefined;
+    try { return images.read(store(), id); }
+    catch (error) {
+      delivery?.onError(new Error(`Answer image unreadable (${(error as NodeJS.ErrnoException).code ?? "unknown"})`));
+      return undefined;
+    }
+  },
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirected(store(), crews.configured), postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
@@ -588,7 +634,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk): void {
 
 type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
-type AskOutcome = { ask: StoredAsk; changed: boolean } | AskFailure;
+type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" } | AnswerOperation | DirectorOperation>;
 
 function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean): AskFailure | undefined {
@@ -660,7 +706,7 @@ function changeStartupAsk(db: DatabaseSync, id: string,
   });
 }
 
-function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>): AskOutcome {
+function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>, images?: ReturnType<typeof askImageStore>): AskOutcome {
   const answering = operation.action === "answer";
   return askTransaction(db, () => {
     const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(operation.id);
@@ -672,6 +718,12 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
       rebindAskOwner(db, outcome.ask, access.owner);
     }
     if (!outcome.changed) return outcome;
+    const attachments = operation.action === "answer" ? operation.attachments : operation.action === "retry" ? images?.load(db, operation.id) : undefined;
+    if (attachments === null) return { code: "validation-failed", message: "Answer images are missing" };
+    if (attachments?.length) {
+      if (answering && images?.save(db, operation.id, attachments) !== true) return { code: "validation-failed", message: "Answer image store is full" };
+      outcome.attachments = attachments;
+    }
     if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask);
     saveAsk(db, outcome.ask, row?.position, existing?.status);
     return outcome;

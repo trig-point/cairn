@@ -149,12 +149,13 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark: (transcriptMark: number) => void }>;
     }>,
   ): Promise<void> {
     const idleEmpty = options?.requireIdleEmpty;
+    const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
     if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
       throw new PromptAttachmentRefusal("Prompt not typed: update Cairn on that machine", "operator-session-required");
@@ -165,7 +166,8 @@ export class RemoteInputPort implements DaemonInputPort {
     const writesEveryImage = (result: unknown): boolean => (
       attachments === undefined || confirmsEveryImage(result, attachments.length)
     );
-    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined;
+    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result)
+      && (requireImageSubmission ? submissionOf(result) === "confirmed" : unsubmittedText(result) === undefined);
     let result: unknown;
     try {
       result = await this.#dispatch(
@@ -182,7 +184,7 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(attachments === undefined ? {} : { attachments: [...attachments] }),
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
-          ...(attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt)
+          ...(requireImageSubmission || (attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt))
             ? { verifySubmission: true as const } : {}),
         },
         admission,
@@ -193,6 +195,10 @@ export class RemoteInputPort implements DaemonInputPort {
         options?.requestId,
       );
     } catch (failure: unknown) {
+      if (requireImageSubmission && failure instanceof RemoteInputPortError && failure.nothingTyped
+        && failure.routerCode === "operator-session-required") {
+        throw new PromptAttachmentRefusal("Image submission proof unavailable", failure.routerCode);
+      }
       throw attachments === undefined ? failure : attachmentFailure(failure);
     }
     if (!writesEveryImage(result)) {
@@ -200,7 +206,8 @@ export class RemoteInputPort implements DaemonInputPort {
     }
     const mark = (result as { transcriptMark?: unknown } | undefined)?.transcriptMark;
     if (idleEmpty !== undefined && typeof mark === "number") idleEmpty.onMark(mark);
-    const unsubmitted = unsubmittedText(result, attachments !== undefined);
+    const unsubmitted = unsubmittedText(result, attachments !== undefined)
+      ?? (requireImageSubmission && !submitsEveryImage(result) ? "Image submission unconfirmed" : undefined);
     if (unsubmitted !== undefined) {
       throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
     }
@@ -371,12 +378,9 @@ export class RemoteInputPort implements DaemonInputPort {
         ...(onLateAccepted === undefined
           ? {}
           : {
-              onLateOk: (lateSettlement: Readonly<{ outcome: string; result?: { accepted?: boolean } }>) => {
-                if (
-                  confirmsReceipt(lateSettlement, attachmentCall)
-                ) {
-                  onLateAccepted();
-                }
+              onLateOk: (lateSettlement) => {
+                if (confirmsReceipt(lateSettlement, attachmentCall)) onLateAccepted();
+                else if (provesNoWrite(lateSettlement)) admission.onLateNotTyped?.();
               },
             }),
       },
@@ -476,6 +480,10 @@ function confirmsReceipt(receipt: InputReceipt, attachmentCall: AttachmentCall |
     && unsubmittedText(receipt.result) === undefined && (attachmentCall?.confirmed(receipt.result) ?? true);
 }
 
+function provesNoWrite({ outcome, result }: InputReceipt): boolean {
+  return outcome === "refused" || outcome === "unsupported" || (outcome === "ok" && result?.accepted === false);
+}
+
 async function waitForInputReceipt<TReply extends { settlement: InputReceipt }>(
   reply: Promise<TReply>,
   { dispatchSignal: signal, onLateNotTyped }: InputAdmissionValidator,
@@ -492,11 +500,8 @@ async function waitForInputReceipt<TReply extends { settlement: InputReceipt }>(
     if (result !== undefined) return result;
     // Once a write is in flight, its receipt can still correct an unconfirmed answer.
     void reply.then(late => {
-      const { outcome, result } = late.settlement;
       if (confirmsReceipt(late.settlement, attachmentCall)) onLateAccepted?.();
-      else if (outcome === "refused" || outcome === "unsupported" || (outcome === "ok" && result?.accepted === false)) {
-        onLateNotTyped?.();
-      }
+      else if (provesNoWrite(late.settlement)) onLateNotTyped?.();
     }, () => undefined);
     throw new RemoteInputPortError("The write receipt did not arrive before the deadline", "delivery-unconfirmed");
   } finally {
@@ -522,8 +527,12 @@ function confirmsEveryImage(result: unknown, imageCount: number): boolean {
     && paths.every((path: unknown) => typeof path === "string" && (posix.isAbsolute(path) || win32.isAbsolute(path)));
 }
 
+function submissionOf(result: unknown): unknown {
+  return typeof result === "object" && result !== null && "submission" in result ? result.submission : undefined;
+}
+
 function unsubmittedText(result: unknown, withImages = true): string | undefined {
-  const submission = typeof result === "object" && result !== null && "submission" in result ? result.submission : undefined;
+  const submission = submissionOf(result);
   if (submission === "held") {
     return withImages ? PROMPT_HELD_TEXT : "Prompt not submitted";
   }

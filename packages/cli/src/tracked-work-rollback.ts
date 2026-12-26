@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { DurableRevocationStore, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
+import { DurableRevocationStore, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
@@ -325,6 +325,11 @@ export async function restoreStores(
     }
     // Cleanup can fail after the restore has committed.
     for (const original of originals) removeLeftover(original, output);
+    try { reconcileAskImages(operatorAsksPath(fleetStatePath)); }
+    catch (error) {
+      output.warn(`Restore committed. Answer image cleanup failed (${(error as NodeJS.ErrnoException).code ?? "unreadable"}).`);
+      return 1;
+    }
     return 0;
   });
 }

@@ -567,6 +567,9 @@ export const operatorAskRequestSchema = zod.object({
     "answer": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")),
     "updatedAt": zod.string().min(1),
     "option": zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u")).optional(),
+    "attachments": zod.array(zod.object({
+      "data": zod.string().min(1),
+    }).strip()).min(1).optional(),
   }).strict(), zod.object({
     "action": zod.literal("retry"),
     "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -699,6 +702,12 @@ export const operatorAskResultSchema = zod.object({
       "options": zod.array(zod.string().regex(new RegExp("^(?=.{1,120}$).*\\S.*$", "u"))).max(12),
       "updatedAt": zod.string().min(1),
       "answer": zod.string().regex(new RegExp("^(?=[\\s\\S]{1,20000}$)[\\s\\S]*\\S[\\s\\S]*$", "u")).nullable(),
+      "answerImages": zod.array(zod.object({
+        "id": zod.string().min(1),
+        "type": zod.enum(["png", "jpeg"]),
+        "sizeBytes": zod.number().int().min(1),
+        "state": zod.enum(["kept", "gone", "not-kept"]),
+      }).strip()).optional(),
       "ticket": zod.string().regex(new RegExp("^(?=.{1,64}$)[A-Z][A-Z0-9]*-\\d+$", "u")).optional(),
       "reviewRound": zod.object({
         "repository": zod.string().regex(new RegExp("^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}/[a-z0-9_.-]{1,100}$", "u")),

@@ -77,6 +77,17 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   assert.deepEqual(live(), hashes);
 });
 
+void test("restoring asks from before image answers removes orphaned image files", async (context) => {
+  const { run, statePath, folder } = await fixture(context);
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(join(folder, "operator-asks"), database => database.exec("DROP TABLE IF EXISTS ask_images"));
+  const imageFolder = join(`${statePath}.sent-images`, "ask-answers");
+  await mkdir(imageFolder, { recursive: true });
+  await writeFile(join(imageFolder, `ask-${randomUUID()}`), Buffer.from("iVBORw0KGgo=", "base64"));
+  assert.equal((await run("restore", folder)).code, 0);
+  assert.deepEqual(readdirSync(imageFolder), []);
+});
+
 function refreshTrackedProject(storePath: string): void {
   const opened = TrackedWorkStore.open(storePath);
   if (opened.kind !== "opened") return assert.fail(opened.kind);

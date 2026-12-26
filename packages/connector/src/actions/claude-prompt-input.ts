@@ -253,24 +253,24 @@ function menuOpen(lines: readonly string[], composer: Composer): boolean {
 }
 
 /**
- * The newest user turn is the last unindented marker line and its indented continuation, up to
- * the first blank or result line, so assistant output is never part of it.
+ * The user turn ends at the result line. Image replies may have blank lines inside the turn.
  */
 function newestTurnIsThisSend(transcript: readonly string[], prompt: ClaudeImagePrompt, baseline: PromptBaseline): boolean {
-  const turnLines = newestTurnLines(transcript);
+  const turnLines = newestTurnLines(transcript, true);
   if (turnLines === undefined) return false;
   const match = sameSend(turnLines, prompt);
   return match !== undefined
-    && (match.namesPath || match.imageNumbers.some((imageNumber) => !baseline.imageNumbers.has(imageNumber)));
+    && new Set(match.imageNumbers.filter(number => !baseline.imageNumbers.has(number))).size === prompt.imagePaths.length;
 }
 
-function newestTurnLines(transcript: readonly string[]): string[] | undefined {
+function newestTurnLines(transcript: readonly string[], allowParagraphs = false): string[] | undefined {
   const turnIndex = transcript.findLastIndex((line) => USER_TURN_LINE.test(line));
   if (turnIndex === -1) {
     return undefined;
   }
   const turnLines = [(transcript[turnIndex] ?? "").replace(USER_TURN_LINE, "")];
   for (const line of transcript.slice(turnIndex + 1)) {
+    if (allowParagraphs && line.trim().length === 0) continue;
     if (line.trim().length === 0 || RESULT_MARKER.test(line) || !line.startsWith(CONTINUATION_INDENT)) {
       break;
     }
@@ -286,7 +286,7 @@ function newestTurnLines(transcript: readonly string[]): string[] | undefined {
 function sameSend(
   contentLines: readonly string[],
   prompt: ClaudeImagePrompt,
-): Readonly<{ imageNumbers: readonly number[]; namesPath: boolean }> | undefined {
+): Readonly<{ imageNumbers: readonly number[] }> | undefined {
   const content = withoutWhitespace(contentLines.join(""));
   const imageNumbers = imageNumbersIn(content);
   const [text, ...attachmentTails] = content.replace(IMAGE_TOKEN, "").split(ATTACHMENT_LINE);
@@ -297,7 +297,7 @@ function sameSend(
   if (!tailsMatch || imageNumbers.length > prompt.imagePaths.length) {
     return undefined;
   }
-  return { imageNumbers, namesPath: attachmentTails.some((tail) => tail.length > 0) };
+  return { imageNumbers };
 }
 
 function imageNumbersIn(compactText: string): number[] {

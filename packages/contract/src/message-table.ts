@@ -274,6 +274,10 @@ const sentImagesField = {
     },
   },
 } as const;
+const promptAttachmentsField = {
+  kind: "array", optional: true, minItems: 1,
+  items: { kind: "object", fields: { data: nonEmptyStringField } },
+} as const;
 // The operator's own web sends that this prompt's record holds, each checked against its saved delivery; named only to the operator.
 const operatorSendsField = { kind: "array", optional: true, items: nonEmptyStringField } as const;
 const agentRoleEntryField = {
@@ -1337,7 +1341,7 @@ export const wireMessageTable = {
         withdraw: { id: askIdField },
         get: { id: askIdField },
         list: { offset: { kind: "integer", min: 0 } },
-        answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true } },
+        answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true }, attachments: promptAttachmentsField },
         retry: { id: askIdField },
         "get-director": {},
         "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
@@ -1415,7 +1419,7 @@ export const wireMessageTable = {
           link: { ...nonEmptyStringField, nullable: true },
           ask: { kind: "object", fields: {
             ...askSummaryFields, body: askTextField, options: askOptionsField, updatedAt: nonEmptyStringField,
-            answer: { ...askTextField, nullable: true }, ticket: askTicketField,
+            answer: { ...askTextField, nullable: true }, answerImages: sentImagesField, ticket: askTicketField,
             reviewRound: { kind: "object", optional: true, fields: reviewRoundFields },
             reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
             run: { kind: "object", optional: true, fields: askRunFields },
@@ -2121,12 +2125,7 @@ export const wireMessageTable = {
       // Empty only beside attachments: the sidecar refuses a prompt with neither text nor images.
       prompt: { kind: "string" },
       // Images the operator attached, as canonical base64; PNG or JPEG, limits in prompt-attachments.
-      attachments: {
-        kind: "array",
-        optional: true,
-        minItems: 1,
-        items: { kind: "object", fields: { data: nonEmptyStringField } },
-      },
+      attachments: promptAttachmentsField,
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
       takeover: { kind: "boolean", optional: true },

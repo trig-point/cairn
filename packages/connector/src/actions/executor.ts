@@ -2768,6 +2768,7 @@ export class ActionExecutor {
       ? undefined
       : await this.writePromptImages(entry, payload);
     const baseline = images === undefined ? undefined : await this.promptBaselineOf(entry, payload.paneId);
+    const requireImageProof = images !== undefined && payload.verifySubmission === true;
     const textBaseline = images === undefined && payload.verifySubmission === true
       ? await this.textPromptBaseline(entry, payload.paneId)
       : undefined;
@@ -2775,7 +2776,12 @@ export class ActionExecutor {
     let transcriptMark: number | undefined;
     let firstBriefTarget: ClaudeOccupant | undefined;
     try {
-      if (payload.expectedAgent !== undefined) await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent);
+      if (payload.expectedAgent !== undefined || requireImageProof) {
+        const occupant = await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent);
+        if (requireImageProof && (claudeOccupantOf(occupant) === undefined || baseline?.composerEmpty !== true)) {
+          throw new ActionRefusalError("prompt-pane-unread", "Image submission proof unavailable");
+        }
+      }
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
         transcriptMark = await this.refuseUnlessIdleAndEmpty(entry, payload.paneId, payload.requireIdleEmpty.claudeSessionId);
@@ -2862,12 +2868,13 @@ export class ActionExecutor {
     }
   }
 
-  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: NonNullable<PromptInputActionPayload["expectedAgent"]>): Promise<void> {
+  private async verifyPromptTarget(entry: PendingAction, paneId: string, expectedAgent: PromptInputActionPayload["expectedAgent"]) {
     const occupant = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }));
-    if (occupant?.pane_id !== paneId || occupant.terminal_id !== expectedAgent.terminalId
-      || asOptionalRecord(occupant.agent_session)?.value !== expectedAgent.sessionId) {
+    if (expectedAgent !== undefined && (occupant?.pane_id !== paneId || occupant.terminal_id !== expectedAgent.terminalId
+      || asOptionalRecord(occupant.agent_session)?.value !== expectedAgent.sessionId)) {
       throw new ActionRefusalError("not-found", "Posting agent no longer occupies this pane");
     }
+    return occupant;
   }
 
   private async textPromptResult(
