@@ -652,7 +652,7 @@ export class SpawnStateStore {
     } else if (message.type === "agent.spawn.delivered") {
       this.records.set(message.requestId, {
         ...currentRecord,
-        givenName: message.name,
+        ...hostGivenName(currentRecord, message.name),
         targetNodeId: message.nodeId,
         stage: advanceActionStage(currentRecord.stage, "delivered"),
         deliveredPaneId: message.paneId,
@@ -660,7 +660,7 @@ export class SpawnStateStore {
     } else if (message.type === "agent.spawn.pending") {
       this.records.set(message.requestId, {
         ...currentRecord,
-        givenName: message.name,
+        ...hostGivenName(currentRecord, message.name),
         targetNodeId: message.nodeId,
         status: "start-unconfirmed",
         stage: advanceActionStage(currentRecord.stage, "delivered"),
@@ -765,6 +765,11 @@ export class SpawnStateStore {
       listener();
     }
   }
+}
+
+/** Only a numbered start gets a name other than the one asked for. */
+function hostGivenName(record: SpawnRecord, name: string): Pick<SpawnRecord, "givenName"> {
+  return name === record.name ? {} : { givenName: name };
 }
 
 function acknowledgedSpawn(record: SpawnRecord, message: AgentSpawnedMessage): SpawnRecord {
