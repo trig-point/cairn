@@ -678,22 +678,25 @@ void test("public downloads follow HTTPS redirects and check the redirected arch
   assert.equal(calls.some(call => call[0] === "tar"), false);
 });
 
-void test("a build is read from the shared pre-release, and from its own release only when the shared one lacks it", async () => {
-  for (const place of ["builds", "own"]) {
-    const { runtime } = fixture(), ref = git(runtime.checkout, "rev-parse", "HEAD"), served = join(runtime.home, "served"), requests: string[] = [];
-    const own = `build-${ref}`, folder = place === "own" ? own : place, name = archiveName(ref);
-    mkdirSync(join(served, folder), { recursive: true });
-    await packArchive(runtime.checkout, ref, join(served, folder));
-    const read = (input: URL): Promise<Response> => {
-      const key = input.href.slice(RELEASE_DOWNLOADS.length + 1), path = join(served, key);
-      requests.push(key);
-      return Promise.resolve(existsSync(path) ? new Response(readFileSync(path)) : new Response(null, { status: 404 }));
-    };
-    await selectCheckout({ ...runtime, fetch: read }, { ref, setupArguments: [], downloads: RELEASE_DOWNLOADS });
-    assert.deepEqual(requests, [...place === "own" ? [`builds/${name}.sha256`] : [], `${folder}/${name}.sha256`, `${folder}/${name}`], place);
+void test("a build is read from the shared pre-release, and one that is not there fails after one request", async () => {
+  const { runtime } = fixture(), ref = git(runtime.checkout, "rev-parse", "HEAD"), served = join(runtime.home, "served"), requests: string[] = [];
+  const name = archiveName(ref);
+  mkdirSync(join(served, "builds"), { recursive: true });
+  await packArchive(runtime.checkout, ref, join(served, "builds"));
+  const read = (input: URL): Promise<Response> => {
+    const key = input.href.slice(RELEASE_DOWNLOADS.length + 1), path = join(served, key);
+    requests.push(key);
+    return Promise.resolve(existsSync(path) ? new Response(readFileSync(path)) : new Response(null, { status: 404 }));
+  };
+  await selectCheckout({ ...runtime, fetch: read }, { ref, setupArguments: [], downloads: RELEASE_DOWNLOADS });
+  assert.deepEqual(requests, [`builds/${name}.sha256`, `builds/${name}`]);
+  const gone = "c".repeat(40), url = `${RELEASE_DOWNLOADS}/${publicKeys(gone, "builds").checksum}`;
+  for (const [status, message] of [[404, `No Cairn archive for this commit: ${url}`], [500, `Cannot download ${url}: HTTP 500`]] as const) {
+    const asked: string[] = [];
+    const refuse = (input: URL): Promise<Response> => { asked.push(input.href); return Promise.resolve(new Response(null, { status })); };
+    await assert.rejects(selectCheckout({ ...fixture().runtime, fetch: refuse }, { ref: gone, setupArguments: [], downloads: RELEASE_DOWNLOADS }), { message });
+    assert.deepEqual(asked, [url]);
   }
-  const { runtime } = fixture(), statuses = [500, 404];
-  await assert.rejects(selectCheckout({ ...runtime, fetch: () => Promise.resolve(new Response(null, { status: statuses.shift()! })) }, { ref: "c".repeat(40), setupArguments: [], downloads: RELEASE_DOWNLOADS }), /builds\/.*: HTTP 500$/u);
 });
 
 void test("public downloads refuse redirects to non-loopback HTTP", async context => {

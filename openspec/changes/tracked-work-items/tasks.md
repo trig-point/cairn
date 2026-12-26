@@ -314,8 +314,8 @@ Deploy status left V1 on Dec 6 (design.md, Deferred). CAI-5451 names the deploy 
   Split from 9.9: the host's answer and its two readers beside the page. Nothing new is stored. Tests: a stop that came back without being cleared counts once; a damaged entry is named and hides no other; a gap in the recorded time; a setting that names no project.
 - [x] 9.29 The host measures how long a question waited for the director, and what the director looked up (CAI-7054)
   Split from 9.9. Where the stored facts can't show what was looked up, the pull request says so and proposes how to measure it. Tests: a question that is still open; a message that needs no answer; a store that cannot be read.
-- [ ] 9.30 Each next step the board recorded is compared with what then happened to the ticket (CAI-7055)
-  Split from 9.9. The decision on a second stage rests on it, so what cannot be told is never counted as matched. Tests: the same step; another step; a lane start out of the board's order; a step in time that was not recorded; a merge of a commit that nobody reviewed.
+- [ ] 9.30 The board's list shows what happened on the ticket after each step, without judging it (CAI-7055)
+  Split from 9.9. The stored facts cannot prove that a step was followed, so a person or an agent reads both sides. Tests: a source that was not read; a thing on two tickets; a pull request that was reopened and merged; a reply that is too large.
 - [x] 9.31 agent-config: a message to another agent says whether it needs an answer (CAI-7056)
   Split from 9.29, which counts only marked questions; until then every message reads as "could not be judged". Tests: a question; a text that ends with "[no answer needed]"; a message with neither; a host that does not know the field.
 - [x] 9.32 The board's rules say when a stop is really cleared, for every kind of stop (CAI-7057)

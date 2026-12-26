@@ -8,6 +8,8 @@ import {
   boardListLines,
   decodeBoardListTolerant,
   BOARD_ACTION_WORDS,
+  BOARD_SEEN_WORDS,
+  BOARD_SOURCE_WORDS,
   BOARD_STEP_WORDS,
   BOARD_STOP_WORDS,
   reviewTokenRowText,
@@ -728,6 +730,12 @@ void test("the build tokens read in one line with what is left out and not count
   const rows: [Partial<typeof build>, string][] = [[{}, "at least 1.5k new, at least 20 cached, at least 3 out (1 of 2 sessions in full, on a machine that is off or needs an update)"],
     [{ inFull: 2, notInFull: [] }, "1.5k new, 20 cached, 3 out (2 of 2 sessions in full)"], [{ gap: "no-session", notInFull: [] }, "no session known"]];
   for (const [change, words] of rows) assert.equal(reviewTokenRowText({ ...row, build: { ...build, ...change } }), `owner/repo#7  no review round. Build: ${words}`);
+});
+
+void test("the board's words for what it saw and for its sources hold exactly these pairs", () => {
+  assert.deepEqual([BOARD_SEEN_WORDS, BOARD_SOURCE_WORDS].map((words) => Object.entries(words)), [
+    [["lane-first-seen", "Lane first seen"], ["lane-last-seen", "Lane last seen"], ["round-started", "Review round started"], ["round-recorded", "Review round recorded"], ["last-round", "Last review round, started or recorded"], ["check-ended", "Approach check ended"], ["commit-seen", "Commit first seen"], ["merged", "Merged"], ["merge-seen", "Seen merged"]],
+    [["lanes", "Lanes"], ["pull-requests", "Pull requests"], ["rounds", "Review rounds"], ["checks", "Approach checks"]]]);
 });
 
 void test("the board's step, stop and action words hold exactly these pairs, each at most 12 words", () => {

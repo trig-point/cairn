@@ -74,6 +74,15 @@ jobs:
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # The tests run on two runners and typecheck on a third; on one they outran the step limit.
+    # The test shard count matches REST_TEST_SHARDS in scripts/ci-test-selection.mts.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: test, shard: 1 }
+          - { part: test, shard: 2 }
+          - { part: typecheck }
     permissions:
       actions: read
       contents: read
@@ -113,10 +122,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .turbo/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-${{ github.job }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.head_ref || github.ref_name }}-
+            ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-${{ matrix.part }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-${{ github.job }}-
             ${{ runner.os }}-${{ runner.arch }}-node22-turbo-v2-${{ hashFiles('pnpm-lock.yaml') }}-main-
 
@@ -127,28 +138,30 @@ jobs:
         timeout-minutes: 8
         env:
           CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
-        run: node scripts/ci-test-selection.mts --run
+          CAIRN_TEST_SHARD: ${{ matrix.shard && format('{0}/2', matrix.shard) || '' }}
+        run: node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}
 
       - name: Check coverage reports
         id: coverage
+        if: matrix.part == 'test'
         env:
           CAIRN_COVERAGE_DIR: ${{ runner.temp }}/coverage
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/coverage-reports.mts
 
       - name: Upload coverage reports
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'test' }}
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-${{ github.job }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
+          name: coverage-${{ github.job }}-shard${{ matrix.shard }}-${{ github.run_attempt }}${{ steps.coverage.outcome != 'success' && '-unchecked' || '' }}
           path: ${{ runner.temp }}/coverage
           retention-days: 3
 
       - name: Report unfinished package test files
-        if: always()
+        if: always() && matrix.part == 'test' && steps.test_packages.outcome != 'skipped'
         run: node scripts/test-file-progress.mts --selection "${RUNNER_TEMP}/turbo-test-selection.json" --exclude '@cairn/journeys'
       - name: Send test file durations to Grafana
-        if: always()
+        if: always() && matrix.part == 'test'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -964,7 +977,7 @@ jobs:
             });
             // A failed-jobs rerun leaves jobs that passed with their earlier attempt's artifact, so take each shard's newest checked attempt.
             const ids = [];
-            for (const shard of ['cli', 'sidecar', 'rest-shard1', 'rest-shard2']) {
+            for (const shard of ['cli-shard1', 'cli-shard2', 'sidecar', 'rest-shard1', 'rest-shard2']) {
               const pattern = new RegExp(`^coverage-build-test-${shard}-(\\d+)$`);
               const checked = artifacts.flatMap(artifact => {
                 const attempt = pattern.exec(artifact.name)?.[1];

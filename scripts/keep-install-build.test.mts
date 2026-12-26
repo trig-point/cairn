@@ -18,9 +18,9 @@ const published = () => Object.fromEntries(names.flatMap(name => {
 }));
 
 /** Serves each file behind one redirect to the release asset host, as GitHub Releases does. */
-function releases(files: Record<string, Buffer>, place = "builds"): typeof fetch {
+function releases(files: Record<string, Buffer>): typeof fetch {
   return url => {
-    const address = url as string, prefix = `${RELEASE_DOWNLOADS}/${place}/`;
+    const address = url as string, prefix = `${RELEASE_DOWNLOADS}/builds/`;
     if (address.startsWith(prefix)) return Promise.resolve(new Response(null, { status: 302, headers: { location: `https://${RELEASE_ASSET_HOSTS[0]}/${address.slice(prefix.length)}` } }));
     const body = files[new URL(address).pathname.slice(1)];
     return Promise.resolve(body === undefined ? new Response(null, { status: 404 }) : new Response(body));
@@ -31,12 +31,9 @@ void test("the tested build's two archives and checksums are kept flat after eac
   const root = await mkdtemp(join(tmpdir(), "keep-install-build-")), directory = join(root, "kept");
   context.after(() => rm(root, { recursive: true, force: true }));
   const files = published();
-  for (const place of ["builds", `build-${build}`]) {
-    assert.deepEqual(await keepInstallBuild(environment, directory, releases(files, place)), Object.keys(files), place);
-    assert.deepEqual((await readdir(directory)).sort(), Object.keys(files).sort());
-    for (const [name, bytes] of Object.entries(files)) assert.deepEqual(await readFile(join(directory, name)), bytes);
-    await rm(directory, { recursive: true });
-  }
+  assert.deepEqual(await keepInstallBuild(environment, directory, releases(files)), Object.keys(files));
+  assert.deepEqual((await readdir(directory)).sort(), Object.keys(files).sort());
+  for (const [name, bytes] of Object.entries(files)) assert.deepEqual(await readFile(join(directory, name)), bytes);
 });
 
 void test("a checksum mismatch, a misnamed checksum or a missing file fails and leaves no output directory", async context => {
