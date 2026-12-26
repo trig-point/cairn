@@ -174,13 +174,14 @@ void test("interactive login inherits the terminal and reports interruption as f
 
 void test("failed WSL probes preserve captured stdout diagnostics and UTF-8 stderr", async (context) => {
   const distributionError = "There is no distribution with the supplied name.\r\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\r\n";
+  const socketPath = "/var/run/docker.sock";
   for (const diagnostic of [
     { stdout: Buffer.from(distributionError, "utf16le"), stderr: Buffer.alloc(0), expected: distributionError.trim() },
     { stdout: Buffer.from("\ufeff" + distributionError, "utf16le"), stderr: Buffer.alloc(0), expected: distributionError.trim() },
     { stdout: Buffer.alloc(0), stderr: Buffer.from("WSL daemon unavailable"), expected: "WSL daemon unavailable" },
     { stdout: Buffer.from("WSL stdout reason"), stderr: Buffer.from("WSL stderr reason"), expected: "WSL stderr reason; WSL stdout reason" },
     { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), expected: "no server version" },
-    { stdout: Buffer.alloc(0), stderr: Buffer.from("permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock"), expected: undefined },
+    { stdout: Buffer.alloc(0), stderr: Buffer.from(`permission denied while trying to connect to the Docker daemon socket at unix://${socketPath}`), expected: undefined },
   ]) {
     const calls: string[] = [];
     const observer = mockDockerSpawn(context, ((program: string) => {

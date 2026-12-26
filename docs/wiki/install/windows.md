@@ -16,7 +16,7 @@ Use these steps on a PC without Docker Desktop.
 4. In Ubuntu, [set up Docker's apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Then install Docker Engine and enable its service:
 
    ```bash
-   sudo apt install docker-ce docker-ce-cli containerd.io
+   sudo apt install docker-ce docker-ce-cli
    sudo systemctl enable --now docker.service
    ```
 
