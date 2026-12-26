@@ -1,0 +1,187 @@
+import {
+  AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type RawAgentSnapshot,
+} from "@cairn/contract/fleet";
+
+import {
+  shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
+  switchInEffect, type SavedSwitch, type SaveSwitchChecks, type SaveSwitchOutcome,
+} from "./agent-identities.ts";
+import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
+import { listedTuple, markFolders } from "./agent-identity-binder.ts";
+import { agentProcessId, claudeArgvPermissionMode, harnessArgv } from "./launch-readback.ts";
+
+/** The part of the executor's identity port a switch needs, named here so neither file imports the other. */
+type SwitchStore = Readonly<{
+  herdrSession: string;
+  read(): Promise<AgentIdentityStoreRead>;
+  saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
+  cancelSwitch?: (switchId: string, assertWanted?: () => void) => Promise<CancelSwitchOutcome>;
+  /** The store as last read, re-read only when the file changed. */
+  peek?: () => AgentIdentityStoreRead;
+  updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
+}>;
+
+/** How long the checked process may stay alive before the switch is given up. */
+export const SWITCH_STOP_DEADLINE_MS = 15 * 60_000;
+
+export type AgentSwitchDependencies = Readonly<{
+  identities: SwitchStore;
+  listAgents(): Promise<readonly RawAgentSnapshot[]>;
+  processInfo(paneId: string): Promise<unknown>;
+  readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  nowMs(): number;
+  newAgentId(): string;
+  allowBypass: boolean;
+  refuse(code: "unsupported-action" | "not-found" | "busy" | "launch-precondition-failed", words: typeof WORDS[keyof typeof WORDS]): Error;
+  /** Throws where the caller no longer waits for the answer. */
+  assertWanted?: () => void;
+  /** For an agent a Herdr restart ended and that is not back, cancel is the not-back list's dismissal. */
+  cancelMissing?: (cairnAgentId: string, assertWanted: () => void) => Promise<MissingCancel>;
+}>;
+
+/** "not-missing" leaves the plain close to the caller. */
+export type MissingCancel = Readonly<{ cancelled: SavedSwitch }> | "not-missing" | "waiting" | "running" | "unrecorded";
+
+export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: AgentSwitchDependencies): Promise<AgentSwitchActionResult> {
+  const { identities, refuse, assertWanted = () => undefined } = deps;
+  const { saveSwitch, cancelSwitch } = identities;
+  if (saveSwitch === undefined || cancelSwitch === undefined) throw refuse("unsupported-action", WORDS.unsupported);
+  const stored = await identities.read();
+  if (stored.kind !== "ok") throw refuse("launch-precondition-failed", WORDS.unreadable);
+  const owner = stored.records.find((record) => record.switch?.id === payload.switchId);
+  if (payload.step === "cancel") return { switch: await cancel(payload.switchId, owner, cancelSwitch, deps) };
+  if (payload.step !== "save") throw refuse("unsupported-action", WORDS.notBuilt);
+  // Answered before anything is read from the pane: the agent may be gone by the time the request is repeated.
+  if (owner?.switch !== undefined) return { switch: shownSwitch(owner.switch) };
+  const candidate = await switchCandidate(payload, deps, stored.records);
+  const hadRecord = stored.records.some((record) => sameConversation(record, candidate.tuple.value));
+  const outcome = await saveSwitch(candidate, { hadRecord, assertWanted });
+  if (outcome.kind === "saved") return { switch: shownSwitch(outcome.switch) };
+  if (outcome.kind === "another-open") throw refuse("busy", WORDS.open);
+  if (outcome.kind === "conversation-changed") throw refuse("launch-precondition-failed", WORDS.changed);
+  throw refuse("launch-precondition-failed", outcome.kind === "session-held-twice" ? WORDS.twice : WORDS.unreadable);
+}
+
+async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
+  cancelSwitch: NonNullable<SwitchStore["cancelSwitch"]>, deps: AgentSwitchDependencies): Promise<AgentSwitch> {
+  const { refuse, assertWanted = () => undefined } = deps;
+  const saved = owner?.switch;
+  if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
+  const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
+  if (typeof missing === "object") return shownSwitch(missing.cancelled);
+  if (missing === "waiting") throw refuse("busy", WORDS.waiting);
+  if (missing === "unrecorded") throw refuse("launch-precondition-failed", WORDS.unrecorded);
+  if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
+  const outcome = await cancelSwitch(switchId, assertWanted);
+  if (outcome.kind === "cancelled") return shownSwitch(outcome.switch);
+  if (outcome.kind === "in-effect") throw refuse("busy", WORDS.running);
+  if (outcome.kind === "not-found") throw refuse("not-found", WORDS.notFound);
+  throw refuse("launch-precondition-failed", WORDS.unreadable);
+}
+
+function sameConversation(record: AgentIdentityRecord, sessionId: string): boolean {
+  return record.agentKind === "claude" && record.tuple.value === sessionId;
+}
+
+async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
+  records: readonly AgentIdentityRecord[]): Promise<AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>> {
+  const { switchId, paneId, terminalId, sessionId, permissionMode, expectedRoute, paidKey } = payload;
+  const { refuse } = deps;
+  if (permissionMode === "bypass" && !deps.allowBypass) throw refuse("launch-precondition-failed", WORDS.bypass);
+  const agents = await deps.listAgents();
+  const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
+  const session = agent?.agent_session;
+  if (agent === undefined || session?.agent !== "claude" || session.value !== sessionId) throw refuse("not-found", WORDS.gone);
+  if (agents.filter((row) => listedTuple(row)?.value === sessionId).length > 1) throw refuse("launch-precondition-failed", WORDS.twoPanes);
+  if (!agent.name) throw refuse("launch-precondition-failed", WORDS.unnamed);
+  const info = await deps.processInfo(paneId);
+  const pid = agentProcessId(info);
+  const process = pid === undefined ? undefined : await deps.readBirth(pid);
+  if (process === undefined) throw refuse("launch-precondition-failed", WORDS.process);
+  const known = records.find((record) => sameConversation(record, sessionId));
+  const { cwd, agentFolder } = markFolders("claude", agent, known?.attached);
+  if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
+  // A hand-started agent has no record, so its own arguments say the mode it runs in now.
+  const bypassed = (bypassLaunchFlags("claude") ?? []).some((flag) => harnessArgv(info)?.includes(flag));
+  const mode = known?.launchSettings?.permissionMode ?? (bypassed ? "bypass" : claudeArgvPermissionMode(harnessArgv(info) ?? []));
+  return {
+    cairnAgentId: deps.newAgentId(),
+    herdrSession: deps.identities.herdrSession,
+    agentKind: "claude",
+    tuple: { agent: session.agent, source: session.source, kind: session.kind, value: session.value },
+    lastName: agent.name,
+    lastBoundTerminalId: terminalId,
+    lastBoundPaneId: paneId,
+    launchSettings: { permissionMode: mode },
+    ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}),
+    switch: { id: switchId, permissionMode, state: "waiting", sessionId, process,
+      home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
+      deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
+      ...(expectedRoute === undefined ? {} : { expectedRoute }),
+      ...(paidKey === undefined ? {} : { paidKey }) },
+  };
+}
+
+export type SwitchSettleDependencies = Readonly<{
+  identities: SwitchStore;
+  readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  processExists(pid: number): boolean;
+  nowMs(): number;
+  /** When each switch's start time was last read, kept between lists. */
+  lastReads: Map<string, number>;
+  /** For a process found dead, the newest list there was then: only a later one can call it gone. */
+  seenDead: Map<string, number>;
+  /** The fresh list this settling follows, and the newest one received by now. */
+  list: number;
+  newestList(): number;
+  onError(message: string, error: unknown): void;
+}>;
+
+/** A start-time read starts PowerShell on Windows; it is only there to notice a PID used again. */
+const BIRTH_READ_EVERY_MS = 60_000;
+
+/** Undefined where the process was not read this time, or could not be. */
+async function checkedBirth(saved: SavedSwitch, deps: SwitchSettleDependencies): Promise<ProcessIdentity | "gone" | undefined> {
+  if (!deps.processExists(saved.process.pid)) return "gone";
+  const now = deps.nowMs();
+  const last = deps.lastReads.get(saved.id) ?? -Infinity;
+  // Once more as the deadline passes, which only a confirmed process may end the switch at.
+  if (!deps.seenDead.has(saved.id) && now - last < BIRTH_READ_EVERY_MS && !(now >= saved.deadlineAtMs && last < saved.deadlineAtMs)) return undefined;
+  deps.lastReads.set(saved.id, now);
+  return await deps.readBirth(saved.process.pid);
+}
+
+/** A process that cannot be read is neither alive nor gone, so its switch waits. */
+export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promise<void> {
+  const { identities } = deps;
+  const { updateSwitch } = identities;
+  if (updateSwitch === undefined) return;
+  const stored = identities.peek?.() ?? await identities.read();
+  if (stored.kind !== "ok") return;
+  const open = new Set(stored.records.flatMap((record) => record.switch?.state === "waiting" ? [record.switch.id] : []));
+  for (const kept of [deps.lastReads, deps.seenDead]) for (const id of kept.keys()) if (!open.has(id)) kept.delete(id);
+  for (const saved of stored.records.map((record) => record.switch)) {
+    if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
+    // One switch's unreadable process or failed write is its own; the others are still settled.
+    try { await settleSwitch(saved, updateSwitch, deps); }
+    catch (error: unknown) { deps.onError("Could not settle a saved switch", error); }
+  }
+}
+
+async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<SwitchStore["updateSwitch"]>,
+  deps: SwitchSettleDependencies): Promise<void> {
+  const birth = await checkedBirth(saved, deps);
+  if (birth === undefined) return;
+  const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
+  if (!alive) {
+    // The list this follows may have been made before the death, and show what was there then.
+    const seen = deps.seenDead.get(saved.id);
+    if (seen === undefined) deps.seenDead.set(saved.id, deps.newestList());
+    if (seen === undefined || deps.list <= seen) return;
+  } else {
+    deps.seenDead.delete(saved.id);
+    if (deps.nowMs() < saved.deadlineAtMs) return;
+  }
+  await updateSwitch(saved.id, (current) => current.state !== "waiting" || current.goneAtMs !== undefined ? undefined
+    : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
+}

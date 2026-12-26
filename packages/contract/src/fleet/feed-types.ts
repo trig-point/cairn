@@ -92,6 +92,8 @@ export type RawAgentSnapshot = Readonly<{
   cairn_agent_id_status?: RawCairnAgentIdStatus;
   // Stamped from the agent's launch record; present only for an agent launched in bypass.
   permission_mode?: "bypass";
+  /** An open permission switch, or a closed one with its reason until it is dismissed. */
+  agent_switch?: import("../agent-switch.ts").AgentSwitch;
   /** The paid key the pane's process was started on, where its open conversation is recorded on the same one. */
   paid_key?: string;
   /** A paid conversation whose record or process could not be read, or whose process is not on its key. */
