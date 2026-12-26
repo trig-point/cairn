@@ -578,6 +578,13 @@ function rosterCompleteField(message: AgentFeedStatusMessage): Pick<MachineFeed,
   return message.rosterComplete === undefined ? {} : { rosterComplete: message.rosterComplete };
 }
 
+function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "terminals" | "updateCommand"> {
+  return {
+    ...(message.terminals === true ? { terminals: true } : {}),
+    ...(message.updateCommand === undefined ? {} : { updateCommand: message.updateCommand }),
+  };
+}
+
 function reduceFeedStatus(
   snapshot: FleetSnapshot,
   message: AgentFeedStatusMessage,
@@ -611,7 +618,7 @@ function reduceFeedStatus(
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
-    ...(message.terminals === true ? { terminals: true } : {}),
+    ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
     ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
     ...agentPresenceField(message.agentCliPresence),

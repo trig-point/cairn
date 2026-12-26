@@ -452,6 +452,10 @@ export async function openDashboardPage(
       typeof import("../../src/features/transport/terminals.ts");
     const terminalBridge = terminals?.createTerminalTransport(text => { sent.push(JSON.parse(text) as StoryAsks["sent"][number]); return true; });
     terminalBridge?.connect();
+    const updates = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/machine-updates.ts`) as
+      typeof import("../../src/features/transport/machine-updates.ts");
+    const updateBridge = updates?.createMachineUpdateTransport(text => { sent.push(JSON.parse(text) as StoryAsks["sent"][number]); return true; });
+    updateBridge?.connect();
     const operatorAsks = asks === null ? undefined : await import(`${harnessOrigin}/src/features/transport/operator-asks.ts`).then(module => {
       let feed: StoryAskFeed = asks;
       let stored = answers ?? [];
@@ -516,7 +520,7 @@ export async function openDashboardPage(
         },
         receive: (reply) => harness.act(() => {
           const message = reply as unknown as Parameters<typeof bridge.receive>[0];
-          if (!bridge.receive(message)) terminalBridge?.receive(message);
+          if (!bridge.receive(message) && updateBridge?.receive(message) !== true) terminalBridge?.receive(message);
         }) };
       return bridge.client;
     });
@@ -588,6 +592,7 @@ export async function openDashboardPage(
         harness.createElement(ticketLink.TicketFactsProvider, { source: recorded }, children));
     })();
     const terminalViews = await import(`${harnessOrigin}/src/shared/fleet/terminals.ts`) as typeof import("../../src/shared/fleet/terminals.ts");
+    const updateViews = await import(`${harnessOrigin}/src/shared/fleet/machine-updates.ts`) as typeof import("../../src/shared/fleet/machine-updates.ts");
     const agentRoles = !roles ? undefined : await (async () => {
       const transport = await import(`${harnessOrigin}/src/features/transport/agent-roles.ts`) as typeof import("../../src/features/transport/agent-roles.ts");
       const shared = await import(`${harnessOrigin}/src/shared/fleet/agent-roles.ts`) as typeof import("../../src/shared/fleet/agent-roles.ts");
@@ -616,7 +621,8 @@ export async function openDashboardPage(
       );
       // Outside the page story, so that a test which wraps the story in a provider of its own is not hidden by this one.
       const story = terminalBridge === undefined ? page
-        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
+        : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client },
+          harness.createElement(updateViews.MachineUpdateProvider, { value: updateBridge?.client }, page));
       const hovered = hoverProviders === undefined ? story : hoverProviders(story);
       harness.createRoot(container).render(agentRoles === undefined ? hovered : agentRoles(hovered));
       await Promise.resolve();

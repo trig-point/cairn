@@ -12,6 +12,7 @@ import { OperatorAskProvider } from "./operator-asks.tsx";
 import { AgentRestartsProvider, StuckStartsProvider } from "../features/fleet/index.ts";
 import type { AgentRestartsClient } from "../shared/fleet/agent-restarts.ts";
 import { TerminalProvider, type TerminalClient } from "../shared/fleet/terminals.ts";
+import { MachineUpdateProvider, type MachineUpdateClient } from "../shared/fleet/machine-updates.ts";
 import type { StuckStartsClient } from "../shared/fleet/stuck-starts.ts";
 import {
   LeaseProvider,
@@ -173,6 +174,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     agentRestarts,
     agentRoles,
     terminals,
+    machineUpdates,
     saveMachineName,
     fleetHealth,
     publishApproval,
@@ -262,6 +264,7 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
         agentRestarts={agentRestarts}
         agentRoles={agentRoles}
         terminals={terminals}
+        machineUpdates={machineUpdates}
         saveMachineName={saveMachineName}
         fleetHealth={fleetHealth}
         publishApproval={publishApproval}
@@ -331,6 +334,7 @@ function AppContent({
   agentRestarts,
   agentRoles,
   terminals,
+  machineUpdates,
   saveMachineName,
   fleetHealth,
   publishApproval,
@@ -392,6 +396,7 @@ function AppContent({
   agentRestarts?: AgentRestartsClient | undefined;
   agentRoles?: AgentRolesClient;
   terminals?: TerminalClient;
+  machineUpdates?: MachineUpdateClient;
   saveMachineName?: SaveMachineName | undefined;
   fleetHealth?: FleetHealthReader;
   publishApproval?: PublishApprovalControl;
@@ -595,6 +600,7 @@ function AppContent({
                               <ChatTranscriptPrefetch />
                               <OperatorAskProvider client={operatorAsks}>
                                 <TerminalProvider value={terminals}>
+                                <MachineUpdateProvider value={machineUpdates}>
                                 <AgentRolesContext.Provider value={agentRoles}>
                                 <StuckStartsProvider value={stuckStarts}>
                                 <AgentRestartsProvider value={agentRestarts}>
@@ -606,6 +612,7 @@ function AppContent({
                                 </AgentRestartsProvider>
                                 </StuckStartsProvider>
                                 </AgentRolesContext.Provider>
+                                </MachineUpdateProvider>
                                 </TerminalProvider>
                               </OperatorAskProvider>
                             </FleetSourceProvider>

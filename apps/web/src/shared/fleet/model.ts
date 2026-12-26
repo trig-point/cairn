@@ -264,6 +264,8 @@ export interface MachineFeed {
   promptAttachments?: boolean;
   /** True when this machine's connector takes plain terminals. */
   terminals?: boolean;
+  /** The host's command that brings this machine to the host's build; absent when it offers none. */
+  updateCommand?: string;
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */

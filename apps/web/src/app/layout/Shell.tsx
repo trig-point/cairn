@@ -8,6 +8,7 @@ import { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
 import { useOptionalBuildRevisionNotice } from "../BuildRevisionProvider.tsx";
 import { webConfig } from "../config.ts";
 import { BuildRevisionNotice } from "../components/BuildRevisionNotice.tsx";
+import { MachineUpdates } from "../components/MachineUpdates.tsx";
 import { canSignOut, signOut } from "../signOut.ts";
 import { railWidthBounds } from "../../shared/railWidth.ts";
 import { RailEffectiveWidthContext } from "../../shared/railEffectiveWidth.ts";
@@ -143,6 +144,7 @@ export function Shell({
 
       <div className="min-w-0">
         {buildRevisionBanner}
+        {showsFullScreen ? null : <MachineUpdates />}
         {chrome.topStrip}
       </div>
 
