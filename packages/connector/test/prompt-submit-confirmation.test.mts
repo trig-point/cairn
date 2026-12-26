@@ -363,7 +363,6 @@ async function followUp(world: PromptWorld, requestId: string) {
   await settle();
   return world.frames.map(frame => JSON.parse(frame) as ConnectorActionReplyFrame).find(reply => reply.requestId === requestId);
 }
-
 void test("a report waits while an earlier image is still pasting", hang, async () => {
   const world = promptWorld(new ScreenAfterPaste(PASTING_SCREEN, 1));
   assert.equal(submissionOf(await runUntilReply(world)), "held");

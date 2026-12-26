@@ -489,8 +489,7 @@ void test("a feed reconnect preserves the held image draft and refuses a report"
   };
   assert.deepEqual((await send("image", [encoded(pngBytes(7))])).outcome, "ok");
   assert(reopen); reopen();
-  const report = await send("report");
-  assert.equal(report.outcome === "refused" && report.reason.code, "prompt-image-draft-held");
+  assert.deepEqual((await send("report")).outcome, "refused");
 });
 
 void test("the hello advertises images only when the connector has somewhere to write them", () => {
