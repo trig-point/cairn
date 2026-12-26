@@ -5,10 +5,11 @@ import type {
   FeedState,
   QuietSecondsUnavailableReason,
 } from "../../shared/fleet/model.js";
-import type { EncodedPromptAttachment } from "@cairn/contract";
+import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment } from "@cairn/contract";
 import type { AnswerRecord } from "../answer/index.ts";
-import { ANSWER_ATTACHMENT_TEXT } from "../send/index.ts";
+import { ANSWER_ATTACHMENT_TEXT, FRAME_TOO_LARGE_TEXT } from "../send/index.ts";
 import type { LeaseState } from "../lease/index.ts";
+import { NOT_SENT_NOTICE } from "../keyboard/index.ts";
 
 export type { AgentRow, MachineFeed } from "../../shared/fleet/model.js";
 
@@ -103,7 +104,8 @@ export function resolveKillState(
   return departure === null ? killState : "departed";
 }
 
-export type SendSubmissionResult = boolean | string | void;
+/** A string is the refusal to show; a request ID names the sent message, so its own refusal can bring it back. */
+export type SendSubmissionResult = boolean | string | void | Readonly<{ requestId: string }>;
 
 export function sendSubmissionSucceeded(result: SendSubmissionResult): boolean {
   return result !== false && typeof result !== "string";
@@ -113,17 +115,27 @@ export const ANSWER_PLACEHOLDER = "answer the question";
 export const ANSWER_SUBMIT_LABEL = "Send answer";
 export const QUESTION_CHANGED_NOTICE = "Question changed.";
 export const NO_MACHINE_IMAGES_NOTICE = "This machine can't take images yet.";
-const IMAGE_SEND_FAILED_NOTICE = "Images were not sent.";
 
-/** An image send cleared from the composer, restored if the machine refuses it. */
-export type HeldImageSend = Readonly<{
-  text: string;
-  imageCount: number;
-  /** Sends already listed when dispatched, preventing an older record with identical text from matching. */
-  earlierRequestIds: ReadonlySet<string>;
-}>;
+// Copies of the host's lines for a person, owned by sidecar input/prompt-attachment-refusal.ts and
+// PROMPT_GUARD_REFUSALS in input/remote-port.ts. Any other line is technical and stays off the box.
+const HOST_REFUSAL_LINES: ReadonlySet<string> = new Set([
+  NO_MACHINE_IMAGES_NOTICE,
+  FRAME_TOO_LARGE_TEXT,
+  "Images could not be saved on the machine.",
+  "Image message was not sent.",
+  "The machine refused the images.",
+  "Images are still in the input line.",
+  "Image submission proof unavailable",
+  "a menu or question is open",
+  "no ready Claude composer was recognised",
+  "no ready composer was recognised",
+  "the pane could not be read",
+  "the agent is waiting for interactive input",
+  ...(["count", "image-size", "total-size", "type"] as const).map(promptAttachmentProblemText),
+]);
 
-export type HeldImageSendOutcome =
+export type HeldSendOutcome =
+  | Readonly<{ kind: "unlisted" }>
   | Readonly<{ kind: "waiting" }>
   | Readonly<{ kind: "refused"; notice: string }>
   | Readonly<{ kind: "settled"; notice?: string }>;
@@ -132,16 +144,20 @@ export type HeldImageSendOutcome =
  * Only a failed record confirms nothing was typed; any other outcome discards the draft. An
  * unconfirmed one keeps its line, such as a prompt still in the agent's input box.
  */
-export function heldImageSendOutcome(held: HeldImageSend, sends: readonly RecentSend[]): HeldImageSendOutcome {
-  const send = sends.find((candidate) => !held.earlierRequestIds.has(candidate.requestId)
-    && candidate.kind === "prompt"
-    && candidate.text === held.text
-    && candidate.attachmentCount === held.imageCount);
-  if (send === undefined || send.status === "sent") {
+export function heldSendOutcome(send: RecentSend | undefined): HeldSendOutcome {
+  if (send === undefined) {
+    return { kind: "unlisted" };
+  }
+  if (send.status === "sent") {
     return { kind: "waiting" };
   }
   if (send.status === "failed") {
-    return { kind: "refused", notice: send.errorMessage ?? IMAGE_SEND_FAILED_NOTICE };
+    // The host appends this when a later key write of one long message was refused.
+    if (send.errorMessage?.includes(WRITES_LANDED_PHRASE) === true) {
+      return { kind: "settled" };
+    }
+    const line = send.errorMessage?.split(": ").at(-1);
+    return { kind: "refused", notice: line !== undefined && HOST_REFUSAL_LINES.has(line) ? line : NOT_SENT_NOTICE };
   }
   return send.status === "unconfirmed" && send.deliveryNote !== undefined
     ? { kind: "settled", notice: send.deliveryNote }

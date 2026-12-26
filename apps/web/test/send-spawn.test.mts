@@ -102,6 +102,7 @@ void test("delivery-unconfirmed is not seen, while other errors retain their cod
     sentAt: store.get("failed-request")?.sentAt,
     status: "failed",
     errorCode: "not-implemented",
+    errorMessage: "unsupported",
   });
 });
 

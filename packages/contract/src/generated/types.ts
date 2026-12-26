@@ -1454,6 +1454,9 @@ export type SessionKeysMessage = {
   data: string;
   effort?: boolean | undefined;
   guardedStop?: boolean | undefined;
+  clearLine?: {
+    rows: Array<string>;
+  } | undefined;
   takeover?: boolean | undefined;
 };
 
@@ -1920,11 +1923,12 @@ export type AgentFeedStatusMessage = {
       build: string;
     };
   } | undefined;
-  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.switch" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys"> | undefined;
+  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.switch" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys" | "terminal.run"> | undefined;
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
   guardedStop?: boolean | undefined;
+  clearLine?: boolean | undefined;
   sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {
@@ -2750,12 +2754,20 @@ export type KeysAcceptedMessage = {
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   sessionId: string;
 } | {
   type: "keys.accepted";
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   occurrenceId: string;
 };
 

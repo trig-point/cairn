@@ -80,3 +80,7 @@
 - 2026-12-26 | 7.58 | added | missed | The live run with a real key had no row of its own.
 - 2026-12-26 | 7.59 | added | bug | A Gemini start on Windows that ran out of time ended as unverified.
 - 2026-12-26 | 7.60 | added | bug | A connector test goes red when the system hands out the same free port again.
+- 2026-12-26 | 4.57 | added | operator | A person needs a safe way to stop WSL on the gateway machine.
+- 2026-12-26 | 4.58 | added | split | The way to Docker without a WSL session became a task of its own.
+- 2026-12-26 | 4.59 | added | operator | He wants the usage of all AI accounts in Cairn itself.
+- 2026-12-26 | 4.60 | added | missed | The repair of WSL on jetragon had no row of its own.

@@ -47,6 +47,12 @@ shows the departure page.
 
 The composer under the terminal or chat sends a prompt to the agent.
 
+If the machine refuses a message before typing any of it, the message comes back into the empty box
+with its images and a short reason, or `Not sent`. If you have typed or attached something else, the
+page shows `Not sent:` with the message's text, and the message comes back once the box is empty.
+Several refused messages come back one at a time, the first sent first. A message that may have arrived
+does not come back, and neither does a slash command or an answer to a question.
+
 The host keeps its own copy of each image you send, up to 2 GB total. When it needs room, the images of
 the oldest message go first. To keep none from a machine, list its node ID in the host's machine config
 and restart Cairn: `"sidecar": { "sentImages": { "notKeptOn": ["<node ID>"] } }`. The agent still gets
@@ -194,6 +200,8 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
 - `cairn model-gateway login` signs the gateway in again on the gateway machine.
 - `cairn model-gateway update` moves TeamClaude to the version this Cairn has. It asks first and
   puts the old one back if the new one fails. Run it again if it was stopped partway.
+- `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
+  them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
 - The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
   New Gemini agents on connected machines then go through it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An

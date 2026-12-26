@@ -24,6 +24,9 @@ import {
   settingsModel,
   type ClaudeSettingsTarget,
   type SettingsLaunch,
+  readClaudeSettingsBypass,
+  type ClaudeSettingsReadOptions,
+  type SettingsBypass,
 } from "./claude-settings-launch.ts";
 import {
   geminiSettingsLaunch,
@@ -99,7 +102,7 @@ export function foregroundProcessSummary(processInfo: unknown) {
 }
 
 /** The harness's own working directory, which names its Claude project directory. */
-function harnessCwd(processInfo: unknown, platform: NodeJS.Platform): string | undefined {
+export function harnessCwd(processInfo: unknown, platform: NodeJS.Platform): string | undefined {
   const cwd = groupLeader(processInfo)?.cwd;
   // Windows reports the folder with a separator at its end, which would name another Claude project folder.
   return typeof cwd === "string" && cwd.length > 0 ? withoutTrailingSeparator(cwd, platform) : undefined;
@@ -166,6 +169,11 @@ function inlineSettings(argv: readonly string[]): unknown {
 export function settingsFilePath(argv: readonly string[]): string | undefined {
   const raw = flagValues(argv, ["--settings"]).at(-1);
   return raw === undefined || raw.length === 0 || isInlineSettings(raw) ? undefined : raw;
+}
+
+/** Whether these arguments' settings, or the folder's, start Claude in bypass. */
+export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
+  return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), options);
 }
 
 function claudeArgvModel(argv: readonly string[]): string | undefined {

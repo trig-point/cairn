@@ -96,6 +96,16 @@ function watchCaller(pid: number, gone: () => void): () => void {
   return () => clearInterval(timer);
 }
 
+/** The command behind a starter that writes `mark` once it runs inside its place. */
+export function startedInPlace(command: string, argumentsList: readonly string[]) {
+  const mark = join(mkdtempSync(join(tmpdir(), "cairn-push-")), "started");
+  return {
+    mark,
+    workload: [process.execPath, fileURLToPath(import.meta.url), "--started", mark, command, ...argumentsList],
+    remove: (): void => rmSync(dirname(mark), { recursive: true, force: true }),
+  };
+}
+
 function reportResult(result: GateSupervisorResult, kind: "gate" | "mutation", label: string): number {
   if (result.terminal === "timedOut") {
     process.stderr.write(`${label}: workload exceeded ${PRE_PUSH_WORKLOAD_HANG_CEILING_MILLISECONDS} ms hang ceiling; the ${kind === "gate" ? "push" : "mutation run"} can be retried\n`);
@@ -132,13 +142,11 @@ export async function runLedgerWorkload(
   if (ledger === undefined) process.stderr.write(`${label}: task-ledger not installed; running without a slot\n`);
   const childEnvironment = ledger === undefined ? { ...environment, CAIRN_HEAVY_NOTICED: "1" } : environment;
   // `run` may wait in line, so a starter inside the place marks when the ceiling begins to count.
-  const startMark = ledger === undefined || kind !== "gate" || process.platform === "win32" ? undefined
-    : join(mkdtempSync(join(tmpdir(), "cairn-push-")), "started");
-  const removeMark = (): void => {
-    if (startMark !== undefined) rmSync(dirname(startMark), { recursive: true, force: true });
-  };
-  const inPlace = startMark === undefined ? [command, ...argumentsList]
-    : [process.execPath, fileURLToPath(import.meta.url), "--started", startMark, command, ...argumentsList];
+  const started = ledger === undefined || kind !== "gate" || process.platform === "win32" ? undefined
+    : startedInPlace(command, argumentsList);
+  const startMark = started?.mark;
+  const removeMark = (): void => started?.remove();
+  const inPlace = started?.workload ?? [command, ...argumentsList];
   const workload = ledger === undefined ? inPlace
     : [ledger, "run", "--kind", kind, "--label", label, "--", ...inPlace];
   const request = JSON.stringify({ workload, kind, cwd, startMark });
