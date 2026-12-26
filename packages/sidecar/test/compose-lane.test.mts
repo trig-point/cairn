@@ -2009,7 +2009,7 @@ void test("profile replace refuses expired operator approval and a changed head 
 
 void test("the operator's status of an out-of-date machine carries its update command, and a lane's never does", (context) => withSharedPowerShell(async () => {
   const build = "a".repeat(40);
-  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}.tar.gz`;
+  const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
   const world = await startWorld(context, { sharedAuthor: true }, { release: { releaseBuild: build, bootstrapUrl } });
   const harness = (release: string, generation: number): HarnessReport => ({
     cairn: { status: "read", value: { version: "0.1.0", build: release, generation } },

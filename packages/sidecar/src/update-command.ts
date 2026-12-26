@@ -1,4 +1,4 @@
-import type { FeedConsumer } from "./feed/consumer.ts";
+import type { AgentFeedStatusMessage } from "@cairn/contract";
 import type { HarnessStatusField } from "./harness-status.ts";
 import type { MachineReport } from "./machine-reports.ts";
 
@@ -12,7 +12,10 @@ export type MachineUpdateOptions = Readonly<{
   bootstrapUrl: string | undefined;
   reportFor: (nodeId: string) => MachineReport | undefined;
   cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
-  feed: () => Pick<FeedConsumer, "availability" | "versionMismatchOf"> | undefined;
+  feed: () => Readonly<{
+    availability: () => ReadonlyMap<string, boolean>;
+    versionMismatchOf: (nodeId: string) => AgentFeedStatusMessage["versionMismatch"];
+  }> | undefined;
   lastUpdateFailed: (nodeId: string) => boolean;
 }>;
 

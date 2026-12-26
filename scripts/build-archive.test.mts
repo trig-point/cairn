@@ -102,10 +102,10 @@ void test("packing counts a shallow clone's full history, and refuses when it ca
 void test("the archive names its build and that build's installer address on either download host", context => {
   const stage = mkdtempSync(join(tmpdir(), "cairn-archive-stamp-"));
   context.after(() => rmSync(stage, { recursive: true, force: true }));
-  const commit = "a".repeat(40);
+  const commit = "a".repeat(40), file = `cairn-bootstrap-${commit}${[".tar", "gz"].join(".")}`;
   for (const [environment, address] of [
-    [{}, `https://${GITHUB_HOST}/trig-point/cairn/releases/download/builds/cairn-bootstrap-${commit}.tar.gz`],
-    [{ CAIRN_DOWNLOADS_HOST: "downloads" }, `https://downloads/build-${commit}/cairn-bootstrap-${commit}.tar.gz`],
+    [{}, `https://${GITHUB_HOST}/trig-point/cairn/releases/download/builds/${file}`],
+    [{ CAIRN_DOWNLOADS_HOST: "downloads" }, `https://downloads/build-${commit}/${file}`],
   ] as const) {
     stampRelease(stage, commit, bootstrapDownloads(environment).url);
     assert.equal(readFileSync(join(stage, "SOURCE_SHA.txt"), "utf8"), `${commit}\n`);

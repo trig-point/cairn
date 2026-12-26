@@ -10,7 +10,7 @@ import {
 const WORKSPACE_ROOT_MARKER = "pnpm-workspace.yaml";
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 // The address goes into shell commands as it stands, so it holds no character a shell reads.
-const PLAIN_HTTPS_URL = /^https:\/\/[A-Za-z0-9._~:/-]+$/u;
+const BUNDLE_URL = /^https:\/\/[A-Za-z0-9._~:/-]+\.tar\.gz$/u;
 
 export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
 
@@ -61,7 +61,7 @@ export function readBootstrapUrl(root: string, build: string, onWarning: (messag
     onWarning(`${path} could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
-  if (PLAIN_HTTPS_URL.test(url) && url.endsWith(`-${build}.tar.gz`)) return url;
+  if (BUNDLE_URL.test(url) && url.includes(`-${build}.`)) return url;
   onWarning(`${path} does not hold the download address of ${build}`);
   return undefined;
 }

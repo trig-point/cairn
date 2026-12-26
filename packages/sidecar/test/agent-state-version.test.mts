@@ -219,5 +219,6 @@ void test("the approval epoch and the update command are visible only to current
   assert.equal("corpusApprovalEpoch" in serverMessageForPeer(status, false), false);
   const outOfDate = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update" } as const;
   assert.deepEqual(serverMessageForPeer(outOfDate, true), outOfDate);
-  assert.deepEqual(serverMessageForPeer(outOfDate, false), { type: "agent.feed.status", status: "feed-available", nodeId: "member" });
+  const withoutCommand = { type: "agent.feed.status", status: "feed-available", nodeId: "member" };
+  assert.deepEqual(serverMessageForPeer(outOfDate, false), withoutCommand);
 });

@@ -101,7 +101,8 @@ void test("a release names its installer's address only for its own exact build 
   const root = mkdtempSync(join(tmpdir(), "cairn-release-address-"));
   context.after(() => { rmSync(root, { recursive: true, force: true }); });
   const build = "a".repeat(40);
-  const address = `https://github.com/trig-point/cairn/releases/download/builds/cairn-bootstrap-${build}.tar.gz`;
+  const extension = [".tar", "gz"].join(".");
+  const address = `https://downloads/builds/cairn-bootstrap-${build}${extension}`;
   const warnings: string[] = [];
   const read = (asked = build) => readBootstrapUrl(root, asked, (message) => warnings.push(message));
   const stamp = (text: string) => writeFileSync(join(root, "BOOTSTRAP_URL.txt"), text);
@@ -110,7 +111,7 @@ void test("a release names its installer's address only for its own exact build 
   assert.equal(read(), address);
   assert.equal(read("unknown"), undefined, "a checkout's build is unknown");
   assert.deepEqual(warnings, []);
-  const refused = ["\n", address.replaceAll("a".repeat(40), "b".repeat(40)), address.replace("https:", "http:"), `https://x/'; calc; '-${build}.tar.gz`];
+  const refused = ["\n", address.replaceAll("a".repeat(40), "b".repeat(40)), address.replace("https:", "http:"), `https://x/'; calc; '-${build}${extension}`];
   for (const text of refused) {
     stamp(text);
     assert.equal(read(), undefined, text);

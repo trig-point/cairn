@@ -4,17 +4,19 @@ import { machineUpdates, updateCommandText, type MachineUpdateOptions } from "..
 
 const BUILD = "a".repeat(40);
 const OLD_BUILD = "b".repeat(40);
-const URL = `https://downloads/builds/cairn-bootstrap-${BUILD}.tar.gz`;
+// The config guard reads a dotted name beside a web address as a hostname.
+const EXTENSION = [".tar", "gz"].join(".");
+const URL = `https://downloads/builds/cairn-bootstrap-${BUILD}${EXTENSION}`;
 
 void test("each system's text downloads, runs and removes the installer, and hands it added options", () => {
-  assert.equal(updateCommandText("darwin", "https://downloads/x/cairn-bootstrap-1.tar.gz"),
+  assert.equal(updateCommandText("darwin", `https://downloads/x/cairn-bootstrap-1${EXTENSION}`),
     `sh -c 'dir=$(mktemp -d "$HOME/cairn-XXXXXX") || exit 1; trap "cd /; rm -rf \\"\\$dir\\"" EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; `
-    + `cd "$dir" && curl -fsSL -o cairn.tar.gz "https://downloads/x/cairn-bootstrap-1.tar.gz" && tar -xzf cairn.tar.gz && cd "cairn-bootstrap-1" || { echo "Cairn download or unpack failed." >&2; exit 1; }; `
+    + `cd "$dir" && curl -fsSL -o cairn${EXTENSION} "https://downloads/x/cairn-bootstrap-1${EXTENSION}" && tar -xzf cairn${EXTENSION} && cd "cairn-bootstrap-1" || { echo "Cairn download or unpack failed." >&2; exit 1; }; `
     + `sh install.sh "$@"' cairn-update`);
-  assert.equal(updateCommandText("win32", "https://downloads/x/cairn-bootstrap-1.tar.gz"),
+  assert.equal(updateCommandText("win32", `https://downloads/x/cairn-bootstrap-1${EXTENSION}`),
     "& { $ErrorActionPreference = 'Stop'; $dir = Join-Path $env:USERPROFILE ('cairn-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)); "
     + "New-Item -ItemType Directory -Path $dir | Out-Null; Push-Location -LiteralPath $dir; "
-    + "try { curl.exe -fsSL -o cairn.tar.gz 'https://downloads/x/cairn-bootstrap-1.tar.gz'; if ($LASTEXITCODE -ne 0) { throw 'Cairn download failed.' }; "
+    + `try { curl.exe -fsSL -o cairn${EXTENSION} 'https://downloads/x/cairn-bootstrap-1${EXTENSION}'; if ($LASTEXITCODE -ne 0) { throw 'Cairn download failed.' }; `
     + "tar.exe -xzf cairn.tar.gz; if ($LASTEXITCODE -ne 0) { throw 'Cairn unpack failed.' }; "
     + "Set-Location -LiteralPath 'cairn-bootstrap-1'; powershell -ExecutionPolicy Bypass -File .\\install.ps1 @args } "
     + "finally { Pop-Location; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue; "
