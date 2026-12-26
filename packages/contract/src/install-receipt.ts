@@ -33,7 +33,7 @@ export type ReceiptItem =
    */
   | Readonly<{ kind: "agent-cli"; cli: "claude" | "codex"; paths: readonly string[]; kept?: readonly string[] }>
   | Readonly<{ kind: "remote"; resource: "deploy-key" | "github-repo" | "tunnel" | "dns-record" | "access-app" | "access-policy"; name: string;
-      id?: string; where: string; cloudflared?: string }>
+      id?: string; where: string }>
   | AgentTrustItem;
 
 export const CLAUDE_BYPASS_ACCEPTANCE_FIELD = "skipDangerousModePermissionPrompt";
@@ -325,10 +325,10 @@ function parseAgentTrust({ cli, path, key, field, written, prior, entryAdded, fi
   return { kind: "agent-trust", cli: shape.cli, path, key, field: field as AgentTrustItem["field"], written: shape.written, prior: parsedPrior, ...entryAdded === true ? { entryAdded } : {}, ...fileAdded === true ? { fileAdded } : {} };
 }
 
-function parseRemote({ resource, name, id, where, cloudflared }: Fields): ReceiptItem | undefined {
+function parseRemote({ resource, name, id, where }: Fields): ReceiptItem | undefined {
   if (typeof resource !== "string" || !REMOTES.has(resource) || !text(name) || !text(where)) return undefined;
-  if ((id !== undefined && !text(id)) || (cloudflared !== undefined && !absolute(cloudflared))) return undefined;
-  return { kind: "remote", resource: resource as "deploy-key", name, where, ...id === undefined ? {} : { id }, ...cloudflared === undefined ? {} : { cloudflared } };
+  if (id !== undefined && !text(id)) return undefined;
+  return { kind: "remote", resource: resource as "deploy-key", name, where, ...id === undefined ? {} : { id } };
 }
 
 function parseItem(fields: Fields): ReceiptItem | undefined {

@@ -404,6 +404,7 @@ export class FeedLeaseRouterController {
       "tracked-work.board-setting.request": { kind: "unsupported" },
       "fleet.join.answer": { kind: "unsupported" },
       "fleet.machine.name.set": { kind: "unsupported" },
+      "transport.drop": { kind: "unsupported" },
       "agent.feed.subscribe": {
         kind: "handler",
         handle: (message, context) => this.subscribeToFeed(message, context),
