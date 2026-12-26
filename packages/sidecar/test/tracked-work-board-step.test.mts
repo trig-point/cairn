@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ReviewRound } from "@cairn/contract/tracked-work";
+import { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import { BOARD_STEPS, BOARD_STOPS, boardStep, endsWithTicket, isStopGone, type BoardInput, type BoardSettings } from "../src/tracked-work-board-step.ts";
 
 const NOW = Date.parse("2026-12-24T12:00:00.000Z");
@@ -242,6 +243,18 @@ void test("a cleared stop that comes back on another commit or machine is a stop
     ["a step needs the operator again", "step-needs-operator", {}, { operatorSteps: new Set(["start-build"] as const) }],
   ];
   assert.deepEqual(returning.map(([rule, , patch, settings]) => [rule, again(patch, patch, settings)]), expected(returning));
+});
+
+void test("the board's step, stop and action names are the ones the shared words cover", () => {
+  const steps = ["approach-check", "copy-requirements", "start-build", "start-review-round", "send-findings-back", "clear-to-merge", "clean-up", "nothing-to-do"];
+  const stops = ["tickets-not-read", "plan-not-read", "earlier-task-not-read", "questions-not-read", "lanes-not-read", "lane-state-unknown", "lane-not-visible", "pull-requests-not-read",
+    "checks-not-read", "review-not-read", "review-too-old", "review-result-not-recorded", "review-worst-not-recorded", "review-touches-not-recorded", "class-not-read", "approach-not-read",
+    "requirements-not-recorded", "merge-not-read", "start-not-confirmed", "same-stop-again", "waits-for-task", "waits-for-event", "waits-for-blocker", "checks-pending", "two-lanes",
+    "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "findings-without-lane",
+    "failed-checks-without-lane", "no-checks", "hold-without-findings", "head-not-reviewed", "round-needs-operator", "step-needs-operator", "draft", "not-in-plan", "no-pull-request-task",
+    "no-class", "class-label-differs", "approach-not-approved", "open-after-finish", "finished-without-merge", "not-covered"];
+  assert.deepEqual([Object.keys(BOARD_STEPS), Object.keys(BOARD_STEP_WORDS), Object.keys(BOARD_STOPS), Object.keys(BOARD_STOP_WORDS)], [steps, steps, stops, stops]);
+  assert.deepEqual([...new Set(Object.values(BOARD_STOPS).map(({ action }) => action))].sort(), Object.keys(BOARD_ACTION_WORDS).sort());
 });
 
 type Change = (input: BoardInput) => Partial<BoardInput>;

@@ -59,3 +59,4 @@
 - 2026-12-25 | 9.34 | added | split | Split from 9.30: what is not kept at the time cannot be compared later.
 - 2026-12-25 | 9.30 | dependency | split | It reads the evidence of 9.34.
 - 2026-12-25 | 9.9 | dependency | split | It also shows the number of 9.33.
+- 2026-12-25 | 9.31 | dependency | other | The Cairn release it waited for is installed.

@@ -347,6 +347,11 @@ export function resolveArchitectureStorePath(statePath: string): string {
   return `${statePath}.architecture.json`;
 }
 
+/** What the host remembers of each machine's operating system and Cairn build, beside the state document. */
+export function resolveMachineReportsPath(statePath: string): string {
+  return `${statePath}.machine-reports.json`;
+}
+
 export function resolveAgentConfigToolingDirectory(accountHome = userInfo().homedir): string {
   if (!isAbsolute(accountHome)) throw new Error("Agent config requires an absolute account home");
   return join(accountHome, "Developer", "agent-config", "codex", "cairn-tooling");

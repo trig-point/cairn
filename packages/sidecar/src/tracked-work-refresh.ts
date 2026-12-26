@@ -9,6 +9,7 @@ import { readReviews, readReviewTokens, type HostReviewRead } from "./host-revie
 import type { LeaseScheduler } from "./lease/index.ts";
 import { LinearTeamKeys, readsTeamKeys } from "./linear-team-keys.ts";
 import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
+import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
@@ -19,7 +20,7 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
-import { BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
+import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
 import { LINK_SWEEP_MS, mergedInWindow, plannedTickets, PULL_REQUEST_REF, readyTickets, type ConnectionPolicy } from "./tracked-work-page.ts";
 import { dueOutsideKeys, OUTSIDE_TICKET_MS, outsideCategories, outsideMemberOf, readsOutsideTickets, withOutsideReads, type OutsideReads, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
@@ -70,6 +71,8 @@ export type TrackedWorkRefresherOptions = Readonly<{
   readReviewHistory?: HostReviewRead | undefined;
   /** The session table and the way to ask a machine; unset where no machine can be asked. */
   buildTokens?: BuildTokenSources | undefined;
+  /** Writes down the board's next steps, one pass a minute. */
+  board?: BoardPasses | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -153,6 +156,7 @@ export class TrackedWorkRefresher {
   readonly #background = new Set<Promise<void>>();
   readonly #readReviewHistory: HostReviewRead | undefined;
   readonly #buildTokens: BuildTokenSources | undefined;
+  readonly #board: BoardPasses | undefined;
   readonly #ownReadCancels = new Map<string, () => void>();
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
@@ -207,6 +211,7 @@ export class TrackedWorkRefresher {
     this.#ticketReads = options.ticketReads;
     this.#readReviewHistory = options.readReviewHistory;
     this.#buildTokens = options.buildTokens;
+    this.#board = options.board;
   }
 
   start(): Promise<void> {
@@ -219,6 +224,7 @@ export class TrackedWorkRefresher {
       this.#armOwnRead("review-tokens", () => this.#refreshReviewTokens(history));
     }
     if (builds !== undefined) this.#armOwnRead("build-tokens", () => this.#refreshBuildTokens(builds));
+    this.#armBoardPass();
     if (!this.#awaiting) this.#dropOutsideTickets();
     const pass = this.#pass(() => this.#store.listItems(), connections.map(([connectionId]) => connectionId));
     for (const [connectionId] of connections) void this.#enqueue(connectionId, () => pass);
@@ -1230,6 +1236,14 @@ export class TrackedWorkRefresher {
     this.#ownReadCancels.set(kind, this.#schedule(REVIEWS_INTERVAL_MS, () => void refresh().catch(this.#diagnostics).finally(() => this.#armOwnRead(kind, refresh))));
   }
 
+  /** Armed again when a pass has ended, so two never overlap; `stop` waits for one that runs. */
+  #armBoardPass(): void {
+    const board = this.#board;
+    if (board === undefined || this.#shutdown.signal.aborted) return;
+    this.#ownReadCancels.set("board-pass", this.#schedule(BOARD_PASS_INTERVAL_MS, () =>
+      this.#spawn(board.pass((connectionId) => this.#policies.get(connectionId)?.staleAfterMs, this.#shutdown.signal).finally(() => this.#armBoardPass()))));
+  }
+
   /** The merged pull requests of the window, read one project per turn of the event loop; undefined without a GitHub reader or once the refresher stops. */
   async #mergedWindow(): Promise<Readonly<{ evaluatedAt: number; window: MergedWindow }> | undefined> {
     if (this.#merges === undefined) return undefined;
@@ -1527,6 +1541,9 @@ function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNotice
     ...ready === undefined || waits === undefined ? {} : { ready: { ...ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs) } } });
 }
 
+const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassReaders | undefined, diagnostics: (message: unknown) => void): BoardPasses | undefined =>
+  store === undefined || readers === undefined ? undefined : new BoardPasses({ ...readers, store, diagnostics });
+
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
 const VAULT_STOP_WAIT_MS = 5_000;
 /** Delay before asking again a vault that did not answer. */
@@ -1557,6 +1574,8 @@ export async function startTrackedWork(options: Readonly<{
   onKeelSource?: ((repository: string) => void) | undefined;
   readReviewHistory?: HostReviewRead | undefined;
   buildTokens?: BuildTokenSources | undefined;
+  /** What the pass over the board's next steps reads; without it no next step is written down. */
+  board?: BoardPassReaders | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void }>> {
   const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
@@ -1638,7 +1657,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, diagnostics) });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();

@@ -23,11 +23,13 @@ On a host that runs the gateway, `cairn setup --answers <file>` asks for no sign
 - At `Add a company Claude account? [y/N]`, enter your company endpoint details and paste its API key.
 - At `Also sign in to Claude? [Y/n]`, choose whether to add a personal account.
 - For personal Claude sign-in, press Enter if setup asks `Start TeamClaude login? [Y/n]`. Answering yes to `Also sign in to Claude? [Y/n]` starts sign-in. Setup prints `Sign in:` followed by the address. Open it, sign in, and copy the code. Setup opens a file in Notepad or TextEdit, as it did for the [Cloudflare token](cloudflare.md#the-token): paste the code there and save. If the editor doesn't open, setup asks for it at `Paste the code (hidden):`. Over SSH or on Linux, paste the code at the login prompt in the terminal. If the link expires, start sign-in again.
-- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints a `Bootstrap token:` line and four steps:
-  1. Set your own dashboard password, using the bootstrap token to get into codex-lb.
+- For Codex, setup opens the codex-lb dashboard in your browser. Over SSH, or if no browser opens, open the address printed under `Open codex-lb in a browser on this machine:` on that same machine. The terminal then prints four steps:
+  1. Sign in with the user name and password in the file it names. Setup made this login.
   2. Open Accounts at the top.
   3. Click Add account and sign in with your ChatGPT account.
   4. Come back and answer `y` at `Finished codex-lb sign-in? [Y/n]`.
+
+  For a codex-lb that has a password of yours, step 1 asks for that password. For one that Cairn did not create and that has no password yet, the terminal prints a `Bootstrap token:` line, and step 1 asks you to set a password with it. See [Codex accounts in Settings](../../codex-accounts-in-settings.md#what-the-installer-makes) for the files setup makes.
 
   If setup finds no ChatGPT account, it says so and asks again. To stop and come back later, type `no` or press Ctrl+C.
 
@@ -112,7 +114,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. Dropping `gemini` deletes its Google keys, Google account, paid OpenAI keys and endpoints. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -264,8 +266,8 @@ does not ask for their sign-ins again. Upgrades keep it.
 To remove it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
 without `gemini`. A gateway member then runs its own install again, after the host install.
 
-Removing `gemini` deletes its container, its volume, your Google keys, your endpoints with their
-keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
+Removing `gemini` deletes its container, its volume, your Google keys, your Google account, your paid
+OpenAI keys, your endpoints with their keys and Gemini access for every machine. If the removal stops partway, run the same install again to finish it. If it names
 something to remove by hand, remove that first, then run the same install again.
 
 ## Review judge on a member
@@ -577,6 +579,15 @@ taken before the upgrade. The restore also reverts the operator asks (and the ru
 A release that shows how long pull requests took to merge stores when each one was opened and merged, on its first reads
 of them, with no store migration. An older release then fails every project's page and summary with `Could not read
 tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
+
+A release that counts merges at a commit nobody reviewed also stores each merged pull request's last commit and its
+recorded reviews, on its next reads, with no store migration. An older release then fails every project's page and
+summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken
+before the upgrade.
+
+A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
+version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
+backup is then gone.
 
 ## Uninstall details
 

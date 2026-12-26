@@ -35,6 +35,7 @@ import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
 import { LaunchRouteTable } from "../src/launch-routes.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
+import { geminiRefusalVerdict } from "../src/gemini-restart.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
 import { seedCodexTrust } from "../src/trust/codex-trust.ts";
@@ -563,6 +564,18 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   return { harness, result: await harness.start() };
 }
 
+void test("a restart into another folder types a one-time claude for that session alone", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
+  const startFolder = join(harness.directory, "w t'$x");
+  await mkdir(startFolder);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0);
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const define = `claude() { unset -f claude; case " $* " in *' ${SESSION} '*) (cd ${quoted(startFolder)} || echo 'Cairn: cannot enter that folder; starting here'; exec claude "$@");; *) command claude "$@";; esac; }`;
+  const line = `case "$(command -v claude)" in /*) eval ${quoted(define)};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
+  assert.equal(harness.daemon.shellInputs[0]?.slice(0, line.length), line);
+});
+
 void test("lane launch names both Git commands when worktree identity is unset", posixLane, async context => {
   const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.email"]);
   assert.equal(result.outcome, "refused");
@@ -1059,6 +1072,22 @@ void test("a Gemini restore of an unrecorded conversation launches on a member w
   harness.daemon.cwd = harness.directory;
   await harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION }, 0);
   assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a Gemini resume is not typed once its conversation is held, and its refusal reads as one that passes or not", async context => {
+  const target = (directory: string, free: boolean) => ({ ...restoreTarget(directory), kind: "gemini", sessionId: SESSION,
+    stillFree: () => Promise.resolve(free) } as const);
+  for (const free of [false, true]) {
+    const harness = await world(context, { gatewayMember: "missing", geminiGateway: true });
+    harness.daemon.cwd = harness.directory;
+    const refusal = await harness.resume(target(harness.directory, free), 0).then(() => undefined, (error: unknown) => error as LocalResumeRefusal);
+    assert.deepEqual([harness.daemon.starts.length, refusal?.code], free ? [1, undefined] : [0, "source-held"]);
+  }
+  const unrouted = await world(context, { startAttempts: true });
+  unrouted.daemon.cwd = unrouted.directory;
+  recordStart(unrouted.attempts, undefined, true, "w9:p9", "term-w9:p9", unrouted.directory);
+  const refusal = await unrouted.resume(target(unrouted.directory, true), 0).then(() => undefined, (error: unknown) => error as LocalResumeRefusal);
+  assert.deepEqual(geminiRefusalVerdict(refusal!.code, refusal!.refusalCause), { retry: false, reason: "Gateway conversation was not recorded." });
 });
 
 function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",
@@ -2174,6 +2203,8 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     claudeSessions: () => Promise.resolve(new Map()),
     liveClaudeSessions: () => Promise.resolve(new Set()),
     commandLines: () => Promise.resolve([]),
+    geminiBack: () => Promise.resolve(false),
+    geminiHeld: () => Promise.resolve(false),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },
@@ -2428,6 +2459,8 @@ void test("the restart sweep's resume waits for a slow shell as the command line
     claudeSessions: () => Promise.resolve(new Map()),
     liveClaudeSessions: () => Promise.resolve(new Set()),
     commandLines: () => Promise.resolve([]),
+    geminiBack: () => Promise.resolve(false),
+    geminiHeld: () => Promise.resolve(false),
     herdrSession: "default",
     read: async () => await readAgentIdentities(harness.path),
     write: (decision) => { writes = writes.then(async () => { await rewriteIdentityHints(harness.path, [decision]); }); },

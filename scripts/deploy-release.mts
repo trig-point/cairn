@@ -13,20 +13,23 @@ export type Command = (args: string[], input?: string) => string;
 type ReadCommand = (args: string[]) => string;
 export type PublicRelease = { tag_name: string; target_commitish: string; body: string };
 
+/** Positive when the right version is higher. */
+function compareVersions(left: string, right: string): number {
+  const leftParts = stableTag.exec(left)!;
+  const rightParts = stableTag.exec(right)!;
+  for (const index of [1, 2, 3]) {
+    const delta = BigInt(rightParts[index]!) - BigInt(leftParts[index]!);
+    if (delta !== 0n) return delta > 0n ? 1 : -1;
+  }
+  return 0;
+}
+
 export function publicReleases(command: ReadCommand, repo = repository): PublicRelease[] {
   const pages = JSON.parse(command(["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"])) as {
     tag_name: string; target_commitish: string; body: string | null; draft: boolean; prerelease: boolean;
   }[][];
   return pages.flat().filter(release => release.draft === false && release.prerelease === false && stableTag.test(release.tag_name))
-    .sort((left, right) => {
-      const leftParts = stableTag.exec(left.tag_name)!;
-      const rightParts = stableTag.exec(right.tag_name)!;
-      for (const index of [1, 2, 3]) {
-        const delta = BigInt(rightParts[index]!) - BigInt(leftParts[index]!);
-        if (delta !== 0n) return delta > 0n ? 1 : -1;
-      }
-      return 0;
-    }).map(release => ({ ...release, body: release.body ?? "" }));
+    .sort((left, right) => compareVersions(left.tag_name, right.tag_name)).map(release => ({ ...release, body: release.body ?? "" }));
 }
 
 function latestReleaseTag(command: ReadCommand, repo: string): string {
@@ -71,15 +74,19 @@ function groupedNotes(notes: string): string {
 
 type TagRef = { ref: string; object: { type: string; sha: string } };
 
-function nextReleaseTag(latest: string | undefined, target: string, command: Command): { tag: string; pinned: boolean } {
-  // The first release is numbered from the root package version.
-  const from = latest ?? "v" + (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
-  const [, major, minor, patch] = stableTag.exec(from)!;
+const rootVersion = (): string => (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
+function nextReleaseTag(latest: string | undefined, target: string, command: Command, packageVersion: string): { tag: string; pinned: boolean } {
+  const packageTag = "v" + packageVersion;
+  if (!stableTag.test(packageTag)) throw new Error("The root package.json version is not X.Y.Z: " + packageVersion);
+  // A root package version above the latest release is itself the next number; raise it there to start a new line, such as 1.0.0.
+  const countUp = latest !== undefined && compareVersions(latest, packageTag) <= 0;
+  const [, major, minor, patch] = stableTag.exec(countUp ? latest : packageTag)!;
   const prefix = `v${major}.${minor}.`;
   const pages = JSON.parse(command(["api", "--paginate", "--slurp", apiRoot + "/git/matching-refs/tags/" + prefix])) as TagRef[][];
   const refs = new Map(pages.flat().map(entry => [entry.ref, entry.object]));
   // Preserve tags pinned to earlier deploys, including tags with no release.
-  for (let nextPatch = BigInt(patch!) + (latest === undefined ? 0n : 1n); ; nextPatch += 1n) {
+  for (let nextPatch = BigInt(patch!) + (countUp ? 1n : 0n); ; nextPatch += 1n) {
     const tag = prefix + nextPatch;
     const object = refs.get("refs/tags/" + tag);
     if (object === undefined) return { tag, pinned: false };
@@ -162,7 +169,7 @@ function confirmFiles(tag: string, files: BuildFiles, command: Command): void {
   if (problems.length > 0) throw new Error(problems.join("; "));
 }
 
-export function publishDeployRelease(target: string, rollback: string, command: Command): string {
+export function publishDeployRelease(target: string, rollback: string, command: Command, packageVersion = rootVersion()): string {
   const releases = publicReleases(command);
   const latest = releases[0]?.tag_name;
   const taggedCommit = (tag: string) => command(["api", "--jq", ".sha", apiRoot + "/commits/" + tag]).trim();
@@ -187,7 +194,7 @@ export function publishDeployRelease(target: string, rollback: string, command: 
   if (base !== undefined && (!/^[a-f0-9]{40}$/u.test(base) || command(["api", "--jq", ".status", apiRoot + "/compare/" + base + "..." + target]).trim() !== "ahead")) {
     throw new Error("Deploy target does not advance " + latest);
   }
-  const { tag, pinned } = nextReleaseTag(latest, target, command);
+  const { tag, pinned } = nextReleaseTag(latest, target, command, packageVersion);
   const ref = "refs/tags/" + tag;
   let history = ["- No earlier stable release, so there is nothing to compare with."];
   // Without a previous tag GitHub picks one itself, possibly a Build pre-release, so the first release asks for no notes.
