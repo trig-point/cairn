@@ -81,7 +81,7 @@
   },
   "apps/web/src/features/transport/hello.ts": {
     "count": 2,
-    "reason": "probeSidecarReachability: catch without a binding; recordOpaqueFailure: silent rejection handler."
+    "reason": "read: catch without a binding; recordOpaqueFailure: silent rejection handler."
   },
   "apps/web/src/features/transport/loginProbe.ts": {
     "count": 1,
@@ -928,16 +928,16 @@
     "reason": "findLaneExecutable: catch without a binding."
   },
   "packages/connector/src/harness-git.ts": {
-    "count": 3,
-    "reason": "signal: catch without a binding; exists: catch without a binding; normalise: catch without a binding."
+    "count": 1,
+    "reason": "signal: catch without a binding."
   },
   "packages/connector/src/harness-routing.ts": {
     "count": 2,
     "reason": "parseCodexRoute: catch without a binding; parseClaudeRoute: catch without a binding."
   },
   "packages/connector/src/harness-versions.ts": {
-    "count": 4,
-    "reason": "exists: catch without a binding; readCairn: catch without a binding; readCodexConfig: caught error not rethrown, returned or recorded; readOptional: caught error not rethrown, returned or recorded."
+    "count": 3,
+    "reason": "exists: catch without a binding; readCairn: catch without a binding; readOptional: caught error not rethrown, returned or recorded."
   },
   "packages/connector/src/lane-attempts.ts": {
     "count": 2,
@@ -2081,7 +2081,7 @@
   },
   "scripts/bootstrap-tools.mts": {
     "count": 3,
-    "reason": "snapshot: catch without a binding; force: caught error not rethrown, returned or recorded; bootstrapTools: catch without a binding."
+    "reason": "snapshot: catch without a binding; force: caught error not rethrown, returned or recorded; recordBootstrapAnswers: catch without a binding."
   },
   "scripts/check-config-guard.mts": {
     "count": 2,
