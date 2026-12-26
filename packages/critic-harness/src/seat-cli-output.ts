@@ -187,6 +187,8 @@ function codexToolUse(event: Json, tools: readonly string[]): string | undefined
     return tools.includes(name) ? undefined : surprise("tool", name);
   }
   if (item?.type === "tool_call") return surprise("item tool_call", item.tool);
+  // Codex reports a switch to another model as an error item, so error items stay refused: this review may not be the model's own.
+  if (item?.type === "error" && String(item.message).startsWith("model rerouted: ")) return "item error (another model answered)";
   return quietCodexItems.includes(String(item?.type)) ? undefined : surprise("item", item?.type);
 }
 

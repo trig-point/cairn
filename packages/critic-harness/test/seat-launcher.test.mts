@@ -490,6 +490,7 @@ void test("a Codex seat refused for an item names it", () => {
     [{ type: "web_search" }, "item web_search"],
     [{ type: "collab_tool_call" }, "item collab_tool_call"],
     [{ type: "error", message: "private model text" }, "item error"],
+    [{ type: "error", message: "model rerouted: fixture-model -> other (HighRiskCyberActivity)" }, "item error (another model answered)"],
     [{ type: "an_unlisted_kind" }, "item an_unlisted_kind"],
     [{ type: "tool_call", tool: "update_plan" }, "item tool_call update_plan"],
     [{ type: "mcp_tool_call", server: "committed_view", tool: "write_file" }, "tool mcp__committed_view__write_file"],
