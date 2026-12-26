@@ -1117,7 +1117,8 @@ function queuedQuestion(
 /** The opened queued question shows its question rows, then numbered rows, ending with Codex's own "Other". */
 function parseOpenQueuedQuestion(lines: readonly RenderedLine[]): ParsedInteraction | undefined {
   const footerIndex = lines.findLastIndex((line) => line.normalized.length > 0);
-  if (!CODEX_QUEUE_SUBMIT_PATTERN.test(lines[footerIndex]?.normalized ?? "")) {
+  const footer = lines[footerIndex]?.normalized ?? "";
+  if (CODEX_QUEUE_SUBMIT_PATTERN.exec(footer)?.[0] !== footer) {
     return undefined;
   }
   const headingIndex = lines.findLastIndex((line, lineIndex) =>

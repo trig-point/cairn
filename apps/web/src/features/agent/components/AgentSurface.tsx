@@ -18,7 +18,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { AnswerRecord } from "../../answer/index.ts";
-import { NOT_SENT_NOTICE } from "../../keyboard/index.ts";
+import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
 import {
   createUnclaimedLeaseState,
   type LeaseState,
@@ -1228,7 +1228,7 @@ function KillDidNotTakeReport({
 function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   const disabledReason = terminal.keyboardDisabledReason ?? null;
   const refusal = terminal.keyboardRefusalReason ?? null;
-  const text = disabledReason ?? refusal;
+  const text = refusal === STOP_UNCONFIRMED_NOTICE ? refusal : disabledReason ?? refusal;
   const hasRefusalDetails = disabledReason === null && refusal !== null && !isStopNotice(refusal);
   return (
     <p className="text-caution pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] content-center" data-keyboard-hint="" role="status"

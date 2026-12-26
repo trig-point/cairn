@@ -5489,6 +5489,16 @@ const stopCases = [
   { title: "Codex stops with a queued message", kind: "codex", screen: codexFolded.replace(/ {2}\? 1 question[^\n]*\n[^\n]+/u, "  A queued message"), writes: true },
   { title: "Codex protects two folded questions behind a queued message", kind: "codex", screen: codexFolded.replace("? 1 question", "A queued message\n  ? 2 questions"), refusal: "stop-question-open" },
   { title: "Codex stops with a clipped status", kind: "codex", screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, "$1…"), writes: true },
+  ...["", "…", " …", " ·…", " · background work"].map((suffix) => ({
+    title: `Codex accepts the status suffix ${JSON.stringify(suffix)}`, kind: "codex", writes: true,
+    screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, `$1${suffix}`),
+  })),
+  { title: "Codex rejects an ellipsis inside a status row", kind: "codex", screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, "$1… more text"), refusal: "daemon-refused" },
+  ...[
+    { title: "Codex protects a wrapped approval footer", footer: "Press enter to confirm\n  or esc to cancel", refusal: "stop-approval-open" },
+    { title: "Codex protects a wrapped queue footer", footer: "enter submit ctrl+] skip\n  shift+→ main prompt", refusal: "stop-question-open" },
+    { title: "Codex protects a wrapped question footer", footer: "enter to submit\n  answer", refusal: "stop-question-open" },
+  ].map((scenario) => ({ ...scenario, kind: "codex", screen: `› Draft\n\n  Dialog footer\n  ${scenario.footer}\n  esc to interrupt` })),
   { title: "Stop refuses a replacement session on the same pane", kind: "claude", screen: claudeWorking, session: "session-new", refusal: "daemon-refused" },
   { title: "Codex menu stays open", kind: "codex", screen: `${codexWorking}\n› 1. Model\n2. Effort`, refusal: "stop-menu-open" },
   { title: "Idle agent receives no key", kind: "claude", screen: claudeWorking, status: "idle", refusal: "daemon-refused" },

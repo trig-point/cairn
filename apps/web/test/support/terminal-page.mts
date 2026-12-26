@@ -97,6 +97,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }) })),
     });
     let initialAgents = source.snapshot();
+    const sendTransport = storySendTransport();
     const { createMemoryHistory } = await load("/session-replacement-browser-harness.js") as typeof import("@tanstack/react-router");
     const history = createMemoryHistory({ initialEntries: [path] });
     window.terminalPage = {
@@ -125,7 +126,10 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       agentRoute: () => history.location.href,
       closed: socket.closed,
       asked: () => listRequestId !== "",
-      drop: socket.drop,
+      drop: () => {
+        sendTransport.keyboardStore.markStopsUnconfirmed();
+        socket.drop();
+      },
       holdHello: socket.holdHello,
       helloAcknowledged: socket.helloAcknowledged,
       emit: socket.emit,
@@ -163,7 +167,8 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         return { kind: "rows", text: Array.from({ length: 80 }, (_, row) => `older-${String(row)}`).join("\n"), truncated: false };
       }),
       // An agent's keys leave through the send path, not the pane's socket.
-      sendTransport: { ...storySendTransport(), sendKeys: (...keys: unknown[]) => {
+      sendTransport: { ...sendTransport, sendKeys: (...keys) => {
+        if (keys[4] === "stop") sendTransport.keyboardStore.begin("stop", keys[0], undefined, true);
         sent.push({ type: "agent.keys", requestId: "", keys });
         return true;
       }, sendPrompt: () => {

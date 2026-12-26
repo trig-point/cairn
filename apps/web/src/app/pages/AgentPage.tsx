@@ -53,6 +53,7 @@ import {
   useTerminalPane,
 } from "../../features/terminal/index.ts";
 import type { RenderedForgetState } from "../../features/forget/index.ts";
+import { STOP_UNCONFIRMED_NOTICE } from "../../features/keyboard/index.ts";
 import { resolveSidecarWebSocketUrl } from "../../features/transport/index.ts";
 import { chatAvailability, chatInputState, chatSentPrompts, fullOutputAvailability } from "../../features/chat/index.ts";
 import { AgentChat, ChatUnavailable } from "../../features/chat/index.tsx";
@@ -330,6 +331,7 @@ function pausedAgentSurfaceProps(
   terminalPane: ReturnType<typeof useTerminalPane>,
   reason: string,
   sessionChanging: boolean,
+  stopControl: StopControl,
   machineWaiting = false,
 ): AgentSurfaceProps {
   return {
@@ -349,7 +351,7 @@ function pausedAgentSurfaceProps(
       protocolError: terminalProtocolError(machineFeed.feed, terminalPane.protocolError),
       notConnected: terminalPane.notConnected,
       ...(machineWaiting ? {} : { onRetry: terminalPane.retry }),
-      keyboardRefusalReason: null,
+      keyboardRefusalReason: stopControl.refusalReason === STOP_UNCONFIRMED_NOTICE ? stopControl.refusalReason : null,
       chat: chatForAgent(agent, machineFeed, [], sessionChanging),
     },
     question: null,
@@ -811,7 +813,7 @@ function renderAgentCenter({
       : agentSurfaceCenter(
           <AgentSurface
             machineNames={machineNames}
-            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, paused.machineWaiting)}
+            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting)}
             {...phoneBack}
           />,
           paused.machineWaiting === true ? paused.message : undefined,
@@ -827,7 +829,7 @@ function renderAgentCenter({
     return agentSurfaceCenter(
       <AgentSurface
         machineNames={machineNames}
-        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false)}
+        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl)}
         {...phoneBack}
       />
     );
@@ -1110,8 +1112,10 @@ export function AgentPage(): React.JSX.Element {
     : { nodeId: paneAgent.machine, sessionId: paneAgent.sessionId };
   useLeaseKeepalive(activeLeaseKey);
   useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, paneAgent?.feed, overviewViewRequested);
+  const noticeAgent = paneAgent ?? paused?.shown;
   const stopControl = useStopControl({
     agent: paneAgent, leaseState: paneLeaseState, guardedStopAvailable: paneMachineFeed?.guardedStop === true,
+    ...(noticeAgent == null ? {} : { keyboardKey: { nodeId: noticeAgent.machine, sessionId: noticeAgent.sessionId } }),
   }, sendTransport);
   const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
     if (paneAgent === null || paneLeaseState === undefined) {

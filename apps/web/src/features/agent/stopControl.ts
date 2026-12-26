@@ -47,7 +47,7 @@ export function visibleKeyboardOutcome(
     return null;
   }
   // Input that never left stays reported until the operator types to the agent again.
-  if (outcome.kind === "refused" && outcome.reason === NOT_SENT_NOTICE) {
+  if (outcome.kind === "refused" && (outcome.reason === NOT_SENT_NOTICE || outcome.reason === STOP_UNCONFIRMED_NOTICE)) {
     return outcome;
   }
   const outcomeTimeMs = Date.parse(outcome.at);
