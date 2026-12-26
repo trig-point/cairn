@@ -1,6 +1,6 @@
 import { orderReadyTasks } from "@cairn/contract/keel";
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
-import type { ProjectDetail, RailEntry, ReadyDoubt, ReadyTicket } from "@cairn/contract/tracked-work-page";
+import type { NextWhy, ProjectDetail, RailEntry, ReadyDoubt, ReadyTicket } from "@cairn/contract/tracked-work-page";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { refKey } from "./tracked-work-state.ts";
 
@@ -40,7 +40,7 @@ export function readyTicketRows(answer: ReadyWaitsAnswer | undefined, keel: Proj
 
 type PageTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
 type Step = NonNullable<ProjectDetail["nextStep"]>;
-type NextInput = Readonly<{
+export type OrderInput = Readonly<{
   /** The plan and the project's tickets both have a current read. */
   current: boolean;
   keel: ProjectDetail["keel"];
@@ -50,6 +50,8 @@ type NextInput = Readonly<{
   readyTickets: ProjectDetail["readyTickets"];
   /** The member that a plan's ticket key names, in this project or another tracked one. */
   memberOf: (key: string) => Member | undefined;
+}>;
+type NextInput = OrderInput & Readonly<{
   /** The uppercase keys that a lane holds, whichever project the ticket belongs to. */
   held: ReadonlySet<string>;
 }>;
@@ -57,14 +59,23 @@ type NextInput = Readonly<{
 const NOT_READ = { nextStep: null, noNextStep: { state: "not-read" } } as const;
 const KNOWN_STATES: ReadonlySet<PageTask["state"]> = new Set(["done", "in-flight", "ready", "waiting"]);
 
-/** The next step of a project with a plan. It never names a ticket it could not check. */
-export function planNextStep({ current, keel, next, answer, readyTickets, memberOf, held }: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
-  if (!current || keel === null || (answer !== undefined && answer.judged !== "yes")) return NOT_READ;
+/** Every ready ticket of a plan in the order to start them, or null when that could not be judged. `step` is null for a ticket that could not be judged itself. */
+export function planReadyOrder({ current, keel, next, answer, readyTickets, memberOf }: OrderInput): readonly Readonly<{ task: string; why: NextWhy; step: Step | null }>[] | null {
+  if (!current || keel === null || (answer !== undefined && answer.judged !== "yes")) return null;
   const { steps, unjudged } = candidatesOf(keel, answer, readyTickets, memberOf);
   const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
-  const [first] = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
-  if (first !== undefined) return unjudged.has(first.task) ? NOT_READ : { nextStep: { ...steps.get(first.task)!, why: first.why } };
-  if (keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return NOT_READ;
+  const order = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
+  if (order.length === 0 && keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return null;
+  return order.map(({ task, why }) => ({ task, why, step: unjudged.has(task) ? null : steps.get(task)! }));
+}
+
+/** The next step of a project with a plan. It never names a ticket it could not check. */
+export function planNextStep(input: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
+  const { keel, memberOf, held } = input;
+  const order = planReadyOrder(input);
+  if (order === null || keel === null) return NOT_READ;
+  const [first] = order;
+  if (first !== undefined) return first.step === null ? NOT_READ : { nextStep: { ...first.step, why: first.why } };
   const waiting = keel.tasks.find(({ state, ticket }) => {
     const member = ticket ? memberOf(ticket.identifier) : undefined;
     return state === "waiting" && !(ticket && held.has((member?.identifier ?? ticket.identifier).toUpperCase()));
@@ -73,7 +84,7 @@ export function planNextStep({ current, keel, next, answer, readyTickets, member
 }
 
 /** The ready tickets by task, and the tasks whose ticket could not be judged. */
-function candidatesOf(keel: NonNullable<ProjectDetail["keel"]>, answer: NextInput["answer"], readyTickets: NextInput["readyTickets"], memberOf: NextInput["memberOf"]) {
+function candidatesOf(keel: NonNullable<ProjectDetail["keel"]>, answer: OrderInput["answer"], readyTickets: OrderInput["readyTickets"], memberOf: OrderInput["memberOf"]) {
   const steps = new Map<string, Step>();
   const unjudged = new Set<string>();
   if (answer === undefined) {

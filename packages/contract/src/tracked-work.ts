@@ -277,8 +277,9 @@ export const isFinalMergeSnapshot = (snapshot: Readonly<{ state: "open" | "close
 /** Closed without a merge, in the words of a merge read or of a status read. */
 export const isClosedUnmerged = (state: string | null): boolean => state === "closed" || state === "closed-unmerged" || state === "superseded-unmerged";
 
-/** Stored beside the agreement and never part of it: the PR title, and when GitHub says the PR was opened. */
-const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional() };
+const commitId = zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u);
+/** Stored beside the agreement and never part of it: the PR title, when GitHub says the PR was opened, and the PR's own last commit, which is null when GitHub gave none. */
+const besideMerge = { title: label(1000).optional(), openedAt: timestamp.optional(), headOid: commitId.nullable().optional() };
 const storedMergeSchema = zod.discriminatedUnion("state", [unmergedSnapshot.extend(besideMerge), mergedSnapshot.extend(besideMerge)]);
 
 /** Provisional until the host deploy record exists; ancestry is answered by the deploy reader and stored as `contained`. */
@@ -324,7 +325,7 @@ export const prStatusFields = zod.object({
 }).strict();
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
-  headOid: zod.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+  headOid: commitId,
   firstFailureAt: timestamp.optional(),
   openedAt: timestamp.optional(),
   mergedAt: timestamp.optional(),
@@ -390,8 +391,11 @@ export const reviewTokenCountsSchema = zod.object({
   output: nonNegative.nullable(),
 }).strict();
 export type ReviewTokenCounts = zod.output<typeof reviewTokenCountsSchema>;
+/** One pull request's rounds that no later record replaced: when each was recorded, the commit it judged, and whether its result was recorded. */
+const recordedRoundsSchema = zod.array(zod.object({ recordedAt: timestamp, commit: zod.string(), judged: zod.boolean() }).strict());
 const reviewTokensSnapshotSchema = zod.object({
-  pullRequests: zod.array(reviewTokenCountsSchema),
+  /** `recorded` is absent on answers stored before it was read. */
+  pullRequests: zod.array(reviewTokenCountsSchema.extend({ recorded: recordedRoundsSchema.optional() })),
   /** Rounds since the asked time that name no pull request, for each repository of the asked ones. */
   unnamedRounds: zod.array(zod.object({ repository: zod.string().min(1), rounds: nonNegative }).strict()),
   /** Set by the host when a part of the read failed; the pull requests of that part keep their last good answer. */

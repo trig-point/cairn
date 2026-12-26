@@ -20,7 +20,7 @@ import { geminiSessionOf, UnroutedGemini } from "./actions/unrouted-gemini.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
-import { isSingleUseObservationId } from "@cairn/contract/fleet";
+import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
 import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
@@ -58,7 +58,6 @@ import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
 import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import { refusingSignIn } from "./uplink/google-accounts.ts";
@@ -117,7 +116,7 @@ import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { takeHerdrUpgradeLock } from "./herdr-upgrade-lock.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { HerdrRun } from "./herdr-run.ts";
-import { RestartSweep } from "./restart-sweep.ts";
+import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -1113,13 +1112,7 @@ export class FleetConnector {
       checkProfile: async (sessionId) => {
         if (agentProfileStateRoot !== undefined) await refuseClaudeProfileResume(agentProfileStateRoot, nodeId, sessionId);
       },
-      folderExists: async (path) => await stat(path).then((found) => found.isDirectory(),
-        (error: NodeJS.ErrnoException) => {
-          // Only a missing folder is gone; one that cannot be read is left for the pane to answer.
-          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-          this.onDiagnostic("restart sweep: folder unread", error);
-          return true;
-        }),
+      folderExists: async (path) => await canEnterFolder(path, (message, error) => this.onDiagnostic(message, error)),
       allowBypass: this.options.allowBypass === true,
       platform: process.platform,
       now: this.options.actionClock ?? monotonicNowMs,
@@ -1832,7 +1825,7 @@ export class FleetConnector {
     const geminiHome = options.transcript?.geminiHome ?? join(homedir(), DEFAULT_GEMINI_HOME_RELATIVE_PATH);
     const bounds = () => ({ ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
       deadline: Deadline.after(5_000, options.actionClock ?? monotonicNowMs) });
-    const read = (method: string, params: { pane_id: string }, expected: string) =>
+    const read = (method: string, params: Readonly<Record<string, string>>, expected: string) =>
       daemon.request(options.credential.nodeId, method, params, expected, bounds());
     return new GeminiSessionSync({
       foreground: async (paneId) => {
@@ -1859,6 +1852,11 @@ export class FleetConnector {
           seq: herdrHookSequence(process.platform, Date.now()),
         }, "ok", bounds());
       },
+      listedName: async (paneId) => {
+        const agent = (await read("agent.get", { target: paneId }, "agent_info")).agent as Record<string, unknown> | undefined;
+        return typeof agent?.name === "string" && agent.name !== "" ? agent.name : undefined;
+      },
+      rename: async (paneId, name) => { await read("agent.rename", { target: paneId, name }, "agent_info"); },
       refresh: () => options.feedSource.refresh?.(),
       folderStamp: () => geminiFolderStamp(geminiHome),
       summariesStamp: () => geminiSummariesStamp(geminiHome),
@@ -2062,6 +2060,7 @@ export class FleetConnector {
       forkCommit: this.options.daemon.forkCommit,
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
+      ...reportedOs(process.platform),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

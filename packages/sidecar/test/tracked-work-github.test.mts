@@ -122,7 +122,7 @@ void test("one aliased call reads a merged, an open, a closed and a missing PR, 
   assert.deepEqual(result.sends, [{ owner: "trig-point", aliases: 4, cost: 1, remaining: 4000, limit: 5000, resetsAt: Date.parse("2026-12-08T01:00:00Z") }]);
   const repositoryRef = { connectionId: "github-work", externalId: "trig-point/cairn" };
   assert.deepEqual(outcomeOf(result, cairn(2708)), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-07T23:35:06.000Z",
-    snapshot: { repositoryRef, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7" } } });
+    snapshot: { repositoryRef, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7", headOid: null } } });
   assert.deepEqual(outcomeOf(result, cairn(2710)), { terminal: false, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null, snapshot: { repositoryRef, state: "open" } } });
   assert.deepEqual(outcomeOf(result, cairn(2660)), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-06T22:09:21.000Z", snapshot: { repositoryRef, state: "closed-unmerged" } } });
   assert.deepEqual(outcomeOf(result, cairn(99999999)), { terminal: false, result: { outcome: "absent", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null } });
@@ -135,6 +135,22 @@ void test("the PR title is stored with the merge fields, and a title that fails 
     const { result } = outcomeOf(await read([cairn(2708)]), cairn(2708));
     assert.ok(result.outcome === "read" && result.snapshot.state === "merged");
     assert.equal(result.snapshot.title, stored);
+  }
+});
+
+void test("a merged PR stores its own last commit beside the squash commit, and null when GitHub gives none", async () => {
+  // GitHub's answer for trig-point/cairn PR 934, squash-merged with its branch deleted.
+  const squash = "de0f25f3e136a0b74b6b10481dfb9cfe018aa71e";
+  const own = "cce8caf292dc0eab4f5690c24ccffbed26f7b71b";
+  for (const [value, stored] of [[own, own], [null, null], [undefined, null], ["main", null]] as const) {
+    const { read, calls } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(pull(body), { mergedAt: "2026-12-25T19:20:04Z", mergeCommit: { oid: squash }, headRefOid: value });
+      return body;
+    })) });
+    const { result } = outcomeOf(await read([cairn(2708)]), cairn(2708));
+    assert.ok(result.outcome === "read" && result.snapshot.state === "merged");
+    assert.deepEqual([result.snapshot.deliveredRevision, result.snapshot.headOid], [squash, stored]);
+    assert.match(calls[0]!.query, /mergeCommit \{ oid \} headRefOid/u);
   }
 });
 
@@ -510,11 +526,12 @@ const movedRespond = (visibleTo: readonly string[], change: (body: Reply) => Rep
 const failureOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>, target: ExternalRef) => (outcomeOf(reads, target).result as Fields).failure;
 
 void test("CAI-6013: a PR whose repository moved to another owner is read under the owner whose token sees it, with the canonical repository", async () => {
-  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"]), access: ownerTokens() });
+  const head = "c".repeat(40);
+  const { read, calls } = setup({ readyOwners: MOVED_OWNERS, respond: movedRespond(["trig-point"], (body) => { Object.assign(pull(body), { headRefOid: head }); return body; }), access: ownerTokens() });
   const reads = await read([MOVED_REF]);
   assert.deepEqual(calls.map((call) => [askedAs(call), call.variables.owner]), [["old-owner", "old-owner"], ["trig-point", "old-owner"]]);
   assert.deepEqual(outcomeOf(reads, MOVED_REF), { terminal: true, result: { outcome: "read", readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: "2026-12-07T23:35:06.000Z",
-    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7" } } });
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "merged", deliveredRevision: "cd4ec82337ab264c70102e0d6aab73f9ad0253c7", headOid: head } } });
   assert.equal(reads.reads.get(refKey(MOVED_REF))?.sent, true);
 });
 

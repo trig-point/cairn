@@ -15,15 +15,16 @@ const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
 function pane() {
   const state = {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
-    takes: true, startedAtMs: 1, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
+    takes: true, startedAtMs: 1, terminalId: "term-1", pid: 11, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
     busy: false, inFront: true, looks: 0, diagnoses: 0,
   };
   const calls: string[] = [];
+  const herdr = { name: undefined as string | undefined, refusesRename: false, swaps: "" as "" | "start" | "terminal" | "pid" | "conversation", setByPerson: false, reportThrows: false, renamesTo: undefined as string | undefined };
   const sync = new GeminiSessionSync({
     foreground: (): Promise<GeminiForeground | undefined> => {
       state.looks += 1;
-      return Promise.resolve(state.inFront ? { terminalId: "term-1", workspaceId: "w1", session: state.listed,
-        pid: 11, startedAtMs: state.startedAtMs, info: {} } : undefined);
+      return Promise.resolve(state.inFront ? { terminalId: state.terminalId, workspaceId: "w1", session: state.listed,
+        pid: state.pid, startedAtMs: state.startedAtMs, info: {} } : undefined);
     },
     readHeld: () => {
       calls.push("read");
@@ -38,6 +39,19 @@ function pane() {
     report: (_paneId, conversation) => {
       calls.push(`report ${conversation}`);
       if (state.takes) state.listed = conversation;
+      // Herdr drops the name when the conversation changes.
+      if (state.takes) herdr.name = herdr.setByPerson ? "theirs" : undefined;
+      if (herdr.swaps === "start") state.startedAtMs += 1;
+      if (herdr.swaps === "terminal") state.terminalId = "term-2";
+      if (herdr.swaps === "pid") state.pid = 12;
+      if (herdr.swaps === "conversation") state.listed = FIRST;
+      return herdr.reportThrows ? Promise.reject(new Error("socket closed")) : Promise.resolve();
+    },
+    listedName: () => Promise.resolve(herdr.name),
+    rename: (_paneId, name) => {
+      calls.push(`rename ${name}`);
+      if (herdr.refusesRename) return Promise.reject(new Error("agent_name_taken"));
+      herdr.name = herdr.renamesTo ?? name;
       return Promise.resolve();
     },
     refresh: () => { calls.push("refresh"); },
@@ -51,7 +65,7 @@ function pane() {
     return [...calls];
   };
   const cleared = () => { state.held = { conversation: SECOND }; state.folder += 1; };
-  return { state, sync, list, cleared };
+  return { state, sync, list, cleared, herdr };
 }
 
 void test("a cleared agent's conversation is recorded on its route before Herdr hears of it", async () => {
@@ -63,6 +77,22 @@ void test("a cleared agent's conversation is recorded on its route before Herdr 
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
   assert.equal(sync.proven("term-1", SECOND), true);
   assert.equal(sync.proven("term-1", FIRST), false);
+});
+
+void test("a report of another conversation leaves the agent under its name", async () => {
+  for (const [row, set, after, renames, diagnoses] of [
+    ["kept", {}, "gem", 1, 0], ["none listed", { name: undefined }, undefined, 0, 0], ["rename refused", { refusesRename: true }, undefined, 1, 1],
+    ["another process in front", { swaps: "start" }, undefined, 0, 1], ["another terminal", { swaps: "terminal" }, undefined, 0, 1],
+    ["another PID", { swaps: "pid" }, undefined, 0, 1], ["another conversation listed", { swaps: "conversation" }, undefined, 0, 1], ["a name set meanwhile", { setByPerson: true }, "theirs", 0, 0],
+    ["the report threw", { reportThrows: true }, "gem", 1, 1], ["the listing shows another name", { renamesTo: "other" }, "other", 1, 1],
+  ] as const) {
+    const { state, list, cleared, herdr } = pane();
+    Object.assign(herdr, { name: "gem" }, set);
+    await list();
+    cleared();
+    const calls = await list();
+    assert.deepEqual([herdr.name, calls.filter((call) => call.startsWith("rename")).length, state.diagnoses, state.listed], [after, renames, diagnoses, row === "another conversation listed" ? FIRST : SECOND], row);
+  }
 });
 
 void test("an idle agy pane reads no lock after it was read once", async () => {
