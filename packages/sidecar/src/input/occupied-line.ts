@@ -12,7 +12,10 @@ export function occupiedLineReason(screen: string, agentKind: SupportedAgentKind
   }
   // Herdr can report a Gemini turn as done while it still runs.
   if (agentKind === "gemini" && recognizeGeminiWorkingEmptyPrompt(screen)) return undefined;
-  // A question asked in prose leaves the line itself empty, so check for it first.
-  if (parseInteraction(screen, agentKind) !== undefined) return MENU_OPEN_TEXT;
+  // An open question can stand over an empty line, so check for it first. One that Codex only wrote in prose
+  // has no options and nothing to open, and a report is how it gets its answer.
+  const question = parseInteraction(screen, agentKind);
+  const onlyProse = agentKind === "codex" && question?.options.length === 0 && question.needsOpen !== true;
+  if (question !== undefined && !onlyProse) return MENU_OPEN_TEXT;
   return recognizeEmptyPrompt(screen, agentKind) ? undefined : NO_COMPOSER_TEXT;
 }

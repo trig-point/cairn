@@ -30,6 +30,8 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "claude-2.1.355-mac-exit-menu-ansi.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-2.1.357-windows-exit-menu-plain.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-2.1.358-windows-resume-picker-ansi.txt", agentKind: "claude", emptyPrompt: false },
+  { fileName: "claude-2.1.358-windows-named-idle-ansi.txt", agentKind: "claude", emptyPrompt: true },
+  { fileName: "claude-2.1.358-windows-named-draft-ansi.txt", agentKind: "claude", emptyPrompt: false },
   { fileName: "claude-mac-idle.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-mac-idle-pr-footer.txt", agentKind: "claude", emptyPrompt: true },
   { fileName: "claude-windows-idle.txt", agentKind: "claude", emptyPrompt: true },

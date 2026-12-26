@@ -364,7 +364,9 @@ const OCCUPIED = [
   ["the /resume list of Claude", "claude", "claude-2.1.358-windows-resume-picker-ansi.txt", CLAUDE_EMPTY],
   ["a Codex draft", "codex", "codex-0.174.0-draft-ansi.txt", CODEX_EMPTY],
   ["a Codex picker", "codex", "codex-0.175.0-permissions-modal-ansi.txt", CODEX_EMPTY],
-  ["a question that Codex asks in prose", "codex", "codex-mac-prose-question-0159-ansi.txt", CODEX_EMPTY],
+  ["a draft in a named Claude session", "claude", "claude-2.1.358-windows-named-draft-ansi.txt", CLAUDE_EMPTY],
+  ["a queued Codex question over an empty line", "codex", "codex-0.162.1-queued-question-collapsed-ansi.txt", CODEX_EMPTY],
+  ["a queued Codex question known only by its footer", "codex", "codex-0.162.1-windows-queued-question-footer-only-ansi.txt", CODEX_EMPTY],
 ] as const;
 const restingPane = (kind: SupportedAgentKind, screen: string): Pane => ({ kind, screen, status: "done", clock: new SteppedClock() });
 const reportMessage = { ...promptMessage(noticeTarget.occurrenceId), prompt: "lane to orch: REPORT lane DONE [send 12345678]" };
@@ -465,6 +467,20 @@ void test("a report is typed once on an idle Claude screen with a row under its 
     clock.advance(OCCUPIED_LINE_RETRY_MS);
     await drainMicrotasks();
     assert.deepEqual(payloads, [sentReport], label);
+  }
+});
+
+void test("a report is typed once on an idle named Claude session, and to a Codex agent that ended on a question in prose", hang, async () => {
+  for (const [kind, fixture] of [
+    ["claude", "claude-2.1.358-windows-named-idle-ansi.txt"], ["claude", "live-boxes/meeting-orch-box-ansi.txt"],
+    ["codex", "codex-mac-prose-question-0159-ansi.txt"], ["codex", "codex-0.174.0-question-12h-ansi.txt"],
+  ] as const) {
+    const { reports, payloads, clock } = noticeReportPath("", false, true, () => [], restingPane(kind, readPromptFixture(fixture)));
+    reports.submit(reportMessage, senderContext);
+    await drainMicrotasks();
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.deepEqual(payloads, [sentReport], fixture);
   }
 });
 

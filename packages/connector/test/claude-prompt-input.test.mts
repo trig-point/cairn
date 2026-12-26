@@ -39,7 +39,7 @@ void test("a menu hint counts in any case on a Claude pane, and only as written 
 });
 
 void test("invalid effort badge text and glyphs cannot be the upper composer rule", () => {
-  const labels = ["Notes", "● turbo · /effort", "◐ turbo · /effort", "━ high · /effort", "┄ medium · /effort", "🔵 high · /effort"];
+  const labels = ["● turbo · /effort", "◐ turbo · /effort", "━ high · /effort", "┄ medium · /effort", "🔵 high · /effort"];
   const readings = labels.map((label) => {
     const upper = `${RULE} ${label} ─`;
     return [label, readComposer(`${upper}\n❯\n${"─".repeat(upper.length)}`)];
@@ -49,6 +49,13 @@ void test("invalid effort badge text and glyphs cannot be the upper composer rul
 
 void test("an effort badge cannot be the lower composer rule", () => {
   assert.equal(readComposer(`${RULE}\n❯\n${RULE} ● high · /effort ─`), "unconfirmed");
+});
+
+void test("one session name is allowed in the upper composer rule only", () => {
+  const readings = [
+    [`${RULE} Notes ─`, RULE], [RULE, `${RULE} Notes ─`], [`${RULE} Notes ─ more ─`, RULE], [`${RULE} Notes`, RULE],
+  ].map(([upper, lower]) => readComposer(`${upper}\n❯\n${lower}`));
+  assert.deepEqual(readings, ["ready", "unconfirmed", "unconfirmed", "unconfirmed"]);
 });
 
 for (const [capture, expected] of [["idle", "unclear"], ["busy", "unclear"], ["literal", "held"]] as const) {

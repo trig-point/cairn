@@ -20,7 +20,8 @@ export type PromptBaseline = Readonly<{
 export type PromptScreenReading = "held" | "submitted" | "unclear";
 
 const RULE_PATTERN = /^─{10,}\s*$/u;
-const UPPER_RULE_PATTERN = /^─{10,}(?: [■-◿] (?:low|medium|high|xhigh|max) · \/effort ─+)?\s*$/u;
+/** The upper rule may carry one label: the effort badge or the name given to the session. */
+const UPPER_RULE_PATTERN = /^─{10,}(?: (?:[■-◿] (?:low|medium|high|xhigh|max) · \/effort|(?![^─]*· \/effort)[^─]+) ─+)?\s*$/u;
 // Claude Code 2.1.293 puts a no-break space after the composer's marker and a plain space after a
 // user turn's, menu cursors included; a version that changes this reads as no composer at all.
 const COMPOSER_FIRST_LINE = /^❯(?:\u00a0|$)/u;
