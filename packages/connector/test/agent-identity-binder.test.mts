@@ -829,7 +829,7 @@ void test("through the connector, the list that shows an agy gone is judged with
         refresh: () => { asked += 1; if (asked === 2) reported.resolve(); } },
       agentIdentities: { ...identities, hintWriter, processes: {
         reader: { observe: () => undefined, resetFeed: () => undefined, readingFor: () => ({ process: LAUNCH_PROCESS, listedSession }) },
-        rotations: { write: (updates: readonly SessionRotation[]) => { rotations.push(...updates); } },
+        rotations: { write: (updates: readonly SessionRotation[]) => { rotations.push(...updates); }, idle: async () => undefined, failures: 0 },
       } as unknown as NonNullable<ReturnType<typeof createAgentIdentities>["processes"]> },
     });
     context.after(async () => await connector.stop());
