@@ -1,0 +1,15 @@
+❯ /exit
+──────────────────────────────────────────────────────────────
+  Background work is running
+  The following will stop when you exit:
+
+  scheduled   · runs once in 4h · first timer: Dec
+  task       25, about 9:36 PM ET, a…
+  scheduled   · 20 15-20 25 12 * · second timer (Dec
+  task       25, hourly until 9 PM E…
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel
