@@ -250,7 +250,7 @@ function validDefinitions(value: unknown): boolean {
   return value === null || (Array.isArray(value) && value.length > 0 && value.every((definition: unknown) => objectRecord(definition) && typeof definition.path === "string" && typeof definition.text === "string" && definition.text.length > 0));
 }
 
-function sameDefinitions(left: readonly ServiceDefinition[] | null, right: readonly ServiceDefinition[]): boolean {
+export function sameDefinitions(left: readonly ServiceDefinition[] | null, right: readonly ServiceDefinition[]): boolean {
   if (left === null || left.length !== right.length) return false;
   const expected = new Map(left.map((definition) => [definition.path, definition.text]));
   return right.every((definition) => {
