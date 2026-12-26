@@ -42,7 +42,9 @@ export function updateOffer(feed: UpdatableMachine | undefined, run: MachineUpda
   return feed.feed === "live" && feed.actionCapabilities?.includes("terminal.run") === true ? "run" : "copy";
 }
 
-type Mark = Readonly<{ runId: string; dismissed: boolean }>;
+/** What a dismissal hid: a row that waited for the machine's report, or an ended one. False for a row only seen. */
+type Dismissed = false | "waiting" | "ended";
+type Mark = Readonly<{ runId: string; dismissed: Dismissed }>;
 type Marks = Readonly<Record<string, Mark>>;
 const MARKS_KEY = "cairn.machine-updates";
 
@@ -62,7 +64,7 @@ export const useUpdatePanel = create<Readonly<{
   marks: Marks;
   openRunId: string | undefined;
   open: (runId: string | undefined) => void;
-  mark: (nodeId: string, runId: string, dismissed: boolean) => void;
+  mark: (nodeId: string, runId: string, dismissed: Dismissed) => void;
 }>>()((set, get) => ({
   marks: savedMarks(),
   openRunId: undefined,
@@ -82,7 +84,9 @@ export const useUpdatePanel = create<Readonly<{
 /** A finished update shows only where it was seen going, so a new browser does not list every old one. */
 export function isUpdateShown(run: MachineUpdateRun, mark: Mark | undefined): boolean {
   const outcome = machineUpdateOutcome(run);
-  if (outcome === "unfinished" || outcome === "waiting") return true;
+  if (outcome === "unfinished") return true;
   const own = mark?.runId === run.id ? mark : undefined;
-  return own?.dismissed !== true && (outcome !== "updated" || own !== undefined);
+  // A failure that comes after its waiting row was dismissed is news.
+  if (outcome === "failed") return own?.dismissed !== "ended";
+  return own === undefined ? outcome === "waiting" : own.dismissed === false;
 }

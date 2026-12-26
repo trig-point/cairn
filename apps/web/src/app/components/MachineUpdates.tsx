@@ -60,7 +60,7 @@ function UpdateRow({ run, feed }: { run: MachineUpdateRun; feed: MachineFeed | u
     {reason !== undefined && <span className="wrap-anywhere">{reason}</span>}
     {going && run.terminalId !== undefined && run.state !== "opening" && <UpdateTerminal key={run.id} run={run} terminalId={run.terminalId} />}
     {outcome === "failed" && feed !== undefined && <UpdateCairn machine={feed} withCommand />}
-    {(outcome === "updated" || outcome === "failed") && <button type="button" className={QUIET_BUTTON} onClick={() => mark(run.nodeId, run.id, true)}>Dismiss</button>}
+    {!going && <button type="button" className={QUIET_BUTTON} onClick={() => mark(run.nodeId, run.id, outcome === "waiting" ? "waiting" : "ended")}>Dismiss</button>}
     {outcome === "failed" && run.state === "exited" && <div className="w-full"><UpdateOutput run={run} /></div>}
   </li>;
 }

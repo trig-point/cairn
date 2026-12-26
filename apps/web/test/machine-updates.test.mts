@@ -130,10 +130,13 @@ void test("the host's command alone decides an offer, and a going update takes i
 void test("a dismissed row stays away, a going one always shows, and an old finished one never appears", () => {
   const [failed, updated] = [ran("ended"), ran("exited", { exitCode: 0, reportedBuild: WANTED })];
   const waiting = ran("exited", { exitCode: 0 });
-  const [seen, dismissed, earlier] = [{ runId: FIRST, dismissed: false }, { runId: FIRST, dismissed: true }, { runId: SECOND, dismissed: true }];
-  const rows: [string, MachineUpdateRun, typeof seen | undefined, boolean][] = [
+  type Mark = NonNullable<Parameters<typeof isUpdateShown>[1]>;
+  const seen: Mark = { runId: FIRST, dismissed: false }, dismissed: Mark = { runId: FIRST, dismissed: "ended" };
+  const whileWaiting: Mark = { runId: FIRST, dismissed: "waiting" }, earlier: Mark = { runId: SECOND, dismissed: "ended" };
+  const rows: [string, MachineUpdateRun, Mark | undefined, boolean][] = [
     ["going", ran("running"), undefined, true], ["going, even if dismissed", ran("running"), dismissed, true],
-    ["waiting for the report, even if dismissed", waiting, dismissed, true],
+    ["waiting for the report", waiting, seen, true], ["waiting in a new browser", waiting, undefined, true], ["waiting and dismissed", waiting, whileWaiting, false],
+    ["failed after its waiting row was dismissed", failed, whileWaiting, true], ["updated after its waiting row was dismissed", updated, whileWaiting, false],
     ["failed", failed, undefined, true], ["failed after an earlier dismissed one", failed, earlier, true], ["failed and dismissed", failed, dismissed, false],
     ["updated and seen going", updated, seen, true], ["updated and dismissed", updated, dismissed, false], ["updated before this browser", updated, undefined, false],
   ];
@@ -155,7 +158,7 @@ function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
     harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, claudeConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
 }
 
-async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: boolean }>): Promise<void> {
+async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: string }>): Promise<void> {
   const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { route: "/settings", asks: 0, snapshot: fleet(),
     ...(marks === undefined ? {} : { prepare: async (context) => { await context.addInitScript((saved) => { localStorage.setItem("cairn.machine-updates", saved); }, JSON.stringify(marks)); } }) });
   try {
@@ -224,14 +227,16 @@ void test("Dismiss is remembered after a reload, and hides only the run it was c
   await withFleet(async (page) => {
     await listed(page, ran("exited", { exitCode: 0 }));
     await row(page).getByText("Waiting for the machine's report").waitFor();
-    assert.equal(await row(page).getByRole("button", { name: "Dismiss" }).count(), 0);
+    await row(page).getByRole("button", { name: "Dismiss" }).click();
+    await row(page).waitFor({ state: "detached" });
     await listed(page, ran("ended"));
+    await row(page).getByText("Ended with no exit code").waitFor();
     // Another tab dismissed another machine's row after this page read the saved ones.
-    await page.evaluate((mark) => { localStorage.setItem("cairn.machine-updates", JSON.stringify(mark)); }, { [OTHER]: { runId: SECOND, dismissed: true } });
+    await page.evaluate((mark) => { localStorage.setItem("cairn.machine-updates", JSON.stringify(mark)); }, { [OTHER]: { runId: SECOND, dismissed: "ended" } });
     await row(page).getByRole("button", { name: "Dismiss" }).click();
     await row(page).waitFor({ state: "detached" });
     assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem("cairn.machine-updates")) ?? ""), 
-      { [NODE]: { runId: FIRST, dismissed: true }, [OTHER]: { runId: SECOND, dismissed: true } });
+      { [NODE]: { runId: FIRST, dismissed: "ended" }, [OTHER]: { runId: SECOND, dismissed: "ended" } });
   });
   await withFleet(async (page) => {
     await listed(page, ran("ended"));
@@ -240,7 +245,7 @@ void test("Dismiss is remembered after a reload, and hides only the run it was c
     assert.equal(await row(page).count(), 0);
     await listed(page, ran("ended", { id: SECOND }));
     await row(page).getByText("Ended with no exit code").waitFor();
-  }, { [NODE]: { runId: FIRST, dismissed: true } });
+  }, { [NODE]: { runId: FIRST, dismissed: "ended" } });
 });
 
 void test("a refused click stays with its machine in the settings, and the row shows in the corpus pages too", () =>
