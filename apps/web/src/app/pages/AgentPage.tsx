@@ -117,6 +117,7 @@ import {
   sendInputForAgent,
   sendKeysForAgent,
   sendKeysForStartingAgent,
+  namedSend,
   sendPromptForAgent,
   sendPromptForStartingAgent,
 } from "./agentSend.ts";
@@ -301,9 +302,11 @@ function createAgentSurfaceProps({
     keyboardPendingCount: stopControl.pendingCount,
     question: questionFor(agent),
     sends: sends ?? [],
+    sendStore: sendTransport.store,
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: (prompt, attachments) => {
-      return sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments);
+      return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
+        sendPromptForAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments));
     },
     attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
     onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
@@ -698,8 +701,10 @@ function renderPreSessionAgentCenter({
       // The age warning carries Kill for a stuck agent.
       {...(stuck ? { killAvailable: false } : {})}
       sends={occurrenceSendRecords}
+      sendStore={sendTransport.store}
       onSendPrompt={(prompt, attachments) => (
-        sendPromptForStartingAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments)
+        namedSend(sendTransport.store, occurrenceLeaseKey(agent.machine, agent.occurrenceId ?? "", agent.id), () =>
+          sendPromptForStartingAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments))
       )}
       promptSuccessNotice="Sent"
       takeoverAvailable={sendTransport.takeoverAvailable?.() === true}
