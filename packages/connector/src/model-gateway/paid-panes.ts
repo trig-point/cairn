@@ -63,7 +63,7 @@ export class PaidPaneReader {
       if (session === undefined || recorded !== "unknown" && !recorded.has(session)) return agent;
       listed.add(agent.terminal_id);
       this.#read(agent, session);
-      const mark = agent.agent === "claude" ? this.#mark(agent, session) : undefined;
+      const mark = this.#mark(agent, session);
       if (mark === undefined) return agent;
       return typeof mark === "string" ? { ...agent, paid_record: mark } : { ...agent, paid_key: mark.key };
     });

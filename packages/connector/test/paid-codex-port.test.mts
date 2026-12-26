@@ -118,17 +118,20 @@ void test("a session file says it ran on a paid key by its provider or its last 
   const lines = (provider: string, ...models: string[]) => [{ type: "session_meta", payload: { model_provider: provider, instructions: "x".repeat(100_000) } },
     ...models.map(model => ({ type: "turn_context", payload: { model } }))].map(line => JSON.stringify(line)).join("\n") + "\n";
   const file = join(day, `rollout-x-${id}.jsonl`);
+  await writeFile(file, lines("cairn-gateway-paid", "gpt-5.5"));
+  assert.equal(await codexSessionRoute(home, id, AbortSignal.abort(), () => {}), "paid", "a second read that fails leaves the first line's answer");
   for (const [contents, expected] of [
     [lines("cairn-gateway", "gpt-5.5"), "ordinary"],
     [lines("openai"), "ordinary"],
     [lines("cairn-gateway", "paid-tier-model"), "ordinary"],
     [lines("cairn-gateway-paid", "gpt-5.5"), "paid"],
+    [lines("cairn-gateway-paid", "paid-work/gpt-5.5"), { paidKey: "work" }],
     [lines("cairn-gateway", "gpt-5.5", "paid-work/gpt-5.5"), "paid"],
     ["not json\n", "unreadable"],
     ['{"type":"turn_context","payload":{}}\n', "unreadable"],
   ] as const) {
     await writeFile(file, contents);
-    assert.equal(await route(), expected, contents.slice(0, 80));
+    assert.deepEqual(await route(), expected, contents.slice(0, 80));
   }
   await rm(file);
   await writeFile(join(home, "archived_sessions", `rollout-x-${id}.jsonl`), lines("cairn-gateway-paid"));

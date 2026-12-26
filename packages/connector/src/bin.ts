@@ -827,8 +827,8 @@ export async function buildConnector(
     switchGatewayReady: async (waitMs) => waitMs > 0 && fleetGateway.laneQualification("claude") === "allowed"
       && (await modelGateway?.probe("claude", waitMs))?.reachable === true,
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
-    codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
-      codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
+    codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
+      codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,

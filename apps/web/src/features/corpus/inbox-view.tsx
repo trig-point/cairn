@@ -13,7 +13,7 @@ import {
 	type PromoteInboxResult,
 } from "./promotion-notices.ts";
 import {CorpusDesktop, EmptyState, StatusBadge} from "./ui/index.ts";
-import {Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Toaster, cn} from "../../shared/ui/index.ts";
+import {Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, cn} from "../../shared/ui/index.ts";
 import {formatCount} from "../../shared/viewerFormat.ts";
 import {
 	useCorpusInbox,
@@ -546,7 +546,6 @@ export function InboxView({nodeId}: {nodeId: string | undefined}) {
 					</div>
 				</DialogContent>
 			</Dialog>
-			<Toaster />
 		</CorpusDesktop>
 	);
 }

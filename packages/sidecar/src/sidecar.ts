@@ -34,7 +34,7 @@ import {
   SIDECAR_HEALTHZ_PATH,
   SIDECAR_WEBSOCKET_PATH,
   type LinearTeamKeysResponse,
-  type RecentClosedLane,
+  type RecentLaneHistory,
 } from "@cairn/contract";
 import {
   ConfigResolutionError,
@@ -141,7 +141,7 @@ export type StartSidecarOptions = Readonly<{
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerKeys?: Readonly<{ dispatch: ProviderKeysDispatch; onDiagnostic: (message: string) => void }> | undefined;
-  readRecentLanes?: (() => readonly RecentClosedLane[]) | undefined;
+  readRecentLanes?: (() => RecentLaneHistory) | undefined;
   readTeamKeys?: (() => LinearTeamKeysResponse) | undefined;
   readRepositories?: RepositoryRecordRead | undefined;
   readRepositoryMap?: RepositoryMapRead | undefined;

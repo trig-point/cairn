@@ -79,3 +79,4 @@
 - 2026-12-25 | 12.91 | dependency | other | Director's decision: built beside 12.90, so it waits for 12.73 only
 - 2026-12-25 | 12.87 | dependency | bug | It now waits for 12.93 too, the start split from 12.90
 - 2026-12-25 | 12.91 | dependency | bug | It needs the types 12.90 adds, so it waits for it
+- 2026-12-26 | 12.21 | dependency | operator | He named the leftover workspaces himself on Dec 25, so the wait for 20 new panes is over. It uses the saved switch of 12.90.
