@@ -713,6 +713,7 @@ export type OperatorAskResultMessage = {
   } | {
     kind: "detail";
     link: string | null;
+    folderUnchecked?: boolean | undefined;
     ask: {
       id: string;
       crew: string;
@@ -1085,7 +1086,7 @@ export type TrackedWorkDirectorResultMessage = {
       machine: string;
       agent: string;
       paidKey?: string | undefined;
-      paidRecord?: "unreadable" | undefined;
+      paidRecord?: "unreadable" | "unmatched" | undefined;
     }>;
   } | {
     kind: "board-setting";
@@ -1465,6 +1466,7 @@ export type SessionPromptMessage = {
   occurrenceId?: string | undefined;
   epoch: number;
   prompt: string;
+  sessionCommand?: true | undefined;
   attachments?: Array<{
     data: string;
   }> | undefined;
@@ -1498,6 +1500,7 @@ export type AgentSpawnMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
 };
@@ -1515,6 +1518,7 @@ export type AgentSpawnManagedMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  numberTakenName?: boolean | undefined;
   placement: ({
     mode: "automatic";
     version: "1";
@@ -1528,6 +1532,7 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
   } | {
     mode: "explicit";
@@ -1542,9 +1547,11 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
     nodeId: string;
   });
+  paidKey?: string | undefined;
 };
 
 export type AgentSpawnReleaseMessage = {
@@ -1604,6 +1611,7 @@ export type AgentSpawnPlacementMessage = {
       revision: string;
       native?: "muse" | "gemini" | undefined;
     };
+    paidKey?: string | undefined;
   } | undefined;
   nodeId?: string | undefined;
   message?: string | undefined;
@@ -1814,7 +1822,7 @@ export type ErrorMessage = {
   type: "error";
   requestId?: string | undefined;
   operationId?: string | undefined;
-  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
   fieldPath?: string | undefined;
   configKey?: string | undefined;
@@ -1906,6 +1914,7 @@ export type AgentFeedStatusMessage = {
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
+  sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {
     claude?: Array<string> | undefined;
@@ -2302,7 +2311,7 @@ export type AgentStateMessage = {
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
   geminiRoute?: "gateway" | undefined;
   paidKey?: string | undefined;
-  paidRecord?: "unreadable" | undefined;
+  paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
     status: "known";
     key: string;

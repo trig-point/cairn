@@ -78,9 +78,7 @@ import {
   claudeSessionStatusReaderFor,
   claudePermissionModeReaderFromConfig,
   createPaneReaders,
-  paidPaneReader,
   stampAgentReadings,
-  type PaidPaneReader,
   type AgentReadings,
   machineLoadSampler,
   pushCheckSampler,
@@ -158,6 +156,7 @@ import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-
 import {
   createRemoteDirectoryListing,
   createRemoteDirectoryResolver,
+  type RemoteDirectoryResolver,
   type DirectoryListingPort,
   type DirectoryResolverPort,
 } from "./directory/index.ts";
@@ -283,7 +282,6 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #identities: Readonly<{ cache: AgentIdentityCache; herdrSession: string }> | undefined;
   readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
   readonly #laneTickets: LaneTicketReader | undefined;
-  readonly #paidPanes: PaidPaneReader | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
   readonly #paneReaders: PaneReaders | undefined;
   readonly #diagnostics: (message: unknown) => void;
@@ -308,8 +306,6 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#paneReaders = options.paneReaders;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
-    this.#paidPanes = options.connectorStateRoot === undefined ? undefined
-      : paidPaneReader(options.connectorStateRoot, (message) => options.diagnostics(message));
     this.nodeId = options.source.nodeId;
     if (options.source.heartbeatIntervalMs === undefined) {
       throw new Error("Local metadata feed source requires a heartbeat interval");
@@ -367,7 +363,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
         (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
-      paidPanes: this.#paidPanes,
+      paidPanes: this.#paneReaders?.paidPanes,
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
       },
@@ -571,7 +567,7 @@ type DirectoryListingCompositionOptions = Readonly<{
 
 function createDirectoryResolverPort(
   options: DirectoryListingCompositionOptions,
-): DirectoryResolverPort {
+): RemoteDirectoryResolver {
   return createRemoteDirectoryResolver({
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -1257,6 +1253,7 @@ async function composeStartedSidecar(
       ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
+    sessionCommandsFor: (nodeId) => uplink?.sessionCommandsFor(nodeId) === true,
     readsClaudeSessionStatusFor: claudeSessionStatusCapability(
       config.daemon.nodeId,
       localSessionStatus !== undefined,
@@ -1726,6 +1723,7 @@ async function composeStartedSidecar(
       rebaselineTimeoutMs: config.attach.rebaselineTimeoutMilliseconds,
     },
     inputHandler,
+    sessionCommandRecords: senderIdentity,
     reportPrompts,
     resolvePromptSender,
     resizeHandler: paneSizing.resizeHandler,
@@ -1765,7 +1763,7 @@ async function composeStartedSidecar(
   };
   const terminalOperator = createTerminalOperator({
     record: terminalRecord, protection: paneProtection, authority: machineAuthority,
-    resolveFolder: (nodeId, path, requestId) => folders.resolve(nodeId, path, { ownerId: "terminal", requestId }),
+    resolveFolder: (nodeId, path, requestId) => directoryResolverPort.lookUp({ type: "directory.resolve", requestId, nodeId, path }),
     openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
     inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
@@ -1785,7 +1783,7 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews });
+    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder);
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
@@ -1929,7 +1927,7 @@ async function composeStartedSidecar(
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
-            : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: "unreadable" as const } : { paidKey }) }]),
+            : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
         diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
@@ -2063,6 +2061,7 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
+      sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
@@ -2372,6 +2371,7 @@ function composedInputPort(options: Readonly<{
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
+    sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
     callDeadlineMs: options.config.input.daemonCallDeadlineMilliseconds,

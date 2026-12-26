@@ -60,6 +60,7 @@ import type {
   FleetRailProps,
   MachineFeed,
 } from "../types.js";
+import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
 import "./FleetRail.css";
 
@@ -77,6 +78,17 @@ interface RailRenderContext {
   /** The named-group menu items for a top-level row; empty where the rail has no groups. */
   readonly groupItemsFor: (row: AgentRow) => readonly RailRowMenuItem[];
   readonly wrapUngroupedDrag: (row: AgentRow, child: React.JSX.Element) => React.JSX.Element;
+}
+
+function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | undefined): void {
+  if (line === null) return;
+  line.title = Array.from(line.children)
+    .filter((part) => !part.classList.contains("fleet-rail__hidden-text"))
+    .map((part) => part.getAttribute("title") ?? part.textContent?.trim())
+    .filter(Boolean)
+    .join(" · ");
+  const tip = line.closest<HTMLElement>(".fleet-rail__row-tip");
+  if (tip !== null) tip.title = [hoverTitle, line.title].filter(Boolean).join("\n");
 }
 
 function renderSharedConversation(row: AgentRow, context: RailRenderContext): React.JSX.Element | null {
@@ -236,9 +248,7 @@ function rowHover(
   const pinned = context.pinnedMachines?.has(row.machine) === true;
   const options = { pinned, opensWithoutSession, machineName: context.machineNames.get(row.machine) ?? row.machine };
   const details = railRowHoverTitle(row, options);
-  const title = context.band === "narrow"
-    ? railRowHoverTitle(row, { ...options, name })
-    : details;
+  const title = railRowHoverTitle(row, { ...options, name });
   return { title, details };
 }
 
@@ -257,7 +267,7 @@ function renderRowName(
 ): React.JSX.Element {
   const nameClassName = `${extraClassName} fleet-rail__row-name`.trim();
   if (band !== "narrow") {
-    return <span className={nameClassName}>{name}</span>;
+    return <span className={nameClassName} title={name}>{name}</span>;
   }
   return (
     <>
@@ -315,9 +325,10 @@ function renderGroupSummary(
   rollup: ReturnType<typeof rollupGroup>,
   showQuietAge: boolean,
 ): React.JSX.Element {
+  const parts = getGroupSummaryParts(rollup, showQuietAge);
   return (
-    <span className="fleet-rail__summary">
-      {getGroupSummaryParts(rollup, showQuietAge).map((summaryPart) => (
+    <span className="fleet-rail__summary" title={parts.join(" · ")}>
+      {parts.map((summaryPart) => (
         <span className="fleet-rail__summary-part" key={summaryPart}>
           {summaryPart}
         </span>
@@ -468,7 +479,7 @@ function renderGroupRow(
           </span>
         )}
       </span>
-      <span className="fleet-rail__row-meta">
+      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
         {group.orchestrator === null ? null : (
           <>
             {renderStatus(group.orchestrator, context, collapsedLanes)}
@@ -481,9 +492,9 @@ function renderGroupRow(
         {groupRowBehavior.disabled && hover.details !== undefined
           ? <span className="fleet-rail__hidden-text">{hover.details}</span>
           : null}
+        {renderStuckSentence(group.orchestrator)}
+        {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
       </span>
-      {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
-      {renderStuckSentence(group.orchestrator)}
     </button>
   );
 
@@ -526,15 +537,15 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
         {renderRowName(lane.name, context.band, "", hover.title)}
         <OneShotMark row={lane} />
       </span>
-      <span className="fleet-rail__row-meta">
+      <span className="fleet-rail__row-meta" ref={(line) => setRailMetaTitle(line, hover.title)}>
         {renderStatus(lane, context)}
         {renderBypassMark(lane)}
         <PaidKeyMark row={lane} />
         {renderGroupingCaution(lane)}
         {renderSharedConversation(lane, context)}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
+        {renderStuckSentence(lane)}
       </span>
-      {renderStuckSentence(lane)}
     </button>
   );
 
@@ -570,6 +581,7 @@ function renderGroup(
             aria-controls={groupDomId}
             aria-expanded={isExpanded}
             aria-label={`${isExpanded ? "collapse" : "expand"} ${orchestrator.name}`}
+            {...{ [TOUCH_EXEMPT_ATTRIBUTE]: FLEET_RAIL_TOUCH_EXEMPT_REASON }}
             className="fleet-rail__group-toggle"
             type="button"
             onClick={() => onGroupToggle?.(expansionId, !isExpanded)}
@@ -581,7 +593,7 @@ function renderGroup(
         ) : null}
       </div>
       {isExpanded && !emptyDirector ? (
-        <GroupLanes className="fleet-rail__lane-tree" id={groupDomId}>
+        <GroupLanes className={orchestrator === null ? "fleet-rail__lane-tree fleet-rail__lane-tree--unparented" : "fleet-rail__lane-tree"} id={groupDomId}>
           {childGroups.map((child) => renderGroup(child, expandedGroupIds, onGroupToggle, context, false))}
           {group.lanes.map((lane) => renderLaneRow(lane, context, group.orchestrator === null))}
         </GroupLanes>
@@ -871,7 +883,6 @@ export function FleetRail({
         }>
           <RailNamedGroup
             placed={placed}
-            band={band}
             expanded={named.isExpanded(placed.group.id, placed.group.expanded)}
             writable={named.writable}
             onToggle={(expanded) => named.setExpanded(placed.group.id, expanded)}
