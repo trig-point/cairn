@@ -12,6 +12,7 @@ import { approachTickets, type ApproachRecord } from "@cairn/contract/review-his
 import { APPROACH_WORDS } from "@cairn/contract/tracked-work";
 import { requestIdOption } from "./options.ts";
 import { roundStopReason, timedOut } from "./round-stop.ts";
+import { openSeatLogins, usesLogin, type SeatLogin, type SeatLogins } from "./seat-login.ts";
 import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifest,
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
@@ -115,13 +116,14 @@ export function readApproachBrief(file: string) {
   return { prompt, digest: digest(bytes) };
 }
 
-export async function prepareApproach(options: ApproachOptions, routes: Routes, briefHash: string, root: string): Promise<{
+export async function prepareApproach(options: ApproachOptions, routes: Routes, briefHash: string, root: string, login: SeatLogin): Promise<{
   cwd: string;
   repository?: ApproachRepository;
   excluded: string[];
   entries: { seat: ApproachSeat; route: SeatProviderRoute | undefined; launcher: Awaited<ReturnType<typeof approachLauncher>> }[];
   key: string;
   fingerprint: string;
+  login: SeatLogin;
 }> {
   // Without a repository no checkout is read, so an empty folder of our own stands in for one.
   const empty = join(dirname(root), "no-checkout");
@@ -143,13 +145,15 @@ export async function prepareApproach(options: ApproachOptions, routes: Routes, 
     return { seat, route, launcher };
   }));
   const workload = entries.map(({ seat, route, launcher }) => [seat, route?.baseUrl ?? null, launcher]);
-  const key = `approach-panel-v1:${digest(JSON.stringify(workload))}`;
+  // "own" adds nothing to either digest, so a round stored without a sign-in choice is still found.
+  const key = `approach-panel-v1:${digest(JSON.stringify(login.kind === "own" ? workload : [...workload, login.kind]))}`;
   const requested = entries.map(({ seat, route }) => [seat, route?.baseUrl ?? null]);
   const fingerprint = digest(JSON.stringify(["review-panel-request-v1", "approach", requested, options.tickets.join(","),
     options.round, options.timeoutMs, root, briefHash, process.env.CODEX_HOME ?? null,
     ...(options.repository ? [options.repository.path, options.repository.commit] : []),
-    ...(options.notRun.length > 0 ? [{ notRun: options.notRun }] : [])]));
-  return { cwd, entries, key, fingerprint, excluded, ...(repository && { repository }) };
+    ...(options.notRun.length > 0 ? [{ notRun: options.notRun }] : []),
+    ...(login.kind === "own" ? [] : [{ login: login.kind }])]));
+  return { cwd, entries, key, fingerprint, excluded, login, ...(repository && { repository }) };
 }
 
 function startRun(root: string, manifest: ReviewRunManifest): string {
@@ -178,7 +182,14 @@ interface Artifact {
   sha256: string;
 }
 
-function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean }, round: ApproachRound) {
+/** Which sign-in the reviewer was given, never whose. */
+function billingPath(seat: ApproachSeat, login: SeatLogin): string {
+  if (login.kind === "own" || !usesLogin(seat)) return seat.billing;
+  return login.kind === "pool" ? `${seat.billing}, gateway shared accounts` : "none";
+}
+
+function persistSeat(runDir: string, seat: typeof approachSeats[number], answer: ApproachAnswer & { timedOut?: boolean }, round: ApproachRound,
+  login: SeatLogin) {
   const { exitCode, text, reason, reasoningTokens } = answer;
   const observedModel = answer.observedModel ?? null;
   const verdict = exitCode === 0 && text ? approachVerdict(text, round) ?? null : null;
@@ -190,7 +201,7 @@ function persistSeat(runDir: string, seat: typeof approachSeats[number], answer:
     `OBSERVED_EFFORT: ${reasoningTokens === undefined ? "unobserved" : `reasoning_tokens=${reasoningTokens}`}`,
     `PROVIDER: ${api ? "unreported (provider does not send this field)" : seat.kind + " CLI"}`,
     `AUTONOMY_PIN: ${autonomy}`,
-    `BILLING_PATH: ${seat.billing}`, `REPO_ACCESS: ${answer.repoAccess ?? "none"}`, "",
+    `BILLING_PATH: ${billingPath(seat, login)}`, `REPO_ACCESS: ${answer.repoAccess ?? "none"}`, "",
     ...(text ? [text, ""] : []),
     ...(exitCode !== 0 ? [`SEAT_STATUS: ${exitCode === 4 ? "INCOMPLETE" : "UNAVAILABLE"} ${reason}`] : []),
   ].join("\n").trimEnd() + "\n";
@@ -308,6 +319,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
   let runDir: string | undefined;
   let view: ApproachView | undefined;
   let scratch: string | undefined;
+  let logins: SeatLogins | undefined;
   const started = performance.now();
   let settled = 0;
   let drained = true;
@@ -327,17 +339,25 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     const publishedDir = startRun(root, manifest);
     runDir = publishedDir;
     completedReviews = undefined;
+    // Opened after the view is built. A listener runs on this event loop, so nothing below may block it.
+    const opened = openSeatLogins(prepared.login, options.seats, signal);
+    logins = opened;
     const answers = await Promise.all(prepared.entries.map(async entry => {
-      const answer = await launchApproachSeat({ ...entry, cwd: prepared.cwd, prompt, round: options.round,
-        signal, ...gates.forSeat(entry.seat.id), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline })
-        .finally(() => gates.seatStartedOrFailed(entry.seat.id));
+      const launch = async (): Promise<ApproachAnswer> => {
+        const { refusal, ...signIn } = await opened.for(entry.seat);
+        // A refused reviewer never starts, so it cannot fall back to the machine's own sign-in.
+        if (refusal !== undefined) return { exitCode: 3, reason: refusal };
+        return launchApproachSeat({ ...entry, ...signIn, cwd: prepared.cwd, prompt, round: options.round,
+          signal, ...gates.forSeat(entry.seat.id), unverifiedDrain: noteUnverifiedDrain, view, excluded: prepared.excluded, deadline });
+      };
+      const answer = await launch().finally(() => gates.seatStartedOrFailed(entry.seat.id));
       settled += 1;
       return { ...answer, timedOut: timedOut(signal) };
     }));
     // A seat exits 0 only when its answer carries the round's verdict.
     const answered = answers.filter(answer => answer?.exitCode === 0).length;
     completedReviews = answered === 0 && !drained ? undefined : answered;
-    const seats = prepared.entries.map(({ seat }, index) => persistSeat(publishedDir, seat, answers[index]!, options.round));
+    const seats = prepared.entries.map(({ seat }, index) => persistSeat(publishedDir, seat, answers[index]!, options.round, prepared.login));
     const refusal = gates.failure();
     if (refusal !== undefined) throw new Error(refusal);
     const exitCode = signal.aborted || !drained || answered === 0 ? 2 : 0;
@@ -352,6 +372,7 @@ export async function runReservedApproach(options: ApproachOptions, prompt: stri
     throw error;
   } finally {
     clearInterval(progress);
+    await logins?.release();
     if (scratch && drained) {
       try { setViewDirectories(join(scratch, "committed-view"), 0o700); }
       catch { process.emitWarning("Could not unlock approach repository view"); }
