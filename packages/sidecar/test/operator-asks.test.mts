@@ -11,6 +11,7 @@ import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, operatorAskRequestSchema, t
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation, type AskResult, type FleetRailGroupsRequestMessage } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
+import type { UplinkActionSettlement } from "../src/connector-uplink/action-dispatcher.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
@@ -693,7 +694,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     try {
       assert.deepEqual(await refusal(operator, operation), ["internal", "Answer images unavailable"]);
     } finally { await rm(folder); }
-    assert.match(imageErrors.at(-1) ?? "", /^Answer image folder unavailable/u);
+    assert.match(imageErrors.at(-1) ?? "", /^Answer image store unavailable/u);
     const calls = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
     try {
       await detail(operator, operation);
@@ -704,11 +705,14 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
 
   await context.test("an answer can save images after a failed save", async () => {
     const operation = await imageAnswer();
+    const folder = join(`${file}.sent-images`, "ask-answers");
+    const before = (await readdir(folder)).sort();
     const database = asks.openDatabase()!;
     database.exec("CREATE TEMP TRIGGER refuse_image BEFORE INSERT ON ask_images BEGIN SELECT RAISE(ABORT, 'fixture save failure'); END");
     try {
       assert.deepEqual(await refusal(operator, operation), ["internal", "Answer images unavailable"]);
     } finally { database.exec("DROP TRIGGER refuse_image"); }
+    assert.deepEqual((await readdir(folder)).sort(), before);
     assert.match(imageErrors.at(-1) ?? "", /^Answer image store unavailable/u);
     const calls = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
     try {
@@ -729,16 +733,45 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     } finally { database.exec("DROP TRIGGER refuse_retry"); submitPrompt = recordWrite; }
   });
 
-  await context.test("both answer images reach the posting machine in order", async () => {
+  await context.test("both answer images reach the asker and director in order", async () => {
+    directorSource.emit(agentList([designated]));
     const calls = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
     try {
       const operation = await imageAnswer();
       await detail(operator, operation);
+      await Promise.all(sends.slice(-2));
+      const { ask } = await detail(operator, { action: "get", id: operation.id });
+      assert.deepEqual([ask.delivery, ask.directorDelivery?.delivery], ["delivered", "delivered"]);
+      assert.deepEqual(calls.map(call => [call[0], call[3].attachments]).sort(), [[directorMachine, attachments], ["member", attachments]]);
+      reopen();
+      assert.deepEqual((await detail(operator, { action: "get", id: operation.id })).ask.answerImages, ask.answerImages);
+    } finally { submitPrompt = recordWrite; directorSource.emit(agentList([])); }
+  });
+
+  await context.test("an image retry stays with the asking conversation and uses its current occurrence", async () => {
+    const identity = { cairn_agent_id: randomUUID(), cairn_agent_id_status: "bound" } as const;
+    const posting = rawAgent("poster", identity);
+    const calls = imageConnector({ outcome: "refused", reason: { code: "prompt-menu-open" } });
+    source.emit(agentList([posting]));
+    try {
+      const operation = await imageAnswer();
+      await detail(operator, operation);
       await sends.at(-1);
-      assert.equal(await delivered(operation.id), "delivered");
-      assert.equal(calls.length, 1);
-      assert.deepEqual(calls[0]?.[3].attachments, attachments);
-    } finally { submitPrompt = recordWrite; }
+      const before = feed.locateSession("member", "session-poster")?.occurrenceId;
+      source.emit(agentList([]));
+      source.emit(agentList([rawAgent("moved", { ...identity, agent_session: posting.agent_session })]));
+      assert.notEqual(feed.locateSession("member", "session-poster")?.occurrenceId, before);
+      await detail(operator, { action: "retry", id: operation.id });
+      await sends.at(-1);
+      const read = async () => (await detail(operator, { action: "get", id: operation.id })).ask;
+      assert.match((await read()).deliveryReason ?? "", /menu/u);
+      assert.notEqual((await read()).retryableDelivery, false);
+      source.emit(agentList([rawAgent("moved", identity)]));
+      await detail(operator, { action: "retry", id: operation.id });
+      await sends.at(-1);
+      assert.equal((await read()).deliveryReason, "Asking conversation changed");
+      assert.equal(calls.length, 2);
+    } finally { submitPrompt = recordWrite; source.emit(agentList([rawAgent("poster"), rawAgent("other")])); }
   });
 
   await context.test("image paths without submission proof leave an answer unconfirmed", async () => {
@@ -749,6 +782,24 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       await sends.at(-1);
       const { ask } = await detail(operator, { action: "get", id: operation.id });
       assert.deepEqual([ask.delivery, ask.deliveryReason], ["unconfirmed", "Image submission unconfirmed"]);
+    } finally { submitPrompt = recordWrite; }
+  });
+
+  await context.test("a late image refusal makes the stored answer retryable", async () => {
+    const calls = imageConnector({ outcome: "unknown", cause: "deadline" });
+    try {
+      const operation = await imageAnswer();
+      await detail(operator, operation);
+      await sends.at(-1);
+      assert.equal(await delivered(operation.id), "unconfirmed");
+      const late = (calls[0]?.[4] as { onLateOk?: (settlement: UplinkActionSettlement<"agent.prompt">) => void } | undefined)?.onLateOk;
+      assert.ok(late);
+      late({ requestId: "late", action: "agent.prompt", outcome: "refused", cause: "reply", reason: { code: "prompt-menu-open" } });
+      assert.equal(await delivered(operation.id), "not-delivered");
+      imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
+      await detail(operator, { action: "retry", id: operation.id });
+      await sends.at(-1);
+      assert.equal(await delivered(operation.id), "delivered");
     } finally { submitPrompt = recordWrite; }
   });
 

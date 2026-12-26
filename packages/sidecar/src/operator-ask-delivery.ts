@@ -87,10 +87,9 @@ function planAnswer(feed: AskFeed, ask: Parameters<AskDelivery["plan"]>[0], desi
   const director = copyToDirector ? directorStatus(feed, designation) : undefined;
   const directorMachine = designation?.ref.node;
   const directorTarget = director?.target;
-  const postingTarget = destination ?? target;
-  const sameRecipient = directorTarget !== undefined && postingTarget !== undefined && directorMachine === machine
-    && (directorTarget.sessionId === postingTarget.sessionId
-      || (postingTarget.cairnAgentId !== undefined && directorTarget.cairnAgentId === postingTarget.cairnAgentId));
+  const sameRecipient = directorTarget !== undefined && destination !== undefined && directorMachine === machine
+    && (directorTarget.sessionId === destination.sessionId
+      || (destination.cairnAgentId !== undefined && directorTarget.cairnAgentId === destination.cairnAgentId));
   return {
     target: destination ?? target,
     ...(destination === undefined ? {
@@ -198,7 +197,7 @@ export function askAnswerDelivery(
       }
       if (ask.attachments !== undefined) {
         if (mayHaveTyped) return { ...destination, delivery: "unconfirmed", deliveryReason: "Image submission unconfirmed" } as const;
-        const reason = result.type === "error" && (result.message === "Image submission proof unavailable" || result.message === "This machine can't take images yet.")
+        const reason = result.type === "error" && (result.code === "operator-session-required" || result.message === "This machine can't take images yet.")
           ? result.message : "Prompt refused before typing";
         return { ...destination, delivery: "not-delivered", deliveryReason: reason } as const;
       }
@@ -235,15 +234,19 @@ export function askAnswerDelivery(
     },
     async send(ask, lifetime, manualRetry, saveRetryState, onLateDelivery, rebind) {
       const { recipientMachine: machine, recipientTarget: recipient, director } = ask;
-      const unavailable = () => unavailableTarget(feed, machine, director, recipient.occurrenceId, lifetime);
+      let effective = recipient;
+      const unavailable = () => unavailableTarget(feed, machine, director, effective.occurrenceId, lifetime);
       // A queued answer is authorized for the launch recorded when it was planned.
       const imageRetry = manualRetry && ask.attachments !== undefined;
       if (imageRetry && feed.rosterGenerationFor(machine) === undefined) return unavailable();
-      let effective = recipient;
       if (imageRetry && recipient.cairnAgentId !== undefined && activeTarget(feed, machine, recipient, recipient.occurrenceId) === undefined) {
         const matches = feed.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
           nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
-        if (matches.length === 1 && matches[0] !== undefined) effective = bindTarget(feed, machine, matches[0].message) ?? recipient;
+        const match = matches.length === 1 ? matches[0]?.message : undefined;
+        if (match !== undefined && match.sessionId !== recipient.sessionId) {
+          return { delivery: "not-delivered", deliveryReason: "Asking conversation changed", retryableDelivery: false };
+        }
+        if (match !== undefined) effective = bindTarget(feed, machine, match) ?? recipient;
       }
       const original = effective.occurrenceId === undefined ? undefined : activeTarget(feed, machine, effective, effective.occurrenceId);
       if (original === undefined) return unavailable();

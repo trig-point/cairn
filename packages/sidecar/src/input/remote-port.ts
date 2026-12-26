@@ -49,7 +49,7 @@ type InputActionPayload<TAction extends InputActionName> = Extract<
   Readonly<{ action: TAction }>
 >["payload"];
 type InputAdmissionRefusal = Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>;
-type AttachmentCall = Readonly<{ deadlineMs: number; confirmed: (result: unknown) => boolean }>;
+type AttachmentCall = Readonly<{ deadlineMs: number; confirmed: (result: unknown) => boolean; imageAnswer: boolean }>;
 type InputAuthority = Pick<MachineAuthorityRegistry, "dispatch"> & Partial<
   Pick<MachineAuthorityRegistry, "controlReadiness" | "waitForCurrentFenceAcknowledgement" | "promptNotDispatched">
 >;
@@ -177,8 +177,10 @@ export class RemoteInputPort implements DaemonInputPort {
     const writesEveryImage = (result: unknown): boolean => (
       attachments === undefined || confirmsEveryImage(result, attachments.length)
     );
-    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result)
-      && (requireImageSubmission ? submissionOf(result) === "confirmed" : unsubmittedText(result) === undefined);
+    const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
+    const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
+      && !confirmationMissing(result);
+    const verify = requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
     let result: unknown;
     try {
       result = await this.#dispatch(
@@ -195,21 +197,16 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(attachments === undefined ? {} : { attachments: [...attachments] }),
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
-          ...(requireImageSubmission || (attachments === undefined && options?.composerGuard === false && !isSlashPrompt(prompt))
-            ? { verifySubmission: true as const } : {}),
+          ...(verify ? { verifySubmission: true as const } : {}),
         },
         admission,
         onLateAccepted,
         attachments === undefined
           ? undefined
-          : { deadlineMs: ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, confirmed: submitsEveryImage },
+          : { deadlineMs: ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS, confirmed: submitsEveryImage, imageAnswer: requireImageSubmission },
         options?.requestId,
       );
     } catch (failure: unknown) {
-      if (requireImageSubmission && failure instanceof RemoteInputPortError && failure.nothingTyped
-        && failure.routerCode === "operator-session-required") {
-        throw new PromptAttachmentRefusal("Image submission proof unavailable", failure.routerCode);
-      }
       throw attachmentFailure(failure, attachments !== undefined);
     }
     if (!writesEveryImage(result)) {
@@ -218,7 +215,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const mark = (result as PromptActionResult | undefined)?.transcriptMark;
     if (typeof mark === "number") idleEmpty?.onMark?.(mark);
     const unsubmitted = unsubmittedText(result, attachments !== undefined)
-      ?? (requireImageSubmission && !submitsEveryImage(result) ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : undefined);
+      ?? (confirmationMissing(result) ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : undefined);
     if (unsubmitted !== undefined) {
       throw new PromptAttachmentRefusal(unsubmitted, "delivery-unconfirmed");
     }
@@ -294,6 +291,7 @@ export class RemoteInputPort implements DaemonInputPort {
           : settlement.settlement.reason,
         admission,
         "requireIdleEmpty" in payload && payload.requireIdleEmpty?.sessionCommand === true,
+        attachmentCall?.imageAnswer,
       );
     }
     if (attachmentCall === undefined && !settlement.settlement.result.accepted) {
@@ -473,11 +471,13 @@ export class RemoteInputPort implements DaemonInputPort {
     reason: unknown,
     admission: InputAdmissionValidator,
     sessionCommand: boolean,
-  ): RemoteInputPortError {
+    imageAnswer: boolean | undefined,
+  ): RemoteInputPortError | PromptAttachmentRefusal {
     const reasonText = describeReason(reason);
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt" ? PROMPT_GUARD_REFUSALS.get(reasonText) : undefined;
     if (guardRefusal !== undefined) {
+      if (imageAnswer === true) return new PromptAttachmentRefusal(guardRefusal, "operator-session-required");
       return new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
         reasonText === "prompt-composer-unconfirmed");
     }
@@ -560,6 +560,10 @@ function submissionOf(result: unknown): unknown {
   return typeof result === "object" && result !== null && "submission" in result ? result.submission : undefined;
 }
 
+function verifiesTextPrompt(attachments: readonly EncodedPromptAttachment[] | undefined, guard: boolean | undefined, text: string): boolean {
+  return attachments === undefined && guard === false && !isSlashPrompt(text);
+}
+
 function unsubmittedText(result: unknown, withImages = true): string | undefined {
   const submission = submissionOf(result);
   if (submission === "held") {
@@ -628,6 +632,7 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-menu-open", MENU_OPEN_TEXT],
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
+  ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 

@@ -2828,10 +2828,7 @@ export class ActionExecutor {
     try {
       const agent = payload.expectedAgent !== undefined || images !== undefined
         ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent) : undefined;
-      const occupant = images === undefined ? undefined : claudeOccupantOf(agent);
-      if (images !== undefined && payload.verifySubmission === true && occupant === undefined) {
-        throw new ActionRefusalError("prompt-pane-unread", "Image submission proof unavailable");
-      }
+      const occupant = promptImageOccupant(payload, agent);
       const claudeImages = images !== undefined && classifyPaneAgent(agent) === "claude";
       // The identity read can yield while a menu opens.
       if (payload.requireIdleEmpty !== undefined) {
@@ -8263,6 +8260,14 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
 
 /** A Claude Code agent with a known session; without one, nothing proves the pane still hosts it. */
+function promptImageOccupant(payload: PromptInputActionPayload, agent: unknown): ClaudeOccupant | undefined {
+  const occupant = claudeOccupantOf(agent);
+  if (payload.attachments !== undefined && payload.verifySubmission === true && occupant === undefined) {
+    throw new ActionRefusalError("prompt-image-proof-unavailable", "Image submission proof unavailable");
+  }
+  return occupant;
+}
+
 function claudeOccupantOf(agent: unknown): ClaudeOccupant | undefined {
   const record = asOptionalRecord(agent);
   const sessionId = asOptionalRecord(record?.agent_session)?.value;

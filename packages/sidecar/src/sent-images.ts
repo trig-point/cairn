@@ -1,6 +1,6 @@
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MAX_PROMPT_ATTACHMENTS, promptImageTypeOf, sentImageId, type EncodedPromptAttachment, type PromptImageType, type PromptSender, type SentImage } from "@cairn/contract";
@@ -47,8 +47,12 @@ export function reconcileAskImages(path: string): void {
 
 const imageDigest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
+type StagedAskImage = Readonly<{ id: string; size: number; type: PromptImageType; digest: string }>;
+
 export function askImageStore(path: string, limit = ASK_IMAGE_LIMIT_BYTES) {
   const directory = askImageDirectory(path);
+  const storedBytes = (db: DatabaseSync) => Number(db.prepare("SELECT coalesce(sum(size_bytes), 0) AS total FROM ask_images").get()?.total);
+  let pendingBytes = 0;
   const rows = (db: DatabaseSync, askId: string) => db.prepare("SELECT id, type, size_bytes, digest FROM ask_images WHERE ask_id = ? ORDER BY position").all(askId);
   function image(row: ReturnType<typeof rows>[number]) {
     const id = String(row.id);
@@ -63,20 +67,44 @@ export function askImageStore(path: string, limit = ASK_IMAGE_LIMIT_BYTES) {
     }
   }
   return {
-    prepare: () => securePrivateDirectory(directory),
-    save(db: DatabaseSync, askId: string, attachments: readonly EncodedPromptAttachment[]): boolean {
-      const images = attachments.map(({ data }) => Buffer.from(data, "base64"));
-      const stored = Number(db.prepare("SELECT coalesce(sum(size_bytes), 0) AS total FROM ask_images").get()?.total);
-      if (stored + images.reduce((size, bytes) => size + bytes.byteLength, 0) > limit) return false;
-      const insert = db.prepare("INSERT INTO ask_images VALUES (?, ?, ?, ?, ?, ?)");
-      for (const [position, bytes] of images.entries()) {
-        const id = `ask-${randomUUID()}`;
-        writeFileSync(join(directory, id), bytes, { mode: 0o600, flag: "wx", flush: true });
-        insert.run(id, askId, position, promptImageTypeOf(bytes)!, bytes.byteLength, imageDigest(bytes));
+    async stage(db: DatabaseSync, attachments: readonly EncodedPromptAttachment[]) {
+      const batch = attachments.map(({ data }) => Buffer.from(data, "base64"));
+      const size = batch.reduce((total, bytes) => total + bytes.byteLength, 0);
+      if (storedBytes(db) + pendingBytes + size > limit) return undefined;
+      pendingBytes += size;
+      const files: string[] = [];
+      const finish = async (keep: boolean) => {
+        try {
+          if (!keep) await Promise.all(files.map(file => rm(file, { force: true })));
+        } finally { pendingBytes -= size; }
+      };
+      try {
+        await securePrivateDirectory(directory);
+        const images: StagedAskImage[] = [];
+        for (const bytes of batch) {
+          const id = `ask-${randomUUID()}`;
+          const file = join(directory, id);
+          const handle = await open(file, "wx", 0o600);
+          files.push(file);
+          try { await handle.writeFile(bytes); await handle.sync(); }
+          finally { await handle.close(); }
+          images.push({ id, size: bytes.byteLength, type: promptImageTypeOf(bytes)!, digest: imageDigest(bytes) });
+        }
+        if (process.platform !== "win32") {
+          const folder = await open(directory, "r");
+          try { await folder.sync(); } finally { await folder.close(); }
+        }
+        return { images, finish };
+      } catch (error) {
+        await finish(false);
+        throw error;
       }
-      if (process.platform !== "win32") {
-        const folder = openSync(directory, "r");
-        try { fsyncSync(folder); } finally { closeSync(folder); }
+    },
+    save(db: DatabaseSync, askId: string, images: readonly StagedAskImage[]): boolean {
+      if (storedBytes(db) + images.reduce((total, image) => total + image.size, 0) > limit) return false;
+      const insert = db.prepare("INSERT INTO ask_images VALUES (?, ?, ?, ?, ?, ?)");
+      for (const [position, image] of images.entries()) {
+        insert.run(image.id, askId, position, image.type, image.size, image.digest);
       }
       return true;
     },

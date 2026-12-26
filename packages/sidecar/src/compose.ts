@@ -2096,7 +2096,7 @@ async function composeStartedSidecar(
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
-      sentImages: { read: async imageId => ASK_IMAGE_ID.test(imageId) ? asks.readImage(imageId) : await sentImages?.read(imageId), diagnostics },
+      sentImages: { read: hostedImageReader(asks, sentImages), diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
@@ -2221,6 +2221,10 @@ async function composeStartedSidecar(
       return closePromise;
     },
   };
+}
+
+function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent: SentImageStore | undefined) {
+  return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
 }
 
 function composedSentImages(

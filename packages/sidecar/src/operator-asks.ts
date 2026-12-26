@@ -340,6 +340,8 @@ type AskDisposition = AskHandler & {
 type CheckFolder = (nodeId: string, folder: string, requestId: string) => Promise<"resolved" | "invalid" | "unchecked">;
 
 type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type"]], { kind: "handler" }>;
+type AskImageStore = ReturnType<typeof askImageStore>;
+type StagedImages = NonNullable<Awaited<ReturnType<AskImageStore["stage"]>>>;
 
 export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
   knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
@@ -354,7 +356,6 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   const store = () => db ??= openAsks(path);
   const images = askImageStore(path, imageOptions.limit);
   let imagesWritable = hosted;
-  let imagePreparation: ReturnType<typeof images.prepare> | undefined;
   if (hosted) {
     try { reconcileAskImages(path); }
     catch (error) {
@@ -501,6 +502,41 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     if (ask.directorDelivery?.delivery === "sending") deliver(ask, manualRetry, true, attachments);
   }
 
+  const imageFailure = (error: unknown): AskFailure => {
+    delivery?.onError(error instanceof AskImageStorageError ? error : new AskImageStorageError(error));
+    return { code: "internal", message: "Answer images unavailable" };
+  };
+  function saveAskRequest(database: DatabaseSync, operation: StoredAskOperation, access: AskAccess, staged?: StagedImages): AskOutcome {
+    try {
+      return persistAsk(database, operation, access, sending, images, staged);
+    } catch (error) {
+      if (!(error instanceof AskImageStorageError)) throw error;
+      return imageFailure(error);
+    }
+  }
+
+  async function saveImageAnswer(database: DatabaseSync, operation: Extract<AskOperation, { action: "answer" }>,
+    incoming: readonly EncodedPromptAttachment[], access: AskAccess, current: () => boolean): Promise<AskOutcome> {
+    const problem = checkEncodedPromptAttachments(incoming);
+    if (problem !== undefined) return { code: "validation-failed", message: promptAttachmentProblemText(problem) };
+    if (!imagesWritable) return { code: "internal", message: "Answer images unavailable" };
+    let staged: StagedImages | undefined;
+    try { staged = await images.stage(database, incoming); }
+    catch (error: unknown) { return imageFailure(error); }
+    if (staged === undefined) return { code: "validation-failed", message: "Answer image store is full" };
+    let keepImages = false;
+    try {
+      if (!current()) return { code: "unauthorized", message: "Ask access denied" };
+      const outcome = saveAskRequest(database, operation, access, staged);
+      keepImages = !("code" in outcome) && outcome.changed;
+      finishAskWrite(outcome, false);
+      return outcome;
+    } finally {
+      if (keepImages) void staged.finish(true);
+      else await staged.finish(false).catch(imageFailure);
+    }
+  }
+
   async function handleAsk(request: OperatorAskRequestMessage & { operation: Exclude<AskOperation, AnswerOperation | DirectorOperation> }, context: RouterHandlerContext): Promise<void> {
     const { requestId, operation } = request;
     const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
@@ -518,48 +554,40 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       if (result !== undefined && "code" in result) return fail(result.code, result.message);
       verified = result;
     }
-    // Only a post with a command waits, so every other request is still handled at once.
     const pending = checkPostFolder(operation, { store, knowsMachine, checkFolder, requestId, current });
     const folder = pending instanceof Promise ? await pending : pending;
     if ("code" in folder) return fail(folder.code, folder.message);
-    const incoming = operation.action === "answer" ? operation.attachments : undefined;
-    if (incoming !== undefined) {
-      const problem = checkEncodedPromptAttachments(incoming);
-      if (problem !== undefined) return fail("validation-failed", promptAttachmentProblemText(problem));
-      if (!imagesWritable) return fail("internal", "Answer images unavailable");
-      try { await (imagePreparation ??= images.prepare().finally(() => { imagePreparation = undefined; })); }
-      catch (error) {
-        delivery?.onError(new Error(`Answer image folder unavailable (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
-        return fail("internal", "Answer images unavailable");
-      }
-      if (!current() || !isLiveOperator(context)) return fail("unauthorized", "Ask access denied");
-    }
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
-    let outcome: AskOutcome;
-    try {
-      outcome = persistAsk(database, operation, { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine }, sending, images);
-    } catch (error) {
-      if (!(error instanceof AskImageStorageError)) throw error;
-      delivery?.onError(error);
-      return fail("internal", "Answer images unavailable");
-    }
+    const access = { operator, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine };
+    const pendingWrite = operation.action === "answer" && operation.attachments !== undefined
+      ? saveImageAnswer(database, operation, operation.attachments, access, () => current() && isLiveOperator(context))
+      : saveAskRequest(database, operation, access);
+    const outcome = pendingWrite instanceof Promise ? await pendingWrite : pendingWrite;
+    if (!(pendingWrite instanceof Promise)) finishAskWrite(outcome, operation.action === "retry");
     if ("code" in outcome) return fail(outcome.code, outcome.message);
+    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+  }
+
+  function finishAskWrite(outcome: AskOutcome, retry: boolean): void {
+    if ("code" in outcome || !outcome.changed) return;
     // A settled ask keeps no output.
-    if (outcome.changed && outcome.ask.status !== "open") {
+    if (outcome.ask.status !== "open") {
       // The answer is committed, so it is still delivered. The next start removes what stays.
       try { removeOutput(outputStore(), outcome.ask.id); } catch (error: unknown) { delivery?.onError(new Error("Ask output not removed", { cause: error })); }
     }
-    if (outcome.changed) dispatchAskAnswer(outcome.ask, operation.action === "retry", outcome.attachments);
-    const ask = outcome.ask;
+    dispatchAskAnswer(outcome.ask, retry, outcome.attachments);
+  }
+
+  function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean): OperatorAsk {
     const run = askRunFor(latestRun(database, ask.id), operator);
-    const refs = operator && isLiveOperator(context) ? images.refs(database, ask.id) : [];
+    const refs = operator ? images.refs(database, ask.id) : [];
     const detail = askSchema.parse({ ...ask, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
       detail.directorDelivery.retryableDelivery = false;
     }
-    send({ kind: "detail", link, ask: detail, ...folder });
+    return detail;
   }
 
   function postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined {
@@ -740,7 +768,7 @@ class AskImageStorageError extends Error {
   }
 }
 
-function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>, images?: ReturnType<typeof askImageStore>): AskOutcome {
+function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>, images?: AskImageStore, staged?: StagedImages): AskOutcome {
   const answering = operation.action === "answer";
   return askTransaction(db, () => {
     const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(operation.id);
@@ -756,7 +784,7 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
       const attachments = operation.action === "answer" ? operation.attachments : operation.action === "retry" ? images?.load(db, operation.id) : undefined;
       if (attachments === null) return { code: "validation-failed", message: "Answer images are missing" };
       if (attachments?.length) {
-        if (answering && images?.save(db, operation.id, attachments) !== true) return { code: "validation-failed", message: "Answer image store is full" };
+        if (staged !== undefined && images?.save(db, operation.id, staged.images) !== true) return { code: "validation-failed", message: "Answer image store is full" };
         outcome.attachments = attachments;
       }
     } catch (error: unknown) {
