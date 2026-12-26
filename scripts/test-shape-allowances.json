@@ -458,7 +458,7 @@
         "reason": "child: spawn launches a child process in a unit test."
       },
       "packages/movement/test/ledger-workload.test.mts": {
-        "count": 9,
+        "count": 10,
         "reason": "Boundary file: runs the real starter and runLedgerWorkload with a stand-in task-ledger, because the start mark, exit codes and a killed push cross processes."
       },
       "packages/movement/test/movement.test.mts": {

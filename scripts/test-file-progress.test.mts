@@ -245,5 +245,16 @@ void test("the packages that must report are read from the real manifests, throu
   assert.ok(["@cairn/cli", "@cairn/sidecar", "@cairn/notify"].every(name => all.includes(name)), all.join(", "));
   assert.deepEqual(expected(["@cairn/core", "@cairn/web", "@cairn/journeys"]), []);
   writeFileSync(selection, JSON.stringify({ tasks: [{ task: "test", package: "@cairn/x", command: "node ../../scripts/some-new-wrapper.mts test" }] }));
-  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter/u);
+  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter[^@]*@cairn\/x/u);
+});
+
+void test("one package that would drop out of the expected list is an error, beside others that report", context => {
+  const directory = mkdtempSync(join(tmpdir(), "progress-one-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const selection = join(directory, "selection.json");
+  writeFileSync(selection, JSON.stringify({ tasks: [
+    { task: "test", package: "@cairn/cli", command: "node --test-reporter=../../scripts/test-file-progress.mts" },
+    { task: "test", package: "@cairn/x", command: "node --test test/*.test.mts" },
+  ] }));
+  assert.throws(() => expectedPackagesFromSelection(selection), /attaches the progress reporter[^@]*@cairn\/x/u);
 });

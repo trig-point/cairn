@@ -285,9 +285,9 @@ export function expectedPackagesFromSelection(selectionFile: string, excluded: R
   }
   const missing = [...only].filter(name => !tested.has(name));
   if (missing.length > 0) throw new Error(`--only names no test task in ${selectionFile}: ${missing.join(", ")}`);
-  // An empty list passes the check whatever is missing, so it has to be explained by the runners.
-  if (packages.size === 0 && owing.length > 0) {
-    throw new Error(`no test task in ${selectionFile} attaches the progress reporter, though these run tests: ${owing.sort().join(", ")}`);
+  // A package left off the list passes the check whatever is missing, so its runner has to explain it.
+  if (owing.length > 0) {
+    throw new Error(`no test task in ${selectionFile} attaches the progress reporter for: ${owing.sort().join(", ")}`);
   }
   return [...packages].sort();
 }

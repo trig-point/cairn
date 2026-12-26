@@ -64,23 +64,35 @@ export function installedTaskLedger(inherited: NodeJS.ProcessEnv, cwd: string): 
 }
 
 const CALLER_CHECK_MILLISECONDS = 1_000;
+// A clock step on Linux moves the start time `ps` prints, so only a larger difference is another process.
+const SAME_START_MILLISECONDS = 5_000;
+
+/** When the process started, "gone", or undefined when `ps` could not tell, which proves nothing. */
+function lookAt(pid: number): number | "gone" | undefined {
+  const result = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, windowsHide: true });
+  if (result.status === 1 && result.stdout.trim() === "" && result.stderr.trim() === "") return "gone";
+  if (result.status !== 0) return undefined;
+  const [state = "", ...started] = result.stdout.trim().split(/\s+/u);
+  if (state.startsWith("Z")) return "gone";
+  const time = Date.parse(started.join(" "));
+  return Number.isNaN(time) ? undefined : time;
+}
 
 /** Calls `gone` once the process that ran the hook has ended, so a dead push does not stay in line. */
 function watchCaller(pid: number, gone: () => void): () => void {
-  const look = (): string | undefined => {
-    const result = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", windowsHide: true });
-    // A failed `ps` is no proof that the caller ended.
-    if (result.error !== undefined || result.status === null) return undefined;
-    const [state = "", ...started] = result.stdout.trim().split(/\s+/u);
-    return state === "" || state.startsWith("Z") ? "" : started.join(" ");
-  };
-  const began = look();
-  const timer = setInterval(() => {
-    const now = look();
-    if (now === undefined || began === undefined || now === began && now !== "") return;
+  let began: number | undefined;
+  const check = (): void => {
+    const now = lookAt(pid);
+    if (now === undefined) return;
+    if (now !== "gone") {
+      began ??= now;
+      if (Math.abs(now - began) < SAME_START_MILLISECONDS) return;
+    }
     clearInterval(timer);
     gone();
-  }, CALLER_CHECK_MILLISECONDS);
+  };
+  const timer = setInterval(check, CALLER_CHECK_MILLISECONDS);
+  check();
   return () => clearInterval(timer);
 }
 

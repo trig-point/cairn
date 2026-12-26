@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
@@ -198,9 +198,86 @@ setInterval(() => {}, 1000);
   return seen;
 }
 
+const STARTED = "Sat Dec 26 04:14:40 2026";
+
+/** A `ps` that answers the look at the caller as the test says, and is the real one for everything else. */
+function standInPs(directory: string) {
+  const answer = join(directory, "ps-answer");
+  const log = join(directory, "ps-log");
+  const say = (mode: string): void => {
+    writeFileSync(`${answer}.next`, mode);
+    renameSync(`${answer}.next`, answer);
+  };
+  say("real");
+  writeFileSync(join(directory, "ps"), `#!/bin/sh
+case "$*" in *stat=,lstart=*) ;; *) exec /bin/ps "$@" ;; esac
+mode=$(cat "${answer}")
+echo "$mode" >> "${log}"
+case "$mode" in
+  real) exec /bin/ps "$@" ;;
+  alive) echo "S ${STARTED}" ;;
+  moved) echo "S Sat Dec 26 04:14:42 2026" ;;
+  other) echo "S Sat Dec 26 04:15:40 2026" ;;
+  zombie) echo "Z ${STARTED}" ;;
+  refused) echo "ps: cannot read" >&2; exit 1 ;;
+  broken) exit 2 ;;
+esac
+`);
+  chmodSync(join(directory, "ps"), 0o755);
+  const count = (mode: string): number => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((line) => line === mode).length : 0;
+  return { say, count };
+}
+
+/** A push waiting in line whose looks at its caller are answered by the stand-in `ps`. */
+async function watchedPush(context: TestContext, first: string) {
+  const directory = folder(context);
+  const seen = waitingLedger(directory);
+  const ps = standInPs(directory);
+  ps.say(first);
+  const driver = `
+    import { runLedgerWorkload } from ${JSON.stringify(new URL("../src/ledger-workload.mts", import.meta.url).href)};
+    await runLedgerWorkload("gate", "pre-push", process.execPath, ["-e", ""], process.cwd());
+  `;
+  const push = spawn(process.execPath, ["--input-type=module", "-e", driver], {
+    env: { ...process.env, CAIRN_PUSH_CALLER: String(process.pid), PATH: [directory, dirname(process.execPath), process.env.PATH].join(delimiter) },
+    stdio: "ignore", windowsHide: true,
+  });
+  context.after(() => push.kill("SIGKILL"));
+  await eventually(context, () => existsSync(seen) && readFileSync(seen, "utf8").endsWith("}"));
+  const { pid } = JSON.parse(readFileSync(seen, "utf8")) as { pid: number };
+  context.after(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
+  /** Answers two looks with `mode`, so the first has been acted on. */
+  const answered = async (mode: string): Promise<void> => {
+    ps.say(mode);
+    const before = ps.count(mode);
+    await eventually(context, () => ps.count(mode) >= before + 2 || !alive(pid));
+  };
+  return { answered, waits: () => alive(pid), ended: () => eventually(context, () => !alive(pid)) };
+}
+
+void test("a push whose first look at git fails still leaves the line once git is gone", posixOnly, async (context) => {
+  const push = await watchedPush(context, "broken");
+  await push.answered("broken");
+  await push.answered("alive");
+  assert.equal(push.waits(), true);
+  await push.answered("zombie");
+  await push.ended();
+});
+
+void test("only a silent status 1, a zombie or another start time counts as a dead git", posixOnly, async (context) => {
+  const push = await watchedPush(context, "alive");
+  for (const mode of ["alive", "refused", "broken", "moved"]) {
+    await push.answered(mode);
+    assert.equal(push.waits(), true, mode);
+  }
+  await push.answered("other");
+  await push.ended();
+});
+
 void test("when the git that runs the hook is killed, the hook leaves the line", posixOnly, async (context) => {
   const directory = folder(context);
   const seen = waitingLedger(directory);
+  const looks = standInPs(directory);
   writeFileSync(join(directory, "pnpm"), `#!/usr/bin/env node
 console.log(JSON.stringify({ packages: ["fixture"], tasks: [{ package: "fixture" }] }));
 `);
@@ -217,6 +294,8 @@ console.log(JSON.stringify({ packages: ["fixture"], tasks: [{ package: "fixture"
   await eventually(context, () => existsSync(seen) && readFileSync(seen, "utf8").endsWith("}"));
   const { pid, argv } = JSON.parse(readFileSync(seen, "utf8")) as { pid: number; argv: string[] };
   context.after(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
+  await eventually(context, () => looks.count("real") >= 3);
+  assert.equal(alive(pid), true);
   git.kill("SIGKILL");
   await eventually(context, () => !alive(pid));
   assert.equal(existsSync(dirname(argv[argv.indexOf("--started") + 1]!)), false);
