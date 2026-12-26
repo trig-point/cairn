@@ -504,15 +504,13 @@ export function createTrackedWorkDispositions(
 
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {
     return read(requestId, decodeTrackedWorkSliceRequest(requestJson), context, (store, request) => {
+      if (request.list === "review-tokens") return store.withObservationRows(() => readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context)));
       if (request.list === "board") return readBoard(requestId, store, request.project);
-      return store.withObservationRows(() => {
-        if (request.list === "review-tokens") return readReviewTokensList(requestId, pageInput(store, EVERY_PROJECT, context));
-        const item = store.item(request.project);
-        const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
-          reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
-          prStatusOf: storedPrStatus(store) });
-        return fitSlice(requestId, draft, encodeTrackedWorkSlice);
-      });
+      const item = store.item(request.project);
+      const draft = buildTrackedWorkSlice({ request, evaluatedAt: now(), found: item === undefined ? undefined : { item, evidence: loadItemEvidence(store, item) },
+        reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }),
+        prStatusOf: storedPrStatus(store) });
+      return fitSlice(requestId, draft, encodeTrackedWorkSlice);
     });
   }
 

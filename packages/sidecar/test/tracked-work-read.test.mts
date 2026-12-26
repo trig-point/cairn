@@ -1109,27 +1109,29 @@ function trackedProject(t: test.TestContext, clock?: SteppedClock) {
 }
 const snapshotOf = (type: string) => type.replace(/\.get$/u, ".snapshot");
 
-void test("a damaged observation fails its project slice and the other slice still reads", (context) => {
+void test("a damaged observation only fails a summary that asks for it", (context) => {
   const database = new DatabaseSync(":memory:");
   const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database });
-  const members = [{ id: "CAI-1", title: "Done", open: false, minute: 1 }];
-  const projectSlice = (externalId: string) => {
+  const track = (externalId: string) => {
     const reply = register(registration({ projectRef: { connectionId: "linear", externalId } }));
     assert.ok(reply.type === "tracked-work.registered");
-    seed(store, members, new Map(), new Map(), { projectId: externalId });
-    const slice = projectReads(call, reply.itemId)[2];
-    return () => call(...slice);
+    return reply.itemId;
   };
-  const [healthy, damaged] = [projectSlice("project-1"), projectSlice("project-2")];
-  const before = [healthy(), damaged()];
-  assert.deepEqual(before.map(code), ["tracked-work.slice.snapshot", "tracked-work.slice.snapshot"]);
+  const summary = (project: string) => call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project }));
+  const healthy = track("project-1");
+  seed(store, [{ id: "CAI-1", title: "Done", open: false, minute: 1 }]);
+  seed(store, [{ id: "CAI-2", title: "Done", open: false, minute: 1 }], new Map(), new Map(), { projectId: "project-2" });
+  const before = summary(healthy);
+  assert.equal(code(before), "tracked-work.summary.snapshot");
   const change = database.prepare("UPDATE observations SET outcome = ? WHERE role = 'membership' AND external_id = 'project-2'");
   assert.equal(change.run("damaged").changes, 1);
-  assert.deepEqual(healthy(), before[0]);
-  assert.deepEqual(damaged(), { type: "error", requestId: "r1", code: "internal", message: "Tracked work read failed" });
+  assert.deepEqual(summary(healthy), before);
+  const damaged = track("project-2");
+  assert.deepEqual(summary(damaged), { type: "error", requestId: "r1", code: "internal", message: "Tracked work read failed" });
   assert.deepEqual(diagnostics, ["Tracked work read failed: Tracked work observation unreadable"]);
   assert.equal(change.run("read").changes, 1);
-  assert.deepEqual(damaged(), before[1]);
+  const repaired = summaryOf(summary(damaged)).selection;
+  assert.equal(repaired.kind === "project" && repaired.detail.itemId, damaged);
 });
 
 void test("CAI-5803: a current lane reads the page, summary and slices, and a stale, revoked or uncredentialed lane is refused on each", (t) => {
