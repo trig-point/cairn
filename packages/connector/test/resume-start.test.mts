@@ -577,6 +577,18 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   return { harness, result: await harness.start() };
 }
 
+void test("a restart into another folder types a one-time claude for that session alone", posixLane, async context => {
+  const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
+  const startFolder = join(harness.directory, "w t'$x");
+  await mkdir(startFolder);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, startFolder }, 0);
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const define = `claude() { unset -f claude; case " $* " in *' ${SESSION} '*) (cd ${quoted(startFolder)} || echo 'Cairn: cannot enter that folder; starting here'; exec claude "$@");; *) command claude "$@";; esac; }`;
+  const line = `case "$(command -v claude)" in /*) eval ${quoted(define)};; *) echo 'Cairn: claude is an alias or function here; starting in this folder';; esac; `;
+  assert.equal(harness.daemon.shellInputs[0]?.slice(0, line.length), line);
+});
+
 void test("lane launch names both Git commands when worktree identity is unset", posixLane, async context => {
   const { harness, result } = await launchWithoutWorktreeIdentity(context, ["user.email"]);
   assert.equal(result.outcome, "refused");

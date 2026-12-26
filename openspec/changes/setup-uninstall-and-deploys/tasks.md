@@ -55,6 +55,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 2.21 CAI-6972 The Windows guide says how to set up Docker in WSL for a gateway, and setup names what is missing there instead of only Docker Desktop
 - [ ] 2.22 CAI-6982 An out-of-date machine gets one Update button that opens a terminal on it and runs the update there (depends on: 2.23)
 - [ ] 2.23 CAI-6993 A connected machine reports its operating system, and the host remembers it together with the machine's last Cairn build
+- [ ] 2.24 CAI-7065 The next Cairn release is v0.26.0, and a higher version in package.json sets the next release number
 
 ## 3. Setup and install say what is wrong
 
@@ -245,6 +246,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "2.21", "ticket": "CAI-6972", "noPr": null, "dependsOn": [], "waitsFor": "The cutover to the public repository is done; until then it is built and reviewed, not merged.", "complexity": "standard", "gate": "none" },
     { "task": "2.22", "ticket": "CAI-6982", "noPr": null, "dependsOn": ["2.23"], "complexity": "judgment", "gate": "none" },
     { "task": "2.23", "ticket": "CAI-6993", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "2.24", "ticket": "CAI-7065", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-5352", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-6639", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-4986", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

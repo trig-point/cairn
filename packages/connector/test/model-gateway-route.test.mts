@@ -1928,6 +1928,29 @@ void test("a row is paid only where the process in its pane now was started on t
   for (const [name, kind, process, expected] of rows) assert.deepEqual(await listed(kind, process), expected, name);
 });
 
+void test("an answer about a process that has since left marks nothing", async (context) => {
+  const paths = scratch(context);
+  const recorded = "11111111-1111-4111-8111-111111111111";
+  const conversations = paidConversationsPath(paths.root);
+  mkdirSync(conversations, { recursive: true });
+  writeFileSync(join(conversations, recorded), "work");
+  const paid = join(paths.root, "paid.json");
+  writeFileSync(paid, JSON.stringify({ cairnPaidKey: "work", cairnPaidMarker: join(paths.root, "marker") }));
+  const asked: ((info: unknown) => void)[] = [];
+  const reader = new PaidPaneReader({ conversations, onDiagnostic: () => undefined,
+    readProcessInfo: () => new Promise((answer) => asked.push(answer)) });
+  const list = (...agents: ReturnType<typeof agentIn>[]) => reader.apply({ event: "agent.list", agents });
+  const conversation = { ...agentIn("w1:p1"), agent_session: { source: "herdr:claude", agent: "claude", kind: "id" as const, value: recorded } };
+
+  list(conversation);
+  list();
+  asked[0]!({ shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, argv: ["claude", "--settings", paid] }] });
+  await new Promise((done) => setImmediate(done));
+  const next = list(conversation);
+  assert.ok(next.event === "agent.list");
+  assert.deepEqual([next.agents[0]?.paid_key, next.agents[0]?.paid_record], [undefined, "unreadable"]);
+});
+
 void test("a restarted connector leaves a paid lane's port closed when the key name is not valid", async (context) => {
   const paths = scratch(context);
   const open = paidRoute(context, paths, 18456);

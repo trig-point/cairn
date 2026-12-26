@@ -124,6 +124,7 @@ function parseAgentSnapshot(input: unknown, agentIndex: number): RawAgentSnapsho
     state_change_seq?: number;
     completion_seq?: number;
     cwd?: string | null;
+    foreground_cwd?: string | null;
     parent_agent_id?: string | null;
     parent_label?: string | null;
   } = {};
@@ -150,6 +151,10 @@ function parseAgentSnapshot(input: unknown, agentIndex: number): RawAgentSnapsho
   const cwd = optionalNullableString(record.cwd, "cwd");
   if (cwd !== undefined) {
     optionalFields.cwd = cwd;
+  }
+  const foregroundCwd = optionalNullableString(record.foreground_cwd, "foreground_cwd");
+  if (foregroundCwd !== undefined) {
+    optionalFields.foreground_cwd = foregroundCwd;
   }
   const parentAgentId = optionalNullableString(record.parent_agent_id, "parent_agent_id");
   if (parentAgentId !== undefined) {

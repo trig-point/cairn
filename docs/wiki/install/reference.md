@@ -578,6 +578,11 @@ A release that shows how long pull requests took to merge stores when each one w
 of them, with no store migration. An older release then fails every project's page and summary with `Could not read
 tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
+A release that counts merges at a commit nobody reviewed also stores each merged pull request's last commit and its
+recorded reviews, on its next reads, with no store migration. An older release then fails every project's page and
+summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken
+before the upgrade.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
