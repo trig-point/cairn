@@ -272,7 +272,7 @@ void test("Compact is offered for Claude where the machine takes session command
   let offered = true;
   const transport = {
     sessionCommandsAvailable: () => offered,
-    sendSessionCommand: async (...args: unknown[]): Promise<CompactReply> => { sent.push(args); return { outcome: "delivered" }; },
+    sendSessionCommand: (...args: unknown[]): Promise<CompactReply> => { sent.push(args); return Promise.resolve({ outcome: "delivered" }); },
   };
   const agent = { agentKind: "claude" as const, machine: "machine-a", sessionId: "session-a", occurrenceId: "occurrence-a" };
   await compactSender(agent, connectionLostLease, transport)?.();

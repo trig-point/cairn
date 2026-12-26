@@ -528,7 +528,7 @@ function compactLane(reply: CompactReply = { outcome: "delivered" }) {
   const cancel = startCompact({
     follow: () => harness.cache.follow(LANE),
     now: harness.clock.now,
-    send: async () => { sends += 1; return reply; },
+    send: () => { sends += 1; return Promise.resolve(reply); },
     maySend: () => agent.maySend,
     idle: () => agent.idle,
     onNotice: (notice, running) => notices.push([notice, running]),

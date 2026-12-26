@@ -6,6 +6,11 @@ import { inputEpoch } from "./sendKeysForAgent.ts";
 
 export type CompactReply = Awaited<ReturnType<NonNullable<SendTransportContextValue["sendSessionCommand"]>>>;
 export type SendCompact = () => Promise<CompactReply>;
+/** What the page gives the button: the send, and a hold on the chat's transcript of the same session. */
+export interface CompactActions {
+  readonly send: SendCompact;
+  readonly follow: () => ChatTranscriptHold;
+}
 
 /** How long an idle agent with no new compaction, or a record that cannot be read, is waited for. */
 export const COMPACT_QUIET_WAIT_MS = 10_000;

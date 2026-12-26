@@ -85,7 +85,7 @@ import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCompactControl } from "./AgentCompactControl.tsx";
-import { agentIsIdle, type SendCompact } from "../compactRun.ts";
+import { agentIsIdle, type CompactActions } from "../compactRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
@@ -474,7 +474,7 @@ interface AgentSurfaceBaseProps {
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
-  onCompact?: SendCompact | undefined;
+  onCompact?: CompactActions | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -1467,7 +1467,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     && leaseState.resumePending !== true
     && question === null
     && effortInputIsSafe(agent);
-  const compactSend = agent.agentKind === "claude" ? onCompact : undefined;
 
   const identity: SurfaceTopBarProps = {
     agent,
@@ -1514,17 +1513,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   noticeTarget={noticeTarget}
                 />
               ) : null}
-              {compactSend === undefined || agent.sessionId === null ? null : (
-                <AgentCompactControl
-                  key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
-                  nodeId={agent.machine}
-                  sessionId={agent.sessionId}
-                  send={compactSend}
-                  disabled={!canChangeEffort || !agentIsIdle(agent)}
-                  idle={agentIsIdle(agent)}
-                  noticeTarget={noticeTarget}
-                />
-              )}
+              <HeaderCompact agent={agent} actions={onCompact} inputSafe={canChangeEffort} noticeTarget={noticeTarget} />
             </>}
             identity={identity}
             notices={phone ? null : notices}
@@ -1607,6 +1596,26 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
   frameSlot: "row-start-4 grid min-h-0 pt-2",
   composerSlot: `row-start-6 ${GIVES_WAY}`,
 };
+
+/** Beside effort, under the same rules, and only for an idle Claude agent. */
+function HeaderCompact({ agent, actions, inputSafe, noticeTarget }: {
+  agent: AgentSurfaceProps["agent"];
+  actions: CompactActions | undefined;
+  inputSafe: boolean;
+  noticeTarget: HTMLElement | null;
+}): React.JSX.Element | null {
+  if (actions === undefined || agent.agentKind !== "claude") return null;
+  const idle = agentIsIdle(agent);
+  return (
+    <AgentCompactControl
+      key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
+      actions={actions}
+      disabled={!inputSafe || !idle}
+      idle={idle}
+      noticeTarget={noticeTarget}
+    />
+  );
+}
 
 function SurfaceHeadSlots({
   backCount,
