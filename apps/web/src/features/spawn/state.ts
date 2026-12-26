@@ -465,7 +465,7 @@ export function writeSpawnDraft(
   draft: SpawnDraft,
   storage: SpawnDraftStorage | undefined = browserSessionStorage(),
 ): void {
-  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutBypass(draft)));
+  storage?.setItem(webConfig.spawnDraftStorageKey, JSON.stringify(draftWithoutPaidKey(draftWithoutBypass(draft))));
 }
 
 function draftWithoutPaidKey(draft: SpawnDraft): SpawnDraft {

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { PAID_KEY_PREFIX, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type ProviderAccountsResponse, type SavedLaneTemplate } from "@cairn/contract";
+import { PAID_KEY_PREFIX, deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type ProviderAccountsResult, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -53,7 +53,7 @@ function QueryState({ message, error }: { message: string; error?: boolean }): R
  * Exported for its test, which loads it through Vite, where Knip cannot see it.
  * @public
  */
-export function paidKeyChoices(read: ProviderAccountsResponse | undefined, failed: boolean) {
+export function paidKeyChoices(read: ProviderAccountsResult | undefined, failed: boolean) {
   const paidKeys = read?.status !== "available" ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
     paidKey === undefined || displayLabel === null ? [] : [displayLabel.slice(PAID_KEY_PREFIX.length)]);
   const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? reasonText[read.reason] : null;

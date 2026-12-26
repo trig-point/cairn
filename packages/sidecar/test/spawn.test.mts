@@ -1224,7 +1224,7 @@ void test("a paid start Cairn places says why no machine took it", async () => {
       () => ({ nodes: Object.fromEntries(nodes.map(node => [node, { slotOccupancy: 0, launchCredits: [] }])) }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
     const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
       paidKeyRefusalFor: (node) => Promise.resolve(node === nodeId ? refusal : second),
-      machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
+      machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
       ...(reading === undefined ? {} : { launchRouteFor: () => ({ route: "unusable" as const, reason: "unreadable" as const }) }),
       placement: { nodes: () => nodes, read: (node) => node === nodeId && reading !== undefined ? reading : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
