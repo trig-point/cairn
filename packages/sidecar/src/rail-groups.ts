@@ -59,8 +59,9 @@ function releaseName(memory: Map<string, Memory>, holder: string, node: string, 
   }
 }
 
+type NameOwner = { occurrence: string; session: string };
 type NameMemory = {
-  owners: Map<string, { occurrence: string; session: string }>;
+  owners: Map<string, NameOwner>;
   lastIds: Map<string, string>;
 };
 
@@ -94,8 +95,37 @@ function replaceGroups(incoming: Groups, stored: Stored, feed: Feed, names: Name
   return groups.map(group => withRailMemberIds(group, railMemberIds(group).filter(key => !remove.has(key))));
 }
 
-function followNamedMembers(groups: Groups, memory: Map<string, Memory>, feed: Feed, names: NameMemory): Groups {
-  const roster = feed.getRoster();
+function followNameChange(
+  key: string, nodeId: string, renamed: string | undefined, owner: NameOwner,
+  owners: NameMemory["owners"], seats: ReadonlyMap<string, string>, claimed: Set<string>, followed: Map<string, string | null>,
+): void {
+  const next = renamed ? railNameKey(nodeId, renamed) : null;
+  const available = next !== null && !seats.has(next) && !claimed.has(next);
+  if (available) {
+    claimed.add(next);
+    owners.set(next, owner);
+  }
+  followed.set(key, available ? next : null);
+  owners.delete(key);
+}
+
+function bindNamedMember(
+  key: string, message: ReturnType<Feed["getRoster"]>[number]["message"], nodeId: string, session: string | null | undefined,
+  owner: NameOwner | undefined, names: NameMemory, memory: Map<string, Memory>, seats: ReadonlyMap<string, string>,
+): string | null | undefined {
+  if (message.parentRef !== undefined || message.parentLinksUnavailable === true) return undefined;
+  const id = message.cairnAgentId;
+  if (!id) {
+    if (session != null) names.owners.set(key, { occurrence: message.occurrenceId, session });
+    return undefined;
+  }
+  if (owner === undefined || message.cairnAgentIdStatus !== "bound") return undefined;
+  if (seats.has(id)) return null;
+  memory.set(id, { id, node: nodeId, replaced: [], fromName: true });
+  return id;
+}
+
+function rememberRosterIds(roster: ReturnType<Feed["getRoster"]>, names: NameMemory): void {
   const active = new Map(roster.map(({ message }) => [message.occurrenceId, message]));
   for (const [occurrence] of names.lastIds) {
     if (!active.has(occurrence)) names.lastIds.delete(occurrence);
@@ -103,8 +133,13 @@ function followNamedMembers(groups: Groups, memory: Map<string, Memory>, feed: F
   for (const { message } of roster) {
     if (message.cairnAgentIdStatus === "bound" && message.cairnAgentId) names.lastIds.set(message.occurrenceId, message.cairnAgentId);
   }
+}
+
+function followNamedMembers(groups: Groups, memory: Map<string, Memory>, feed: Feed, names: NameMemory): Groups {
+  const roster = feed.getRoster();
+  rememberRosterIds(roster, names);
   const seats = groupSeats(groups);
-  for (const key of names.owners.keys()) if (!seats.has(key)) names.owners.delete(key);
+  names.owners = new Map([...names.owners].filter(([key]) => seats.has(key)));
   const followed = new Map<string, string | null>();
   const claimed = new Set<string>();
   const sessions = new Map(feed.laneCountInventory().map(node => [node.nodeId, node.sessionId]));
@@ -123,27 +158,12 @@ function followNamedMembers(groups: Groups, memory: Map<string, Memory>, feed: F
     const match = owner === undefined ? matches[0] : roster.find(({ nodeId, message }) =>
       nodeId === name.nodeId && message.occurrenceId === owner.occurrence);
     if (owner !== undefined && match?.message.agentName !== name.name) {
-      const renamed = match?.message.agentName;
-      const next = renamed ? railNameKey(name.nodeId, renamed) : null;
-      const available = next !== null && !seats.has(next) && !claimed.has(next);
-      if (available) {
-        claimed.add(next);
-        names.owners.set(next, owner);
-      }
-      followed.set(key, available ? next : null);
-      names.owners.delete(key);
+      followNameChange(key, name.nodeId, match?.message.agentName, owner, names.owners, seats, claimed, followed);
       continue;
     }
     if (matches.length !== 1 || match === undefined) continue;
-    const { message } = match;
-    if (message.parentRef !== undefined || message.parentLinksUnavailable === true) continue;
-    if (!message.cairnAgentId) {
-      if (session != null) names.owners.set(key, { occurrence: message.occurrenceId, session });
-    } else if (owner !== undefined && message.cairnAgentIdStatus === "bound") {
-      const id = message.cairnAgentId;
-      followed.set(key, seats.has(id) ? null : id);
-      if (!seats.has(id)) memory.set(id, { id, node: name.nodeId, replaced: [], fromName: true });
-    }
+    const next = bindNamedMember(key, match.message, name.nodeId, session, owner, names, memory, seats);
+    if (next !== undefined) followed.set(key, next);
   }
   return groups.map(group => withRailMemberIds(group, railMemberIds(group).flatMap(key => {
     const next = followed.get(key);
