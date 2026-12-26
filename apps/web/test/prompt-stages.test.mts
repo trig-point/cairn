@@ -216,7 +216,7 @@ void test("a refused plain text with a long technical line says Not sent, keeps 
   const message = "Failed to deliver session input to pane p1: Remote agent.prompt was refused for machine machine-a: internal";
   store.receive({ type: "error", requestId, code: "internal", message });
   const sends = store.list("machine-a", sessionId);
-  assert.deepEqual(heldSendOutcome(requestId, sends), { kind: "refused", notice: "Not sent" });
+  assert.deepEqual(heldSendOutcome(store.get(requestId)), { kind: "refused", notice: "Not sent" });
   assert.equal(latestSendOutcomeLine(sends)?.detail, message);
   assert.deepEqual(chatSentPrompts(sends), []);
 });

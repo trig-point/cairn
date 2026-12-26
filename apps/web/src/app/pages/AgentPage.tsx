@@ -302,6 +302,7 @@ function createAgentSurfaceProps({
     keyboardPendingCount: stopControl.pendingCount,
     question: questionFor(agent),
     sends: sends ?? [],
+    sendStore: sendTransport.store,
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: (prompt, attachments) => {
       return namedSend(sendTransport.store, { nodeId: agent.machine, sessionId: agent.sessionId }, () =>
@@ -700,6 +701,7 @@ function renderPreSessionAgentCenter({
       // The age warning carries Kill for a stuck agent.
       {...(stuck ? { killAvailable: false } : {})}
       sends={occurrenceSendRecords}
+      sendStore={sendTransport.store}
       onSendPrompt={(prompt, attachments) => (
         namedSend(sendTransport.store, occurrenceLeaseKey(agent.machine, agent.occurrenceId ?? "", agent.id), () =>
           sendPromptForStartingAgent(agent, agent.feed, leaseState, sendTransport, prompt, attachments))

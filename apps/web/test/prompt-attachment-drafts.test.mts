@@ -9,6 +9,8 @@ import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { namedSend } from "../src/app/pages/agentSend.ts";
 import { heldSendOutcome, type RecentSend } from "../src/features/agent/surfaceState.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
+import { FRAME_TOO_LARGE_TEXT } from "../src/features/send/attachments.ts";
+import { WRITES_LANDED_PHRASE } from "@cairn/contract";
 import type { DraftAttachment } from "../src/features/send/attachments.ts";
 import { DraftImageList, type ImageFile } from "../src/features/send/draftImages.ts";
 
@@ -127,15 +129,15 @@ function recentSend(overrides: Partial<RecentSend>): RecentSend {
 
 void test("an unconfirmed image send keeps its line for the composer and never restores the draft", () => {
   assert.deepEqual(
-    heldSendOutcome("send-new", [recentSend({ status: "unconfirmed", deliveryNote: "Still in the agent's input box" })]),
+    heldSendOutcome(recentSend({ status: "unconfirmed", deliveryNote: "Still in the agent's input box" })),
     { kind: "settled", notice: "Still in the agent's input box" },
   );
-  assert.deepEqual(heldSendOutcome("send-new", [recentSend({ status: "pending", deliveryNote: "start not observed" })]), { kind: "settled" });
+  assert.deepEqual(heldSendOutcome(recentSend({ status: "pending", deliveryNote: "start not observed" })), { kind: "settled" });
 });
 
 void test("a refusal after part of a long message reached the pane never brings the message back", () => {
-  const errorMessage = "Failed to deliver session keys to pane p1: refused; 1 of 3 key writes already reached the pane before the refusal";
-  assert.deepEqual(heldSendOutcome("send-new", [recentSend({ status: "failed", errorMessage })]), { kind: "settled" });
+  const errorMessage = `Failed to deliver session keys to pane p1: refused; 1 of 3 key writes ${WRITES_LANDED_PHRASE} before the refusal`;
+  assert.deepEqual(heldSendOutcome(recentSend({ status: "failed", errorMessage })), { kind: "settled" });
 });
 
 void test("a send is named by the record it began, though an earlier one has the same text", () => {
@@ -215,6 +217,8 @@ void test("a refused text leaves newer text alone, stays named, and comes back o
     await box.input.fill("Newer text.");
     await box.press("Refuse A's send");
     await page.getByText("Not sent: First.", { exact: true }).waitFor();
+    // A full header keeps only the lines marked as the result of an action.
+    assert.equal(await page.getByText("Not sent: First.", { exact: true }).getAttribute("data-outcome"), "");
     assert.equal(await box.input.inputValue(), "Newer text.");
     await box.input.fill("");
     await box.holds("First.");
@@ -315,5 +319,54 @@ void test("a refused slash command stays gone", async () => {
     await box.holds("Next.");
     await box.input.fill("");
     await box.holds("");
+  });
+});
+
+void test("a message too large to send keeps the page's own line as its reason", () => {
+  assert.deepEqual(heldSendOutcome(recentSend({ status: "failed", errorMessage: FRAME_TOO_LARGE_TEXT })), { kind: "refused", notice: FRAME_TOO_LARGE_TEXT });
+});
+
+void test("a message refused after /clear still comes back", async () => {
+  await withComposer(async (_page, box) => {
+    await box.send("Before the clear.");
+    await box.press("Run /clear in A");
+    await box.press("Refuse A's send");
+    await box.holds("Before the clear.");
+    assert.equal(await box.input.inputValue(), "Before the clear.");
+  });
+});
+
+void test("a message to a starting agent comes back though its session arrived before the refusal", async () => {
+  await withComposer(async (_page, box) => {
+    await box.press("The feed reconnects and lists A without its session");
+    await box.send("While starting.");
+    await box.press("A's session comes back");
+    await box.press("Refuse A's send");
+    await box.holds("While starting.");
+    assert.equal(await box.input.inputValue(), "While starting.");
+  });
+});
+
+void test("two refusals waiting when the box is opened again come back one at a time", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("First.");
+    await box.send("Second.");
+    await box.press("Open draft-agent-b");
+    await box.press("Refuse A's send");
+    await box.press("Open draft-agent-a");
+    await page.getByText("Not sent: Second.", { exact: true }).waitFor();
+    assert.equal(await box.input.inputValue(), "First.");
+  });
+});
+
+void test("a later refused message does not pass an earlier one still on its way", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("First.");
+    await box.send("Second.");
+    await box.press("Refuse A's newest send");
+    await page.getByText("Not sent: Second.", { exact: true }).waitFor();
+    assert.equal(await box.input.inputValue(), "");
+    await box.press("Refuse A's send");
+    await box.holds("First.");
   });
 });

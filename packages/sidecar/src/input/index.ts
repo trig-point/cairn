@@ -20,6 +20,7 @@ import {
   errorSchema,
   inputAcceptedSchema,
   isSlashPrompt,
+  WRITES_LANDED_PHRASE,
   prependPromptSenderLine,
   PROMPT_SENDER_ID_PATTERN,
   promptAttachmentProblemText,
@@ -932,7 +933,7 @@ function withPartialDelivery(error: ErrorMessage, writtenBatches: number, totalB
   return createError(
     error.requestId ?? "",
     error.code,
-    `${error.message}; ${String(writtenBatches)} of ${String(totalBatches)} key writes already reached the pane before the refusal`,
+    `${error.message}; ${String(writtenBatches)} of ${String(totalBatches)} key writes ${WRITES_LANDED_PHRASE} before the refusal`,
     error.fieldPath,
   );
 }

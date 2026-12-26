@@ -44,6 +44,9 @@ function roleToken(sender: PromptSender): string {
 }
 
 /** True when the first word starts with "/"; a first word with another "/" is a pasted path, not a command (CAI-6001). */
+/** Ends the host's refusal of a long message that was partly typed; the page never brings such a message back. */
+export const WRITES_LANDED_PHRASE = "already reached the pane";
+
 export function isSlashPrompt(prompt: string): boolean {
   const firstWord = prompt.trimStart().split(/\s/u, 1)[0] ?? "";
   return firstWord.startsWith("/") && !firstWord.includes("/", 1);

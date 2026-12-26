@@ -5,9 +5,9 @@ import type {
   FeedState,
   QuietSecondsUnavailableReason,
 } from "../../shared/fleet/model.js";
-import { promptAttachmentProblemText, type EncodedPromptAttachment } from "@cairn/contract";
+import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment } from "@cairn/contract";
 import type { AnswerRecord } from "../answer/index.ts";
-import { ANSWER_ATTACHMENT_TEXT } from "../send/index.ts";
+import { ANSWER_ATTACHMENT_TEXT, FRAME_TOO_LARGE_TEXT } from "../send/index.ts";
 import type { LeaseState } from "../lease/index.ts";
 import { NOT_SENT_NOTICE } from "../keyboard/index.ts";
 
@@ -120,6 +120,7 @@ export const NO_MACHINE_IMAGES_NOTICE = "This machine can't take images yet.";
 // PROMPT_GUARD_REFUSALS in input/remote-port.ts. Any other line is technical and stays off the box.
 const HOST_REFUSAL_LINES: ReadonlySet<string> = new Set([
   NO_MACHINE_IMAGES_NOTICE,
+  FRAME_TOO_LARGE_TEXT,
   "Images could not be saved on the machine.",
   "Image message was not sent.",
   "The machine refused the images.",
@@ -143,8 +144,7 @@ export type HeldSendOutcome =
  * Only a failed record confirms nothing was typed; any other outcome discards the draft. An
  * unconfirmed one keeps its line, such as a prompt still in the agent's input box.
  */
-export function heldSendOutcome(requestId: string, sends: readonly RecentSend[]): HeldSendOutcome {
-  const send = sends.find((candidate) => candidate.requestId === requestId);
+export function heldSendOutcome(send: RecentSend | undefined): HeldSendOutcome {
   if (send === undefined) {
     return { kind: "unlisted" };
   }
@@ -153,7 +153,7 @@ export function heldSendOutcome(requestId: string, sends: readonly RecentSend[])
   }
   if (send.status === "failed") {
     // The host appends this when a later key write of one long message was refused.
-    if (send.errorMessage?.includes("already reached the pane") === true) {
+    if (send.errorMessage?.includes(WRITES_LANDED_PHRASE) === true) {
       return { kind: "settled" };
     }
     const line = send.errorMessage?.split(": ").at(-1);

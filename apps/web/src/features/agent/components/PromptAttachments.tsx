@@ -5,8 +5,9 @@ import { isSlashPrompt } from "@cairn/contract";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
-import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome, type RecentSend } from "../surfaceState.ts";
+import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome } from "../surfaceState.ts";
 import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
+import type { SendStateStore } from "../../send/state.ts";
 import {
   ATTACHMENT_HINT_TEXT,
   type DraftAttachment,
@@ -26,13 +27,16 @@ interface PromptAttachmentsControl {
 
 type RefusedSend = Readonly<{ requestId: string; text: string; notice: string }>;
 
+/** Every send of the page by its request ID, whatever session or launch it went to. */
+export type HeldSendStore = Pick<SendStateStore, "get" | "subscribe">;
+
 /**
  * Holds sent messages until the machine replies; a refused one returns to an empty composer, in the
  * order sent. They live on the agent's draft, so a late reply settles on return.
  */
 function useHeldSendRestore(
   draft: ComposerDraft,
-  options: Readonly<{ sends: readonly RecentSend[]; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
+  options: Readonly<{ sendStore: HeldSendStore | undefined; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
 ): Readonly<{ hold: (sent: HeldDraft) => void; refused: readonly RefusedSend[] }> {
   const [held, setHeldState] = useState(draft.held);
   const setHeld = useCallback((next: readonly HeldDraft[]): void => {
@@ -42,13 +46,17 @@ function useHeldSendRestore(
   const list = draft.images;
   const readSnapshot = (): DraftImageSnapshot => list.snapshot;
   const images = useSyncExternalStore(list.subscribe, readSnapshot, readSnapshot);
-  const { sends, composerEmpty, restoreText, onNotice } = options;
+  const { sendStore, composerEmpty, restoreText, onNotice } = options;
+  const subscribe = useCallback((listener: () => void) => sendStore?.subscribe(listener) ?? (() => undefined), [sendStore]);
+  const readStatuses = (): string => held.map((sent) => sendStore?.get(sent.requestId)?.status).join();
+  const statuses = useSyncExternalStore(subscribe, readStatuses, readStatuses);
   useEffect(() => {
-    let boxFree = composerEmpty && images.drafts.length === 0 && !images.reading;
+    // A replayed effect sees the render's empty box again; the changed image list says it was just filled.
+    let boxFree = composerEmpty && list.snapshot === images && images.drafts.length === 0 && !images.reading;
     let earlierPending = false;
     // Read from the draft, not the render: a replayed effect must find a settled send already gone.
     for (const sent of draft.held) {
-      const outcome = heldSendOutcome(sent.requestId, sends);
+      const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
       if (outcome.kind === "unlisted") continue;
       if (outcome.kind === "waiting" || (outcome.kind === "refused" && (!boxFree || earlierPending))) {
         earlierPending = true;
@@ -67,9 +75,9 @@ function useHeldSendRestore(
         onNotice(outcome.notice);
       }
     }
-  }, [draft, held, sends, composerEmpty, images, list, restoreText, onNotice, setHeld]);
+  }, [draft, held, sendStore, statuses, composerEmpty, images, list, restoreText, onNotice, setHeld]);
   const refused = held.flatMap((sent) => {
-    const outcome = heldSendOutcome(sent.requestId, sends);
+    const outcome = heldSendOutcome(sendStore?.get(sent.requestId));
     return outcome.kind === "refused" ? [{ requestId: sent.requestId, text: sent.text, notice: outcome.notice }] : [];
   });
   return { hold: (sent) => setHeld([...draft.held, sent]), refused };
@@ -78,7 +86,7 @@ function useHeldSendRestore(
 /** The list belongs to the agent's draft and outlives this composer, so unmounting keeps its images. */
 function usePromptAttachments(
   draft: ComposerDraft,
-  options: Readonly<{ sends: readonly RecentSend[]; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
+  options: Readonly<{ sendStore: HeldSendStore | undefined; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
 ): PromptAttachmentsControl & Readonly<{ refused: readonly RefusedSend[]; addFiles: (files: readonly File[]) => Promise<string | null> }> {
   const list = draft.images;
   const readSnapshot = (): DraftImageSnapshot => list.snapshot;
@@ -172,7 +180,7 @@ export function useComposerImages(options: Readonly<{
   attachmentsAvailable: boolean;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
-  sends: readonly RecentSend[];
+  sendStore: HeldSendStore | undefined;
   composerEmpty: boolean;
   restoreText: (text: string) => void;
 }>): ComposerImages {
