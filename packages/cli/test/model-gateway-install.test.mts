@@ -5678,6 +5678,9 @@ type Stoppable = Awaited<ReturnType<typeof stoppable>>;
 const ALL_GATEWAYS = ["teamclaude", "codex-lb", "cliproxyapi"];
 const INTERRUPT_HINT = "If this is interrupted, run: cairn model-gateway start";
 const NOTHING_STOPPED = "Nothing was stopped. Do not stop WSL.";
+const REQUESTS_FAIL = "Requests through the gateways fail until they run again.";
+/** The record as an install writes it when connector.codexGatewayImage names codex-lb's image. */
+const namedImage = (resources: readonly ModelGatewayResourceRecord[]) => resources.map((entry) => entry.name === "codex-lb" ? { ...entry, image: `sha256:${"d".repeat(64)}` } : entry);
 const CLEAN = [INTERRUPT_HINT, "You can stop WSL now."];
 const ALL_AGAIN = ["Running again: teamclaude, codex-lb, cliproxyapi.", "Run again: cairn model-gateway stop"];
 const upNow = ({ adapter }: Stoppable) => [...adapter.containers.values()].filter((container) => container.running || container.restarting).map((container) => container.name);
@@ -5755,8 +5758,30 @@ const stopCases: readonly StopCase[] = [
     adapter.containers.set(helper.name, helper);
     await save({ resources: [...gateway.resources, entry(helper)] });
   }, code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "says that only the sign-in helper was stopped", arrange: async ({ adapter, claude, codex, entry, gateway, save }) => {
+    const helper = { ...claude, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {} };
+    adapter.containers.set(helper.name, helper);
+    await save({ resources: [...gateway.resources, entry(helper)] });
+    const run = adapter.run.bind(adapter);
+    adapter.run = (argumentsList, mode) => {
+      if (argumentsList[1] === "stop") adapter.containers.set("mine", { ...codex, name: "mine", containerId: "e".repeat(64) });
+      return run(argumentsList, mode);
+    };
+  }, code: 1, says: ["mine uses the gateway volume codex-lb-data. Stop it first.", "No gateway was stopped. Do not stop WSL."], up: [...ALL_GATEWAYS, "mine"] },
+  { label: "judges a restart loop that recovered during the question", args: ["stop"], arrange: ({ adapter, gemini }) => {
+    Object.assign(gemini, { running: false, restarting: true });
+    adapter.endings.set("cliproxyapi", { exitCode: 1 });
+    return { stdinIsTerminal: true, loginPrompt: () => { Object.assign(gemini, { running: true, restarting: false }); return Promise.resolve("y"); } };
+  }, code: 1, says: [REQUESTS_FAIL, INTERRUPT_HINT, "cliproxyapi did not close cleanly (exit code 1).", ...ALL_AGAIN, "Data may be damaged: cliproxyapi."], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "stops a gateway that was started during the question", args: ["stop"], arrange: ({ gemini }) => {
+    gemini.running = false;
+    return { stdinIsTerminal: true, loginPrompt: () => { gemini.running = true; return Promise.resolve("y"); } };
+  }, code: 0, says: [REQUESTS_FAIL, ...CLEAN], up: [], stopped: ALL_GATEWAYS },
+  { label: "stops a codex-lb whose owner named its image by ID", arrange: ({ save, gateway }) => save({ resources: namedImage(gateway.resources) }), code: 0, says: CLEAN, up: [], stopped: ALL_GATEWAYS },
+  { label: "names a stopped restart loop that WSL will not bring back", arrange: ({ gemini }) => { Object.assign(gemini, { running: false, restarting: true, restart: "on-failure" }); }, code: 0,
+    says: [INTERRUPT_HINT, "Kept restarting, not checked: cliproxyapi.", "You can stop WSL now.", "cliproxyapi: run cairn model-gateway start when WSL is back."], up: [], stopped: ALL_GATEWAYS },
   { label: "asks before it stops anything", args: ["stop"], arrange: () => ({ stdinIsTerminal: true, loginPrompt: () => Promise.resolve("") }), code: 1,
-    says: ["Requests through the gateways fail until they run again.", "Not confirmed.", NOTHING_STOPPED], up: ALL_GATEWAYS },
+    says: [REQUESTS_FAIL, "Not confirmed.", NOTHING_STOPPED], up: ALL_GATEWAYS },
   { label: "needs --yes without a terminal", args: ["stop"], code: 1, says: ["Add --yes to run without a terminal.", NOTHING_STOPPED], up: ALL_GATEWAYS },
 ];
 
@@ -5771,12 +5796,24 @@ for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped }
   });
 }
 
-for (const { label, silent, code, says } of [
-  { label: "brings every server back and waits for its answer", silent: undefined, code: 0, says: "Running: teamclaude, codex-lb, cliproxyapi." },
-  { label: "names a server that never answers", silent: "gemini", code: 1, says: "No answer from: cliproxyapi." },
-]) void test(`gateway start ${label}`, async (t) => {
+const startCases: readonly Readonly<{ label: string; silent?: string; arrange?: (gateway: Stoppable) => void | Promise<void>; code: number; says: readonly string[]; up?: readonly string[] }>[] = [
+  { label: "brings every server back and waits for its answer", code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
+  { label: "names a server that never answers", silent: "gemini", code: 1, says: ["No answer from: cliproxyapi."] },
+  { label: "brings back a codex-lb whose owner named its image by ID", arrange: ({ save, gateway }) => save({ resources: namedImage(gateway.resources) }), code: 0, says: ["Running: teamclaude, codex-lb, cliproxyapi."] },
+  { label: "names a server that Docker refused, although its port answers", arrange: ({ adapter, codex }) => { failDocker(adapter, (args) => args[1] === "start" && args.includes(codex.containerId)); answerFor(codex, adapter); },
+    code: 1, says: ["Docker could not start codex-lb.", "No answer from: codex-lb."], up: ["teamclaude", "cliproxyapi", "other"] },
+  { label: "names a server that keeps restarting, although its port answers", arrange: ({ adapter, codex }) => { codex.restarting = true; answerFor(codex, adapter); },
+    code: 1, says: ["No answer from: codex-lb."], up: [...ALL_GATEWAYS, "other"] },
+];
+/** Another program holds the server's port and answers there. */
+function answerFor(server: FakeContainer, adapter: FakeDockerAdapter): void {
+  adapter.containers.set("other", { ...server, name: "other", containerId: "e".repeat(64), volume: "other-data", running: true, restarting: false });
+}
+
+for (const { label, silent, arrange, code, says, up = ALL_GATEWAYS } of startCases) void test(`gateway start ${label}`, async (t) => {
   const gateway = await stoppable(t);
   for (const container of gateway.adapter.containers.values()) container.running = false;
+  await arrange?.(gateway);
   const asked = new Set<string>();
   const probe: GatewayStopContext["probe"] = (kind, port, limit) => {
     const first = !asked.has(kind);
@@ -5784,8 +5821,21 @@ for (const { label, silent, code, says } of [
     return first || kind === silent ? Promise.resolve(false) : gateway.context.probe!(kind, port, limit);
   };
   assert.equal(await runModelGatewayStopCommand(["start"], { ...gateway.context, probe }), code);
-  assert.deepEqual(gateway.output, [says]);
-  assert.deepEqual(upNow(gateway), ALL_GATEWAYS);
+  assert.deepEqual(gateway.output, says);
+  assert.deepEqual(upNow(gateway), up);
+});
+
+void test("gateway stop shows a step for every wait", async (t) => {
+  const gateway = await stoppable(t);
+  const helper = { ...gateway.claude, name: "teamclaude-login", containerId: fakeContainerId("teamclaude-login"), restart: "no", ports: {} };
+  gateway.adapter.containers.set(helper.name, helper);
+  await gateway.save({ resources: [...gateway.gateway.resources, gateway.entry(helper)] });
+  gateway.adapter.endings.set("codex-lb", { exitCode: 137 });
+  const shown: string[] = [];
+  const probe: GatewayStopContext["probe"] = (kind, port, limit) => kind === "codex" ? Promise.resolve(false) : gateway.context.probe!(kind, port, limit);
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], { ...gateway.context, probe, progress: { write: (text) => { shown.push(text); }, isTerminal: false } }), 1);
+  assert.deepEqual(shown.flatMap((line) => /^cairn: (.*) \(0s\)\n$/u.exec(line)?.[1] ?? []), ["reading the gateways", "checking the gateway volumes", "stopping the sign-in helper", "reading the gateways",
+    "checking the gateway volumes", "closing teamclaude, codex-lb, cliproxyapi", "starting teamclaude, codex-lb, cliproxyapi", "reading the gateways"]);
 });
 
 void test("the files of WSL are saved through wsl.exe, and only when Docker runs there", async () => {

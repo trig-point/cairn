@@ -1,6 +1,6 @@
 import { probeBalancerPort } from "@cairn/connector";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
-import { MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
@@ -12,6 +12,8 @@ import { docker, limited, MoveProblem, reason, survivingSignals, whileInterrupti
 const STOP = "cairn model-gateway stop";
 const START = "cairn model-gateway start";
 const NOTHING_STOPPED = "Nothing was stopped. Do not stop WSL.";
+const NO_GATEWAY_STOPPED = "No gateway was stopped. Do not stop WSL.";
+const STOP_UNKNOWN = `Do not stop WSL. Run: ${START}`;
 const POLL_MILLISECONDS = 1_000;
 
 type AnswerProbe = (kind: ModelBalancerId, port: number, timeoutMilliseconds: number) => Promise<boolean>;
@@ -30,6 +32,8 @@ type StopRun = Readonly<{
   progress: InstallProgress;
   elapsed: true;
   signals: { count: number };
+  /** What a failed stop says last, as far as it has got. */
+  failed: { line: string };
 }>;
 
 export async function runModelGatewayStopCommand(argumentsList: readonly string[], context: GatewayStopContext): Promise<number> {
@@ -51,18 +55,18 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
     return 2;
   }
   const signals = { count: 0 };
-  let stopSent = false;
+  const failed = { line: NOTHING_STOPPED };
   try {
     return await withGatewayRecord(context, stopping ? STOP : START, async ({ record, clock, progress }) => {
       if (record.modelGateway === undefined) throw new MoveProblem("No gateway is installed here.");
       if (openGatewayMove(record.modelGateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
       const adapter = survivingSignals({ context: { adapter: limited(context.adapter, clock) }, signals });
-      const run: StopRun = { context, gateway: record.modelGateway, adapter, clock, progress, elapsed: true, signals };
-      return stopping ? await stop(run, agreed, () => { stopSent = true; }) : await start(run);
+      const run: StopRun = { context, gateway: record.modelGateway, adapter, clock, progress, elapsed: true, signals, failed };
+      return stopping ? await stop(run, agreed) : await start(run);
     });
   } catch (error) {
     context.print(reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`));
-    if (stopping) context.print(stopSent ? `Do not stop WSL. Run: ${START}` : NOTHING_STOPPED);
+    if (stopping) context.print(failed.line);
     return 1;
   }
 }
@@ -71,26 +75,36 @@ const names = (servers: readonly Server[]) => servers.map((server) => server.sta
 const isUp = (state: ServerState) => ["running", "paused", "restarting", "removing"].includes(state.status);
 const endedBadly = (state: ServerState) => state.outOfMemory || state.exitCode !== 0;
 
-async function stop(run: StopRun, agreed: boolean, sent: () => void): Promise<number> {
+async function stop(run: StopRun, agreed: boolean): Promise<number> {
   const { print } = run.context;
-  const { servers, helpers } = await readServers(run);
-  await refuseForeignContainers(run, [...servers.map((server) => server.state), ...helpers]);
-  const looping = servers.filter((server) => server.state.status === "restarting");
-  const ran = servers.filter((server) => isUp(server.state) && !looping.includes(server));
-  const up = [...ran, ...looping];
-  if (up.length > 0 && !agreed) await consent(run.context, up);
+  const first = await readServers(run);
+  await refuseForeignContainers(run, first);
+  for (const name of first.gone) print(`${name} is gone.`);
+  const asked = first.servers.filter((server) => isUp(server.state));
+  if (asked.length > 0 && !agreed) await consent(run.context, asked);
   return whileInterruptible(run, async () => {
-    for (const helper of helpers.filter(isUp)) {
-      await docker(run.adapter, ["container", "stop", helper.id, "--time", "0"], "Docker could not stop the TeamClaude sign-in helper.");
+    const helpers = first.helpers.filter(isUp);
+    if (helpers.length > 0) {
+      run.failed.line = NO_GATEWAY_STOPPED;
+      await installWait(run, "stopping the sign-in helper", run.clock, async () => {
+        for (const { id } of helpers) await docker(run.adapter, ["container", "stop", id, "--time", "0"], "Docker could not stop the TeamClaude sign-in helper.");
+      });
     }
+    // The question can wait for long, so what runs is read again. With nothing up nobody was asked, and nothing is stopped.
+    const now = asked.length === 0 ? first : await readServers(run);
+    if (now !== first) await refuseForeignContainers(run, now);
     if (run.signals.count > 0) throw new MoveProblem("Interrupted.");
+    const { servers } = now;
+    const looping = servers.filter((server) => server.state.status === "restarting");
+    const ran = servers.filter((server) => isUp(server.state) && !looping.includes(server));
+    const up = [...ran, ...looping];
     for (const { state } of servers) if (!isUp(state) && endedBadly(state)) print(`${state.name} was already down (exit code ${state.exitCode}).`);
-    if (up.length === 0) return finish(run, [], { ended: [], closing: [] });
+    if (up.length === 0) return finish(run, [], [], { ended: [], closing: [] });
     print(`If this is interrupted, run: ${START}`);
-    sent();
+    run.failed.line = STOP_UNKNOWN;
     const stopped = await stopAll(run, up);
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
-    return finish(run, ran, stopped);
+    return finish(run, ran, up, stopped);
   });
 }
 
@@ -122,7 +136,7 @@ async function stopAll(run: StopRun, up: readonly Server[]): Promise<Stopped> {
 }
 
 /** Says whether every server closed cleanly; if not, starts again those that ran and have ended. */
-async function finish(run: StopRun, ran: readonly Server[], { ended, closing }: Stopped): Promise<number> {
+async function finish(run: StopRun, ran: readonly Server[], up: readonly Server[], { ended, closing }: Stopped): Promise<number> {
   const { print } = run.context;
   const judged = ended.filter(({ server }) => ran.includes(server));
   const problems = judged.flatMap(({ server: { state: { name } }, state }) => state === undefined ? [`${name} could not be checked.`]
@@ -139,7 +153,7 @@ async function finish(run: StopRun, ran: readonly Server[], { ended, closing }: 
     }
     if (!interrupted && synced?.exitCode === 0) {
       print("You can stop WSL now.");
-      const staysDown = ran.filter((server) => server.state.restart !== "always");
+      const staysDown = up.filter((server) => server.state.restart !== "always");
       if (staysDown.length > 0) print(`${names(staysDown)}: run ${START} when WSL is back.`);
       return 0;
     }
@@ -155,10 +169,8 @@ async function finish(run: StopRun, ran: readonly Server[], { ended, closing }: 
   if (answering.length > 0) print(`Running again: ${names(answering)}.`);
   if (silent.length > 0) {
     print(`Did not come back: ${names(silent)}.`);
-    for (const server of silent) {
-      const state = await readState(run.adapter, server.state.id, true);
-      if (typeof state === "object" && endedBadly(state) && !damaged.includes(server)) damaged.push(server);
-    }
+    const states = await installWait(run, "reading the gateways", run.clock, () => Promise.all(silent.map((server) => readState(run.adapter, server.state.id, true))));
+    damaged.push(...silent.filter((server, index) => typeof states[index] === "object" && endedBadly(states[index]) && !damaged.includes(server)));
   } else if (closing.length === 0) print(`Run again: ${STOP}`);
   if (damaged.length > 0) print(`Data may be damaged: ${names(damaged)}.`);
   return 1;
@@ -166,20 +178,30 @@ async function finish(run: StopRun, ran: readonly Server[], { ended, closing }: 
 
 async function start(run: StopRun): Promise<number> {
   const { servers, gone } = await readServers(run);
+  for (const name of gone) run.context.print(`${name} is gone.`);
   const silent = await startAndWait(run, servers.filter((server) => !isUp(server.state)), servers);
   run.context.print(silent.length > 0 ? `No answer from: ${names(silent)}.` : `Running: ${names(servers)}.`);
-  return silent.length > 0 || gone ? 1 : 0;
+  return silent.length + gone.length > 0 ? 1 : 0;
 }
 
-/** The servers that do not answer on their port in time. */
+/** The servers that are not up, or do not answer on their port in time. A port alone proves nothing: another program can hold it. */
 async function startAndWait(run: StopRun, down: readonly Server[], expected: readonly Server[]): Promise<readonly Server[]> {
   return installWait(run, `starting ${names(expected)}`, run.clock, async () => {
-    // A server that Docker cannot start does not answer, so the probe names it.
-    if (down.length > 0) await docker(run.adapter, ["container", "start", ...down.map((server) => server.state.id)], undefined);
+    const isRunning = async (server: Server) => {
+      const state = await readState(run.adapter, server.state.id, true);
+      return typeof state === "object" && state.status === "running";
+    };
+    const refused = await Promise.all(down.map(async (server) => {
+      const { exitCode } = await docker(run.adapter, ["container", "start", server.state.id], undefined);
+      if (exitCode === 0 || await isRunning(server)) return undefined;
+      run.context.print(`Docker could not start ${server.state.name}.`);
+      return server;
+    }));
     const deadline = run.clock.now() + TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS;
     const answers = async (server: Server) => {
+      if (refused.includes(server)) return false;
       while (true) {
-        if (await (run.context.probe ?? answersOnPort)(server.kind, server.port, Math.max(1, deadline - run.clock.now()))) return true;
+        if (await (run.context.probe ?? answersOnPort)(server.kind, server.port, Math.max(1, deadline - run.clock.now())) && await isRunning(server)) return true;
         if (run.clock.now() >= deadline) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
       }
@@ -193,13 +215,16 @@ const answersOnPort: AnswerProbe = async (kind, port, timeoutMilliseconds) => (a
   now: () => admissionClock.now(), setTimeout: (callback, delay) => admissionClock.schedule(callback, delay), clearTimeout: (cancel) => { (cancel as () => void)(); },
 }, timeoutMilliseconds)).reachable;
 
+type Servers = Readonly<{ servers: readonly Server[]; helpers: readonly ServerState[]; gone: readonly string[] }>;
+
+const readServers = (run: StopRun): Promise<Servers> => installWait(run, "reading the gateways", run.clock, () => findServers(run));
+
 /** Every recorded server that is still there, whether or not Cairn made it or still selects its kind. */
-async function readServers(run: StopRun): Promise<Readonly<{ servers: readonly Server[]; helpers: readonly ServerState[]; gone: boolean }>> {
-  const { adapter, gateway, context } = run;
-  if (!await installWait(run, "checking Docker", run.clock, () => dockerAvailable(adapter))) throw new MoveProblem(adapter.unavailableReason ?? "Docker did not answer.");
+async function findServers({ adapter, gateway }: StopRun): Promise<Servers> {
+  if (!await dockerAvailable(adapter)) throw new MoveProblem(adapter.unavailableReason ?? "Docker did not answer.");
   const servers: Server[] = [];
   const helpers: ServerState[] = [];
-  let gone = false;
+  const gone: string[] = [];
   for (const entry of gateway.resources) {
     if (entry.kind !== "container") continue;
     const helper = entry.created && entry.name.endsWith("-login");
@@ -207,9 +232,7 @@ async function readServers(run: StopRun): Promise<Readonly<{ servers: readonly S
     const state = await readState(adapter, byId ? entry.containerId : entry.name, byId);
     if (state === undefined) throw new MoveProblem(`Docker could not read ${entry.name}.`);
     if (state === "gone" || !state.volumes.includes(entry.volume)) {
-      if (helper) continue;
-      context.print(`${entry.name} is gone.`);
-      gone = true;
+      if (!helper) gone.push(entry.name);
     } else if (helper) helpers.push(state);
     else servers.push({ kind: kindOf(entry), port: entry.ports[0]!, state });
   }
@@ -217,21 +240,29 @@ async function readServers(run: StopRun): Promise<Readonly<{ servers: readonly S
   return { servers, helpers, gone };
 }
 
-/** A recorded image can be a pin this release no longer lists, so its repository decides. */
+/** A recorded image can be a pin this release no longer lists, so its repository decides; an image its owner named by ID has none, so the name does. */
 function kindOf(entry: ModelGatewayContainerRecord): ModelBalancerId {
   const repository = (image: string) => image.split(/[:@]/u)[0];
-  const kind = MODEL_BALANCER_IDS.find((balancer) => repository(MODEL_GATEWAY_IMAGES[balancer].reference) === repository(entry.image));
+  const kind = MODEL_BALANCER_IDS.find((balancer) => repository(MODEL_GATEWAY_IMAGES[balancer].reference) === repository(entry.image))
+    ?? MODEL_BALANCER_IDS.find((balancer) => MODEL_GATEWAY_CONTAINER_NAMES[balancer] === entry.name);
   if (kind === undefined || entry.ports.length === 0) throw new MoveProblem(`${entry.name} is not a gateway Cairn knows.`);
   return kind;
 }
 
-async function refuseForeignContainers({ adapter, gateway }: StopRun, known: readonly ServerState[]): Promise<void> {
+async function refuseForeignContainers(run: StopRun, found: Servers): Promise<void> {
+  const known = [...found.servers.map((server) => server.state), ...found.helpers];
+  const foreign = await installWait(run, "checking the gateway volumes", run.clock, () => findForeign(run, known));
+  if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Stop it first.`);
+}
+
+async function findForeign({ adapter, gateway }: StopRun, known: readonly ServerState[]): Promise<Readonly<{ name: string; volume: string }> | undefined> {
   const volumes = new Set(gateway.resources.map((entry) => entry.kind === "volume" ? entry.name : entry.volume));
   for (const volume of volumes) {
     const listed = await docker(adapter, ["container", "ls", "--filter", `volume=${volume}`, "--format", "{{.Names}}"], "Docker could not be read.");
-    const foreign = listed.stdout.split(/\s+/u).find((name) => name !== "" && !known.some((state) => state.name === name));
-    if (foreign !== undefined) throw new MoveProblem(`${foreign} uses the gateway volume ${volume}. Stop it first.`);
+    const name = listed.stdout.split(/\s+/u).find((candidate) => candidate !== "" && !known.some((state) => state.name === candidate));
+    if (name !== undefined) return { name, volume };
   }
+  return undefined;
 }
 
 const STATE_FORMAT = "{{.Id}}|{{.Name}}|{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{range .Mounts}}{{.Name}} {{end}}";
