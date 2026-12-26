@@ -25,6 +25,7 @@ export type ClaudeTrustSeedOptions = Readonly<{
   record?: TrustRecorder;
   /** Read, never write, the trust of a folder outside the spawn root. Only the restart sweep asks for it. */
   readTrusted?: true | undefined;
+  checkOnly?: true | undefined;
 }>;
 type TrustWriteOptions = Pick<ClaudeTrustSeedOptions, "completeOnboarding" | "acceptBypass" | "record">;
 
@@ -44,13 +45,22 @@ export async function seedClaudeTrust(
     return "not-applicable";
   }
   const spawnRoot = options.spawnRoot;
-  if (spawnRoot === undefined && options.readTrusted !== true) return "outside-spawn-root";
+  if (spawnRoot === undefined && options.readTrusted !== true && options.checkOnly !== true) return "outside-spawn-root";
   try {
     const trustKey = await resolveTrustKey(options.workingDirectory);
     if (isHomeOrAbove(trustKey, options.homeDirectory)) return spawnRoot === undefined ? "outside-spawn-root" : "not-applicable";
-    if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey)) return options.readTrusted === true ? await readClaudeTrust(trustKey, options) : "outside-spawn-root";
+    if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey)) return options.readTrusted === true || options.checkOnly === true ? await readClaudeTrust(trustKey, options) : "outside-spawn-root";
     const settingsDirectory = options.configDirectory ?? join(options.homeDirectory, DEFAULT_CLAUDE_HOME_RELATIVE_PATH);
-    return await seedTrustEntry(claudeStatePath(options.configDirectory, options.homeDirectory), trustKey, settingsDirectory, options);
+    const path = claudeStatePath(options.configDirectory, options.homeDirectory);
+    if (options.checkOnly === true) {
+      if (await readClaudeTrust(trustKey, options) === "already-trusted") return "already-trusted";
+      // Read what seeding would need to preserve before promising it can proceed without a question.
+      const { projects } = await readConfiguration(path);
+      if (projects !== undefined && asRecord(projects) === undefined) return "failed";
+      if (options.acceptBypass === true) await readConfiguration(join(settingsDirectory, "settings.json"));
+      return "seeded";
+    }
+    return await seedTrustEntry(path, trustKey, settingsDirectory, options);
   } catch {
     return spawnRoot === undefined ? "outside-spawn-root" : "failed";
   }
