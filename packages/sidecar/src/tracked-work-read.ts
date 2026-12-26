@@ -347,7 +347,7 @@ export function createTrackedWorkDispositions(
     const store = access?.store();
     if (access === undefined || store === undefined || idle(access, store)) return unavailable(requestId, access);
     try {
-      return meterFor(context)(() => answer(store, decoded.value));
+      return meterFor(context)(() => store.withObservationRows(() => answer(store, decoded.value)));
     } catch (error) {
       diagnostics(`Tracked work read failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Tracked work read failed");
@@ -370,7 +370,7 @@ export function createTrackedWorkDispositions(
   function withFirst(key: string, ready: ReadyAnswer, meter: Meter, context: RouterHandlerContext): ReadyAnswer {
     try {
       const store = access?.store();
-      const first = store === undefined ? undefined : meter(() => firstBefore(key, pageInput(store, EVERY_PROJECT, context)));
+      const first = store === undefined ? undefined : meter(() => store.withObservationRows(() => firstBefore(key, pageInput(store, EVERY_PROJECT, context))));
       return first === undefined ? ready : { ...ready, first };
     } catch (error) {
       diagnostics(`Tracked work next step before ${key} could not be read: ${error instanceof Error ? error.message : String(error)}`);
