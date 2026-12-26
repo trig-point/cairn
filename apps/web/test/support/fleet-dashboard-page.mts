@@ -468,7 +468,9 @@ export async function openDashboardPage(
         if (operation.action === "list-answers") {
           return { kind: "answers", answers: [...stored], unreadCount: unreadAnswers(), nextOffset: null };
         }
-        const asked = operation.action === "get" ? details.find(ask => ask.id === operation.id) : undefined;
+        const asked = operation.action === "get" || operation.action === "answer"
+          ? details.find(ask => ask.id === operation.id && (operation.action === "get" || ask.status === "answered"))
+          : undefined;
         if (asked !== undefined) return { kind: "detail", link: null, ask: asked };
         if (operation.action !== "open-answer") return undefined;
         stored = stored.map(answer => answer.id === operation.id ? { ...answer, readAt: answer.readAt ?? "2026-11-24T21:00:00.000Z" } : answer);
@@ -602,6 +604,7 @@ export async function openDashboardPage(
       bridge.connect();
       return (children: ReactNode) => harness.createElement(shared.AgentRolesContext.Provider, { value: bridge.client }, children);
     })();
+    const askToaster = operatorAsks === undefined ? undefined : (await import(`${harnessOrigin}/src/shared/ui/sonner.tsx`) as typeof import("../../src/shared/ui/sonner.tsx")).Toaster;
     await harness.act(async () => {
       const page = harness.createElement(
         chat.ChatTranscriptProvider,
@@ -623,7 +626,9 @@ export async function openDashboardPage(
       const story = terminalBridge === undefined ? page
         : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
       const hovered = hoverProviders === undefined ? story : hoverProviders(story);
-      harness.createRoot(container).render(agentRoles === undefined ? hovered : agentRoles(hovered));
+      const content = agentRoles === undefined ? hovered : agentRoles(hovered);
+      harness.createRoot(container).render(askToaster === undefined ? content
+        : harness.createElement("div", { className: "contents" }, content, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
   }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true });

@@ -339,17 +339,20 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const [reply, setReply] = useState("");
   const [selectedOption, setSelectedOption] = useState<AskOptionSelection>();
   const [reviewed, setReviewed] = useState<string>();
+  const [lastAsk, setLastAsk] = useState<OperatorAsk>();
   const [images] = useState(() => new DraftImageList({ create: file => URL.createObjectURL(file), revoke: url => URL.revokeObjectURL(url) }));
   const imageDraft = useSyncExternalStore(images.subscribe, () => images.snapshot);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const detail = useAskDetail(askId);
   const answer = useAskWrite();
   const ask = detail.data?.ask;
+  if (ask !== undefined && ask !== lastAsk) setLastAsk(ask);
+  const draftAsk = ask ?? lastAsk;
   useEffect(() => () => { images.dispose(); }, [images]);
   useEffect(() => { if (ask?.status === "answered") images.dispose(); }, [ask?.status, images]);
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
-  const disabled = answer.isPending || changed;
+  const disabled = connection === 0 || ask === undefined || answer.isPending || changed;
   return <AskPage back={OPERATOR_ASKS_PATH} title={ask?.title ?? "Operator ask"}>
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : ask === undefined ? detail.isError ? <p role="alert">{detail.error.message}</p> : <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
@@ -364,24 +367,24 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
             params={{ nodeId: ask.startup.nodeId, agentId: ask.startup.agentId }} search={{ occurrence: ask.startup.occurrenceId, view: "ask-terminal" }}>Open terminal</Link>
           <AskStopLane startup={ask.startup} />
         </div>}
-        {ask.status === "open" && ask.startup === undefined && <>
-          {changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
-          <AskReply ask={ask} prepared={ask.command && preparedAnswer(ask.command.nodeId, ask.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}
-            setSelectedOption={setSelectedOption} disabled={disabled}
-            images={{
-              ...imageDraft, notice: imageNotice,
-              add: files => { if (files.length > 0) void images.add(files).then(setImageNotice); },
-              remove: id => { images.remove(id); setImageNotice(null); },
-            }}
-            submit={(reply, option) => {
-              if (images.snapshot.reading) return;
-              const attachments = encodedBatch(images.snapshot.drafts);
-              answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt,
-                ...(attachments === undefined ? {} : { attachments: [...attachments] }) });
-            }} />
-          {answer.isError && <p role="alert">{answer.error.message}</p>}
-        </>}
       </>}
+    {draftAsk?.status === "open" && draftAsk.startup === undefined && <>
+      {ask !== undefined && changed && <Button variant="outline" onClick={() => { setReviewed(ask.updatedAt); answer.reset(); }}>Review updated ask</Button>}
+      <AskReply ask={draftAsk} prepared={draftAsk.command && preparedAnswer(draftAsk.command.nodeId, draftAsk.run)} reply={reply} setReply={setReply} selectedOption={selectedOption}
+        setSelectedOption={setSelectedOption} disabled={disabled}
+        images={{
+          ...imageDraft, notice: imageNotice,
+          add: files => { if (files.length > 0) void images.add(files).then(setImageNotice); },
+          remove: id => { images.remove(id); setImageNotice(null); },
+        }}
+        submit={(reply, option) => {
+          if (ask === undefined || images.snapshot.reading) return;
+          const attachments = encodedBatch(images.snapshot.drafts);
+          answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt,
+            ...(attachments === undefined ? {} : { attachments: [...attachments] }) });
+        }} />
+      {answer.isError && <p role="alert">{answer.error.message}</p>}
+    </>}
   </AskPage>;
 }
 

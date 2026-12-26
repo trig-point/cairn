@@ -321,6 +321,64 @@ void test("a full image store leaves the reply and image in the box", () =>
     assert.equal(await send.isEnabled(), true);
   }));
 
+const cameraAnswerPage = {
+  route: "/operator-asks/ask_HOVER", askDetails: [storedAsk], context: { hasTouch: true },
+};
+const askPhoto = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") };
+
+async function openAskCamera(page: Page) {
+  await page.getByRole("button", { name: "Attach image" }).tap();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Take photo" }).tap();
+  return chooser;
+}
+
+void test("a photo from the open camera joins the ask draft after reconnect", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    const unavailable = page.getByText("Operator asks unavailable");
+    await unavailable.waitFor();
+    await page.evaluate(() => {
+      window.storyAsks!.reads("hold");
+      window.storyAsks!.connect();
+    });
+    await page.getByText("Loading ask", { exact: true }).waitFor();
+    await camera.setFiles(askPhoto);
+    const added = page.getByRole("button", { name: "Remove photo.png" });
+    await added.or(page.getByText("Photo not added", { exact: true })).waitFor();
+    assert.equal(await added.count(), 1);
+    await page.evaluate(() => window.storyAsks!.reads("answer"));
+    await page.getByText("Loading ask", { exact: true }).waitFor({ state: "hidden" });
+    assert.equal(await added.count(), 1);
+  }));
+
+void test("a photo from the open camera joins the ask draft while disconnected", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.getByRole("textbox", { name: "Reply" }).fill("See photo");
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    await camera.setFiles(askPhoto);
+    const added = page.getByRole("button", { name: "Remove photo.png" });
+    await added.or(page.getByText("Photo not added", { exact: true })).waitFor();
+    assert.equal(await added.count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Send reply" }).isDisabled(), true);
+  }));
+
+void test("a photo returned after the ask was answered says Photo not added", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.getByRole("textbox", { name: "Reply" }).fill("Answered");
+    await page.evaluate(ask => window.storyAsks!.replace(ask), { ...storedAsk, status: "answered" as const, answer: "Answered" });
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await page.getByRole("status").filter({ hasText: "Not delivered" }).waitFor();
+    await camera.setFiles(askPhoto);
+    const refused = page.getByText("Photo not added", { exact: true });
+    await refused.or(page.getByRole("button", { name: "Remove photo.png" })).waitFor();
+    assert.equal(await refused.count(), 1);
+  }));
+
 const DEFINITION = "The file is still open.";
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
 const storedAnswer: OperatorAnswer = {
