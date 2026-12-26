@@ -18,7 +18,6 @@ void test("lane templates HTTP route enforces operator auth, refuses other metho
 
   assert.equal((await fetch(url)).status, 403);
   assert.equal((await fetch(url, { method: "PUT", headers })).status, 405);
-  assert.equal((await fetch(url, { method: "DELETE", headers })).status, 405);
 
   const missing = await fetch(url, { headers });
   assert.equal(missing.status, 200);
@@ -87,4 +86,43 @@ void test("saving a lane template adds it beside the others, refuses a foreign o
   await writeFile(templatesPath, "{broken", "utf8");
   assert.equal((await save({ id: "m5-dev", kind: "claude", folder: "/dev" })).status, 503);
   assert.equal(await readFile(templatesPath, "utf8"), "{broken");
+});
+
+void test("renaming and deleting a saved lane template changes what the next read returns, and refuses a name in use", async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "cairn-templates-edit-"));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const templatesPath = join(dir, "lane-templates.json");
+  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { laneTemplatesPath: templatesPath });
+  context.after(() => closeTestSidecar(handle));
+  const url = `http://${handle.address.host}:${handle.address.port}${LANE_TEMPLATES_PATH}`;
+  const send = (method: string, body: unknown, origin = ALLOWED_ORIGIN) => fetch(url, {
+    method, headers: { authorization: `Bearer ${VALID_TOKEN}`, origin, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const listed = async () => laneTemplatesResponseSchema.parse(
+    await (await fetch(url, { headers: { authorization: `Bearer ${VALID_TOKEN}` } })).json(),
+  ).templates.map((template) => template.id);
+  // A file as it is stored today, read and rewritten without losing a field.
+  const stored = {
+    misc: { machine: "box-a", kind: "claude", folder: "/work/dev", model: "opus", effort: "medium", bypass: true },
+    other: { kind: "codex", folder: "/dev" },
+  };
+  await writeFile(templatesPath, JSON.stringify(stored), "utf8");
+
+  assert.equal((await send("PATCH", { id: "misc", to: "chores" }, UNTRUSTED_ORIGIN)).status, 403);
+  assert.equal((await send("DELETE", { id: "misc" }, UNTRUSTED_ORIGIN)).status, 403);
+  assert.equal((await send("PATCH", { id: "misc", to: "other" })).status, 409);
+  assert.equal((await send("PATCH", { id: "misc", to: "two words" })).status, 400);
+  assert.equal((await send("PATCH", { id: "gone", to: "chores" })).status, 404);
+  assert.deepEqual(await listed(), ["misc", "other"]);
+
+  assert.equal((await send("PATCH", { id: "misc", to: "chores" })).status, 200);
+  assert.deepEqual(await listed(), ["chores", "other"]);
+  assert.deepEqual(JSON.parse(await readFile(templatesPath, "utf8")), { chores: stored.misc, other: stored.other });
+
+  assert.equal((await send("DELETE", { id: "chores" })).status, 200);
+  assert.deepEqual(await listed(), ["other"]);
+  // A tab still showing the deleted setup deletes it again, or renames it.
+  assert.equal((await send("DELETE", { id: "chores" })).status, 200);
+  assert.equal((await send("PATCH", { id: "chores", to: "misc" })).status, 404);
+  assert.deepEqual(await listed(), ["other"]);
 });
