@@ -13,6 +13,7 @@ import {
   cancelAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, rewriteIdentityHints, saveAgentSwitch, updateAgentSwitch, type SavedSwitch,
 } from "../src/agent-identities.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
+import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
@@ -24,6 +25,7 @@ import { ManualTimer } from "./support/manual-timer.mts";
 import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { waitUntil } from "./support/settle.mts";
 
+const switchSession = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
 const save = { step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "term-1", sessionId: "session-1",
   permissionMode: "bypass" } as const satisfies AgentSwitchActionPayload;
 const agent = { terminal_id: "term-1", pane_id: "w1:p1", name: "worker", cwd: "/work",
@@ -88,6 +90,94 @@ void test("end and start are refused as not built, and cancel of an unknown swit
   const { deps } = await scratch(t);
   for (const step of ["end", "start"] as const) await assert.rejects(runAgentSwitch({ step, switchId: "switch-1" }, deps), /Not built yet/u);
   await assert.rejects(runAgentSwitch({ step: "cancel", switchId: "switch-1" }, deps), /not-found/u);
+});
+
+const end = { step: "end", switchId: save.switchId } as const;
+const cancelEnd = { step: "cancel", switchId: save.switchId } as const;
+
+void test("end reads back its reservation before sending and a lost reply never sends again", async (context) => {
+  const { path, deps } = await scratch(context);
+  const effects: number[] = [];
+  const ending: AgentSwitchDependencies = { ...deps, end: {
+    preflight: () => Promise.resolve(),
+    send: async (saved, dispatch) => {
+      const stored = await readAgentIdentities(path);
+      assert.equal(stored.kind === "ok" && stored.records[0]?.switch?.endSentAtMs, deps.nowMs());
+      dispatch();
+      effects.push(saved.process.pid);
+      throw new Error("lost end reply");
+    },
+    writes: new Map(),
+  } };
+  await runAgentSwitch(save, deps);
+  await assert.rejects(runAgentSwitch(end, ending), /Could not confirm Claude ended/u);
+  const settle = { ...listsOf(), identities: deps.identities, processExists: () => false, nowMs: deps.nowMs, readBirth: deps.readBirth };
+  await settleAgentSwitches(settle);
+  await settleAgentSwitches({ ...settle, list: 2 });
+  const reply = await runAgentSwitch(end, { ...ending, end: { ...ending.end!, writes: new Map() } });
+  assert.equal(reply.switch.state, "waiting");
+  assert.deepEqual(effects, [11]);
+  const stored = await readAgentIdentities(path);
+  assert.equal(stored.kind === "ok" && stored.records[0]?.switch?.goneAtMs, deps.nowMs());
+});
+
+void test("a crash after writing the end reservation frees Cancel only after a fresh proof of life", async (context) => {
+  const { deps } = await scratch(context);
+  await runAgentSwitch(save, deps);
+  await deps.identities.updateSwitch!(save.switchId, (saved) => ({ ...saved, endSentAtMs: 1_000 }));
+  await assert.rejects(runAgentSwitch(cancelEnd, deps), /still running/u);
+  const settle = { ...listsOf(), identities: deps.identities, processExists: () => true, nowMs: () => 2_000, readBirth: deps.readBirth };
+  await settleAgentSwitches({ ...settle, readBirth: () => Promise.resolve(undefined) });
+  await assert.rejects(runAgentSwitch(cancelEnd, deps), /still running/u);
+  await settleAgentSwitches({ ...settle, list: 2, lastReads: new Map() });
+  assert.equal((await runAgentSwitch(cancelEnd, deps)).switch.reason, "cancelled");
+});
+
+void test("a second end and Cancel cannot overtake an end whose reservation is being checked", async (context) => {
+  const { path, deps } = await scratch(context);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const effects: number[] = [];
+  const ending: AgentSwitchDependencies = { ...deps, end: {
+    preflight: () => Promise.resolve(),
+    send: async (saved, dispatch) => {
+      reading.resolve();
+      await release.promise;
+      dispatch();
+      effects.push(saved.process.pid);
+      return true;
+    },
+    writes: new Map(),
+  } };
+  await runAgentSwitch(save, deps);
+  const first = runAgentSwitch(end, ending);
+  await Promise.race([reading.promise, first]);
+  try {
+    assert.equal((await runAgentSwitch(end, ending)).switch.state, "waiting");
+    await assert.rejects(runAgentSwitch(cancelEnd, ending), /still running/u);
+    const before = await readAgentIdentities(path);
+    assert.equal(before.kind === "ok" && before.records[0]?.switch?.endSentAtMs, deps.nowMs());
+    assert.deepEqual(effects, []);
+  } finally {
+    release.resolve();
+    await first;
+  }
+  assert.deepEqual(effects, [11]);
+});
+
+void test("an end that cannot verify its reservation sends nothing", async (context) => {
+  const { path, deps } = await scratch(context);
+  const before = await runAgentSwitch(save, deps);
+  const ending: AgentSwitchDependencies = { ...deps, identities: { ...deps.identities, updateSwitch: () => Promise.resolve() },
+    end: {
+      preflight: () => Promise.resolve(),
+      send: () => Promise.reject(new Error("The unrecorded end reached the signal")),
+      writes: new Map(),
+    } };
+  await assert.rejects(runAgentSwitch(end, ending), /Conversation changed/u);
+  assert.deepEqual(await runAgentSwitch(save, deps), before);
+  const read = await readAgentIdentities(path);
+  assert.equal(read.kind === "ok" && read.records[0]?.switch?.endSentAtMs, undefined);
 });
 
 /** What one settling is told about the lists, for a first list with none received since. */
@@ -163,7 +253,7 @@ void test("lists within a minute read the checked process's start time once, and
 });
 
 /** A connector that reads one agent, with the process read held where `held` is set. */
-async function wired(t: test.TestContext) {
+async function wired(t: test.TestContext, over?: { agentSession?: string; paneSession?: string; screen?: string; infoPid?: number; refusedTrust?: boolean }) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-wired-"));
   const path = join(directory, "agent-identities.json");
   const state = { now: 0, held: undefined as Promise<void> | undefined, reads: 0 };
@@ -174,15 +264,39 @@ async function wired(t: test.TestContext) {
   });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
     onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
+  const listed = { ...agent, cwd: directory, workspace_id: "w1", agent: "claude", agent_status: "idle",
+    agent_session: { ...agent.agent_session, value: over?.agentSession ?? save.sessionId } };
   const sockets = fakeSockets();
   let feed: FeedEventListener | undefined;
   const connector = shutdownFixture({
     socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), actionClock: () => state.now, allowBypass: true,
     feedSource: { nodeId: "gateway", subscribe: (listener) => { feed = listener; return () => { feed = undefined; }; } },
     agentIdentities: { ...identities, hintWriter: new IdentityHintWriter(async (updates) => await rewriteIdentityHints(path, updates), () => undefined) },
-    daemonClient: { request: (_node, method) => Promise.resolve(method === "agent.list"
-      ? { type: "agent_list", agents: [{ ...agent, workspace_id: "w1", agent: "claude", agent_status: "idle" }] }
-      : { type: "pane_process_info", process_info: info }) },
+    ...(over === undefined ? {} : {
+      sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
+      seedTrust: () => Promise.resolve(over.refusedTrust === true ? "failed" as const : "already-trusted" as const),
+      claudeSessionStatus: new ClaudeSessionStatusReader({ source: {
+        listFileNames: () => Promise.resolve(["11.json"]),
+        readFile: () => Promise.resolve(JSON.stringify({ pid: 11, sessionId: switchSession, procStart: "116444736001000000",
+          statusUpdatedAt: 100, status: "idle" })),
+        readProcessStartTimes: () => Promise.resolve(new Map([[11, 100]])),
+        isAlive: () => true,
+      } }),
+      ownSignIn: () => true,
+      agentCliPresence: () => ({ claude: "present" as const }),
+    }),
+    daemonClient: { request: (_node, method) => {
+      if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: [listed] });
+      if (method === "agent.get") return Promise.resolve({ agent: {
+        ...listed, agent_session: { ...listed.agent_session, value: over?.paneSession ?? listed.agent_session.value },
+      } });
+      if (method === "pane.get") return Promise.resolve({ pane: { pane_id: save.paneId, terminal_id: save.terminalId, cwd: directory } });
+      if (method === "pane.read") return Promise.resolve({ read: { text: over?.screen ?? "──────────────\n❯\n──────────────" } });
+      assert.equal(method, "pane.process_info");
+      const pid = over?.infoPid ?? 11;
+      return Promise.resolve({ type: "pane_process_info", process_info: { ...info,
+        foreground_process_group_id: pid, foreground_processes: [{ pid, argv: ["claude"] }] } });
+    } },
   });
   t.after(async () => { await connector.stop(); await rm(directory, { recursive: true, force: true }); });
   connector.start();
@@ -219,6 +333,21 @@ void test("save and cancel go through the connector, and a refusal's words cross
   assert.deepEqual([saved.outcome, cancelled.outcome, (await made.stored())?.state], ["ok", "ok", "closed"]);
   assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "busy", cause: "A switch is already open" });
   assert.doesNotMatch(JSON.stringify([saved, refused, cancelled]), /secret|e{64}/u);
+});
+
+void test("end refuses a changed pane conversation, a draft or unconfirmed trust without leaving a mark", async (context) => {
+  for (const [reading, cause] of [
+    [{ paneSession: "another-conversation" }, "Conversation changed"],
+    [{ screen: "──────────────\n❯ A draft\n──────────────" }, "Input box is not empty"],
+    [{ refusedTrust: true }, "Claude workspace trust unconfirmed"],
+  ] as const) {
+    const made = await wired(context, { agentSession: switchSession, ...reading });
+    assert.equal((await made.ask({ ...save, sessionId: switchSession })).outcome, "ok");
+    const before = await made.stored();
+    const reply = await made.ask(end);
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
+    assert.deepEqual(await made.stored(), before);
+  }
 });
 
 void test("a save whose caller was already told it failed writes nothing", async (t) => {

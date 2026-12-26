@@ -418,6 +418,7 @@ export type FleetConnectorOptions = Readonly<{
   readPaidModel?: ActionExecutorOptions["readPaidModel"];
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
+  switchGatewayReady?: ActionExecutorOptions["switchGatewayReady"];
   newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
@@ -809,6 +810,9 @@ export class FleetConnector {
           startProcessReader: options.agentIdentities?.processes?.reader,
           ...(process.platform === "linux" ? { readLaunchProcessClockMs: readLinuxProcessClockMs } : {}),
           ...agentPresenceOptions(options),
+          switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
+          switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
+          switchGatewayReady: options.switchGatewayReady,
           client: daemonClient,
           unroutedGemini: this.unroutedGemini,
           maxBudgetMilliseconds:

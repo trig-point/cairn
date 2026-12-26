@@ -684,7 +684,9 @@ export class MachineAuthorityRegistry {
     }
     const state = this.stateOf(nodeId);
     const rule = ACTION_AUTHORITY[action] ?? { scope: "spawn", evidence: "none" };
-    const scope = options.operatorGrant !== undefined && OPERATOR_GRANT_ACTIONS.has(action) ? "operator" : rule.scope;
+    // End carries only a switch ID, so the sidecar cannot distinguish a paid switch at this boundary.
+    const switchEnd = action === "agent.switch" && (payload as { step?: string }).step === "end";
+    const scope = switchEnd || options.operatorGrant !== undefined && OPERATOR_GRANT_ACTIONS.has(action) ? "operator" : rule.scope;
     const mutation = isActionMutation(action, payload) || options.mutation;
     const refusal = this.refuseDispatch(
       nodeId,
