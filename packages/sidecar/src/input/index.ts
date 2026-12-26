@@ -141,6 +141,7 @@ export type InputAdmission = Readonly<{
 
 export type InputAdmissionVerdict =
   | DaemonAdmissionVerdict
+  | { readonly kind: "session-changed" }
   | { readonly kind: "operator-session-required" }
   | { readonly kind: "unauthorized" };
 
@@ -958,6 +959,7 @@ function admissionErrorText(
   admission: InputAdmission,
   verdict: Exclude<InputAdmissionVerdict, { readonly kind: "ok" }>,
 ): string {
+  if (verdict.kind === "session-changed") return "Agent session changed";
   if (verdict.kind === "unauthorized") return "Operator sign-in required";
   if (verdict.kind === "no-lease") {
     return `Owner ${admission.ownerId} does not hold an input lease for session ${admission.sessionId} on node ${admission.nodeId}`;
@@ -2042,7 +2044,8 @@ export class SessionInputHandler {
       admit: () => {
         const verdict = admit();
         if (verdict.kind !== "ok") return verdict;
-        return prompt.canDispatch?.() === false ? { kind: "operator-session-required" } : verdict;
+        if (prompt.canDispatch?.() !== false) return verdict;
+        return { kind: prompt.idleEmpty?.sessionCommand === true ? "session-changed" : "operator-session-required" };
       },
       onWriteSent: prompt.onWriteSent,
       beforeDispatch: () => { prompt.beforeDispatch?.(); },

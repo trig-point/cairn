@@ -2827,6 +2827,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("invalid-payload", "Invalid session command");
     }
     await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
+      writeWithConnect: true,
       beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
     });
     try {

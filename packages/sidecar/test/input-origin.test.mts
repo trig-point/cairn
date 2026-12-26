@@ -654,3 +654,23 @@ void test("only a live operator can send one text command to the listed launch",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+void test("a session command reports a launch that changed while waiting", async () => {
+  const leases = new LeaseRegistry({ ttlMs: 20_000, schedule: () => () => undefined });
+  const port = new FencedPort();
+  const input = createInputHandler(leases, port, { session: () => "waiting", agent: () => "waiting" });
+  const lease = leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OPERATOR_EMAIL, "hold");
+  assert.equal(lease.type, "lease.granted");
+  const prior = Promise.withResolvers<void>();
+  const waiting = input.runInAgentOrder(NODE_ID, SESSION_ID, OCCURRENCE_ID, () => prior.promise);
+  let launch = "listed";
+  const command = input.handleClientMessage({ type: "session.prompt", nodeId: NODE_ID, sessionId: SESSION_ID,
+    requestId: "launch-changed", epoch: lease.epoch, prompt: "/clear", sessionCommand: true }, OPERATOR_EMAIL,
+  undefined, undefined, undefined, "operator", undefined, undefined, undefined,
+  { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, sessionCommand: true }, canDispatch: () => launch === "listed" });
+  launch = "replacement";
+  prior.resolve();
+  await waiting;
+  assert.partialDeepStrictEqual(await command, { type: "error", code: "not-found", message: "Agent session changed" });
+  assert.deepEqual(port.writes, []);
+});

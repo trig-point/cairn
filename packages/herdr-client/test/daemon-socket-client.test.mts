@@ -1069,10 +1069,8 @@ void test("an error or an expired deadline after the first bytes leaves the requ
   assert.deepEqual(late.written, []);
 });
 
-void test("a Windows pipe path ignores writeWithConnect and writes after connect", async () => {
-  const frames: string[] = [];
-  let opened = 0;
-  const openedAtAdmission: number[] = [];
+void test("a guarded Windows pipe opens after the look and writes on connect", async () => {
+  const events: string[] = [];
   const client = new HerdrDaemonClient({
     nodeId: "node-local",
     stateFeedUrl: `unix:///${encodeURIComponent("/./pipe/cairn-first-line")}`,
@@ -1080,21 +1078,22 @@ void test("a Windows pipe path ignores writeWithConnect and writes after connect
     maxReplyFrameBytes: 4_096,
     clock: FROZEN_MONOTONIC_CLOCK,
     socketFactory: () => {
-      opened += 1;
+      events.push("open");
       const socket = new FakeDaemonSocket((request, active) => {
-        frames.push(request.method);
+        events.push(request.method);
         if (!respondToPing(request, active)) respond(active, request.id, { type: "ok" });
       });
-      queueMicrotask(() => { assert.equal(socket.writtenFrames.length, 0); socket.connect(); });
+      queueMicrotask(() => { events.push("connect"); socket.connect(); });
       return socket;
     },
   });
   client.setFeedGeneration(1);
-  await client.request("node-local", "pane.send_text", { pane_id: "pane-t", text: "a" }, "ok", {
-    writeWithConnect: true,
-    admission: { admit: () => { openedAtAdmission.push(opened); return { kind: "ok" }; } },
-  });
-  assert.deepEqual(frames, ["ping", "pane.send_text"]);
-  // The default mode opens its socket before admission: the ping's and this call's.
-  assert.deepEqual(openedAtAdmission, [2]);
+  const send = (beforeWrite: () => Promise<void>) => client.request("node-local", "pane.send_text",
+    { pane_id: "pane-t", text: "a" }, "ok", { writeWithConnect: true, beforeWrite });
+  await send(async () => { events.push("look"); });
+  assert.deepEqual(events, ["open", "connect", "ping", "look", "open", "connect", "pane.send_text"]);
+  events.length = 0;
+  const refusal = new Error("Composer busy");
+  await assert.rejects(send(async () => { events.push("look"); throw refusal; }), refusal);
+  assert.deepEqual(events, ["look"]);
 });

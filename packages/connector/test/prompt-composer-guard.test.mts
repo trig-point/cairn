@@ -52,6 +52,7 @@ class GuardDaemon implements ActionDaemonRequestClient {
   public afterPrompt: (() => void | Promise<void>) | undefined;
   public recoveryDeadlines: number[] = [];
   public promptFailure: Error | undefined;
+  public promptWritesWithConnect: boolean | undefined;
   public atPromptConnect: (() => void) | undefined;
   /** Runs after agent.get answers, before the screen is read: how a menu opens mid-send. */
   public afterAgentGet: (() => void) | undefined;
@@ -76,7 +77,10 @@ class GuardDaemon implements ActionDaemonRequestClient {
     _expectedResultType: string,
     options: DaemonRequestOptions = {},
   ): Promise<Readonly<Record<string, unknown>>> {
-    if (method === "agent.prompt") this.atPromptConnect?.();
+    if (method === "agent.prompt") {
+      this.promptWritesWithConnect = options.writeWithConnect;
+      this.atPromptConnect?.();
+    }
     if (options.beforeWrite !== undefined) await options.beforeWrite();
     if (this.typed() && options.deadline !== undefined) this.recoveryDeadlines.push(options.deadline.atMs);
     options.onAdmitted?.(7);
@@ -647,6 +651,7 @@ void test("a session command checks the live pane at the write and preserves eve
   idle.status = "idle";
   const delivered = await sendPrompt(idle, false, SESSION_COMMAND_OPTIONS);
   assert.equal(delivered.outcome, "ok");
+  assert.equal(idle.promptWritesWithConnect, true);
   assert.deepEqual(idle.calls.find(({ method }) => method === "agent.prompt")?.params, { target: PANE_ID, text: SESSION_COMMAND });
   assert.deepEqual(idle.methods(), ["agent.get", "pane.read", "agent.prompt", "pane.read"]);
   for (const name of ["bash-permission-prompt", "claude-single-question-plain", "slash-autocomplete", "idle-draft-ansi", "queued-while-busy", "turn-running-ansi"]) {
@@ -665,6 +670,22 @@ void test("a session command checks the live pane at the write and preserves eve
   };
   assert.equal((await sendPrompt(replaced, false, SESSION_COMMAND_OPTIONS)).outcome, "refused");
   assert.equal(replaced.typed(), false);
+});
+
+void test("a session command refuses a working agent over an empty line", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.status = "working";
+  assert.equal(refusalCode(await sendPrompt(daemon, false, SESSION_COMMAND_OPTIONS)), "busy");
+  assert.equal(daemon.typed(), false);
+});
+
+void test("a session command refuses a different terminal with the same pane and session", hang, async () => {
+  const daemon = new GuardDaemon("claude", fixture("idle-suggestion-ansi"));
+  daemon.agentRecordSet = true;
+  daemon.agentRecord = { agent: "claude", pane_id: PANE_ID, terminal_id: "replacement", agent_status: "idle",
+    agent_session: { agent: "claude", value: SESSION_ID } };
+  assert.equal(refusalCode(await sendPrompt(daemon, false, SESSION_COMMAND_OPTIONS)), "not-found");
+  assert.equal(daemon.typed(), false);
 });
 
 void test("a question appearing after a session command write replaces the delivered result", hang, async () => {
