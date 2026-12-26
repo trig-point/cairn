@@ -57,6 +57,7 @@ void test("a private key block is masked to its own END line, or for its own lin
     ["line numbers", block(pkcs).split("\n").map((line, index) => `${String(index + 1)}\t${line}`).join("\n"), `1\t${WORD}`],
     ["written line breaks", `"${block(pkcs).replaceAll("\n", "\\n")}\\n"`, `"${WORD}\\n"`],
     ["another BEGIN", `-----BEGIN ${pkcs}-----\nkept\n${block(pkcs)}`, `-----BEGIN ${pkcs}-----\nkept\n${WORD}`],
+    ["a cut key before a whole one", `${begin}\n${made(64)}\nplain words here\n${block(pkcs)}`, `${WORD}\nplain words here\n${WORD}`],
     ["no END", `-----BEGIN RSA ${pkcs}-----\nProc-Type: 4,ENCRYPTED\n\n${keyLines.join("\n")}\nnext line`, `${WORD}\nnext line`],
     ["no END, numbered", `1→-----BEGIN ${pkcs}-----\n2→${made(64)}\n3→plain words`, `1→${WORD}\n3→plain words`],
     ["one line", `KEY="${begin}${made(120)}${end}"`, `KEY="${WORD}"`],

@@ -29,7 +29,7 @@ const KEY_RUN = /[A-Za-z0-9+/=]{40,}/g;
 const LAST_RUN = /[A-Za-z0-9+/=]+(?![A-Za-z0-9+/=]|[ \t]*[\w→:|-])/g;
 const METADATA = /[A-Za-z][A-Za-z-]{0,40}: /;
 const MAX_STEPPED_LINES = 11;
-/** The longest file name, line number and the like that a tool writes before a line. */
+/** The longest prefix (file name, line number and the like) that a tool writes before a line. */
 const MAX_LEAD_CHARACTERS = 4_096;
 /** A terminal color code, also written out as in a JSON text. */
 const COLOR_CODE = new RegExp(`(?:${String.fromCodePoint(0x1b)}|\\\\(?:u001[bB]|x1[bB]|e|033))\\[[0-9;]*[A-Za-z]`, "g");
@@ -104,7 +104,7 @@ function valueRanges(text: string, value: string): Range[] {
   return ranges;
 }
 
-/** Each private key up to its own END marker, never past another BEGIN; markers without key material are no key. */
+/** Each private key up to its own END marker, never past another BEGIN; markers without key material are ignored. */
 function privateKeyRanges(text: string): Range[] {
   return Array.from(text.matchAll(PRIVATE_KEY_HEADER)).flatMap((header) => {
     const start = header.index;
@@ -120,14 +120,14 @@ function privateKeyRanges(text: string): Range[] {
   });
 }
 
-/** What a tool writes before a line, alike for every line of one file: no punctuation, and any number as 0. */
+/** A line's prefix without punctuation and with every number as 0, so it is the same on all lines of one file. */
 function leadOf(text: string): string {
   return text.replace(/\d+/g, "0").replace(/[^\p{L}0]/gu, "");
 }
 
 /**
- * Where the key directly after a header ends, or undefined when none is there. A key line may start with
- * what stands before the header, as in a search result; metadata lines and a blank one are stepped over.
+ * Where the key directly after a header ends, or undefined when none is there. A key line may have the
+ * header's own prefix, as in a search result; metadata lines and a blank one are skipped.
  */
 function keyMaterialEnd(body: string, beforeHeader: string): number | undefined {
   let keyEnd: number | undefined;
