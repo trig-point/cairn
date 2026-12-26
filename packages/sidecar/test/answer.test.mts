@@ -1842,7 +1842,7 @@ void test("an exit dialog is the same question with the cursor on any row", () =
 
 void test("a question without a mark keeps its free-text field when the footer wraps inside its cancel key", () => {
   const [first, onField] = ["claude-free-text-tabs-first-ansi.txt", "claude-free-text-tabs-field-selected-ansi.txt"]
-    .map((name) => requireInteraction(readPromptFixture(name).replace("Which deployment colour?", "Pick a deployment colour")));
+    .map((name) => requireInteraction(readPromptFixture(name).replaceAll("Which deployment colour?", "Pick a deployment colour")));
   assert.equal(onField!.selectedOptionIndex, 2);
   assert.equal(acceptsFreeText(onField!), true);
   assert.equal(questionIdentity(onField!), questionIdentity(first!));
