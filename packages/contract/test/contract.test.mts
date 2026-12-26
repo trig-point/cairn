@@ -78,6 +78,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "terminal.keys",
   "terminal.close",
   "terminal.list.subscribe",
+  "machine.update.subscribe",
   "terminal.recent.read",
   "agent.roles.request",
   "tracked-work.page.get",

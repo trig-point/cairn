@@ -15,6 +15,8 @@ export const ROWS_MAY_BE_MISSING = "Some rows may be missing";
 const MINIMUM_PARTIAL_SEAM_ROWS = 3;
 const READ_CAPTURE_TIMEOUT_MS = 20_000;
 const MAX_READ_CAPTURE_BYTES = 2 * 1024 * 1024;
+// herdr reads by scrolling the live screen, so an agent with no history is not asked at every step of the wheel.
+const SCREEN_ONLY_RETRY_MS = 1_000;
 const DIM = "\u001b[2m";
 const PLAIN = "\u001b[0m";
 
@@ -150,6 +152,9 @@ export interface PaneScrollback {
 export function createPaneScrollback(options: PaneScrollbackOptions): PaneScrollback {
   const { terminal, serializer } = options;
   let held: HeldHistory | undefined;
+  // False while the held rows are at most a screen-only answer's own screen.
+  let holdsHistory = false;
+  let retryPause: ReturnType<typeof setTimeout> | undefined;
   let attached = false;
   let awaitingRead = false;
   let framesSinceRead = 0;
@@ -289,12 +294,32 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
     }
   }
 
+  const holdsOnlyPlaceholder = (): boolean => held?.headline === EARLIER_ROWS_UNAVAILABLE && !holdsHistory;
+  const endRetryPause = (): void => {
+    clearTimeout(retryPause);
+    retryPause = undefined;
+  };
+
   const cancelReadTimeout = (): void => {
     if (readTimeout !== undefined) {
       clearTimeout(readTimeout);
       readTimeout = undefined;
     }
   };
+
+  function holdAnswer(state: Extract<PaneRecentState, { kind: "rows" | "refused" }>, newerFrames: number, capturedFrames: number): void {
+    const screenOnly = state.kind === "rows" && state.coverage === "screen-only";
+    const full = state.kind === "rows" && !screenOnly;
+    // Neither a refused nor a screen-only answer may take away rows the reader already has.
+    if (full || held === undefined || held.rows.length === 0 || (screenOnly && !holdsHistory)) {
+      held = historyFromRead(state);
+      holdsHistory = full && state.rows.length > 0;
+    }
+    framesSinceRead = full ? newerFrames : Math.max(1, framesSinceRead + capturedFrames);
+    if (screenOnly) {
+      retryPause = setTimeout(endRetryPause, SCREEN_ONLY_RETRY_MS);
+    }
+  }
 
   // Every exit clears capture state; releases retain history and allow the next gesture to retry.
   function endRead(state: Extract<PaneRecentState, { kind: "rows" | "refused" }> | "not-sent" | "release" | "discard" = "release"): void {
@@ -321,9 +346,7 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
       held = { rows: held?.rows ?? [], headline: EARLIER_ROWS_UNAVAILABLE };
       framesSinceRead = 0;
     } else if (hasAnswer) {
-      // An empty read cannot stand in for history when a refresh is refused.
-      if (state.kind === "rows" || held === undefined || held.rows.length === 0) held = historyFromRead(state);
-      framesSinceRead = state.kind === "rows" ? newerFrames : Math.max(1, framesSinceRead + frames.length);
+      holdAnswer(state, newerFrames, frames.length);
       rebuildDistance = distance;
       stayLiveAfterRebuild = false;
     } else {
@@ -370,7 +393,7 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
 
   // herdr captures an agent's history by scrolling its live pane, so the first read waits for a scroll up.
   function requestReadIfStale(lines = 0, fromGesture = false): void {
-    if (attached && !awaitingRead && (held === undefined || framesSinceRead > 0 || (fromGesture && held.headline === EARLIER_ROWS_UNAVAILABLE))) {
+    if (attached && !awaitingRead && retryPause === undefined && (held === undefined || framesSinceRead > 0 || (fromGesture && holdsOnlyPlaceholder()))) {
       sendRead(lines);
     }
   }
@@ -439,7 +462,8 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
           const buffer = terminal.buffer.active;
           preservedDistance = buffer.baseY - buffer.viewportY + lines;
         }
-      } else if (!scrolledUp && lines >= 0) {
+      } else if ((!scrolledUp || holdsOnlyPlaceholder()) && lines >= 0) {
+        // A screen-only or failed read leaves one blank line above, and standing on it must not stop the retry.
         requestReadIfStale(lines, true);
       }
     },
@@ -460,6 +484,8 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
       rebuildAgain = false;
       rebuildDistance = undefined;
       held = undefined;
+      holdsHistory = false;
+      endRetryPause();
       preservedDistance = undefined;
       attached = false;
       heldFrames = [];

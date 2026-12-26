@@ -68,3 +68,13 @@
 - 2026-12-25 | 3.12 | added | bug | The guide test on Windows looked at what the paste step leaves
 - 2026-12-25 | 7.22 | added | bug | One red run on windows-latest; it waits for a second one
 - 2026-12-25 | 2.24 | added | bug | The operator saw the release numbers start again at v0.1.x
+- 2026-12-25 | 2.25 | added | split | First part of 2.22: a lost reply must not lock the update's terminal
+- 2026-12-25 | 2.26 | added | split | Second part of 2.22: the host owns the command text
+- 2026-12-25 | 2.27 | added | split | Third part of 2.22: the run itself, without a page
+- 2026-12-25 | 2.28 | added | split | Fourth part of 2.22: waits for the two setup changes in the same files
+- 2026-12-25 | 2.22 | dependency | split | Keeps the page with the button, after its four parts
+- 2026-12-25 | 5.15 | added | operator | The operator wants search back without the folders of agents
+- 2026-12-25 | 2.29 | added | split | First part of 2.22: the terminal box moves without a visible change
+- 2026-12-25 | 2.22 | dependency | split | Waits for its first part
+- 2026-12-25 | 6.18 | added | operator | The operator found more than half a million folders left by test runs
+- 2026-12-25 | 10.15 | added | missed | A paid key alone counts as a sign-in in the terminal command

@@ -243,7 +243,8 @@ export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts 
 
 export { probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
 export { writeClientKey } from "./model-gateway/key-file.ts";
-export { teamClaudeVerdict, type KeyVerdict } from "./model-gateway/acceptance.ts";
+export { systemKeyVerdictProbes, teamClaudeVerdict, type KeyVerdict } from "./model-gateway/acceptance.ts";
+export { readClientKey } from "./model-gateway/client-key.ts";
 export type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 export { parseAgentSignIn, type AgentSignIn, type AgentSignInStatus } from "./agent-sign-in.ts";
 export { runLaneBenchmark, type BenchmarkWorkspaces, type LaneBenchmarkRequest, type LaneBenchmarkSession } from "./lane-benchmark/benchmark.ts";
@@ -277,7 +278,7 @@ export { readPosixProcessStartedAtMs } from "./process-table.ts";
 export { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 export { agentProcessId, agyPaneConversation, readLegacyLaunchSettings } from "./launch-readback.ts";
 export { createPaneReaders, stampAgentReadings, type AgentReadings } from "./agent-readings.ts";
-export { claudeTranscriptReaderFromConfig } from "./transcript/claude/mapping.ts";
+export { claudePermissionModeReaderFromConfig } from "./transcript/claude/mapping.ts";
 export { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
 export { herdrHookSequence } from "./actions/executor.ts";
 export { listedTupleOfAgentRecord, prepareLaunchIdentity, type LaunchIdentity, type LaunchIdentityRequest } from "./launch-identity.ts";

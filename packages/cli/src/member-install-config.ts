@@ -1,3 +1,4 @@
+import { keptHerdrLine, recordedHerdr } from "./recorded-herdr.ts";
 import { realpath, stat } from "node:fs/promises";
 import { access, constants } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -249,6 +250,17 @@ async function inspectSocketAncestors(config: CairnConfigInput, paths: MemberPat
   }
 }
 
+// With consent to restart, or during a take-over, Herdr is looked up as before.
+async function keptMemberHerdr(request: MemberInstallRequest, context: ResolvedMemberContext, problems: string[]) {
+  if (request.herdr !== undefined || request.restartHerdr === true || request.takeOverHerdr === true) return undefined;
+  const recorded = await recordedHerdr(context, () => context.manager);
+  if (recorded?.state === "broken") problems.push(recorded.reason);
+  if (recorded?.state !== "kept") return recorded;
+  const line = keptHerdrLine(recorded.version);
+  if (line !== undefined && context.guidedSetup !== true) context.print?.(line);
+  return recorded;
+}
+
 export async function preflightMemberPrograms(request: MemberInstallRequest, context: ResolvedMemberContext, problems: string[]): Promise<string | undefined> {
   const pin = inspectAgentEnvironment({ repositoryRoot: context.repositoryRoot, runningNodeVersion: context.runningNodeVersion, environment: context.environment }).node;
   if (pin.status !== "matches") problems.push("member-node-pin: installer must run under the repository pinned Node");
@@ -258,7 +270,9 @@ export async function preflightMemberPrograms(request: MemberInstallRequest, con
   let herdr: string | undefined;
   let agentPresent = false;
   const resolver = context.resolveCli ?? resolveAgentCliInLoginShell;
-  const commands = ["herdr", "codex", "claude"];
+  const recorded = await keptMemberHerdr(request, context, problems);
+  herdr = recorded?.state === "kept" ? recorded.program : undefined;
+  const commands = [...recorded === undefined ? ["herdr"] : [], "codex", "claude"];
   for (const command of commands) {
     if (command === "herdr" && request.herdr !== undefined) {
       if (!isAbsolute(request.herdr) || !(await executable(request.herdr))) problems.push("member-herdr-program-invalid"); else herdr = request.herdr;

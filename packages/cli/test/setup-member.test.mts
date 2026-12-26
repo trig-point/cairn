@@ -16,7 +16,6 @@ import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
 import { setupMemberSteps } from "../src/setup-member.ts";
 import { setupAnswersStep } from "../src/setup-answers.ts";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
-import { createSetupGatewaySignIn } from "../src/setup-gateway-sign-in.ts";
 import { createSetupHandoffs, HumanStepRequired } from "../src/setup-handoffs.ts";
 import { captureToolProcess } from "../src/setup-tool-process.ts";
 import { SYSTEM_TOOL_CLOCK } from "../src/herdr-signing/mac-tools.ts";
@@ -34,8 +33,8 @@ const signal = () => new AbortController().signal;
 const handoffs = () => createSetupHandoffs({ clock: SYSTEM_TOOL_CLOCK, signal: signal(), print: () => undefined, mode: "answers", isTTY: false });
 
 await test("member order ends with the live corpus read and has no corpus setup steps", options, () => {
-  assert.deepEqual(setupMemberSteps({ print: () => undefined, interactive: false, runtime: () => runtimeFixture().runtime }).map(step => step.id),
-    ["readiness-openssh", "readiness-docker", "readiness-wsl-holder", "member-install", "gateway-sign-in", "member-corpus-read", "member-legacy-snapshots"]);
+  assert.deepEqual(setupMemberSteps({ print: () => undefined, runtime: () => runtimeFixture().runtime }).map(step => step.id),
+    ["readiness-openssh", "readiness-docker", "readiness-wsl-holder", "member-install", "member-gateway", "member-corpus-read", "member-legacy-snapshots"]);
 });
 
 await test("member check preserves the public home-directory refusal", options, async () => {
@@ -143,7 +142,7 @@ await test("member corpus check accepts an empty host answer and refuses missing
       let reads = 0;
       const runtime = { ...runtimeFixture().runtime, readCorpus: (incoming: AbortSignal) => checkSetupMemberCorpus(context, incoming,
         () => { reads++; return Promise.resolve({ text, isError }); }) };
-      const step = setupMemberSteps({ print: () => undefined, interactive: false, runtime: () => runtime }).find(candidate => candidate.id === "member-corpus-read")!;
+      const step = setupMemberSteps({ print: () => undefined, runtime: () => runtime }).find(candidate => candidate.id === "member-corpus-read")!;
       assert.deepEqual(await step.check(context, signal()), expected);
       assert.equal(reads, 1);
     }
@@ -192,10 +191,10 @@ await test("the real installer's denied outcome reaches the host admission hando
       admission: (request, incoming) => checkSetupMember(request, input.context, incoming, true),
       install: (request) => { installations++; return runMemberInstall(request, input.context); },
     };
-    const install = setupMemberSteps({ print: () => undefined, interactive: false, runtime: () => runtime }).find(step => step.id === "member-install")!;
+    const install = setupMemberSteps({ print: () => undefined, runtime: () => runtime }).find(step => step.id === "member-install")!;
     await assert.rejects(install.action({ ...input.context, answers }, handoffs(), signal()), (error: unknown) => error instanceof HumanStepRequired && error.message === "Approve this machine in the web app, then rerun cairn setup.");
     assert.equal(input.output.some(line => line.startsWith("cairn admit ")), false);
-    const fallback = setupMemberSteps({ print: () => undefined, interactive: false, printAdmitLine: true, runtime: () => runtime }).find(step => step.id === "member-install")!;
+    const fallback = setupMemberSteps({ print: () => undefined, printAdmitLine: true, runtime: () => runtime }).find(step => step.id === "member-install")!;
     await assert.rejects(fallback.action({ ...input.context, answers }, handoffs(), signal()), HumanStepRequired);
     assert.ok(input.output.some(line => line.startsWith("cairn admit ")));
     assert.equal(installations, 2);
@@ -230,7 +229,7 @@ await test("guided member setup writes the host's review data host, or omits the
         check: (request, incoming) => checkSetupMember(request, input.context, incoming),
         install: request => runMemberInstall(request, input.context) };
       const printed: string[] = [];
-      const install = setupMemberSteps({ print: line => printed.push(line), interactive: false, ...(row.adopted ? { adopted: true } : {}), runtime: () => runtime })
+      const install = setupMemberSteps({ print: line => printed.push(line), ...(row.adopted ? { adopted: true } : {}), runtime: () => runtime })
         .find(step => step.id === "member-install")!;
       if (row.installed === undefined) {
         assert.equal((await install.check(context, signal())).state, "absent", row.name);
@@ -258,7 +257,7 @@ async function guidedScheduledReviewRun(scheduledReviewRepository: string | unde
       check: (request, incoming) => checkSetupMember(request, input.context, incoming),
       install: request => runMemberInstall(request, input.context) };
     const printed: string[] = [];
-    const install = setupMemberSteps({ print: line => printed.push(line), interactive: false, ...(adopted ? { adopted } : {}), runtime: () => runtime }).find(step => step.id === "member-install")!;
+    const install = setupMemberSteps({ print: line => printed.push(line), ...(adopted ? { adopted } : {}), runtime: () => runtime }).find(step => step.id === "member-install")!;
     if (installedRepository === undefined) {
       assert.equal((await install.check(context, signal())).state, "absent");
       await install.action(context, handoffs(), signal());
@@ -620,16 +619,16 @@ await test("unknown and conflicting checks prohibit installing and unrelated fai
   assert.deepEqual(result, { kind: "unconfirmed", reason: "cancelled" }); assert.equal(terminated, true); assert.equal(clock.pendingTimers(), 0);
   for (const state of ["unknown", "conflicting"] as const) {
     const input = runtimeFixture(); input.state({ state, reason: "Stop" });
-    const install = setupMemberSteps({ print: () => undefined, interactive: false, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
+    const install = setupMemberSteps({ print: () => undefined, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
     await assert.rejects(install.action(input.context, handoffs(), signal()));
     assert.equal(input.count(), 0);
   }
   const adopted = runtimeFixture(); adopted.admit();
-  const adoptedInstall = setupMemberSteps({ print: () => undefined, interactive: false, adopted: true, runtime: () => adopted.runtime }).find(step => step.id === "member-install")!;
+  const adoptedInstall = setupMemberSteps({ print: () => undefined, adopted: true, runtime: () => adopted.runtime }).find(step => step.id === "member-install")!;
   await assert.rejects(adoptedInstall.action(adopted.context, handoffs(), signal()), /Adopted connector is not ready\./u);
   assert.equal(adopted.count(), 0);
   const input = runtimeFixture(); input.runtime.install = () => Promise.resolve({ status: "refused", reason: "host-endpoint-unusable" });
-  const install = setupMemberSteps({ print: () => undefined, interactive: false, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
+  const install = setupMemberSteps({ print: () => undefined, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
   await assert.rejects(install.action(input.context, { ...handoffs(), human: () => assert.fail("must not wait") }, signal()), /host-endpoint-unusable/u);
   for (const admissionKind of ["denied", "unconfirmed", "unavailable"] as const) {
     input.runtime.install = () => Promise.resolve({ status: "refused", admissionKind, reason: "Pending approval" });
@@ -647,7 +646,7 @@ await test("unknown and conflicting checks prohibit installing and unrelated fai
 await test("deferred member setup names the installer when the browser join stops", options, async () => {
   const input = runtimeFixture();
   input.runtime.install = () => Promise.resolve({ status: "refused", admissionKind: "join-stopped", reason: "Join refused" });
-  const install = setupMemberSteps({ print: () => undefined, interactive: false, bootstrap: true, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
+  const install = setupMemberSteps({ print: () => undefined, bootstrap: true, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
   await assert.rejects(install.action({ ...input.context, platform: "darwin" }, handoffs(), signal()),
     /Rerun install\.sh with --print-admit-line\.$/u);
 });
@@ -656,7 +655,7 @@ await test("member approval timeout tells the operator which command to rerun", 
   const input = runtimeFixture();
   input.runtime.install = () => Promise.resolve({ status: "refused", admissionKind: "approval-pending", reason: "Pending approval" });
   for (const [bootstrap, platform, command] of [[false, "win32", "setup"], [true, "win32", "install.ps1"], [true, "darwin", "install.sh"]] as const) {
-    const install = setupMemberSteps({ print: () => undefined, interactive: false, bootstrap, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
+    const install = setupMemberSteps({ print: () => undefined, bootstrap, runtime: () => input.runtime }).find(step => step.id === "member-install")!;
     await assert.rejects(install.action({ ...input.context, platform }, handoffs(), signal()), {
       message: `Approval timed out. Rerun ${command} and approve the new request.`,
     });
@@ -668,7 +667,7 @@ await test("member setup prints coded Herdr resume issues", options, async () =>
   const lines: string[] = [];
   input.runtime.install = () => Promise.resolve({ status: "written", configPath: "config.json", role: "member", nodeId: answers.nodeId,
     herdrResume: [{ status: "unconfirmed", paneId: "w1:p1", name: "worker", reason: "Restored shell unconfirmed" }] });
-  const install = setupMemberSteps({ print: line => lines.push(line), interactive: false, restartHerdr: true,
+  const install = setupMemberSteps({ print: line => lines.push(line), restartHerdr: true,
     runtime: () => input.runtime }).find(step => step.id === "member-install")!;
   const herdrResume: NonNullable<typeof input.context.herdrResume> = [];
   await install.action({ ...input.context, herdrResume }, handoffs(), signal());
@@ -678,34 +677,14 @@ await test("member setup prints coded Herdr resume issues", options, async () =>
   assert.equal(install.actionCeilingMs?.(input.context), 1_380_000);
 });
 
-await test("gateway sign-in refusal names the command that accepts restart consent", options, async () => {
+await test("a refusal in the gateway step names the command that accepts restart consent", options, async () => {
   const input = runtimeFixture();
   for (const [bootstrap, command] of [[false, "cairn setup"], [true, "install.ps1"]] as const) {
-    const config = { bootstrap, print: () => undefined, interactive: true, applies: () => true,
-      check: () => Promise.resolve({ state: "absent" } as const),
-      install: () => Promise.resolve({ status: "refused", reason: "Herdr would restart.",
-        reasonCode: { code: "herdr-change-needs-herdr-track", cause: "definition-changed" } } as const),
-    };
-    const gateway = createSetupGatewaySignIn<SetupAnswers>(config);
-    await assert.rejects(gateway.step.action(input.context, handoffs(), signal()), {
+    const runtime: SetupMemberRuntime = { ...input.runtime, gateway: { check: () => assert.fail(), finish: install => install() },
+      install: () => Promise.resolve({ status: "refused", reason: "Herdr would restart.", reasonCode: { code: "herdr-change-needs-herdr-track", cause: "definition-changed" } }) };
+    const gateway = setupMemberSteps({ bootstrap, print: () => undefined, runtime: () => runtime }).find(step => step.id === "member-gateway")!;
+    await assert.rejects(gateway.action(input.context, handoffs(), signal()), {
       message: `herdr-change-needs-herdr-track (definition-changed): Herdr would restart. Rerun ${command} with --restart-herdr.`,
     });
-  }
-});
-
-await test("gateway sign-in requires the install completion line, restores the terminal and never treats Enter as proof", options, async () => {
-  for (const completion of ["", "Gateway sign-in complete.", "Gateway sign-in complete. extra"]) {
-    const events: string[] = [];
-    const input = runtimeFixture(); input.admit();
-    const gateway = createSetupGatewaySignIn<SetupAnswers>({ print: () => undefined, interactive: true, applies: () => true,
-      suspendQuestions: () => { events.push("suspend"); return () => { events.push("restore"); }; },
-      check: () => Promise.resolve({ state: "done-and-ours" }),
-      install: async (_context, _signal, print) => { print(completion); events.push("install"); return input.runtime.install(memberRequest, signal(), print); },
-    });
-    assert.equal((await gateway.step.check(input.context, signal())).state, "absent");
-    const pending = gateway.step.action(input.context, handoffs(), signal());
-    if (completion === "Gateway sign-in complete.") await pending; else await assert.rejects(pending);
-    assert.equal((await gateway.step.check(input.context, signal())).state, completion === "Gateway sign-in complete." ? "done-and-ours" : "absent");
-    assert.deepEqual(events, ["suspend", "install", "restore"]);
   }
 });

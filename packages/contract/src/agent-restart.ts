@@ -43,4 +43,9 @@ export const AGENT_RESTARTS_REQUEST_MILLISECONDS = 30_000;
 /** A not-back entry with one of these reasons is still being worked on, so a later read can differ. */
 export const RESTARTING_REASON = "restarting";
 export const WAITING_REASON = "waiting";
-export const RESTART_UNFINISHED_REASONS: readonly string[] = [RESTARTING_REASON, WAITING_REASON];
+export const GATEWAY_UNREACHABLE_REASON = "gateway unreachable";
+/** A Gemini start that is tried again says why it waits. */
+export const GEMINI_WAITING_REASONS = [GATEWAY_UNREACHABLE_REASON, "gateway port not ready", "mode change pending",
+  "Herdr config unchecked", "agy reader unavailable", "lock unreadable"] as const;
+export type GeminiWaitingReason = (typeof GEMINI_WAITING_REASONS)[number];
+export const RESTART_UNFINISHED_REASONS: readonly string[] = [RESTARTING_REASON, WAITING_REASON, ...GEMINI_WAITING_REASONS];

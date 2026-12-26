@@ -1767,3 +1767,91 @@ void test("the Enter goes out only when the screen shows the field holding exact
   assert.deepEqual(everyKind.filter((kind) => (runsByKind.get(kind) ?? 0) === 0), [], JSON.stringify([...runsByKind]));
   console.log(`property runs ${JSON.stringify({ ...tally, byKind: Object.fromEntries(runsByKind) })}`);
 });
+
+const MENU_WITHOUT_MARK = readPromptFixture("claude-2.1.294-free-text-first-plain.txt").replaceAll("Which color?", "Pick a color");
+const BACKGROUND_EXIT = readPromptFixture("claude-background-exit-plain.txt");
+const WORKTREE_EXIT = readPromptFixture("claude-2.1.354-windows-worktree-exit-plain.txt");
+const FOLDER_TRUST = readPromptFixture("claude-2.1.354-windows-trust-plain.txt");
+const MENU_CHOICES = ["Red Red", "Blue Blue", "Type something.", "Chat about this"];
+const DIALOG_SCREENS = [
+  { name: "a question without a mark", screen: MENU_WITHOUT_MARK, question: "Pick a color", options: MENU_CHOICES },
+  { name: "a title equal to its text", screen: MENU_WITHOUT_MARK.replace("☐ Color", "☐ Pick a color"), question: "Pick a color", options: MENU_CHOICES },
+  { name: "a bordered question on two rows", screen: MENU_WITHOUT_MARK.replace("\nPick a color\n", "\n│ Pick a color\n│ for the page\n"),
+    question: "Pick a color for the page", options: MENU_CHOICES },
+  { name: "a footer on two rows", screen: MENU_WITHOUT_MARK.replace("navigate · Esc", "navigate ·\nEsc"), question: "Pick a color", options: MENU_CHOICES },
+  { name: "background work on exit", screen: BACKGROUND_EXIT, question: "Background work is running",
+    options: ["Exit and stop tasks", "Move to background and exit", "Stay"] },
+  { name: "a task named as a question", screen: BACKGROUND_EXIT.replace("task       25, hourly until 9 PM E…", "task       is it done?"),
+    question: "Background work is running", options: ["Exit and stop tasks", "Move to background and exit", "Stay"] },
+  ...["plain", "ansi"].flatMap((format) => [
+    { name: `worktree on exit, ${format}`, screen: readPromptFixture(`claude-2.1.354-windows-worktree-exit-${format}.txt`),
+      question: "Exiting worktree session",
+      options: ["Keep worktree Stays at C:\\fixture\\operator\\project\\.claude\\worktrees\\fixture-tree", "Remove worktree All changes and commits will be lost."] },
+    { name: `folder trust, ${format}`, screen: readPromptFixture(`claude-2.1.354-windows-trust-${format}.txt`),
+      question: "Trust this folder?", options: ["No, exit", "Yes, I trust this folder"] },
+  ]),
+];
+const OLDER_QUESTION = `Shall I start?\n${"─".repeat(60)}\n1. An older choice\n`;
+
+for (const { name, screen, question, options } of DIALOG_SCREENS) {
+  void test(`a Claude dialog reads as a question: ${name}`, () => {
+    const expected = { kind: "question", question, options, selectedOptionIndex: 0 };
+    assert.deepEqual(parseInteraction(screen, "claude"), expected);
+    assert.deepEqual(parseInteraction(OLDER_QUESTION + screen, "claude"), expected);
+    assert.equal(questionIdentity(requireInteraction(OLDER_QUESTION + screen)), questionIdentity(requireInteraction(screen)));
+  });
+}
+
+void test("a dialog's changing numbers and cursor keep its question id", () => {
+  const later = BACKGROUND_EXIT.replace("in 4h", "in 3h").replace("9:36 PM", "9:40 PM");
+  assert.equal(questionIdentity(requireInteraction(later)), questionIdentity(requireInteraction(BACKGROUND_EXIT)));
+  const moreFiles = WORKTREE_EXIT.replace("1 uncommitted file", "2 uncommitted files");
+  assert.equal(questionIdentity(requireInteraction(moreFiles)), questionIdentity(requireInteraction(WORKTREE_EXIT)));
+  const moved = FOLDER_TRUST.replace("❯ No, exit", "  No, exit").replace("  Yes, I trust", "❯ Yes, I trust");
+  assert.equal(parseInteraction(moved)?.selectedOptionIndex, 1);
+  assert.equal(questionIdentity(requireInteraction(moved)), questionIdentity(requireInteraction(FOLDER_TRUST)));
+});
+
+void test("screens that only look like a dialog stay no question", () => {
+  const screens = [
+    // A finished dialog whose body ends a row in "?" is left to the older scan.
+    ...DIALOG_SCREENS.filter((dialog) => dialog.name !== "a task named as a question").map(({ name, screen }) => [`finished: ${name}`, `${screen.trimEnd()}\nPS C:\\fixture> `] as const),
+    ["numbered list in an answer", `⏺ Next steps\n${"─".repeat(60)}\n  Background work is running\n  1. Stay\n  2. Go`],
+    ["unlisted title", BACKGROUND_EXIT.replace("Background work is running", "Something else is running")],
+    ["unknown trust choice", FOLDER_TRUST.replace("No, exit", "Maybe")],
+    ["command menu", readPromptFixture("claude-2.1.357-windows-exit-menu-plain.txt")],
+    ["model picker", readPromptFixture("live-boxes/claude-2.1.289-model-picker-ansi.txt")],
+  ] as const;
+  for (const [name, screen] of screens) {
+    assert.equal(parseInteraction(screen, "claude"), undefined, name);
+  }
+});
+
+const cursorOnRow = (screen: string, row: number): string =>
+  screen.replace("❯ 1.", "  1.").replace(new RegExp(`  (?=${String(row)}\\. )`, "u"), "❯ ");
+
+void test("an exit dialog is the same question with the cursor on any row", () => {
+  for (const [screen, rows] of [[BACKGROUND_EXIT, 3], [WORKTREE_EXIT, 2]] as const) {
+    for (let row = 1; row <= rows; row += 1) {
+      const moved = cursorOnRow(screen, row);
+      assert.equal(parseInteraction(moved, "claude")?.selectedOptionIndex, row - 1, moved);
+      assert.equal(questionIdentity(requireInteraction(moved)), questionIdentity(requireInteraction(screen)));
+    }
+  }
+});
+
+void test("a question without a mark keeps its free-text field when the footer wraps inside its cancel key", () => {
+  const [first, onField] = ["claude-free-text-tabs-first-ansi.txt", "claude-free-text-tabs-field-selected-ansi.txt"]
+    .map((name) => requireInteraction(readPromptFixture(name).replaceAll("Which deployment colour?", "Pick a deployment colour")));
+  assert.equal(onField!.selectedOptionIndex, 2);
+  assert.equal(acceptsFreeText(onField!), true);
+  assert.equal(questionIdentity(onField!), questionIdentity(first!));
+});
+
+void test("answering the folder trust dialog moves to the chosen row and presses Enter", async () => {
+  const port = new MenuPort(FOLDER_TRUST, [CLAUDE_IDLE_FIXTURE]);
+  const handler = steppedHandler(port);
+  const message = answerMessageFor(handler, FOLDER_TRUST, { answer: "Yes, I trust this folder" });
+  assert.equal((await handler.handleClientMessage(message)).type, "question.answer.accepted");
+  assert.deepEqual(port.writes, [["keys", ["Down", "Enter"]]]);
+});

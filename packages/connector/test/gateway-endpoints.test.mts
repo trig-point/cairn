@@ -178,7 +178,7 @@ function keyPool() {
   let version = 0;
   const puts: unknown[] = [];
   const flags: string[] = [];
-  const faults = { put: undefined as number | undefined, lose: undefined as "applied" | "dropped" | undefined, stopped: false };
+  const faults = { put: undefined as number | undefined, lose: undefined as "applied" | "dropped" | undefined, stopped: false, account: false };
   const manage: CliproxyManagement = (request) => new Promise((resolve, reject) => {
     if (faults.stopped) return reject(new CliproxyReadError("CLIProxyAPI is stopped.", "container-stopped"));
     const etag = () => `"${String(version).padStart(64, "0")}"`;
@@ -186,6 +186,7 @@ function keyPool() {
       flags.push(request.method);
       return resolve({ status: 200, etag: etag(), body: "false" });
     }
+    if (request.path === "/credentials") return resolve({ status: 200, body: JSON.stringify({ files: faults.account ? [{ provider: "antigravity", name: "fixture-account" }] : [] }) });
     if (request.method === "GET") return resolve({ status: 200, etag: etag(), body: JSON.stringify(entries) });
     if (request.method !== "PUT") throw new Error("unexpected method");
     puts.push(request.body);
@@ -198,6 +199,13 @@ function keyPool() {
   const port = createGatewayProviderKeys({ open: () => Promise.resolve(manage), onDiagnostic: (message) => { logged.push(message); } });
   return { puts, flags, faults, logged, port, manage };
 }
+
+void test("a pasted Gemini key is not written beside a Google account", async () => {
+  const { puts, faults, port } = keyPool();
+  faults.account = true;
+  assert.deepEqual(await port.add(CANARY, signal), { status: "unavailable", reason: "google-account" });
+  assert.equal(puts.length, 0);
+});
 
 void test("a pasted Gemini key is added once, listed by fingerprint, and appears in no reply or log", async () => {
   const { puts, flags, logged, port } = keyPool();

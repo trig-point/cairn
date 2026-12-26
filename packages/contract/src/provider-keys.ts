@@ -23,7 +23,7 @@ export function otherProvidersKey(balancer: "gemini" | "claude" | "codex", key: 
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key",
+  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
 ]);
 
 /** A paid key's TeamClaude row, or its model prefix in the Gemini balancer: this and the operator's name. No account row passes as one. */
@@ -74,6 +74,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   "name-hidden": "Choose another name",
   "not-google-key": "This is not a Google key",
   "not-anthropic-key": "This is not an Anthropic key",
+  "google-account": "Remove the Google account first",
   "not-openai-key": "This is not an OpenAI key",
 };
 

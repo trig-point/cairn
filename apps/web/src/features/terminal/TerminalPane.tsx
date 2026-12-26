@@ -246,8 +246,23 @@ function createBrowserTerminalFactory(fontSize: number): BrowserTerminalFactory 
 }
 
 /** Reports both wheel directions so reversing a pending gesture cancels its distance. */
-function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lines: number) => void): () => void {
+function watchScrollIntent(
+  host: HTMLElement,
+  rows: () => number,
+  onNormalScreen: () => boolean,
+  onIntent: (lines: number) => void,
+): () => void {
   const handleWheel = (wheelEvent: WheelEvent): void => {
+    // xterm hears no turn from the strip of the box its rows leave empty, so the turn is passed on to it.
+    // Not on the other screen, where xterm would turn it into arrow keys, and not past a zoom gesture.
+    const scroller = wheelEvent.target === host && !wheelEvent.ctrlKey && onNormalScreen()
+      ? host.querySelector(".xterm:not(.enable-mouse-events) .xterm-scrollable-element")
+      : null;
+    if (scroller !== null) {
+      wheelEvent.preventDefault();
+      scroller.dispatchEvent(new WheelEvent(wheelEvent.type, wheelEvent));
+      return;
+    }
     if (wheelEvent.deltaY !== 0) {
       const rowCount = rows();
       const screenHeight = host.querySelector(".xterm-screen")?.getBoundingClientRect().height;
@@ -260,7 +275,7 @@ function watchScrollIntent(host: HTMLElement, rows: () => number, onIntent: (lin
     const lines = pageUpScrollRows(keyboardEvent.key, keyboardEvent.shiftKey, rows());
     if (lines > 0) onIntent(lines);
   };
-  host.addEventListener("wheel", handleWheel, { capture: true, passive: true });
+  host.addEventListener("wheel", handleWheel, { capture: true, passive: false });
   host.addEventListener("keydown", handleKeyDown, { capture: true });
   return () => {
     host.removeEventListener("wheel", handleWheel, { capture: true });
@@ -1042,7 +1057,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
       });
       scrollbackRef.current = scrollback;
       const intent = (lines: number): void => scrollback.scrollIntent(lines);
-      const releaseIntent = watchScrollIntent(terminalHost, () => createdTerminal.rows, intent);
+      const releaseIntent = watchScrollIntent(terminalHost, () => createdTerminal.rows,
+        () => createdTerminal.buffer.active.type === "normal", intent);
       const releaseSwipe = watchSwipeScroll(terminalHost, {
         rows: () => createdTerminal.rows,
         lines: () => {

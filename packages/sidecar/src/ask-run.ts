@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { operatorAskResultSchema, type ErrorMessage } from "@cairn/contract";
 import { askIsOpen, readOutput, saveOutput } from "./ask-output.ts";
-import { findRun, latestRun, runEnded, runView, saveRun, terminalRun, unfinishedRuns, type AskRun } from "./ask-run-store.ts";
+import { findRun, latestRun, runEnded, runView, saveRun, terminalRun, unfinishedRuns, type AskRun, type CommandRun } from "./ask-run-store.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -14,10 +14,8 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
 type Command = NonNullable<ReturnType<typeof askSchema.parse>["command"]>;
 
-export type AskRunOptions = Readonly<{
+type CommandRunOptions = Readonly<{
   database: () => DatabaseSync | undefined;
-  /** The file that holds output, apart from the ask database. */
-  outputs: () => DatabaseSync | undefined;
   record: Pick<TerminalRecord, "rows">;
   protection: Pick<TerminalProtection, "reconcile">;
   authority: Pick<MachineAuthorityRegistry, "dispatch">;
@@ -27,6 +25,24 @@ export type AskRunOptions = Readonly<{
   diagnostics: (message: string) => void;
   timer?: FenceReadinessTimer | undefined;
   monotonicNow?: MonotonicClock | undefined;
+}>;
+
+export type AskRunOptions = CommandRunOptions & Readonly<{
+  /** The file that holds output, apart from the ask database. */
+  outputs: () => DatabaseSync | undefined;
+}>;
+
+/** Where one kind of run is kept. Every kind runs the same way, in tables of its own. */
+type RunKind<Run extends CommandRun> = Readonly<{
+  /** The log's word for this kind, and its name for one run. */
+  label: string;
+  nameOf: (run: Run) => string;
+  terminalRun: (db: DatabaseSync, terminalId: string) => Run | undefined;
+  unfinishedRuns: (db: DatabaseSync) => readonly Run[];
+  saveRun: (db: DatabaseSync, run: Run) => void;
+  saveOutput: (db: DatabaseSync, run: Run, output: string) => void;
+  /** Removes output that a crash left behind. */
+  openOutputs: () => void;
 }>;
 
 const WATCH_MS = 1_000;
@@ -76,10 +92,10 @@ function beginRun(db: DatabaseSync, { askId, runId, updatedAt, endedRunId }: Cli
 }
 
 /**
- * Runs an ask's command once in a terminal of its own, watches it and closes the terminal.
+ * Runs a command once in a terminal of its own, watches it and closes the terminal.
  * Opening and typing need the operator who clicked; from then on the run's row is the permission.
  */
-export function createAskRuns(options: AskRunOptions) {
+export function createCommandRuns<Run extends CommandRun>(options: CommandRunOptions, kind: RunKind<Run>) {
   const { record, protection, authority, terminal, diagnostics, timer = unrefTimer, monotonicNow = monotonicNowMs } = options;
   const timers = new Map<string, () => void>();
   const watchedSince = new Map<string, number>();
@@ -91,17 +107,23 @@ export function createAskRuns(options: AskRunOptions) {
   const rowOf = (terminalId: string) => record.rows()?.find(row => row.id === terminalId);
   const deadline = () => Deadline.after(options.deadlineMs, monotonicNow);
   const caller = (nodeId: string) => callerOf(nodeId, { ownerId: RUNNER });
-  const report = (error: unknown) => diagnostics(`Ask run failed: ${error instanceof Error ? error.message : String(error)}`);
+  const report = (error: unknown) => diagnostics(`${kind.label} failed: ${error instanceof Error ? error.message : String(error)}`);
 
-  /** Undefined once the sidecar is closing: the next one reads the row and goes on from there. */
-  function change(run: AskRun, patch: Partial<AskRun>): AskRun | undefined {
+  /**
+   * Undefined once the sidecar is closing: the next one reads the row and goes on from there. Also undefined when the
+   * run moved on while `run` waited for its machine, because the change was decided for a state that is over.
+   */
+  function change(run: Run, patch: Partial<CommandRun>): Run | undefined {
     const db = database();
-    if (db === undefined) return undefined;
-    const next: AskRun = { ...run, ...patch };
-    saveRun(db, next);
+    const current = db === undefined ? undefined : kind.terminalRun(db, run.terminalId);
+    if (db === undefined || current?.state !== run.state || current.nonce !== run.nonce) return undefined;
+    // Nothing runs in a terminal that was closed meanwhile; the next read ends the run.
+    if (patch.state === "running" && record.rows()?.every(row => row.id !== run.terminalId) === true) return undefined;
+    const next: Run = { ...current, ...patch };
+    kind.saveRun(db, next);
     if (next.state !== run.state) {
       const exit = next.exitCode === undefined ? "" : `, exit code ${String(next.exitCode)}`;
-      diagnostics(`Ask run: ask ${next.askId} on ${next.nodeId} is ${next.state}${exit}`);
+      diagnostics(`${kind.label}: ${kind.nameOf(next)} on ${next.nodeId} is ${next.state}${exit}`);
     }
     return next;
   }
@@ -127,24 +149,12 @@ export function createAskRuns(options: AskRunOptions) {
     later(terminalId, monotonicNow() - since < SLOW_AFTER_MS ? WATCH_MS : SLOW_MS);
   };
 
-  const output: Extract<RouterDispositionTable["operator.ask.output"], { kind: "handler" }> = { kind: "handler", handle({ requestId, askId }, context) {
-    const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
-    if (!live(context)) return fail(SIGN_IN.code, SIGN_IN.message);
-    const asks = database();
-    const store = asks === undefined ? undefined : options.outputs();
-    if (asks === undefined || store === undefined) return fail("internal", "Operator asks unavailable");
-    const kept = askIsOpen(asks, askId) ? readOutput(store, askId) : undefined;
-    if (kept === undefined) return fail("not-found", "Output not kept");
-    const exitCode = findRun(asks, askId, kept.runId)?.exitCode;
-    context.send({ type: "operator.ask.result", requestId, result: { kind: "output", askId, ...kept, ...(exitCode === undefined ? {} : { exitCode }) } });
-  } };
-
   let lookupFailed = false;
   /** For the pane checks: a lookup that fails reads as "no run here", so an ordinary terminal never depends on this database. */
-  const runOf = (terminalId: string): AskRun | undefined => {
+  const runOf = (terminalId: string): Run | undefined => {
     try {
       const db = database();
-      const run = db === undefined ? undefined : terminalRun(db, terminalId);
+      const run = db === undefined ? undefined : kind.terminalRun(db, terminalId);
       lookupFailed = false;
       return run;
     } catch (error: unknown) {
@@ -155,11 +165,11 @@ export function createAskRuns(options: AskRunOptions) {
     }
   };
 
-  async function closeTerminal(run: AskRun): Promise<void> {
+  async function closeTerminal(run: Run): Promise<void> {
     const result = await terminal.close(run.terminalId, RUNNER, row => () => {
       const db = database();
       const current = rowOf(row.id);
-      return db !== undefined && terminalRun(db, row.id)?.close === "due"
+      return db !== undefined && kind.terminalRun(db, row.id)?.close === "due"
         && current?.paneId === row.paneId && current.terminalId === row.terminalId;
     });
     // A close that succeeds proves the terminal gone, whatever an earlier list failed to say.
@@ -169,31 +179,29 @@ export function createAskRuns(options: AskRunOptions) {
   }
 
   /** The terminal is left alone: it is gone, or no close would reach it. */
-  const end = (run: AskRun, note?: string) => { change(run, { state: "ended", close: "done", note }); };
+  const end = (run: Run, note?: string) => { change(run, { state: "ended", close: "done", note }); };
 
-  async function notStarted(run: AskRun, note: string): Promise<void> {
+  async function notStarted(run: Run, note: string): Promise<void> {
     givingUp.set(run.terminalId, note);
     await finish(run, { state: "not-started", note });
   }
 
-  async function finish(run: AskRun, patch: Partial<AskRun>): Promise<void> {
+  async function finish(run: Run, patch: Partial<CommandRun>): Promise<void> {
     const next = change(run, { ...patch, close: "due" });
     if (next !== undefined) await closeTerminal(next);
   }
 
-  /** Output that arrives after the ask was settled is dropped. */
-  function keepOutput({ askId, runId }: AskRun, output: string): void {
+  function keepOutput(run: Run, output: string): void {
     // Only the output depends on this file: the exit code is stored and the terminal closed without it.
     try {
-      const asks = database();
-      const store = asks === undefined ? undefined : options.outputs();
-      if (asks !== undefined && store !== undefined && askIsOpen(asks, askId)) saveOutput(store, askId, runId, output);
+      const db = database();
+      if (db !== undefined) kind.saveOutput(db, run, output);
     } catch (error: unknown) {
       report(error);
     }
   }
 
-  async function read(run: AskRun): Promise<void> {
+  async function read(run: Run): Promise<void> {
     const rows = record.rows();
     if (rows === undefined) return watch(run.terminalId);
     const row = rows.find(candidate => candidate.id === run.terminalId);
@@ -208,6 +216,10 @@ export function createAskRuns(options: AskRunOptions) {
       keepOutput(run, settlement.result.output);
       return finish(run, { state: "exited", exitCode: settlement.result.exitCode });
     }
+    // The reply to the line was lost, but its start marker proves that the command runs.
+    if (settlement.outcome === "ok" && !settlement.result.ended && settlement.result.startSeen === true && run.state === "sending") {
+      change(run, { state: "running" });
+    }
     if (settlement.outcome === "refused" && reasonOf(settlement) === "not-found") {
       const listed = await protection.reconcile(run.nodeId);
       const after = rowOf(run.terminalId);
@@ -220,7 +232,7 @@ export function createAskRuns(options: AskRunOptions) {
 
   async function step(terminalId: string): Promise<void> {
     const db = database();
-    const run = db === undefined ? undefined : terminalRun(db, terminalId);
+    const run = db === undefined ? undefined : kind.terminalRun(db, terminalId);
     if (run === undefined) return;
     if (run.close === "due") return closeTerminal(run);
     // No timer runs while a launch works, so an "opening" row here is one whose launch gave up.
@@ -229,7 +241,7 @@ export function createAskRuns(options: AskRunOptions) {
     if (run.state === "sending" || run.state === "running") return read(run);
   }
 
-  async function launch(run: AskRun, command: Command, requestId: string, context: RouterHandlerContext): Promise<void> {
+  async function launch(run: Run, command: Command, requestId: string, context: RouterHandlerContext): Promise<void> {
     /** For a send this sidecar refused itself. */
     const refusedHere = (reason: unknown, fallback: string) => OPERATOR_REFUSALS.has(reason) && !live(context) ? SIGNED_OUT : fallback;
     const opened = await terminal.open({ id: run.terminalId, nodeId: run.nodeId, workingDirectory: command.folder, requestId }, context);
@@ -237,11 +249,13 @@ export function createAskRuns(options: AskRunOptions) {
     const { paneId, terminalId } = opened;
     if (paneId === undefined || terminalId === undefined) return notStarted(run, "Terminal open not confirmed");
     const nonce = randomUUID().replaceAll("-", "");
+    // "." is the machine's root folder: the line names the folder the terminal was opened in.
+    const folder = command.folder === "." ? opened.folder : command.folder;
     // Written before the text goes out, so that no restart can type it a second time.
     const sending = change(run, { state: "sending", nonce });
     if (sending === undefined) return;
     const outcome = authority.dispatch(run.nodeId, callerOf(run.nodeId, context), "terminal.run",
-      { paneId, expectedTerminalId: terminalId, folder: command.folder, command: command.text, nonce },
+      { paneId, expectedTerminalId: terminalId, folder, command: command.text, nonce },
       { deadline: deadline(), mutation: true, operatorGrant: () => {
         const current = rowOf(run.terminalId);
         return live(context) && current?.paneId === paneId && current.terminalId === terminalId;
@@ -263,28 +277,15 @@ export function createAskRuns(options: AskRunOptions) {
     watch(run.terminalId);
   }
 
-  const run: Extract<RouterDispositionTable["operator.ask.run"], { kind: "handler" }> = { kind: "handler", handle(message, context) {
-    const { requestId, askId } = message;
-    const fail = ({ code, message: text }: { code: ErrorMessage["code"]; message: string }) =>
-      context.send({ type: "error", requestId, code, message: text });
-    const db = database();
-    if (!live(context)) return fail(SIGN_IN);
-    if (db === undefined) return fail({ code: "internal", message: "Operator asks unavailable" });
-    const begun = beginRun(db, message);
-    if ("code" in begun) return fail(begun);
-    context.send({ type: "operator.ask.result", requestId, result: { kind: "run", askId, run: runView(begun.run) } });
-    const { command } = begun;
-    if (command !== undefined) {
-      // Not awaited: the page's later messages must not wait for a terminal to open.
-      void launch(begun.run, command, requestId, context).catch((error: unknown) => {
-        report(error);
-        return attempt(begun.run.terminalId);
-      });
-    }
-  } };
-
   return {
-    dispositions: { "operator.ask.run": run, "operator.ask.output": output },
+    database,
+    /** Not awaited: the page's later messages must not wait for a terminal to open. */
+    start: (run: Run, command: Command, requestId: string, context: RouterHandlerContext): void => {
+      void launch(run, command, requestId, context).catch((error: unknown) => {
+        report(error);
+        return attempt(run.terminalId);
+      });
+    },
     /** The line may still go out, so anything typed now could join it. */
     holds: (terminalId: string): boolean => {
       const state = runOf(terminalId)?.state;
@@ -297,9 +298,8 @@ export function createAskRuns(options: AskRunOptions) {
       try {
         const db = database();
         if (db === undefined) return;
-        // Opening the output file removes what a crash left behind a settled ask.
-        try { options.outputs(); } catch (error: unknown) { report(error); }
-        for (const found of unfinishedRuns(db)) {
+        try { kind.openOutputs(); } catch (error: unknown) { report(error); }
+        for (const found of kind.unfinishedRuns(db)) {
           if (found.state === "opening") givingUp.set(found.terminalId, "Cairn restarted");
           later(found.terminalId, WATCH_MS);
         }
@@ -313,4 +313,45 @@ export function createAskRuns(options: AskRunOptions) {
       timers.clear();
     },
   };
+}
+
+/** Runs the command of an ask. */
+export function createAskRuns(options: AskRunOptions) {
+  const { database, start, ...runs } = createCommandRuns<AskRun>(options, {
+    label: "Ask run", nameOf: ({ askId }) => `ask ${askId}`, terminalRun, unfinishedRuns, saveRun,
+    /** Output that arrives after the ask was settled is dropped. */
+    saveOutput(db, { askId, runId }, output) {
+      const store = options.outputs();
+      if (store !== undefined && askIsOpen(db, askId)) saveOutput(store, askId, runId, output);
+    },
+    openOutputs: () => { options.outputs(); },
+  });
+
+  const output: Extract<RouterDispositionTable["operator.ask.output"], { kind: "handler" }> = { kind: "handler", handle({ requestId, askId }, context) {
+    const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
+    if (!live(context)) return fail(SIGN_IN.code, SIGN_IN.message);
+    const asks = database();
+    const store = asks === undefined ? undefined : options.outputs();
+    if (asks === undefined || store === undefined) return fail("internal", "Operator asks unavailable");
+    const kept = askIsOpen(asks, askId) ? readOutput(store, askId) : undefined;
+    if (kept === undefined) return fail("not-found", "Output not kept");
+    const exitCode = findRun(asks, askId, kept.runId)?.exitCode;
+    context.send({ type: "operator.ask.result", requestId, result: { kind: "output", askId, ...kept, ...(exitCode === undefined ? {} : { exitCode }) } });
+  } };
+
+  const run: Extract<RouterDispositionTable["operator.ask.run"], { kind: "handler" }> = { kind: "handler", handle(message, context) {
+    const { requestId, askId } = message;
+    const fail = ({ code, message: text }: { code: ErrorMessage["code"]; message: string }) =>
+      context.send({ type: "error", requestId, code, message: text });
+    const db = database();
+    if (!live(context)) return fail(SIGN_IN);
+    if (db === undefined) return fail({ code: "internal", message: "Operator asks unavailable" });
+    const begun = beginRun(db, message);
+    if ("code" in begun) return fail(begun);
+    context.send({ type: "operator.ask.result", requestId, result: { kind: "run", askId, run: runView(begun.run) } });
+    const { command } = begun;
+    if (command !== undefined) start(begun.run, command, requestId, context);
+  } };
+
+  return { ...runs, dispositions: { "operator.ask.run": run, "operator.ask.output": output } };
 }

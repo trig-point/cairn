@@ -229,3 +229,13 @@ Claude Code 2.1.355 on a Mac in a throwaway Herdr session, read with `herdr pane
 | `claude-2.1.355-mac-compact-next-idle-ansi.txt` | idle, `auto-compact next` | true |
 | `claude-2.1.355-mac-compact-percent-idle-ansi.txt` | idle, `12% until auto-compact` | true |
 | `claude-2.1.355-mac-compact-percent-turn-ansi.txt` | a turn running, `12% until auto-compact` | true, as a turn without the notice reads |
+
+## Claude dialogs that need no question mark (CAI-2538)
+
+The trust and worktree screens were captured on 2026-12-25 from Claude Code 2.1.354 on Windows, in a throwaway repository and Herdr tab, with `herdr pane read <pane> --source visible` as plain text and with `--format ansi`. Rows above each dialog are cut, and the folder and worktree names are replaced. No work was given to Claude.
+
+| File | Screen | Expected |
+| --- | --- | --- |
+| `claude-2.1.354-windows-trust-*` | The start-up dialog in a folder that is not yet trusted | a question with the choices `No, exit` and `Yes, I trust this folder` |
+| `claude-2.1.354-windows-worktree-exit-*` | `/exit` in a `claude --worktree` session holding one uncommitted file | a question with the choices to keep or remove the worktree |
+| `claude-background-exit-plain.txt` | `/exit` while scheduled tasks are running; a real screen as recorded in the ticket, with the task names replaced | a question with three choices |

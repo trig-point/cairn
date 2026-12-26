@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import { externalRefSchema, type ExternalRef } from "@cairn/contract/tracked-work";
 import { BOARD_WINDOW_DAYS, type BoardList } from "@cairn/contract/tracked-work-page";
 
-export const BOARD_RECORD_KEEP_MS = 90 * 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+export const BOARD_RECORD_KEEP_MS = 90 * DAY_MS;
 
 /** A migration step of the tracked work store, so an edit here never reaches a store that already applied it. */
 export const BOARD_RECORD_TABLES = `
@@ -21,6 +22,23 @@ export const BOARD_RECORD_TABLES = `
   ) STRICT;
 `;
 
+/**
+ * The migration step after the board setting. An entry that ended before it has no reason. `last_pass_ms` keeps a commit that is still
+ * shown from being deleted and stored again as a new one.
+ */
+export const BOARD_EVIDENCE_TABLES = `
+  ALTER TABLE board_entries ADD COLUMN counted_ms INTEGER;
+  ALTER TABLE board_entries ADD COLUMN end_reason TEXT;
+  ALTER TABLE board_entries ADD COLUMN ended_after_gap INTEGER;
+  CREATE TABLE board_orders (
+    order_id INTEGER PRIMARY KEY, connection_id TEXT NOT NULL, external_id TEXT NOT NULL, at_ms INTEGER NOT NULL, setting INTEGER NOT NULL, ready TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX board_orders_by_project ON board_orders (connection_id, external_id, order_id);
+  CREATE TABLE board_commits (
+    pull_request TEXT NOT NULL, head TEXT NOT NULL, read_ms INTEGER NOT NULL, last_pass_ms INTEGER NOT NULL, PRIMARY KEY (pull_request, head)
+  ) STRICT;
+`;
+
 type AnswerFields = Readonly<Record<string, unknown>>;
 /** A `BoardAnswer` as stored. The names are plain text, because an old entry may hold a type that a later version no longer has. */
 type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: number | null }> & (
@@ -30,6 +48,13 @@ type StoredAnswer = Readonly<{ notJudged: readonly string[]; oldestReadMs: numbe
 export type BoardSubject = Readonly<{ kind: "ticket" | "project"; ref: ExternalRef }>;
 /** `ticketKey` is null for a project. `projects` are the tracked projects that hold the ticket, or the project itself. */
 export type BoardFinding = Readonly<{ subject: BoardSubject; ticketKey: string | null; projects: readonly ExternalRef[]; answer: StoredAnswer; firstSeenMs: number }>;
+const END_REASONS = ["another-answer", "no-answer", "ticket-ended", "ticket-left", "project-not-listed", "damaged"] as const;
+type EndReason = (typeof END_REASONS)[number];
+export type BoardEnd = Readonly<{ subject: BoardSubject; reason: Exclude<EndReason, "another-answer"> }>;
+/** A project's ready tickets, the first to start first. `issue` is null for a ticket that could not be judged. */
+export type ReadyOrder = readonly Readonly<{ task: string; ticket: string; issue: ExternalRef | null }>[] | "not-judged" | "no-plan";
+/** The last commit of an open pull request, with the time of the read that showed it. */
+type ShownCommit = Readonly<{ pullRequest: string; head: string; readMs: number }>;
 /**
  * One pass, written whole or not at all. `answers` holds only answers that count by now; one that is already the
  * subject's open entry adds no second one, only projects that the entry does not name yet. A subject in neither list keeps its entry, and `cleared` names causes.
@@ -37,11 +62,13 @@ export type BoardFinding = Readonly<{ subject: BoardSubject; ticketKey: string |
 export type BoardPass = Readonly<{
   atMs: number;
   /** The project looked at, and whether this pass goes on from its last one. Null when no project was looked at, which records no time. */
-  recorded: Readonly<{ project: ExternalRef; continues: boolean }> | null;
+  recorded: Readonly<{ project: ExternalRef; continues: boolean; order: ReadyOrder; commits: readonly ShownCommit[] }> | null;
   rulesVersion: number;
   setting: number;
   answers: readonly BoardFinding[];
-  ended: readonly BoardSubject[];
+  ended: readonly BoardEnd[];
+  /** The subjects whose entry ends in this pass, in either way, at an unknown time in a gap between two passes. Left out when there is none. */
+  afterGap?: readonly BoardSubject[];
   cleared: readonly string[];
 }>;
 /** `firstEntryId` names the first entry of a stop that came back without having been cleared; that one may be deleted by now. */
@@ -100,14 +127,28 @@ function checkedFinding(value: unknown): BoardFinding {
   };
 }
 
+function checkedOrder(value: unknown): ReadyOrder {
+  if (value === "not-judged" || value === "no-plan") return value;
+  return list(value, "order").map((ready) => {
+    const { task, ticket, issue } = fields(ready, "order");
+    return { task: text(task, "task"), ticket: text(ticket, "ticket of a task"), issue: issue === null ? null : checkedRef(issue, "issue of a task") };
+  });
+}
+
+const checkedCommit = (pullRequest: unknown, head: unknown, readMs: unknown): ShownCommit =>
+  ({ pullRequest: text(pullRequest, "pull request"), head: text(head, "commit"), readMs: whole(readMs, "read of a commit") });
+const checkedReason = (value: unknown): EndReason => END_REASONS.find((reason) => reason === value) ?? refuse("end reason");
+
 /** Throws a `BoardRecordError` for anything that could not be read back. */
 export function checkedPass(pass: BoardPass): BoardPass {
   return {
     atMs: whole(pass.atMs, "time"), rulesVersion: whole(pass.rulesVersion, "rules version"), setting: whole(pass.setting, "setting"),
-    recorded: pass.recorded === null ? null : { project: checkedRef(pass.recorded.project, "project"), continues: pass.recorded.continues },
+    recorded: pass.recorded === null ? null : { project: checkedRef(pass.recorded.project, "project"), continues: pass.recorded.continues, order: checkedOrder(pass.recorded.order),
+      commits: pass.recorded.commits.map(({ pullRequest, head, readMs }) => checkedCommit(pullRequest, head, readMs)) },
     // Through JSON first, so an answer compares as it will be read back.
     answers: pass.answers.map((finding) => checkedFinding(JSON.parse(JSON.stringify(finding)) as unknown)),
-    ended: pass.ended.map(checkedSubject),
+    ended: pass.ended.map(({ subject, reason }) => ({ subject: checkedSubject(subject), reason: checkedReason(reason) as BoardEnd["reason"] })),
+    afterGap: (pass.afterGap ?? []).map(checkedSubject),
     cleared: pass.cleared.map((cause) => text(cause, "cleared cause")),
   };
 }
@@ -150,10 +191,12 @@ const subjectValues = ({ kind, ref }: BoardSubject) => [kind, ref.connectionId, 
 const OPEN_OF_SUBJECT = "kind = ? AND connection_id = ? AND external_id = ? AND ended_ms IS NULL";
 
 /** Runs inside the caller's write transaction, with a pass from `checkedPass`. A throw must roll the whole pass back. */
-export function writePass(database: Database, { atMs, recorded, rulesVersion, setting, answers, ended, cleared }: BoardPass): void {
+export function writePass(database: Database, { atMs, recorded, rulesVersion, setting, answers, ended, afterGap = [], cleared }: BoardPass): void {
   // An open entry is never cleared, so ending a damaged one must not turn it into a cleared one.
-  const end = database.prepare(`UPDATE board_entries SET ended_ms = ?, cleared_ms = NULL WHERE ${OPEN_OF_SUBJECT}`);
-  for (const subject of ended) end.run(atMs, ...subjectValues(subject));
+  const update = database.prepare(`UPDATE board_entries SET ended_ms = ?, cleared_ms = NULL, end_reason = ?, ended_after_gap = ? WHERE ${OPEN_OF_SUBJECT}`);
+  const end = (subject: BoardSubject, endedMs: number, reason: EndReason) =>
+    update.run(endedMs, reason, Number(afterGap.some((other) => isDeepStrictEqual(other, subject))), ...subjectValues(subject));
+  for (const { subject, reason } of ended) end(subject, atMs, reason);
   for (const finding of answers) {
     const row = database.prepare(`SELECT * FROM board_entries WHERE ${OPEN_OF_SUBJECT}`).get(...subjectValues(finding.subject));
     const open = row === undefined ? undefined : entryOrDamage(row);
@@ -162,14 +205,21 @@ export function writePass(database: Database, { atMs, recorded, rulesVersion, se
       if (more.length > 0) database.prepare("UPDATE board_entries SET projects = ? WHERE entry_id = ?").run(JSON.stringify([...open.projects, ...more]), open.entryId);
       continue;
     }
-    end.run(finding.firstSeenMs, ...subjectValues(finding.subject));
-    insertEntry(database, finding, rulesVersion, setting);
+    end(finding.subject, finding.firstSeenMs, open === undefined || isRead(open) ? "another-answer" : "damaged");
+    insertEntry(database, finding, rulesVersion, setting, atMs);
   }
   for (const cause of cleared) {
     if (database.prepare("SELECT 1 FROM board_entries WHERE cause = ? AND ended_ms IS NULL").get(cause) !== undefined) refuse("clearing a stop that has not ended");
     database.prepare("UPDATE board_entries SET cleared_ms = ? WHERE cause = ? AND cleared_ms IS NULL").run(atMs, cause);
   }
-  if (recorded !== null) recordTime(database, recorded, atMs);
+  if (recorded !== null) {
+    recordTime(database, recorded, atMs);
+    recordOrder(database, recorded, setting, atMs);
+    // Written at most once a day, so a pass without a new commit nearly always changes nothing.
+    const store = database.prepare(`INSERT INTO board_commits VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET last_pass_ms = excluded.last_pass_ms
+      WHERE excluded.last_pass_ms >= last_pass_ms + ${DAY_MS}`);
+    for (const { pullRequest, head, readMs } of recorded.commits) store.run(pullRequest, head, readMs, atMs);
+  }
   deleteOld(database, atMs - BOARD_RECORD_KEEP_MS);
 }
 
@@ -178,13 +228,29 @@ function deleteOld(database: Database, beforeMs: number): void {
   database.prepare(`DELETE FROM board_entries WHERE ended_ms < ?
     AND NOT EXISTS (SELECT 1 FROM board_entries AS still WHERE still.cause = board_entries.cause AND still.ended_ms IS NULL)`).run(beforeMs);
   database.prepare("DELETE FROM board_recorded WHERE until_ms < ?").run(beforeMs);
+  // The last pass that saw a commit is up to a day later than its row says.
+  database.prepare("DELETE FROM board_commits WHERE last_pass_ms < ?").run(beforeMs - DAY_MS);
+  // The order in force when the 90 days begin stays, unless its project has no recorded time left.
+  database.prepare(`DELETE FROM board_orders WHERE at_ms < ? AND (
+    EXISTS (SELECT 1 FROM board_orders AS later WHERE later.connection_id = board_orders.connection_id AND later.external_id = board_orders.external_id
+      AND later.order_id > board_orders.order_id AND later.at_ms <= ?)
+    OR NOT EXISTS (SELECT 1 FROM board_recorded WHERE board_recorded.connection_id = board_orders.connection_id AND board_recorded.external_id = board_orders.external_id))`).run(beforeMs, beforeMs);
 }
 
-function insertEntry(database: Database, { subject, ticketKey, projects, answer, firstSeenMs }: BoardFinding, rulesVersion: number, setting: number): void {
+/** Compared as stored text, so a damaged row only differs. */
+function recordOrder(database: Database, { project, continues, order }: NonNullable<BoardPass["recorded"]>, setting: number, atMs: number): void {
+  const names = [project.connectionId, project.externalId] as const;
+  const ready = JSON.stringify(order);
+  const last = database.prepare("SELECT setting, ready FROM board_orders WHERE connection_id = ? AND external_id = ? ORDER BY order_id DESC LIMIT 1").get(...names);
+  if (continues && last?.setting === setting && last.ready === ready) return;
+  database.prepare("INSERT INTO board_orders (connection_id, external_id, at_ms, setting, ready) VALUES (?, ?, ?, ?, ?)").run(...names, atMs, setting, ready);
+}
+
+function insertEntry(database: Database, { subject, ticketKey, projects, answer, firstSeenMs }: BoardFinding, rulesVersion: number, setting: number, countedMs: number): void {
   const { cause = null, ...rest } = answer.kind === "stop" ? answer : { ...answer, cause: null };
-  database.prepare(`INSERT INTO board_entries (kind, connection_id, external_id, ticket_key, projects, answer, cause, rules_version, setting, first_seen_ms, first_entry_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(...subjectValues(subject), ticketKey, JSON.stringify(projects), JSON.stringify(rest), cause, rulesVersion, setting, firstSeenMs, firstUncleared(database, cause));
+  database.prepare(`INSERT INTO board_entries (kind, connection_id, external_id, ticket_key, projects, answer, cause, rules_version, setting, first_seen_ms, first_entry_id, counted_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(...subjectValues(subject), ticketKey, JSON.stringify(projects), JSON.stringify(rest), cause, rulesVersion, setting, firstSeenMs, firstUncleared(database, cause), countedMs);
 }
 
 function firstUncleared(database: Database, cause: string | null): number | null {
@@ -212,6 +278,36 @@ export function readBoardRecord(database: Database): BoardRecord {
     uncleared: entries.filter(({ answer, endedMs, clearedMs }) => answer.kind === "stop" && endedMs !== null && clearedMs === null),
     clearedCauses: new Set(entries.flatMap(({ answer, clearedMs }) => (answer.kind === "stop" && clearedMs !== null ? [answer.cause] : []))),
     unreadable: read.filter((entry): entry is UnreadableEntry => !isRead(entry)),
+  };
+}
+
+/** `endReason` is null while the entry is open. The other fields are null for what happened before the host kept them. */
+type EntryEvidence = Readonly<{ entryId: number; countedMs: number | null; endReason: EndReason | "unknown" | null; endedAfterGap: boolean | null }>;
+type OrderEvidence = Readonly<{ project: ExternalRef; atMs: number; setting: number; order: ReadyOrder }>;
+export type BoardEvidence = Readonly<{ entries: readonly EntryEvidence[]; orders: readonly OrderEvidence[]; commits: readonly ShownCommit[];
+  damaged: readonly Readonly<{ table: string; row: number; reason: string }>[] }>;
+
+/** What the host kept beside the entries, oldest first. An order holds until its project's next one, within its recorded time. */
+export function readBoardEvidence(database: Database): BoardEvidence {
+  const damaged: BoardEvidence["damaged"][number][] = [];
+  const readAll = <Read>(table: string, readRow: (row: Row) => Read): Read[] => database.prepare(`SELECT rowid AS row_number, * FROM ${table} ORDER BY rowid`).all().flatMap((row) => {
+    try {
+      return [readRow(row)];
+    } catch (error) {
+      damaged.push({ table, row: Number(row.row_number), reason: error instanceof Error ? error.message : String(error) });
+      return [];
+    }
+  });
+  return {
+    entries: readAll("board_entries", (row) => ({
+      entryId: whole(row.entry_id, "entry"), countedMs: wholeOrNull(row.counted_ms, "counting"),
+      endReason: row.end_reason !== null ? checkedReason(row.end_reason) : row.ended_ms === null ? null : "unknown",
+      endedAfterGap: row.ended_after_gap === null ? null : row.ended_after_gap === 1,
+    })),
+    orders: readAll("board_orders", (row) => ({ project: checkedRef({ connectionId: row.connection_id, externalId: row.external_id }, "project"), atMs: whole(row.at_ms, "time"),
+      setting: whole(row.setting, "setting"), order: checkedOrder(JSON.parse(String(row.ready))) })),
+    commits: readAll("board_commits", (row) => checkedCommit(row.pull_request, row.head, row.read_ms)),
+    damaged,
   };
 }
 

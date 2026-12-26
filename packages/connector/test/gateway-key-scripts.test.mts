@@ -9,11 +9,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, managedGatewayKeyOwner } from "@cairn/contract/fleet";
+import { GATEWAY_KEY_PLACEHOLDER_PREFIX, gatewayKeyName, isPlaceholderAccount, managedGatewayKeyOwner } from "@cairn/contract/fleet";
 import { CODEX_LB_KEYS_SCRIPT } from "../src/model-gateway/scripts/codex-lb-keys.ts";
 import { TEAMCLAUDE_KEYS_SCRIPT } from "../src/model-gateway/scripts/teamclaude-keys.ts";
 import { createClaudeAccounts } from "../src/uplink/claude-accounts.ts";
-import { isPlaceholderAccount, normalizeTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
+import { normalizeTeamClaudeUsage } from "../src/uplink/teamclaude-usage.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 

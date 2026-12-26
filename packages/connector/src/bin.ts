@@ -66,7 +66,7 @@ import {
   decodeUnixSocketPath,
   monotonicNowMs,
 } from "@cairn/herdr-client";
-import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError } from "./connector.ts";
+import { FleetConnector, dialTimeoutWithin, type ConnectorTerminalError, type FleetConnectorOptions } from "./connector.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
 import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr-restore-gate.ts";
 import { acquireNodeLock, type NodeLock } from "./actions/node-lock.ts";
@@ -91,6 +91,7 @@ import { createWindowsHarnessObserver, type WindowsHarnessPort } from "./windows
 import { resolveCodexHome, type CodexAppServer } from "./transcript/codex/app-server.ts";
 import { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
+import { transcriptMask } from "./transcript/mask.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
 import { createSessionLister } from "./sessions/index.ts";
 import { createSessionTokensReader } from "./sessions/tokens.ts";
@@ -441,7 +442,8 @@ export async function buildConnector(
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
-  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const openMask = transcriptMask([credential.secret], { path: connectorConfig.modelGateway?.clientKeyPath, onDiagnostic });
+  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const claudeSessionStatus = claudeSessionStatusReaderFor({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     platform: process.platform,
@@ -450,7 +452,7 @@ export async function buildConnector(
     heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
     onDiagnostic,
   });
-  const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic);
+  const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -813,7 +815,7 @@ export async function buildConnector(
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
     codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
-    geminiMode: () => fleetGateway.geminiMode(),
+    newGeminiStart: () => fleetGateway.newGeminiStart(process.platform),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -826,7 +828,7 @@ export async function buildConnector(
       },
       undefined, managed, requireGateway,
     )),
-    onFleetModelGateway: (fleet, geminiMode) => fleetGateway.acknowledged(fleet, geminiMode),
+    onFleetModelGateway: (fleet) => fleetGateway.acknowledged(fleet),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
@@ -842,6 +844,7 @@ export async function buildConnector(
             monotonicNowMs,
           ),
           onDiagnostic,
+          openMask,
           inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
           replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
         }),
@@ -940,7 +943,7 @@ export async function buildConnector(
         onDiagnostic: (message) => writeLine(process.stderr, message),
       }, entry),
     },
-  });
+  } satisfies FleetConnectorOptions & { newGeminiStart: FleetConnectorOptions["newGeminiStart"] });
   connectorHolder.connector = connector;
   if (publication.store !== undefined) operationStores.set(connector, publication.store);
   reportLockFailure?.();

@@ -2,6 +2,17 @@
 
 Settings, Providers, has a Gemini keys row. It adds a Google API key to the gateway and lists the keys the gateway holds. Open it signed in through Cloudflare Access, on a gateway set up with Gemini.
 
+## Sign in a Google account
+
+The Gemini accounts row signs a Google account in to the gateway. Press Add account, then Show link, and open the Google sign-in. Google's last page stays empty: copy its address, paste it and press Send address. The link works for 5 minutes.
+
+- "Already signed in" means the account you pasted was listed before.
+- Sign in again shows for an account that needs a sign-in or whose state is unknown.
+- "Google blocked it" has no sign-in again. You can remove the account.
+- Removing the last account stops Gemini through the gateway on every machine, unless the gateway holds a key.
+- "Not confirmed, check the list" means the answer was lost. Look at the list before you try again.
+- No key is offered while an account is listed.
+
 ## Add a key
 
 Paste the key into Google API key and press Add key. The page reads "Added" once the gateway lists it.
@@ -9,13 +20,15 @@ Paste the key into Google API key and press Add key. The page reads "Added" once
 - The list shows each key as a fingerprint, the same one `cairn model-gateway usage gemini` prints. It never shows the key.
 - A Google account does not serve `gemini-3.1-flash-lite-preview`.
 - "Already added" means the gateway holds this key.
+- "Remove the Google account first" means a Google account is signed in on the gateway. Cairn then adds no key. With a key stored, signing an account in is refused.
+- After the next `cairn install` run, an account also answers to the short names `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-helium` and `gemini-3.8-flash`.
 - "Not confirmed" means the list did not show the key yet. Check it before you paste again.
 - "Not added, try again" means the gateway was being changed.
 - "Turn off NODE_DEBUG to add keys" means Node's debug output is on, on the host.
 
 ## When there is no key field
 
-The row says why. "Add it on the gateway machine" means this page cannot send it: run `cairn model-gateway login gemini` there. That command also works at any time. With Node's debug output on at the gateway machine, the command refuses and names `NODE_DEBUG`: turn it off first.
+With a Google account listed, the field is simply not there and no reason is shown. While the account list is unavailable the field stays away too. Otherwise the row says why. "Add it on the gateway machine" means this page cannot send it: run `cairn model-gateway login gemini` there. That command also works whenever no Google account is signed in. With Node's debug output on at the gateway machine, the command refuses and names `NODE_DEBUG`: turn it off first.
 
 ## Paid OpenAI key
 

@@ -22,7 +22,7 @@ import { readOptionalText } from "./host-install-config.ts";
 import { isHerdrService, readInstallRecord, writeInstallRecord, type InstallRecord } from "./host-install-record.ts";
 import { cleanupHerdrSession, herdrDirectoryOfDefinition } from "./install-herdr-lanes.ts";
 import { keptDeployKeyLines, offMachineNotices } from "./uninstall-off-machine.ts";
-import { discoverGateway, GATEWAY_KEY_NOTICE } from "./uninstall-gateway.ts";
+import { discoverGateway, GATEWAY_KEY_NOTICE, heldCodexLogins } from "./uninstall-gateway.ts";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { clientKeyPath } from "./fleet-model-gateway.ts";
 import { githubOwnerRepositoryKey, parseGithubRepository } from "./backup/git.ts";
@@ -260,6 +260,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
   const kept = [...layout.kept];
+  for (const held of await heldCodexLogins(inputs.paths.cairnState, context.docker)) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }
@@ -671,7 +672,7 @@ async function recordlessCleanup(inputs: ArtifactInputs, context: UninstallConte
   const state = await planNamedState({ ...inputs, config: undefined, proofs }, context, [], marked);
   // The tools and bin folders this run executes from stay kept for the after-exit removal, even when the receipt names them.
   const afterExit = state.afterExit === undefined ? [] : [state.afterExit.tools, state.afterExit.bin];
-  state.kept.splice(0, state.kept.length, ...state.kept.filter((kept) => !receiptPaths.includes(kept.path) || inputs.proofs.has(kept.path) || afterExit.includes(kept.path) && kept.reason !== replayCheck));
+  state.kept.splice(0, state.kept.length, ...state.kept.filter((kept) => kept.volume !== undefined || !receiptPaths.includes(kept.path) || inputs.proofs.has(kept.path) || afterExit.includes(kept.path) && kept.reason !== replayCheck));
   if (!marked && inputs.standaloneCorpusHome === undefined) for (const path of [producer.key, producer.publicKey]) if (!inputs.proofs.has(path) && await entryAt(path) !== undefined) {
     const retained = await inputs.retained.protects(path);
     state.kept.push({ path, reason: retained ? "existing member data" : "nothing shows Cairn made this snapshot deploy key", removable: !retained });

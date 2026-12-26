@@ -4,6 +4,8 @@ export const GITHUB_API_ORIGIN = "https://api.github.com";
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
+/** Beside SOURCE_SHA.txt in a release: the address its installer bundle is downloaded from. */
+export const BOOTSTRAP_URL_FILE_NAME = "BOOTSTRAP_URL.txt";
 export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
 export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
 // Run 44674916462 spent about 21 ms per file reading 5,595 files. Allow 32 in flight to overlap those waits.

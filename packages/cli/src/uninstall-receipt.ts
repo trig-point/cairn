@@ -292,7 +292,7 @@ async function planPaths(loaded: LoadedReceipt, base: ReplayBase, entries: reado
   const notCreated: KeptPath[] = [];
   const paths = entries.filter((entry): entry is Entry<"folder" | "file"> => (entry.kind === "folder" || entry.kind === "file") && entry.path !== loaded.path);
   for (const entry of paths) {
-    if (await base.retained?.inside(entry.path)) continue;
+    if (await base.retained?.inside(entry.path) || base.kept.some((kept) => kept.volume !== undefined && kept.path === entry.path)) continue;
     if (entry.ownership !== "created") notCreated.push({ path: entry.path, reason: keptReason(entry.ownership) });
     if (entry.ownership === "pre-existing") continue;
     const outcome = await pathOutcome(entry, base, platform);

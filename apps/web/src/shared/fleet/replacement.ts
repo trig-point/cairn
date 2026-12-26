@@ -1,6 +1,6 @@
 import { sameLaunchSeat, type LaunchSeat } from "@cairn/contract";
 
-import { selectAgent } from "./derive.ts";
+import { machineRosterComplete, selectAgent } from "./derive.ts";
 import type { AgentRow, DepartedAgent, FleetSnapshot, SessionAgentRow } from "./model.ts";
 import { departureMatchesSelection, type AgentSelection } from "./selection.ts";
 
@@ -28,10 +28,28 @@ export function resolveAgentRoute(snapshot: FleetSnapshot, selection: AgentSelec
   const departures = snapshot.departures.filter((departure) => departureMatchesSelection(departure, selection));
   const [departure] = departures;
   if (departure === undefined) {
-    return successorNamingRoute(snapshot, selection);
+    const successor = successorNamingRoute(snapshot, selection);
+    return successor.kind === "not-found" ? returningSessionTarget(snapshot, selection) : successor;
   }
   // A bare session link that matches several launches names none of them, so it follows nothing.
   return departures.length === 1 ? followReplacement(snapshot, departure) : { kind: "departed", departure };
+}
+
+function returningSessionTarget(snapshot: FleetSnapshot, selection: AgentSelection): AgentRouteTarget {
+  const { machine, occurrenceId, sessionId, unreadable } = selection;
+  if (unreadable === true || machine === undefined || occurrenceId === undefined || !usableSessionId(sessionId)
+    || !machineRosterComplete(snapshot, machine)) {
+    return { kind: "not-found" };
+  }
+  const localRows = snapshot.agents.filter((row) => row.machine === machine);
+  if (localRows.some((row) => row.occurrenceId === occurrenceId)) {
+    return { kind: "not-found" };
+  }
+  const matches = localRows.filter((row): row is SessionAgentRow => row.sessionId === sessionId);
+  const [agent] = matches;
+  return agent !== undefined && matches.length === 1
+    ? { kind: "agent", agent, followed: true }
+    : { kind: "not-found" };
 }
 
 function followReplacement(snapshot: FleetSnapshot, routeDeparture: DepartedAgent): AgentRouteTarget {

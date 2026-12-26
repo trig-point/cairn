@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { teamClaudeVerdict, type KeyVerdict } from "@cairn/connector";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { findGatewayPin, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, isPaidKeyAccount, isPlaceholderAccount, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -45,11 +45,12 @@ const operation = process.argv[1];
   if (operation !== "status") return process.stdout.write(JSON.stringify({ ok: reply.ok && body.ok === true }));
   if (!reply.ok || !Array.isArray(body.accounts)) process.exit(2);
   process.stdout.write(JSON.stringify({ draining: body.drain?.draining, inFlight: body.drain?.inFlight,
-    accounts: body.accounts.map((account) => ({ name: String(account.name), state: String(account.status), disabled: account.disabled === true })) }));
+    accounts: body.accounts.map((account) => ({ name: String(account.name), state: String(account.status), type: String(account["type"]), disabled: account.disabled === true })) }));
 })().catch(() => process.exit(2));
 `;
 
-type TeamClaudeStatus = Readonly<{ draining?: boolean; inFlight?: number; accounts: readonly GatewayMoveAccount[] }>;
+/** `accounts` is every row, and what a move compares; `own` leaves out the placeholder and paid keys, for the printed number. */
+type TeamClaudeStatus = Readonly<{ draining?: boolean; inFlight?: number; accounts: readonly GatewayMoveAccount[]; own: readonly GatewayMoveAccount[] }>;
 type GatewayKeyProbe = (port: number, key: string, timeoutMilliseconds: number) => Promise<KeyVerdict>;
 
 export type GatewayUpdateContext = Readonly<{
@@ -184,7 +185,7 @@ async function prepare(run: MoveRun, oldId: string, pin: Readonly<{ reference: s
   });
   await removeHelper(run);
   const status = await readStatus(run.context.adapter, oldId);
-  if (status === undefined || status.accounts.length === 0) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
+  if (status === undefined) throw new MoveProblem("The TeamClaude accounts could not be read; nothing changed.");
   const wrong = await installWait(run, "checking TeamClaude's port", run.clock, () => keyVerdict(run, wrongKey()));
   const move: GatewayMove = { step: "draining", oldId, oldImage: pin.reference, oldDigest: pin.repoDigest,
     newImage: current.reference, newDigest: current.repoDigest, accounts: status.accounts, keyRequired: wrong === "rejected" };
@@ -316,7 +317,6 @@ function checkAccounts(before: readonly GatewayMoveAccount[], now: readonly Gate
     const [found] = unmatched.splice(index, 1);
     if (found!.state === "error" && account.state !== "error") throw new AccountProblem("A TeamClaude account newly fails.");
   }
-  if (!now.some((account) => account.state !== "error" && !account.disabled)) throw new AccountProblem("No TeamClaude account is usable.");
 }
 
 const wrongKey = () => `cairn-wrong-${randomUUID()}`;
@@ -365,7 +365,11 @@ async function removeOld(run: MoveRun, move: GatewayMove): Promise<number> {
     return 1;
   }
   await save(run, undefined);
-  run.context.print(`TeamClaude now runs ${version(move.newImage)} with ${move.accounts.length} accounts.`);
+  // The saved list also holds rows that are not Claude accounts, so the number is read from the server. The update is done whether or not it can be.
+  const count = await installWait(run, "counting TeamClaude accounts", run.clock, async () => (await readStatus(adapter, move.newId!))?.own.length)
+    .catch((error: unknown) => error);
+  const holds = typeof count !== "number" ? "." : count === 0 ? ". It has no account yet." : ` with ${count} account${count === 1 ? "" : "s"}.`;
+  run.context.print(`TeamClaude now runs ${version(move.newImage)}${holds}`);
   return 0;
 }
 
@@ -546,8 +550,10 @@ async function control(adapter: ModelGatewayDockerAdapter, id: string, operation
 async function readStatus(adapter: ModelGatewayDockerAdapter, id: string): Promise<TeamClaudeStatus | undefined> {
   const body = await runControl(adapter, id, "status");
   if (body === undefined || !Array.isArray(body.accounts)) return undefined;
-  const status = body as unknown as TeamClaudeStatus;
-  return { ...status, accounts: status.accounts.map((account) => ({ ...account, name: createHash("sha256").update(account.name).digest("hex") })) };
+  // The placeholder and paid keys are told apart here, while the name is still readable.
+  const rows = (body.accounts as (GatewayMoveAccount & Record<string, unknown>)[]).map((row) => ({ own: !isPlaceholderAccount(row) && !isPaidKeyAccount(row),
+    account: { name: createHash("sha256").update(row.name).digest("hex"), state: row.state, disabled: row.disabled } }));
+  return { ...body as unknown as TeamClaudeStatus, accounts: rows.map((row) => row.account), own: rows.filter((row) => row.own).map((row) => row.account) };
 }
 
 async function runControl(adapter: ModelGatewayDockerAdapter, id: string, operation: string): Promise<Readonly<Record<string, unknown>> | undefined> {

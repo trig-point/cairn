@@ -41,7 +41,7 @@ import {
   type TrackedState,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
-import { BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardList, readBoardRecord, writePass, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
+import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardEvidence, readBoardList, readBoardRecord, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
@@ -223,6 +223,7 @@ export const MIGRATIONS = [
   BOARD_RECORD_TABLES,
   `CREATE TABLE board_settings (sequence INTEGER PRIMARY KEY, projects TEXT NOT NULL, project_limit INTEGER NOT NULL,
     operator_from_round INTEGER NOT NULL, set_at TEXT NOT NULL, set_by TEXT NOT NULL) STRICT`,
+  BOARD_EVIDENCE_TABLES,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -553,6 +554,10 @@ export class TrackedWorkStore {
 
   public boardRecord(): BoardRecord {
     return readBoardRecord(this.#database);
+  }
+
+  public boardEvidence(): BoardEvidence {
+    return readBoardEvidence(this.#database);
   }
 
   /** The next steps and stops of the projects the board setting names, or of one tracked project. Throws when the record cannot be read. */

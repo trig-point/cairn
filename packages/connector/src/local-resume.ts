@@ -23,6 +23,8 @@ export type LocalResume = Readonly<{
   priorProcess?: ProcessIdentity;
   /** Start nothing where the CLI would stop to ask. Set in process only; the local socket refuses it. */
   unasked?: true;
+  /** Asked right before the start is typed; false refuses it. */
+  stillFree?: () => Promise<boolean>;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
 }>;
@@ -42,9 +44,13 @@ export class LocalResumeRefusal extends Error {
   /** The CLI would have stopped to ask the operator, so nothing was started. */
   public readonly asks: boolean;
   public readonly paid: boolean;
+  /** The refusal's own sentence, where it carried one. */
+  public readonly refusalCause: string | undefined;
 
-  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false, final = false, asks = false, paid = false) {
+  public constructor(message: string, code: UplinkRefusalCode, unwritten: boolean, routeMissing = false, final = false, asks = false, paid = false,
+    refusalCause?: string) {
     super(message);
+    this.refusalCause = refusalCause;
     this.code = code;
     this.unwritten = unwritten;
     this.routeMissing = routeMissing;

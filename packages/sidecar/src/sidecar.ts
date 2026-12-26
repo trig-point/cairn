@@ -5,7 +5,6 @@ import { createLaneTemplatesHandler } from "./lane-templates.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { providerKeysRoute, type ProviderKeysDispatch } from "./provider-keys.ts";
-import { createProviderSettingsHandler, type ProviderSettingsPaths } from "./provider-settings.ts";
 import { createLinearTeamKeysHandler } from "./linear-team-keys.ts";
 import { createRepositoryLayoutHandler, createRepositoryMapHandler, createRepositoryOnboardingHandler, type RepositoryLayoutSave, type RepositoryMapRead } from "./architecture-map-route.ts";
 import type { OnboardingStarts } from "./architecture-onboarding.ts";
@@ -135,7 +134,6 @@ export type StartSidecarOptions = Readonly<{
   githubAccess?: GitHubAccessRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
-  providerSettingsPaths?: ProviderSettingsPaths | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerKeys?: Readonly<{ dispatch: ProviderKeysDispatch; onDiagnostic: (message: string) => void }> | undefined;
@@ -181,8 +179,6 @@ export async function startSidecar(
   const accessVerifier = buildAccessVerifier(validatedConfig, options.accessKeySet);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
-  const providerSettings = options.providerSettingsPaths === undefined ? undefined
-    : createProviderSettingsHandler(validatedConfig, options.providerSettingsPaths, accessVerifier);
   const providerAccounts = options.providerAccounts === undefined ? undefined
     : createProviderAccountsHandler(validatedConfig, options.providerAccounts.dispatch, accessVerifier, options.providerAccounts.onDiagnostic);
   const providerEndpoints = options.providerEndpoints === undefined ? undefined
@@ -258,7 +254,6 @@ export async function startSidecar(
     }
     if (options.githubAccess?.handleHttp(request, response, accessVerifier) === true) return;
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
-    if (providerSettings?.(request, response) === true) return;
     if (providerAccounts?.(request, response) === true) return;
     if (providerEndpoints?.(request, response) === true || providerKeys(request, response)) return;
     if (recentLanes?.(request, response) === true) return;

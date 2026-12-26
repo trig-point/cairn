@@ -17,7 +17,7 @@ export const reasonText: Record<ProviderAccountsUnavailable, string | null> = {
   "no-login": null,
   "wrong-machine": "usage is read from another machine",
   "port-mismatch": "usage port differs from codex-lb",
-  "login-file-unusable": "login file unusable",
+  "login-file-unusable": "no usable codex-lb login",
   "authentication-failed": "login refused",
   "read-failed": "read failed",
   "too-large": "too many accounts",
@@ -61,7 +61,7 @@ function signInNotice(op: Start["op"], result: ProviderAccountsResult | undefine
 export type Open = Readonly<{ handle: string; op: ProviderAccountsWrite["op"] }>;
 
 export function AccountActions({ balancer, account, name, open, pending, starting, onOpen, onWrite, onSignIn }: Readonly<{
-  balancer: "claude" | "codex"; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
+  balancer: "claude" | "codex" | "gemini"; account: ProviderAccount; name: string; open: Open | undefined; pending: boolean; starting: boolean;
   onOpen: (open: Open | undefined) => void; onWrite: (request: ProviderAccountsWrite) => void; onSignIn: () => void;
 }>): React.JSX.Element {
   const { handle } = account;
@@ -71,7 +71,7 @@ export function AccountActions({ balancer, account, name, open, pending, startin
       const value = new FormData(event.currentTarget).get("label");
       const label = typeof value === "string" ? value.trim() : "";
       if (label === account.displayLabel) return onOpen(undefined);
-      if (label !== "") onWrite({ balancer, op: "rename", handle, label });
+      if (label !== "" && balancer !== "gemini") onWrite({ balancer, op: "rename", handle, label });
     };
     return (
       <form className="grid gap-2" onSubmit={rename}>
@@ -84,11 +84,11 @@ export function AccountActions({ balancer, account, name, open, pending, startin
   return (
     <>
       {confirming ? <p className="m-0 break-words">Remove {name}?</p> : null}
-      {account.accountState === "sign-in-required" && !confirming ? (
+      {(account.accountState === "sign-in-required" || (balancer === "gemini" && account.accountState === "unknown")) && !confirming ? (
         <Button type="button" variant="outline" className="w-fit" disabled={pending || starting} onClick={onSignIn}>Sign in again</Button>
       ) : null}
       <RowActions confirming={confirming} pending={pending || starting} replaceLabel="Rename"
-        onReplace={() => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
+        onReplace={balancer === "gemini" ? undefined : () => onOpen({ handle, op: "rename" })} onRemove={() => onOpen({ handle, op: "remove" })}
         onConfirm={() => onWrite({ balancer, op: "remove", handle })} onCancel={() => onOpen(undefined)} />
     </>
   );
@@ -97,15 +97,18 @@ export function AccountActions({ balancer, account, name, open, pending, startin
 export type Shown = Map<string, Readonly<{ name: string | null; text: string }>>;
 
 /**
- * No two rows show the same text, and a row keeps its text while its handle and name last: an unnamed row, or one
- * whose name another row holds, carries the start of its handle.
+ * No two rows show the same text. A row keeps its text while its handle and name last and no other row holds it: an
+ * unnamed row, or one whose name another row holds, carries the start of its handle.
  */
 export function labels(accounts: readonly ProviderAccount[], shown: Shown): readonly string[] {
+  const taken = new Set<string>();
+  // A row that was alone on the page can have kept the same text as one that was away then.
   const kept = accounts.map(({ handle, displayLabel }) => {
     const before = shown.get(handle);
-    return before?.name === displayLabel ? before.text : undefined;
+    if (before?.name !== displayLabel || taken.has(before.text)) return undefined;
+    taken.add(before.text);
+    return before.text;
   });
-  const taken = new Set(kept.filter((text) => text !== undefined));
   let shortest = 4;
   while (new Set(accounts.map(({ handle }) => handle.slice(0, shortest))).size < accounts.length) shortest += 1;
   return accounts.map(({ handle, displayLabel }, index) => {

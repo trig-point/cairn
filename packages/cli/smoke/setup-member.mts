@@ -8,8 +8,6 @@ import { runSetupCommand } from "../src/setup-command.ts";
 import { encodeSetupJoin } from "../src/setup-join.ts";
 import { HumanStepRequired } from "../src/setup-handoffs.ts";
 import { checkSetupReadiness } from "../src/setup-readiness.ts";
-import { createSetupGatewaySignIn } from "../src/setup-gateway-sign-in.ts";
-import { runSetupSteps } from "../src/setup-runner.ts";
 import { emitHelperRun } from "../src/command-telemetry.ts";
 
 const started = process.hrtime.bigint();
@@ -48,13 +46,6 @@ try {
     console.log(JSON.stringify({ check: "docker", ...docker }));
     if (docker.state !== "done-and-ours") { exitCode = 3; throw new HumanStepRequired(docker.reason); }
   }
-  const gateway = createSetupGatewaySignIn({ print: line => console.log(line), interactive: false, applies: () => true,
-    check: () => Promise.resolve({ state: "done-and-ours" }), install: () => assert.fail("Provider sign-in must not start") });
-  const handoff = await runSetupSteps([gateway.step], { answers: {}, environment, platform: process.platform, repositoryRoot: root }, { isTTY: false, print: line => console.log(line) });
-  assert.equal(handoff.exitCode, 3);
-  assert.equal(handoff.stepId, "gateway-sign-in");
-  assert.equal(handoff.reason, "Sign in to the model gateway in a terminal.");
-  console.log(JSON.stringify({ gatewayTTYHandoff: true, providerSignInStarted: false }));
   console.log(JSON.stringify({ memberAdmission: "not-run", reason: "No test host supplied" }));
   exitCode = 0;
 } finally {
