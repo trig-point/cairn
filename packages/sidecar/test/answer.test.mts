@@ -971,6 +971,16 @@ const QUEUED_LONG_OPTIONS = [
 ];
 const QUEUED_SHORT_COLLAPSED = readPromptFixture("codex-0.162.1-queued-question-collapsed-plain.txt");
 const QUEUED_FOOTER_ONLY = readPromptFixture("codex-0.162.1-windows-queued-question-footer-only-plain.txt");
+
+void test("a folded Codex question survives the spinner frame and changing heading", () => {
+  const activeRow = readPromptFixture("codex-0.179.0-working-plain.txt")
+    .split(/\r?\n/u).find((row) => row.startsWith("◦ Working"));
+  assert.ok(activeRow);
+  const screen = QUEUED_FOOTER_ONLY.replace(/^• (?:Working|Waiting for background terminal) \([^\n]+$/mu,
+    activeRow.replace("Working", "Mapping the app structure"));
+  assert.notEqual(screen, QUEUED_FOOTER_ONLY);
+  assert.deepEqual(parseInteraction(screen, "codex"), parseInteraction(QUEUED_FOOTER_ONLY, "codex"));
+});
 const QUEUED_WINDOWS_OPEN = readPromptFixture("codex-0.162.1-windows-queued-question-open-plain.txt");
 
 void test("both ticking footer rows preserve the question identity, including the background terminal suffix", () => {

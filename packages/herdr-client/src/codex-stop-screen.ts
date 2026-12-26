@@ -5,13 +5,14 @@ export const CODEX_QUEUE_COUNT_PATTERN = new RegExp(String.raw`^\? 1 question(?:
 export const CODEX_QUEUE_OPEN_HINT_PATTERN = /^(?:⇧|shift\+)← to answer$/u;
 export const CODEX_QUEUE_SUBMIT_PATTERN = /^enter submit (?:⌃|ctrl\+)\] skip (?:⇧|shift\+)→ main prompt$/u;
 export const CODEX_STATUS_PARAGRAPH_PATTERN = new RegExp(
-  String.raw`^\u2022 (?:Working|Waiting for background terminal) \(${CODEX_ELAPSED_SOURCE} \u2022 esc to interrupt\)`,
+  String.raw`^\S.*? \(${CODEX_ELAPSED_SOURCE} \u2022 esc to interrupt\)(?:$| · )`,
   "u",
 );
 export const CODEX_APPROVAL_FOOTER = "Press enter to confirm or esc to cancel";
 
 export function readCodexStopScreen(lines: readonly string[]): "approval" | "question" | "menu" | "working" | "unclear" {
-  const rows = lines.map((line) => line.trim().replace(/\s+/gu, " ")).filter(Boolean);
+  const painted = lines.map((line) => line.trimEnd());
+  const rows = painted.map((line) => line.trim().replace(/\s+/gu, " ")).filter(Boolean);
   const bottom = rows.at(-1) ?? "";
   if (bottom === CODEX_APPROVAL_FOOTER) return "approval";
   if (CODEX_QUEUE_SUBMIT_PATTERN.test(bottom) || CODEX_WIDGET_SUBMIT_PATTERN.test(bottom)) return "question";
@@ -19,10 +20,13 @@ export function readCodexStopScreen(lines: readonly string[]): "approval" | "que
   if (queue >= 0 && CODEX_QUEUE_COUNT_PATTERN.test(rows[queue + 1] ?? "")
     && CODEX_QUEUE_OPEN_HINT_PATTERN.test(rows[queue + 2] ?? "")) return "question";
 
-  const prompt = rows.findLastIndex((row) => row.startsWith("\u203a"));
-  const status = rows.findLastIndex((row) => CODEX_STATUS_PARAGRAPH_PATTERN.test(row));
-  if (prompt < 0 || status < 0 || prompt <= status) return "unclear";
-  const activeRows = rows.slice(status + 1);
+  const prompt = painted.findLastIndex((row) => row.startsWith("\u203a"));
+  if (prompt < 0) return "unclear";
+  const abovePrompt = painted.slice(0, prompt);
+  const statusEnd = abovePrompt.findLastIndex((row) => row !== "" && !/^─{10,}$/u.test(row));
+  const beforeStatus = abovePrompt.slice(0, statusEnd + 1).findLastIndex((row) => row === "");
+  const status = beforeStatus + 1;
+  const activeRows = rows.slice(rows.findLastIndex((row) => row.startsWith("\u203a")));
   if (activeRows.some((row) => /^(?:›\s*\d+[.)]\s|\/\S+\s{1,})|\b(?:esc to cancel|enter to select)\b/iu.test(row))) return "menu";
-  return "working";
+  return CODEX_STATUS_PARAGRAPH_PATTERN.test(painted[status] ?? "") ? "working" : "unclear";
 }

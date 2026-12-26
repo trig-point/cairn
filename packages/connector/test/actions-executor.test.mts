@@ -5474,6 +5474,8 @@ const stopCases = [
   { title: "Claude stops while a prompt is queued", kind: "claude", screen: claudeStopFixture("queued-while-busy"), writes: true },
   { title: "Claude stops with bare composer rules", kind: "claude", screen: claudeStopFixture("bare-composer-rules"), writes: true },
   { title: "Codex sends one Esc", kind: "codex", screen: codexWorking, writes: true, after: codexApproval, notice: "An approval is open" },
+  { title: "Codex stops during the hollow spinner frame", kind: "codex", screen: codexStopFixture("codex-0.179.0-working-plain"), writes: true },
+  { title: "Codex stops with a changing status heading", kind: "codex", screen: codexWorking.replace("• Working", "◦ Mapping the app structure"), writes: true },
   { title: "Codex stops with a multiline draft", kind: "codex", screen: codexWorkingWithDraft, writes: true },
   { title: "Claude approval stays open", kind: "claude", screen: "Do you want to proceed?\nEsc to cancel", refusal: "stop-approval-open" },
   { title: "Claude question stays open", kind: "claude", screen: "Which option?\nEnter to select", refusal: "stop-question-open" },
