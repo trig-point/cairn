@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import type { Readable } from "node:stream";
 
 import { resolveCommandLaunch } from "./command-launch.mts";
@@ -21,11 +21,19 @@ function nodeBehindShim(shim: string): { command: string; args: string[] } | und
   return line === null ? undefined : { command: line[1]!, args: [...line[2]!.split(" ").filter(Boolean), line[3]!] };
 }
 
+// The hook runs in the repository's folder, where a bare name could find a file first.
+const systemProgram = (name: string): string | undefined => {
+  const root = process.env["SystemRoot"];
+  return root ? win32.join(root, "System32", name) : undefined;
+};
+
 // Git outlives no notice here and `sh` waits on: only WMI names `sh`'s parent without another PowerShell start.
 function parentOf(pid: number, folder: string): number | undefined {
   const script = join(folder, "parent.js");
+  const host = systemProgram("cscript.exe");
   writeFileSync(script, 'var rows = new Enumerator(GetObject("winmgmts:").ExecQuery("SELECT ParentProcessId FROM Win32_Process WHERE ProcessId=" + WScript.Arguments(0)));\nif (!rows.atEnd()) WScript.Echo(rows.item().ParentProcessId);\n');
-  const found = Number(spawnSync("cscript.exe", ["//nologo", "//E:JScript", script, String(pid)], { encoding: "utf8", timeout: 10_000, windowsHide: true }).stdout);
+  const found = host === undefined ? 0
+    : Number(spawnSync(host, ["//nologo", "//E:JScript", script, String(pid)], { encoding: "utf8", timeout: 10_000, windowsHide: true }).stdout);
   if (found > 0) return found;
   process.stderr.write("pre-push: cannot find git's process; a killed git will not end this check\n");
   return undefined;
@@ -79,8 +87,9 @@ export async function runWindowsGate(
     const end = (reason: string): void => {
       reject(new Error(reason));
       // The whole tree, for a `task-ledger` behind cmd.exe; its job then takes the check with it.
-      if (inPlace === undefined) child.kill();
-      else spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true });
+      const taskkill = inPlace === undefined ? undefined : systemProgram("taskkill.exe");
+      if (taskkill === undefined) child.kill();
+      else spawnSync(taskkill, ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true });
     };
     const arm = (): void => { deadline = setTimeout(end, ceilingMilliseconds, "Turbo exceeded the pre-push hang ceiling"); };
     if (askers.length > 0) watch = setInterval(() => {
@@ -95,6 +104,10 @@ export async function runWindowsGate(
     }, START_CHECK_MILLISECONDS);
     child.once("error", reject);
     child.once("exit", () => {
+      // Its number is free again from here, so nothing may end a tree by it.
+      clearTimeout(deadline);
+      clearInterval(started);
+      clearInterval(watch);
       // A descendant can keep the pipe open after the child exits.
       drain = setTimeout(() => reject(new Error("Turbo stdout stayed open after exit")), STDOUT_DRAIN_MILLISECONDS);
     });

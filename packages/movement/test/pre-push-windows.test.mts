@@ -88,7 +88,8 @@ void test("the Windows gate fails when a descendant keeps Turbo stdout open", (c
   const hook = fileURLToPath(new URL("../../../.githooks/pre-push-gate.mts", import.meta.url));
   const result = runHook(process.execPath, ["--import", platform, hook], {
     ...process.env, npm_execpath: fixture, TURBO_CACHE_DIR: directory, HOME: directory,
-    PATH: withoutLedger(process.env.PATH ?? ""),
+    // One folder: on Linux the real PATH is colon-separated, which a pretended Windows reads as one name.
+    PATH: dirname(process.execPath),
   });
   assert.ok(existsSync(pidFile), result.stderr);
   assert.ifError(result.error);
@@ -183,11 +184,17 @@ void test("a killed git ends a push that waits in line, although its sh lives on
   const [sh, git] = readFileSync(earlier.at("waiter"), "utf8").split(" ").map(Number) as [number, number];
 
   const f = ledgerFixture(context, "");
+  // The watch looks at a process with signal 0, so its looks at git can be counted.
+  const signals = context.mock.method(process, "kill");
+  const looks = (): number => signals.mock.calls.filter((call) => call.arguments[0] === git && call.arguments[1] === 0).length;
+  let ended = false;
   const refused = assert.rejects(
-    runWindowsGate(["turbo"], { ...f.environment, CAIRN_PUSH_CALLER: String(sh) }, drain),
+    runWindowsGate(["turbo"], { ...f.environment, CAIRN_PUSH_CALLER: String(sh) }, drain).finally(() => { ended = true; }),
     /the push that asked for this check has ended/u,
   );
   await f.appears("waiter");
+  await until(context, () => ended || looks() >= 2);
+  assert.equal(ended, false, "a living git was taken for a dead one");
   process.kill(git);
   await refused;
   await left;
