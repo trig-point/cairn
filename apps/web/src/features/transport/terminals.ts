@@ -4,7 +4,7 @@ import { PaneRecentStore } from "../recent-history/index.ts";
 import { createClientRequestId } from "./hello.ts";
 
 /** Longer than the sidecar's own open and list deadlines, so its answer arrives first. */
-const REPLY_WAIT_MS = 30_000;
+export const REPLY_WAIT_MS = 30_000;
 
 export function createTerminalTransport(send: (text: string) => boolean) {
   const listeners = new Set<() => void>();
