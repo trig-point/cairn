@@ -4,7 +4,7 @@
  * run store closes itself in @cairn/mcp-research's copy; reaching it from here would invert the
  * dependency direction.
  */
-import {mkdtempSync, rmSync} from "node:fs";
+import {mkdtempSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterAll, afterEach, beforeEach, expect, vi} from "vitest";
@@ -62,5 +62,4 @@ afterEach(() => {
 afterAll(() => {
   // Windows cannot delete the vector cache under runStoreDir while a test's handle is still open.
   closeVecStore();
-  rmSync(runStoreDir, {recursive: true, force: true});
 });

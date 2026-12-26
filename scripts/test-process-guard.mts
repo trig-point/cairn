@@ -9,15 +9,15 @@
  * excluding any synchronous start that timed out.
  */
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, win32 } from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 import { inheritedModuleCachePath } from "../packages/host-service/src/windows-child-environment.ts";
 import { HOME_VARIABLES } from "../test-support/home-variables.mts";
+import { createRunDirectory, removeRunDirectory, runTempEnvironment } from "../test-support/test-run-temp.mts";
 
 const GUARDED_PROGRAMS = ["docker", "launchctl", "systemctl", "gh"] as const;
 const GUARD_EXIT_CODE = 97;
@@ -81,7 +81,7 @@ function installGuard(): { directory: string; created: boolean } {
     if (process.platform !== "win32") prependPath(inherited);
     return { directory: inherited, created: false };
   }
-  const directory = mkdtempSync(join(tmpdir(), "cairn-test-guard-"));
+  const directory = createRunDirectory();
   if (process.platform !== "win32") {
     for (const program of GUARDED_PROGRAMS) {
       const shim = join(directory, program);
@@ -307,6 +307,7 @@ if (process.platform === "win32" && fixtureGitDirectory !== undefined) {
 }
 for (const name of [...process.env.NODE_TEST_CONTEXT === "child-v8" ? ["CAIRN_NIGHTLY_FAILURES_FILE"] : [], "HERDR_SOCKET_PATH", "HERDR_CLIENT_SOCKET_PATH", "HERDR_CONFIG_PATH"]) delete process.env[name];
 const { directory, created } = installGuard();
+Object.assign(process.env, runTempEnvironment(directory));
 const logName = `calls-${process.pid}.log`;
 const log = join(directory, logName);
 writeFileSync(log, "");
@@ -345,6 +346,5 @@ process.on("exit", () => {
   }
   for (const name of names) if (CALL_LOG.test(name) && name !== logName) report(join(directory, name), `a guarded process (${name})`, true);
   report(join(directory, UNOWNED_LOG), "a process outside any test file", false);
-  // A process ended just above this listener can hold a file for a moment on Windows.
-  rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  removeRunDirectory(directory);
 });

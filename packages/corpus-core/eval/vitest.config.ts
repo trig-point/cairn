@@ -13,6 +13,7 @@ export default defineConfig({
 		maxWorkers: readTestConcurrency(),
 		...vitestShard(["eval/**/*.test.ts"]),
 		setupFiles: ["./vitest.setup.ts"],
+		globalSetup: "../../test-support/test-run-temp.mts",
 		hookTimeout: CORPUS_CORE_TEST_HANG_CEILING_MS,
 		testTimeout: readTestTimeout(),
 		coverage: vitestCoverage("eval", ["src", "eval"]),

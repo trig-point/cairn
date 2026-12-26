@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test, { afterEach, beforeEach, describe } from "node:test";
@@ -16,21 +16,58 @@ function launching(program: string, ...argumentLists: string[][]): string {
 }
 
 /** Runs one test file under "node --test" with the guard, as a package script does. */
-function runTestFile(source: string) {
+function runTestFile(source: string, prepare?: (directory: string) => void) {
   const directory = mkdtempSync(join(tmpdir(), "cairn-guard-runner-"));
   try {
     const probe = join(directory, "probe.test.mjs");
     writeFileSync(probe, source);
+    prepare?.(directory);
     const environment: NodeJS.ProcessEnv = { ...process.env };
     delete environment["CAIRN_TEST_PROCESS_GUARD_DIR"];
     delete environment["CAIRN_TEST_PROCESS_GUARD_LOG"];
     delete environment["NODE_TEST_CONTEXT"];
+    Object.assign(environment, { TEMP: directory, TMP: directory, TMPDIR: directory });
     const run = spawnSync(process.execPath, ["--import", guard, "--test", "--test-reporter=spec", probe], { cwd: directory, env: environment, encoding: "utf8", windowsHide: true });
-    return { status: run.status, output: `${run.stdout}\n${run.stderr}` };
+    return { status: run.status, output: `${run.stdout}\n${run.stderr}`, remaining: readdirSync(directory).filter((name) => name !== "probe.test.mjs") };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+void test("a test temp folder disappears when the run ends", () => {
+  const run = runTestFile(`
+    import { mkdtempSync } from "node:fs";
+    import { tmpdir } from "node:os";
+    import { join } from "node:path";
+    import test from "node:test";
+    test("leaves a fixture for the runner", () => {
+      mkdtempSync(join(tmpdir(), "fixture-"));
+    });
+  `);
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.remaining, []);
+});
+
+void test("the next run removes only stale guard directories", () => {
+  const fresh = "cairn-test-guard-Fresh1";
+  const lookalike = "cairn-test-guard-Wrong12";
+  const stale = "cairn-test-guard-Stale1";
+  const link = "cairn-test-guard-Link01";
+  const file = "cairn-test-guard-File01";
+  const run = runTestFile('import test from "node:test"; test("starts the runner", () => {});', (directory) => {
+    const old = new Date(0);
+    const target = join(directory, lookalike);
+    mkdirSync(target);
+    mkdirSync(join(target, stale));
+    mkdirSync(join(directory, fresh));
+    mkdirSync(join(directory, stale));
+    writeFileSync(join(directory, file), "");
+    symlinkSync(target, join(directory, link), "junction");
+    for (const path of [target, join(target, stale), join(directory, stale), join(directory, file)]) utimesSync(path, old, old);
+  });
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.remaining.sort(), [fresh, lookalike, link, file].sort());
+});
 
 /** Runs a probe file under its own guard, as a test file runs under `node --test --import`. */
 function runProbe(source: string) {

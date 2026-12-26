@@ -11,6 +11,7 @@ export default defineConfig({
 		maxWorkers: readTestConcurrency(),
 		...vitestShard(["src/**/*.test.ts", "build/**/*.test.ts"]),
 		setupFiles: ["./vitest.setup.ts"],
+		globalSetup: "../../test-support/test-run-temp.mts",
 		testTimeout: readTestTimeout(),
 		coverage: vitestCoverage("unit", ["src", "build"]),
 		...vitestFileReport("unit"),
