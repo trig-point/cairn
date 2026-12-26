@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createElement, type ComponentType } from "react";
 import test, { after, before, type TestContext } from "node:test";
 
-import type { FleetRailGroupsRequestMessage, ServerMessage } from "@cairn/contract";
+import type { FleetRailGroupsRequestMessage, FleetRailGroupsSnapshotMessage, ServerMessage } from "@cairn/contract";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright";
 
 import { renderToStaticMarkup } from "react-dom/server";
@@ -215,7 +215,7 @@ const orderedRows = [
 const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
 
 /** The rail with one named group, on a host the test answers by hand. */
-async function openRail(context: BrowserContextOptions = {}, groups: readonly RailGroup[] = [storedGroup], rows: readonly AgentRow[] = orderedRows): Promise<Page> {
+async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGroupsSnapshotMessage["groups"] = [storedGroup], rows: readonly AgentRow[] = orderedRows): Promise<Page> {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const origin = sharedWebTestServerUrl();
@@ -482,7 +482,7 @@ async function checkCancelledMove(testContext: TestContext, cancellation: "outsi
   testContext.after(() => page.context().close());
   const marker = page.locator('[data-rail-drop="group"]');
   const header = page.locator('[data-rail-group-header="destination"]');
-  const snapshot = (groups: RailGroup[]) => page.evaluate((groups) =>
+  const snapshot = (groups: FleetRailGroupsSnapshotMessage["groups"]) => page.evaluate((groups) =>
     window.railWire.reply({ type: "fleet.rail-groups.snapshot", groups }), groups);
   await holdOverGroup(page, "scratch");
   assert.equal(await marker.count(), 1);
