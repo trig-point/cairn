@@ -128,8 +128,9 @@ its tooltip says why.
 
 An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 You can also group agents started by hand. An agent without a Cairn ID keeps its place by its name
-and machine. Rename it and it leaves the group. If two rows share that name on the same machine,
-the menu disables the move. When a grouped agent gets a Cairn ID, it keeps its place.
+and machine. If the host sees it renamed, the group follows the new name unless that name already
+has a place. If two rows share that name on the same machine,
+the menu disables the move. When the host sees that same row get a Cairn ID, it keeps its place.
 
 To put a named group's rows in your own order, drag a top-level row up or down inside the group. A
 line shows where it will land, an orchestrator takes its lanes along, and Escape cancels the drag.

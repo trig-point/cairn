@@ -10,11 +10,11 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 
 type Groups = FleetRailGroupsSnapshotMessage["groups"];
 
-type Feed = Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "onRosterComplete">;
+type Feed = Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "onRosterComplete" | "laneCountInventory">;
 type Memory = Readonly<{
   id: string; node: string; name?: string | undefined;
   // A restart without a gap renames the old agent, which keeps running, and starts the new one under the old name.
-  former?: string | undefined; replaced: readonly string[];
+  former?: string | undefined; replaced: readonly string[]; fromName?: true;
 }>;
 /** What the host remembers is keyed by member ID and never leaves the host. */
 type Stored = Readonly<{ groups: Groups; memory: Map<string, Memory> }>;
@@ -37,23 +37,17 @@ function serialize({ groups, memory }: Stored): string {
 }
 
 /** A page that has not seen a swap writes the old ID back; one that removes the agent sends neither ID. */
-function followSuccessors(incoming: Groups, stored: Stored, feed: Feed): Groups {
+function followSuccessors(incoming: Groups, stored: Stored): Groups {
   const current = new Set(stored.groups.flatMap(railMemberIds));
   const sent = new Set(incoming.flatMap(railMemberIds));
   const successors = new Map([...current].flatMap(id => (stored.memory.get(id)?.replaced ?? []).map(old => [old, id] as const)));
   const follow = (id: string) => {
     const successor = current.has(id) ? undefined : successors.get(id);
-    if (successor === undefined) return id;
-    if (sent.has(successor)) {
-      const name = railMemberName(id);
-      return name === undefined || feed.getRoster().some(({ nodeId, message }) =>
-        nodeId === name.nodeId && message.agentName === name.name && !message.cairnAgentId
-        && message.parentRef === undefined && message.parentLinksUnavailable !== true) ? id : undefined;
-    }
+    if (successor === undefined || sent.has(successor)) return id;
     sent.add(successor);
     return successor;
   };
-  return incoming.map(group => withRailMemberIds(group, railMemberIds(group).flatMap(id => follow(id) ?? [])));
+  return incoming.map(group => withRailMemberIds(group, railMemberIds(group).map(follow)));
 }
 
 /** A name on a machine belongs to the member that held it last, so every other member there gives it up. */
@@ -65,8 +59,102 @@ function releaseName(memory: Map<string, Memory>, holder: string, node: string, 
   }
 }
 
+type NameMemory = {
+  owners: Map<string, { occurrence: string; session: string }>;
+  lastIds: Map<string, string>;
+};
+
+function groupSeats(groups: Groups): ReadonlyMap<string, string> {
+  return new Map(groups.flatMap(group => railMemberIds(group).map(id => [id, group.id] as const)));
+}
+
+/** A move or removal carries both keys of the occurrence in one write.
+ * Only the host can turn its saved name into an ID.
+ */
+function replaceGroups(incoming: Groups, stored: Stored, feed: Feed, names: NameMemory): Groups {
+  const roster = feed.getRoster({ completedOnly: true });
+  const groups = followSuccessors(incoming, stored);
+  const before = groupSeats(stored.groups);
+  const after = groupSeats(groups);
+  const remove = new Set<string>();
+  for (const { nodeId, message } of roster) {
+    if (!message.agentName || message.parentRef !== undefined || message.parentLinksUnavailable === true) continue;
+    const name = railNameKey(nodeId, message.agentName);
+    const id = message.cairnAgentId ?? names.lastIds.get(message.occurrenceId);
+    const movedName = after.has(name) && before.get(name) !== after.get(name);
+    if (movedName && !message.cairnAgentId) {
+      const matching = roster.filter(entry => entry.nodeId === nodeId && entry.message.agentName === message.agentName);
+      if (matching.length !== 1) continue;
+      if (id !== undefined) remove.add(id);
+    } else if (id !== undefined && before.get(id) !== after.get(id)) {
+      remove.add(name);
+      names.owners.delete(name);
+    }
+  }
+  return groups.map(group => withRailMemberIds(group, railMemberIds(group).filter(key => !remove.has(key))));
+}
+
+function followNamedMembers(groups: Groups, memory: Map<string, Memory>, feed: Feed, names: NameMemory): Groups {
+  const roster = feed.getRoster();
+  const active = new Map(roster.map(({ message }) => [message.occurrenceId, message]));
+  for (const [occurrence] of names.lastIds) {
+    if (!active.has(occurrence)) names.lastIds.delete(occurrence);
+  }
+  for (const { message } of roster) {
+    if (message.cairnAgentIdStatus === "bound" && message.cairnAgentId) names.lastIds.set(message.occurrenceId, message.cairnAgentId);
+  }
+  const seats = groupSeats(groups);
+  for (const key of names.owners.keys()) if (!seats.has(key)) names.owners.delete(key);
+  const followed = new Map<string, string | null>();
+  const claimed = new Set<string>();
+  const sessions = new Map(feed.laneCountInventory().map(node => [node.nodeId, node.sessionId]));
+  for (const key of seats.keys()) {
+    const name = railMemberName(key);
+    if (name === undefined) continue;
+    if (!feed.absenceProvenFor(name.nodeId)) {
+      names.owners.delete(key);
+      continue;
+    }
+    const matches = roster.filter(({ nodeId, message }) => nodeId === name.nodeId && message.agentName === name.name);
+    const session = sessions.get(name.nodeId);
+    const remembered = names.owners.get(key);
+    const owner = session != null && remembered?.session === session ? remembered : undefined;
+    if (owner === undefined) names.owners.delete(key);
+    const match = owner === undefined ? matches[0] : roster.find(({ nodeId, message }) =>
+      nodeId === name.nodeId && message.occurrenceId === owner.occurrence);
+    if (owner !== undefined && match?.message.agentName !== name.name) {
+      const renamed = match?.message.agentName;
+      const next = renamed ? railNameKey(name.nodeId, renamed) : null;
+      const available = next !== null && !seats.has(next) && !claimed.has(next);
+      if (available) {
+        claimed.add(next);
+        names.owners.set(next, owner);
+      }
+      followed.set(key, available ? next : null);
+      names.owners.delete(key);
+      continue;
+    }
+    if (matches.length !== 1 || match === undefined) continue;
+    const { message } = match;
+    if (message.parentRef !== undefined || message.parentLinksUnavailable === true) continue;
+    if (!message.cairnAgentId) {
+      if (session != null) names.owners.set(key, { occurrence: message.occurrenceId, session });
+    } else if (owner !== undefined && message.cairnAgentIdStatus === "bound") {
+      const id = message.cairnAgentId;
+      followed.set(key, seats.has(id) ? null : id);
+      if (!seats.has(id)) memory.set(id, { id, node: name.nodeId, replaced: [], fromName: true });
+    }
+  }
+  return groups.map(group => withRailMemberIds(group, railMemberIds(group).flatMap(key => {
+    const next = followed.get(key);
+    return next === null ? [] : [next ?? key];
+  })));
+}
+
 /** Records each listed member's machine and name, then gives a free member's place to the agent now under its name. */
-function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
+function followRoster(stored: Stored, feed: Feed, names: NameMemory): Stored {
+  const { memory } = stored;
+  const groups = followNamedMembers(stored.groups, memory, feed, names);
   const roster = feed.getRoster();
   const listed = new Map(roster.flatMap(({ nodeId, message }) =>
     message.cairnAgentIdStatus === "bound" && message.cairnAgentId
@@ -82,11 +170,12 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
     // A former name stays on the machine where it was held.
     const former = known?.node !== agent.node ? undefined
       : known.name === agent.name ? known.former : known.name ?? known.former;
-    return [{ id, node: agent.node, name: agent.name, former, replaced: known?.replaced ?? [] }];
+    return [{ ...known, id, node: agent.node, name: agent.name, former, replaced: known?.replaced ?? [] }];
   });
   for (const next of seen) memory.set(next.id, next);
   for (const { id, node, name } of seen) releaseName(memory, id, node, name);
   const newcomers = [...listed.values()].filter(agent => agent.topLevel && !members.has(agent.id));
+  const stillListed = new Set(roster.flatMap(({ message }) => names.lastIds.get(message.occurrenceId) ?? []));
   const successors = new Map<string, string>();
   const waiting = new Set(newcomers);
   // Every current name is matched before any former one, so row order never decides who gets a place.
@@ -94,14 +183,10 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
     for (const newcomer of waiting) {
       const { id, node, name } = newcomer;
       if (name === undefined || newcomers.some(other => other.id !== id && other.node === node && other.name === name)) continue;
-      const namedKey = railNameKey(node, name);
-      const namedMember = claim === "name" && members.has(namedKey) ? { id: namedKey, replaced: [] } : undefined;
-      if (namedMember !== undefined && (!feed.absenceProvenFor(node) || roster.filter(({ nodeId, message }) =>
-        nodeId === node && message.agentName === name).length !== 1)) continue;
-      const match = namedMember ?? [...members].flatMap(member => memory.get(member) ?? []).find(known => {
-        if (known.node !== node || known[claim] !== name) return false;
+      const match = [...members].flatMap(member => memory.get(member) ?? []).find(known => {
+        if (known.fromName || known.node !== node || known[claim] !== name) return false;
         const holder = listed.get(known.id);
-        if (holder === undefined) return feed.absenceProvenFor(node);
+        if (holder === undefined) return !stillListed.has(known.id) && feed.absenceProvenFor(node);
         return holder.name !== undefined && holder.name !== name;
       });
       if (match === undefined) continue;
@@ -118,18 +203,21 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
  * Every write of the record goes through here. It reads, changes and writes without yielding, inside one
  * transaction, so a list and a page's write cannot overwrite each other.
  */
-function updateStored(db: DatabaseSync, feed: Feed, change: (stored: Stored) => Stored): { groups: Groups; changed: boolean } {
+function updateStored(db: DatabaseSync, feed: Feed, names: NameMemory, change: (stored: Stored, draft: NameMemory) => Stored): { groups: Groups; changed: boolean } {
   db.exec("BEGIN IMMEDIATE");
   try {
     const stored = readStored(db);
     const before = serialize(stored);
     const groupsBefore = JSON.stringify(stored.groups);
-    const next = followRoster(change(stored), feed);
+    const draft = { owners: new Map(names.owners), lastIds: new Map(names.lastIds) };
+    const next = followRoster(change(stored, draft), feed, draft);
     const record = serialize(next);
     if (record !== before) {
       db.prepare("INSERT INTO rail_groups VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record").run(record);
     }
     db.exec("COMMIT");
+    names.owners = draft.owners;
+    names.lastIds = draft.lastIds;
     return { groups: next.groups, changed: JSON.stringify(next.groups) !== groupsBefore };
   } catch (error) {
     db.exec("ROLLBACK");
@@ -160,6 +248,7 @@ function importGroups(db: DatabaseSync, { groups: kept, memory }: Stored, incomi
 export function createRailGroupsDisposition(
   openDatabase: () => DatabaseSync | undefined, feed: Feed, hosted: boolean, onError: (message: string) => void,
 ) {
+  const names: NameMemory = { owners: new Map(), lastIds: new Map() };
   const subscribers = new Set<RouterHandlerContext>();
   const publish = (groups: Groups, except?: RouterHandlerContext) => {
     for (const subscriber of subscribers) {
@@ -171,7 +260,7 @@ export function createRailGroupsDisposition(
     try {
       const db = openDatabase();
       if (db === undefined) return;
-      const { groups, changed } = updateStored(db, feed, stored => stored);
+      const { groups, changed } = updateStored(db, feed, names, stored => stored);
       if (changed) publish(groups);
     } catch (error) {
       onError(`Rail groups did not follow the agent list: ${error instanceof Error ? error.message : String(error)}`);
@@ -189,9 +278,9 @@ export function createRailGroupsDisposition(
         context.send({ type: "error", requestId, code: "validation-failed", message: "Invalid groups" });
         return;
       }
-      const groups = operation.action === "read" ? readStored(db).groups : updateStored(db, feed, stored =>
+      const groups = operation.action === "read" ? readStored(db).groups : updateStored(db, feed, names, (stored, draft) =>
         operation.action === "replace"
-          ? { groups: followSuccessors(operation.groups, stored, feed), memory: stored.memory }
+          ? { groups: replaceGroups(operation.groups, stored, feed, draft), memory: stored.memory }
           : importGroups(db, stored, operation.groups)).groups;
       subscribers.add(context);
       context.send({ type: "fleet.rail-groups.snapshot", groups, requestId });

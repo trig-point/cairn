@@ -110,3 +110,18 @@ void test("two manually started rows with the same machine and name cannot move"
   assert.equal(move.disabled, true);
   assert.equal(move.title, "Another agent has this name");
 });
+
+void test("the Move callback carries the named row key and blocks a bound namesake", ceiling, () => {
+  const row = reported();
+  const applied: unknown[] = [];
+  const input = { row, currentGroupId: null, document: twoGroups, writable: true, apply: (action: unknown) => applied.push(action) };
+  const [move] = railRowGroupItems({ ...input, answers: rowsByMemberId([row]) });
+  assert.ok(move);
+  assert.equal(move.label, "Move to G1");
+  move.onSelect();
+  assert.deepEqual(applied, [{ kind: "move", groupId: "g1", memberId: rowMemberId(row) }]);
+  const otherMachine = reported({ nodeId: "other" });
+  assert.equal(railRowGroupItems({ ...input, answers: rowsByMemberId([row, otherMachine]) })[0]?.label, "Move to G1");
+  const [blocked] = railRowGroupItems({ ...input, answers: rowsByMemberId([row, reported({ ...bound, agentId: "term-2" })]) });
+  assert.equal(blocked?.title, "Another agent has this name");
+});

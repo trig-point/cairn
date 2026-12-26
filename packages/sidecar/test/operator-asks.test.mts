@@ -1494,10 +1494,12 @@ async function railHost(context: TestContext, agents: Parameters<typeof agentLis
   const handOver = () => rail.feed.evictSessionlessRecords("member");
   const members = () => groups().map(group => group.memberIds);
   const list = (...next: Parameters<typeof agentList>[0]) => rail.source.emit(agentList(next));
+  const closeFeed = () => rail.source.close("feed restarted");
+  const restartFeed = () => { closeFeed(); rail.source.open(2); };
   const listOther = (...next: Parameters<typeof agentList>[0]) => rail.other.emit(agentList(next));
   const restartHost = () => { rail.close(); rail = open(); };
   const group = (id: string, ...memberIds: string[]) => ({ id, name: id, expanded: true, memberIds });
-  return { groups, members, list, listOther, restartHost, group, watch, store, stored, handOver };
+  return { groups, members, list, listOther, restartHost, group, watch, store, stored, handOver, restartFeed, closeFeed };
 }
 
 void test("a new agent under a member's name on that machine takes its place", async context => {
@@ -1512,24 +1514,104 @@ void test("a new agent under a member's name on that machine takes its place", a
   assert.deepEqual(rail.members(), [[second, third]]);
 });
 
-void test("a manually started group member gets an ID in its saved place", async context => {
-  const rail = await railHost(context, [rawAgent("worker", { name: "worker" }), bound(third, "peer")]);
-  const group = { ...rail.group("build", third), memberNames: [{ nodeId: "member", name: "worker", index: 0 }] };
+const worker = rawAgent("worker", { name: "worker" });
+const namedWorker = { nodeId: "member", name: "worker", index: 0 };
+
+void test("only the same manually started row gets an ID in its saved place", async context => {
+  const rail = await railHost(context, [worker, bound(third, "peer")]);
+  const group = { ...rail.group("build", third), memberNames: [namedWorker] };
+  rail.groups({ action: "replace", groups: [group] });
+  rail.listOther(bound(second, "worker"));
+  assert.deepEqual(rail.groups(), [group]);
+  const promoted = { ...worker, cairn_agent_id: first, cairn_agent_id_status: "bound" } as const;
+  rail.list(promoted, bound(third, "peer"), rawAgent("duplicate", { name: "worker" }));
+  assert.deepEqual(rail.groups(), [group], "an unbound row still makes the name ambiguous");
+  rail.list(promoted, bound(third, "peer"));
+  assert.deepEqual(rail.groups(), [rail.group("build", first, third)]);
+});
+
+void test("a replacement or a host restart cannot prove a name member got an ID", async context => {
+  const rail = await railHost(context, [worker]);
+  const group = { ...rail.group("build"), memberNames: [namedWorker] };
   rail.groups({ action: "replace", groups: [group] });
   rail.restartHost();
   assert.deepEqual(rail.groups(), [group]);
-  rail.listOther(bound(second, "worker"));
+  rail.list(bound(first, "worker"));
+  assert.deepEqual(rail.members(), [[]], "host restart loses occurrence proof");
+  rail.list(worker);
+  rail.list(bound(second, "worker"));
+  assert.deepEqual(rail.members(), [[]], "another terminal cannot inherit the place");
+});
+
+void test("removing an ID member clears a leftover entry under its current name", async context => {
+  const rail = await railHost(context, [worker, bound(first, "original")]);
+  const groups = [{ ...rail.group("spare"), memberNames: [namedWorker] }, rail.group("build", first)];
+  rail.groups({ action: "replace", groups });
+  rail.list(worker, bound(first, "worker"));
+  rail.groups({ action: "replace", groups: [groups[0]!, rail.group("build")] });
+  assert.deepEqual(rail.groups(), [rail.group("spare"), rail.group("build")]);
+});
+
+void test("moving a temporarily unbound row retires its old ID membership", async context => {
+  const attached = { ...worker, cairn_agent_id: first, cairn_agent_id_status: "bound" } as const;
+  const rail = await railHost(context, [attached]);
+  rail.groups({ action: "replace", groups: [rail.group("original", first), rail.group("destination")] });
+  rail.list({ ...worker, cairn_agent_id: null, cairn_agent_id_status: "store-unreadable" });
+  rail.groups({ action: "replace", groups: [
+    rail.group("original", first), { ...rail.group("destination"), memberNames: [namedWorker] },
+  ] });
+  assert.deepEqual(rail.members(), [[], []]);
+  rail.list(attached);
+  assert.deepEqual(rail.members(), [[], [first]]);
+});
+
+void test("an ID promoted from a name is never replaced by another ID under that name", async context => {
+  const rail = await railHost(context, [worker]);
+  const group = { ...rail.group("build"), memberNames: [namedWorker] };
+  rail.groups({ action: "replace", groups: [group] });
+  rail.list({ ...worker, cairn_agent_id: first, cairn_agent_id_status: "bound" });
+  rail.list(bound(second, "worker"));
+  const saved = rail.groups({ action: "replace", groups: [rail.group("build", first)] });
+  assert.deepEqual(saved, [rail.group("build", first)]);
+});
+
+void test("a name member waits for an authoritative roster before leaving", async context => {
+  const absent = rawAgent("worker", { name: "worker", agent_session: undefined });
+  const rail = await railHost(context, [absent]);
+  const group = { ...rail.group("build"), memberNames: [namedWorker] };
+  rail.groups({ action: "replace", groups: [group] });
+  rail.closeFeed();
+  rail.listOther(bound(third, "peer"));
   assert.deepEqual(rail.groups(), [group]);
-  rail.list(bound(first, "worker"), bound(third, "peer"), rawAgent("duplicate", { name: "worker" }));
-  assert.deepEqual(rail.groups(), [group], "an unbound row still makes the name ambiguous");
-  rail.list(bound(first, "worker"), bound(third, "peer"));
-  assert.deepEqual(rail.groups(), [rail.group("build", first, third)]);
-  assert.deepEqual(rail.groups({ action: "replace", groups: [group] }), [rail.group("build", first, third)]);
-  assert.deepEqual(rail.groups({ action: "replace", groups: [group, rail.group("spare", first)] }),
-    [rail.group("build", third), rail.group("spare", first)]);
-  rail.list(bound(first, "registered-worker"), bound(third, "peer"), rawAgent("worker", { name: "worker" }));
-  assert.deepEqual(rail.groups({ action: "replace", groups: [group, rail.group("spare", first)] }),
-    [group, rail.group("spare", first)], "another row can take the former name");
+});
+
+void test("a departed name member leaves the group on a complete list from the same feed", async context => {
+  const rail = await railHost(context, [worker]);
+  const group = { ...rail.group("build"), memberNames: [namedWorker] };
+  rail.groups({ action: "replace", groups: [group] });
+  rail.list();
+  assert.deepEqual(rail.groups(), [rail.group("build")]);
+});
+
+void test("a renamed name member keeps its place unless the new name already has a place", async context => {
+  const helper = rawAgent("helper", { name: "helper" });
+  const rail = await railHost(context, [worker, helper]);
+  const group = { ...rail.group("build"), memberNames: [namedWorker] };
+  const spare = { ...rail.group("spare"), memberNames: [{ ...namedWorker, name: "helper" }] };
+  rail.groups({ action: "replace", groups: [group, spare] });
+  rail.list({ ...worker, name: "renamed" }, helper);
+  assert.deepEqual(rail.groups(), [{ ...group, memberNames: [{ ...namedWorker, name: "renamed" }] }, spare]);
+  rail.list({ ...worker, name: "helper" }, helper);
+  assert.deepEqual(rail.groups(), [rail.group("build"), spare]);
+});
+
+void test("a restarted feed keeps a name entry without binding a different row", async context => {
+  const rail = await railHost(context, [worker]);
+  const group = { ...rail.group("build"), memberNames: [namedWorker] };
+  rail.groups({ action: "replace", groups: [group] });
+  rail.restartFeed();
+  rail.list(bound(second, "worker"));
+  assert.deepEqual(rail.groups(), [group]);
 });
 
 void test("the previous host reads every group and ID from a record with name members", async context => {

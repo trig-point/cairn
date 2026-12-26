@@ -237,7 +237,7 @@ void test("the menu offers Move on uniquely identified rows", ceiling, () => {
   movable[0]?.onSelect();
   assert.deepEqual(applied, [{ kind: "move", groupId: "g", memberId: ids.flake }]);
   assert.deepEqual(itemsFor(1).map((item) => item.label), ["Move to cg"]);
-  assert.deepEqual(itemsFor(2).map((item) => [item.label, item.disabled, item.title]), [["Move to group", true, "Not ready to group"]]);
+  assert.deepEqual(itemsFor(2).map((item) => [item.label, item.disabled, item.title]), [["Move to group", true, "Name this agent first"]]);
   assert.deepEqual(itemsFor(3).map((item) => [item.label, item.disabled, item.title]), [["Move to group", true, "Another agent has this id"]]);
   assert.deepEqual(itemsFor(0, { currentGroupId: "g" }).map((item) => item.label), ["Remove from group"]);
   assert.deepEqual(itemsFor(0, { document: null }).map((item) => item.title), ["Make a group first"]);

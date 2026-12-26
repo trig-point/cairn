@@ -24,7 +24,7 @@ function unmovableReason(row: AgentRow, memberId: string | undefined, answers: R
     return "This agent is gone";
   }
   if (memberId === undefined) {
-    return "Not ready to group";
+    return "Name this agent first";
   }
   if (answers.get(memberId)?.length === 1) return null;
   return CAIRN_AGENT_ID_PATTERN.test(memberId) ? "Another agent has this id" : "Another agent has this name";
