@@ -1488,10 +1488,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             </div>
           ) : null}
           {answer === null ? null : (
-            <div className={`relative ${classes.question}`} data-question-id={answer.question.id}>
-              {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
-              <SurfaceQuestion answer={answer} draft={answerDraft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
-            </div>
+            <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget} />
           )}
         </div>
         <div className={classes.columns} data-agent-surface-columns>
@@ -1623,6 +1620,16 @@ function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfac
     held.current = { key, text: "" };
   }
   return held;
+}
+
+/** The answer box in its row, with the sign that the question starts out of sight where the person answers. */
+function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+  return (
+    <div className={`relative ${className}`} data-question-id={answer.question.id}>
+      {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
+      <SurfaceQuestion answer={answer} draft={draft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
+    </div>
+  );
 }
 
 /** The answer's text and send state live here, above the range's classes, so unfolding keeps them. */
