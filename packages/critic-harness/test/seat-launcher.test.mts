@@ -502,6 +502,37 @@ void test("a Codex seat refused for an item names it", () => {
   assert.deepEqual(claude.finish({ code: 0, diagnostic: "", droppedRow: true }),
     { status: "unavailable", reason: "CLI tool configuration is unqualified" });
 });
+
+void test("a Codex seat may use Codex's resource tools on committed_view alone", context => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-codex-resource-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const output = join(scratch, "review.json");
+  writeFileSync(output, JSON.stringify({ review: "This substantive review contains enough detail to satisfy the output contract." }));
+  const outcome = (item: object, tools: readonly string[] = viewToolNames) => {
+    const capture = captureSeatOutput("codex", "fixture-model", output, tools);
+    capture.record(JSON.stringify({ type: "item.completed", item }));
+    capture.record(JSON.stringify({ type: "turn.completed", usage: {} }));
+    return capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  };
+  // Captured from codex-cli 0.179.0: a dispatched read, and a read with an empty uri.
+  const read = { id: "item_3", type: "mcp_tool_call", server: "committed_view", tool: "read_mcp_resource",
+    arguments: { server: "committed_view", uri: "note.txt" }, result: null,
+    error: { message: "resources/read failed" }, status: "failed" };
+  const undispatched = { id: "item_4", type: "tool_call", tool: "read_mcp_resource" };
+  for (const item of [read, undispatched, { ...read, tool: "list_mcp_resources" }, { ...read, tool: "list_mcp_resource_templates" }]) {
+    const passed = outcome(item);
+    assert.equal(passed.status, "reviewed", item.tool);
+    assert.deepEqual("toolCalls" in passed && passed.toolCalls, {}, item.tool);
+  }
+  for (const [item, tools, found] of [
+    [{ ...read, server: "other_view" }, viewToolNames, "tool mcp__other_view__read_mcp_resource"],
+    [{ ...undispatched, tool: "write_mcp_resource" }, viewToolNames, "item tool_call write_mcp_resource"],
+    [undispatched, [], "item tool_call read_mcp_resource"],
+    [read, [], "tool mcp__committed_view__read_mcp_resource"],
+  ] as const) {
+    assert.deepEqual(outcome(item, tools), { status: "unavailable", reason: `CLI tool configuration is unqualified: ${found}` }, found);
+  }
+});
 void test("a Codex plan item does not cost a seat its review", context => {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-codex-plan-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
