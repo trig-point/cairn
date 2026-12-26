@@ -2346,6 +2346,26 @@
       "arguments": "launch",
       "reason": "startTrackedWork: a parameter reaches startWebhooks"
     },
+    "packages/sidecar/src/update-command.ts#updateCommands": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "updateCommands: hands out a PowerShell value; a parameter reaches updateCommandText"
+    },
+    "packages/sidecar/src/update-command.ts#updateCommandText": {
+      "value": [
+        ""
+      ],
+      "result": [
+        ""
+      ],
+      "arguments": "launch",
+      "reason": "updateCommandText: hands out a PowerShell value; a parameter reaches a PowerShell string"
+    },
     "packages/sidecar/src/webhooks.ts#startWebhooks": {
       "value": [
         ""
@@ -3399,8 +3419,8 @@
       "reason": "captureRegistryReloadReporter in main; composeSidecar in apply; composeSidecar in main (2); createRequestedReload in main; readExactReloadConfig in main; reportRegistryReload in main; withSharedPowerShell in module scope"
     },
     "packages/sidecar/src/compose.ts": {
-      "count": 13,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; verifyReloadConfigDigest in reloadFleet"
+      "count": 15,
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createSelfRevokeHandler in composeStartedSidecar; hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; reloadFleet in composeStartedSidecar (2); secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (2); verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,
@@ -3429,6 +3449,10 @@
     "packages/sidecar/src/tracked-work-refresh.ts": {
       "count": 2,
       "reason": "startWebhooks in startTrackedWork (2)"
+    },
+    "packages/sidecar/src/update-command.ts": {
+      "count": 2,
+      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands"
     },
     "packages/sidecar/src/webhooks.ts": {
       "count": 5,

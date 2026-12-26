@@ -2283,6 +2283,7 @@ export const agentFeedStatusSchema = zod.object({
       }).strip(),
     }).strip(),
   }).strip().optional(),
+  "updateCommand": zod.string().min(1).optional(),
   "fleetDefaultsSource": zod.object({
     "state": zod.enum(["ready", "missing", "unreadable", "malformed"]),
     "version": zod.string().min(1).nullable(),
