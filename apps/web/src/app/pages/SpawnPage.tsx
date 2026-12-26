@@ -54,10 +54,11 @@ function QueryState({ message, error }: { message: string; error?: boolean }): R
  * @public
  */
 export function paidKeyChoices(read: ProviderAccountsResult | undefined, failed: boolean) {
-  const paidKeys = read?.status !== "available" ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
-    paidKey === undefined || displayLabel === null ? [] : [displayLabel.slice(PAID_KEY_PREFIX.length)]);
+  const rows = read?.status !== "available" ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
+    paidKey === undefined || displayLabel === null ? [] : [{ name: displayLabel.slice(PAID_KEY_PREFIX.length), switchedOn: paidKey.switchedOn }]);
   const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? reasonText[read.reason] : null;
-  return { paidKeys, paidKeysUnread };
+  // A switched-on key is in the rotation, so a start on the subscriptions can be billed to it.
+  return { paidKeys: rows?.map(({ name }) => name), switchedOn: rows?.filter((row) => row.switchedOn).map(({ name }) => name), paidKeysUnread };
 }
 
 /** The list that Settings reads, which only a signed-in operator is given; read once Claude is chosen. */
@@ -98,7 +99,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const { paidKeys, paidKeysUnread, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
+  const { paidKeys, switchedOn, paidKeysUnread, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),
@@ -253,6 +254,7 @@ export function SpawnPage(): React.JSX.Element {
                 onDelete: (id) => editTemplate.mutate({ id }),
               }}
               paidKeys={paidKeys}
+              paidKeysSwitchedOn={switchedOn}
               paidKeysUnread={paidKeysUnread}
               onClaudeChosen={readPaidKeys}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}

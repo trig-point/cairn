@@ -1,6 +1,7 @@
 /** The account that the next press sends: a paid key by its name, or the subscriptions. */
-export function PaidKeyField({ paidKeys, unread, value = "", locked, recordUnreadable, disabled, onChange }: Readonly<{
+export function PaidKeyField({ paidKeys, switchedOn = [], unread, value = "", locked, recordUnreadable, disabled, onChange }: Readonly<{
   paidKeys: readonly string[];
+  switchedOn?: readonly string[] | undefined;
   /** Why the keys could not be listed; null where they were, or none are set up. */
   unread: string | null;
   value: string | undefined;
@@ -25,7 +26,7 @@ export function PaidKeyField({ paidKeys, unread, value = "", locked, recordUnrea
       >
         {!recordUnreadable ? (
           <>
-            <option value="">Subscriptions</option>
+            <option value="">{["Subscriptions", ...switchedOn.length === 0 ? [] : [switchedOn.join(", ")]].join(" or ")}</option>
             {names.map((name) => <option key={name} value={name}>Paid key: {name}</option>)}
           </>
         ) : <option value="">Paid record unreadable</option>}

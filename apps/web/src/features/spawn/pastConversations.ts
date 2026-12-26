@@ -1,7 +1,7 @@
 import type { AgentSessionsListedMessage, ServerMessage } from "@cairn/contract";
 import type { MachineFeed } from "../../shared/fleet/model.js";
 
-const SESSION_LIST_ACTION_CAPABILITY = "agent.sessions.list" as const;
+export const SESSION_LIST_ACTION_CAPABILITY = "agent.sessions.list" as const;
 const SESSION_LIST_KINDS = ["claude", "codex"] as const;
 export type SessionListKind = (typeof SESSION_LIST_KINDS)[number];
 

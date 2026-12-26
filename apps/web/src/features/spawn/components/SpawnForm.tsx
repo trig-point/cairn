@@ -76,6 +76,8 @@ export interface SpawnFormProps {
   /** The paid Claude keys in Settings; empty where the page cannot read them. */
   readonly paidKeys?: readonly string[] | undefined;
   readonly paidKeysUnread?: string | null | undefined;
+  /** The paid keys in the rotation, which a start on the subscriptions can be billed to. */
+  readonly paidKeysSwitchedOn?: readonly string[] | undefined;
   /** Called once Claude is the chosen agent, the only one the keys are read for. */
   readonly onClaudeChosen?: (() => void) | undefined;
 }
@@ -634,14 +636,14 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
 }
 
 /** Shown for Claude alone. A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
-function AccountField({ kind, held, saved, paidKeys, unread, value, disabled, onChange }: Readonly<{
+function AccountField({ kind, held, saved, paidKeys, switchedOn, unread, value, disabled, onChange }: Readonly<{
   kind: string;
   held: boolean;
   saved: Readonly<{ paidRecord?: unknown }> | undefined;
-}> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
+}> & Pick<Parameters<typeof PaidKeyField>[0], "paidKeys" | "switchedOn" | "unread" | "value" | "disabled" | "onChange">): React.JSX.Element | null {
   if (kind !== "claude") return null;
   return (
-    <PaidKeyField paidKeys={paidKeys} unread={unread} value={value} disabled={disabled} onChange={onChange}
+    <PaidKeyField paidKeys={paidKeys} switchedOn={switchedOn} unread={unread} value={value} disabled={disabled} onChange={onChange}
       locked={held || saved !== undefined} recordUnreadable={!held && saved?.paidRecord !== undefined} />
   );
 }
@@ -671,6 +673,7 @@ export function SpawnForm({
   onSaveTemplate,
   paidKeys = [],
   paidKeysUnread = null,
+  paidKeysSwitchedOn,
   onClaudeChosen,
 }: SpawnFormProps): React.JSX.Element {
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
@@ -921,8 +924,8 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
-        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread}
-          saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
+        <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn}
+          saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending || readingSavedChoice} onChange={(name) => updateDraft("paidKey", name)} />
 
         <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
           parent (optional)
