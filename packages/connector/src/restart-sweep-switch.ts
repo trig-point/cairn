@@ -115,22 +115,31 @@ export class SwitchStarts {
     }
     if (restored && !await this.sweep.restoreOff(lists.generation)) return;
     if (this.sweep.now() < (progress.until ?? 0) || !this.sweep.ready()) return;
-    const shell = await this.sweep.shellState(pane.paneId);
-    if (shell === "not proved empty") this.pause(progress);
-    const prompt = shell === "empty" ? await this.prompt(pane.paneId) : "busy";
-    if (!this.sweep.current(epoch)) return;
-    if (prompt === "unknown") return await this.stop(saved, "start-refused", UNPROVED);
-    if (prompt === "busy") {
-      // A startup file may still run; it has one start's time.
-      progress.busySince ??= this.sweep.now();
-      if (this.sweep.now() - progress.busySince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, "start-refused", BUSY);
-      return;
-    }
-    delete progress.busySince;
+    if (!await this.atPrompt(saved, pane.paneId, progress, epoch)) return;
     progress.busy = true;
     const launched = await this.sweep.launch(record.cairnAgentId,
       async () => await this.start(record, saved, pane, checked.folder, progress, epoch).finally(() => { delete progress.busy; }));
     if (!launched) delete progress.busy;
+  }
+
+  /** True only in an empty shell at its own prompt; otherwise the switch waits or ends here. */
+  private async atPrompt(saved: SavedSwitch, paneId: string, progress: Progress, epoch: number): Promise<boolean> {
+    const shell = await this.sweep.shellState(paneId);
+    if (shell === "not proved empty") this.pause(progress);
+    const prompt = shell === "empty" ? await this.prompt(paneId) : "busy";
+    if (!this.sweep.current(epoch)) return false;
+    if (prompt === "unknown") {
+      await this.stop(saved, "start-refused", UNPROVED);
+      return false;
+    }
+    if (prompt === "busy") {
+      // A startup file may still run; it has one start's time.
+      progress.busySince ??= this.sweep.now();
+      if (this.sweep.now() - progress.busySince >= LOCAL_RESUME_BUDGET_MS) await this.stop(saved, "start-refused", BUSY);
+      return false;
+    }
+    delete progress.busySince;
+    return true;
   }
 
   /** A process is on the conversation: the switch is done, or it ends here. */
