@@ -203,7 +203,7 @@ export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
 export { otherProvidersKey, PAID_KEY_PREFIX, PAID_MODEL_PREFIX, paidKeyName, paidModel, unpaidModel, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";
-export { RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, requestRecentClosedLanes, type RecentClosedLane } from "./recent-lanes.ts";
+export { RECENT_FOLDERS_LIMIT, recentFolderKey, requestRecentLaneHistory, type RecentLaneHistory, RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, type RecentClosedLane } from "./recent-lanes.ts";
 export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
   type LinearTicket, type LinearTicketRefusal, type LinearTicketResponse,
