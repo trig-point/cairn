@@ -156,7 +156,9 @@ export class RemoteInputPort implements DaemonInputPort {
     const { sessionId } = admission.inputAdmission;
     const payload = { paneId, keys: [...keys],
       ...(admission.guardedStop ? { stopSessionId: sessionId } : {}),
-      ...(admission.clearLineRows === undefined ? {} : { clearLine: { sessionId, rows: admission.clearLineRows } }) };
+      ...(admission.clearLineRows === undefined ? {} : {
+        clearLine: { sessionId, rows: admission.clearLineRows }, expectedTerminalId: admission.expectedTerminalId,
+      }) };
     const result = await this.#dispatch(nodeId, paneId, "pane.keys", payload, admission);
     if (admission.clearLineRows !== undefined) return (result as { inputLine?: InputLineRows } | undefined)?.inputLine;
     return admission.guardedStop && typeof result === "object" && result !== null && "stopNotice" in result

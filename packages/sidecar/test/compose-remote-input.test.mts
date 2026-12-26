@@ -109,13 +109,15 @@ void test("Clear line needs the connector's offer, and its failures name no row"
     inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1 },
     admit: () => ({ kind: "ok" }),
     clearLineRows: ["SECRET draft"],
+    expectedTerminalId: "term-a",
   };
   const clear = () => remote.sendKeys(REMOTE_NODE_ID, REMOTE_PANE_ID, ["ctrl+u"], admission);
   await assert.rejects(clear(), { message: "Not supported" });
   assert.deepEqual(sent, []);
   offered = true;
   assert.deepEqual(await clear(), { rows: ["left"] });
-  assert.deepEqual(sent, [{ paneId: REMOTE_PANE_ID, keys: ["ctrl+u"], clearLine: { sessionId: "session-a", rows: ["SECRET draft"] } }]);
+  assert.deepEqual(sent, [{ paneId: REMOTE_PANE_ID, keys: ["ctrl+u"], clearLine: { sessionId: "session-a", rows: ["SECRET draft"] },
+    expectedTerminalId: "term-a" }]);
   for (const [outcome, code, message, routerCode] of [
     ["refused", "not-found", "Agent session changed", "not-found"],
     ["refused", "prompt-composer-unconfirmed", "Input line unreadable", "internal"],

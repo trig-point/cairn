@@ -320,13 +320,13 @@ for (const { title, origin, answer, expected, sends } of [
     const port = new FakePort();
     const sent: unknown[] = [];
     port.sendKeys = (_node, _pane, keys, admission) => {
-      sent.push([keys, admission.clearLineRows]);
+      sent.push([keys, admission.clearLineRows, admission.expectedTerminalId]);
       return answer() as Promise<void>;
     };
     const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver(), oneOccurrence);
     const response = await handler.deliverKeys(clearLineKeys(epoch), "desktop", origin);
     assert.partialDeepStrictEqual(response, expected);
-    assert.deepEqual(sent, Array.from({ length: sends }, () => [["ctrl+u"], ["SECRET draft"]]));
+    assert.deepEqual(sent, Array.from({ length: sends }, () => [["ctrl+u"], ["SECRET draft"], "agent-a"]));
   });
 }
 

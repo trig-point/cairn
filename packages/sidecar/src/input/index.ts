@@ -1374,7 +1374,8 @@ export class SessionInputHandler {
       inputAdmission: admission,
       admit,
     };
-    const marked = this.#deliverMarkedKeys(message, admissionValidator);
+    // A feed agent is keyed by its terminal, so this names the terminal the occurrence holds.
+    const marked = this.#deliverMarkedKeys(message, admissionValidator, session.agentId);
     if (marked !== undefined) return await marked;
     const pasteText = terminalPasteText(message.data);
     const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
@@ -1431,9 +1432,11 @@ export class SessionInputHandler {
   }
 
   /** Stop and Clear line leave by their own path; undefined for every other keys write. */
-  #deliverMarkedKeys(message: SessionKeysMessage, validator: InputAdmissionValidator): Promise<ServerMessage> | undefined {
+  #deliverMarkedKeys(message: SessionKeysMessage, validator: InputAdmissionValidator, terminalId: string | undefined): Promise<ServerMessage> | undefined {
     if (message.guardedStop === true) return this.#deliverStop(message.requestId, validator);
-    return message.clearLine === undefined ? undefined : this.#deliverClearLine(message.requestId, message.clearLine.rows, validator);
+    if (message.clearLine === undefined) return undefined;
+    const held = terminalId === undefined ? validator : { ...validator, expectedTerminalId: terminalId };
+    return this.#deliverClearLine(message.requestId, message.clearLine.rows, held);
   }
 
   async #deliverStop(requestId: string, validator: InputAdmissionValidator): Promise<ServerMessage> {
