@@ -112,3 +112,30 @@ export async function serveHost(page: Page, host: Host): Promise<string[]> {
 
 /** A request the test makes itself, so that any the page made before it has been seen. */
 export const askSentinel = (page: Page) => page.evaluate((path) => fetch(path).then(() => undefined), SENTINEL);
+
+export const CANVAS = '[role="region"][aria-label="Architecture map"]';
+
+/**
+ * Runs a change, then waits for the page to report not ready and ready again, so the new measurement is what is read.
+ * Returns each section's space above it (px) when the page first reported not ready.
+ */
+export async function settleAfter(page: Page, change: () => Promise<void>): Promise<number[]> {
+  await page.evaluate((selector) => {
+    const canvas = document.querySelector(selector);
+    const seen = window as unknown as { gapsWhenNotReady?: number[] | undefined };
+    seen.gapsWhenNotReady = undefined;
+    new MutationObserver(() => {
+      if (canvas?.getAttribute("data-sections-ready") !== "false" || seen.gapsWhenNotReady !== undefined) return;
+      seen.gapsWhenNotReady = [...document.querySelectorAll("section[data-section]")].map((section) => Number.parseFloat(getComputedStyle(section).marginTop));
+    }).observe(canvas ?? document, { attributes: true, attributeFilter: ["data-sections-ready"] });
+  }, CANVAS);
+  await change();
+  await page.waitForFunction((selector) => (window as unknown as { gapsWhenNotReady?: number[] | undefined }).gapsWhenNotReady !== undefined && document.querySelector(selector)?.getAttribute("data-sections-ready") === "true", CANVAS);
+  return page.evaluate(() => (window as unknown as { gapsWhenNotReady: number[] }).gapsWhenNotReady);
+}
+
+/** The same change another tab makes to the zoom setting. */
+export const setZoom = (page: Page, percent: number) => settleAfter(page, () => page.evaluate((value) => {
+  localStorage.setItem("cairn.ui.zoom", String(value));
+  window.dispatchEvent(new StorageEvent("storage", { key: "cairn.ui.zoom", storageArea: localStorage }));
+}, percent));
