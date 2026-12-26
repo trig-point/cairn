@@ -2327,7 +2327,10 @@ export class FleetConnector {
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
     const early = this.restartSweep !== undefined && generation !== undefined && !this.herdrRun.decided(generation);
-    const queue = !early && (identities.hintWriter.busy || stamped.hints.length + stamped.attachments.length > 0);
+    const queue = !early && (identities.hintWriter.busy || stamped.changes.length > 0);
+    const writers = [identities.hintWriter, ...(processes === undefined ? [] : [processes.rotations])];
+    const failed = () => writers.reduce((sum, writer) => sum + writer.failures, 0);
+    const failedBefore = failed();
     // A queued list puts its counts there itself, when it is applied.
     if (!queue) this.goneCounts.since = stamped.goneSince ?? this.goneCounts.since;
     // One batch, so hints, marks and launch processes land in one store write.
@@ -2338,6 +2341,11 @@ export class FleetConnector {
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
         heldNow: () => this.geminiSessions?.lastHeld(rotation.launchTerminalId) })));
+    }
+    // A process is called gone only on a list whose own changes are in the store.
+    if (event.event === "agent.list" && !early && store.kind === "ok") {
+      void Promise.all(writers.map(async (writer) => await writer.idle()))
+        .then(async () => { if (failed() === failedBefore) await this.actionExecutor?.settleSwitches(); });
     }
     return stamped.event;
   }
@@ -2368,7 +2376,6 @@ export class FleetConnector {
           // After the decoration: this list is judged with what was read before it, also about an agy it shows gone.
           this.checkGeminiSessions(event);
           // After the decoration, which queues this list's own record writes ahead of the sweep's read.
-          if (event.event === "agent.list") void this.actionExecutor?.settleSwitches();
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
             this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
           }

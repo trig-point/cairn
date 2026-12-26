@@ -40,7 +40,7 @@ export type AgentSwitchDependencies = Readonly<{
 }>;
 
 /** "not-missing" leaves the plain close to the caller. */
-export type MissingCancel = "cancelled" | "not-missing" | "waiting" | "running";
+export type MissingCancel = "cancelled" | "not-missing" | "waiting" | "running" | "unrecorded";
 
 export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: AgentSwitchDependencies): Promise<AgentSwitchActionResult> {
   const { identities, refuse, assertWanted = () => undefined } = deps;
@@ -69,6 +69,7 @@ async function cancel(switchId: string, owner: AgentIdentityRecord | undefined,
   if (owner === undefined || saved === undefined) throw refuse("not-found", WORDS.notFound);
   const missing = await deps.cancelMissing?.(owner.cairnAgentId, assertWanted) ?? "not-missing";
   if (missing === "waiting") throw refuse("busy", WORDS.waiting);
+  if (missing === "unrecorded") throw refuse("launch-precondition-failed", WORDS.unrecorded);
   if (missing === "running" || switchInEffect(saved)) throw refuse("busy", WORDS.running);
   if (missing === "cancelled") return shownSwitch(saved.state === "closed" ? saved : { ...saved, state: "closed", reason: "cancelled" });
   const outcome = await cancelSwitch(switchId, assertWanted);
@@ -128,6 +129,7 @@ export type SwitchSettleDependencies = Readonly<{
   nowMs(): number;
   /** When each switch's start time was last read, kept between lists. */
   lastReads: Map<string, number>;
+  onError(message: string, error: unknown): void;
 }>;
 
 /** A start-time read starts PowerShell on Windows; it is only there to notice a PID used again. */
@@ -155,11 +157,18 @@ export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promi
   for (const id of deps.lastReads.keys()) if (!open.has(id)) deps.lastReads.delete(id);
   for (const saved of stored.records.map((record) => record.switch)) {
     if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
-    const birth = await checkedBirth(saved, deps);
-    if (birth === undefined) continue;
-    const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
-    if (alive && deps.nowMs() < saved.deadlineAtMs) continue;
-    await updateSwitch(saved.id, (current) => current.state !== "waiting" || current.goneAtMs !== undefined ? undefined
-      : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
+    // One switch's unreadable process or failed write is its own; the others are still settled.
+    try { await settleSwitch(saved, updateSwitch, deps); }
+    catch (error: unknown) { deps.onError("Could not settle a saved switch", error); }
   }
+}
+
+async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<SwitchStore["updateSwitch"]>,
+  deps: SwitchSettleDependencies): Promise<void> {
+  const birth = await checkedBirth(saved, deps);
+  if (birth === undefined) return;
+  const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
+  if (alive && deps.nowMs() < saved.deadlineAtMs) return;
+  await updateSwitch(saved.id, (current) => current.state !== "waiting" || current.goneAtMs !== undefined ? undefined
+    : alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() });
 }

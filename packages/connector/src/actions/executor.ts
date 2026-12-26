@@ -3727,6 +3727,7 @@ export class ActionExecutor {
       await settleAgentSwitches({
         identities,
         lastReads: this.switchReads,
+        onError: (message, error) => this.onDiagnostic(message, error),
         readBirth: async (pid) => await startProcessReader.readBirth(pid),
         processExists: (pid) => {
           try { return process.kill(pid, 0); }

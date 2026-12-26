@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,6 +15,7 @@ import {
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
+import { connectorLists } from "./support/connector-lists.mts";
 import { fakeSockets } from "./support/fake-socket.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -98,7 +99,7 @@ void test("only a process proved alive past the deadline ends the switch, and on
   ] as const) {
     const { path, deps } = await scratch(t);
     await runAgentSwitch(save, deps);
-    const settle = { identities: deps.identities, lastReads: new Map<string, number>(), processExists: () => exists, nowMs: () => nowMs,
+    const settle = { identities: deps.identities, lastReads: new Map<string, number>(), onError: () => undefined, processExists: () => exists, nowMs: () => nowMs,
       readBirth: (pid: number) => Promise.resolve(startedAtMs === undefined ? undefined : { pid, startedAtMs }) };
     await settleAgentSwitches(settle);
     const read = await readAgentIdentities(path);
@@ -141,7 +142,7 @@ void test("lists within a minute read the checked process's start time once, and
   await runAgentSwitch(save, deps);
   let nowMs = 2_000;
   let reads = 0;
-  const settle = { identities: deps.identities, lastReads: new Map<string, number>(), processExists: () => true, nowMs: () => nowMs,
+  const settle = { identities: deps.identities, lastReads: new Map<string, number>(), onError: () => undefined, processExists: () => true, nowMs: () => nowMs,
     readBirth: (pid: number) => { reads += 1; return Promise.resolve({ pid, startedAtMs: 100 }); } };
   for (let list = 0; list < 20; list += 1, nowMs += 2_000) await settleAgentSwitches(settle);
   assert.equal(reads, 1);
@@ -228,4 +229,70 @@ void test("a list settles the saved switches", async (t) => {
       home: { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" }, deadlineAtMs: 900_000 } });
   made.list();
   assert.equal(await waitUntil(() => readFileSync(made.path, "utf8").includes("goneAtMs"), CONNECTOR_TEST_HANG_CEILING_MS), true);
+});
+
+void test("what a list alone decides about an open switch reaches the store through the connector", async (t) => {
+  const tuple = (value: string) => ({ agent: "claude", source: "herdr:claude", kind: "id", value });
+  const listed = (session: string, over: Partial<RawAgentSnapshot> = {}) => ({ ...agent, workspace_id: "w1", agent: "claude",
+    agent_status: "idle", agent_session: tuple(session), ...over }) as RawAgentSnapshot;
+  const codex = listed("x", { agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "other" } });
+  const here = { paneId: "w1:p1", terminalId: "term-1", cwd: "/work" };
+  const wish = { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1", process: { pid: process.pid, startedAtMs: 100 },
+    home: here, deadlineAtMs: Number.MAX_SAFE_INTEGER } as const;
+  const got: unknown[] = [];
+  for (const [name, list] of [["another agent", codex], ["clear", listed("session-2")], ["resume of another record", listed("session-3")],
+    ["moved", listed("session-1", { pane_id: "w1:p7", foreground_cwd: "/work/tree" })], ["ended by hand", undefined]] as const) {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-switch-lists-"));
+    t.after(async () => await rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "agent-identities.json");
+    const base = { herdrSession: "default", agentKind: "claude", lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" };
+    await saveAgentSwitch(path, { ...base, cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", tuple: tuple("session-1"),
+      switch: name === "ended by hand" ? { ...wish, process: { pid: 2 ** 30, startedAtMs: 100 } } : wish });
+    if (name === "resume of another record") {
+      await recordAgentIdentity(path, { ...base, cairnAgentId: "0d1c2b3a-4e5f-4061-a728-39404a5b6c7d", tuple: tuple("session-3") }, []);
+    }
+    const made = connectorLists(path);
+    await made.list(list === undefined ? [] : [list], [{ paneId: list?.pane_id ?? "w1:p1", terminalId: "term-1", cwd: "/work" }]);
+    // Settling follows the writes, so the gone mark lands a little after them.
+    if (name === "ended by hand") await waitUntil(() => readFileSync(path, "utf8").includes("goneAtMs"), CONNECTOR_TEST_HANG_CEILING_MS);
+    await made.connector.stop();
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    const saved = read.records.find((record) => record.switch !== undefined)?.switch;
+    got.push([name, saved?.state, saved?.reason, saved?.home.paneId, saved?.home.agentFolder, saved?.goneAtMs !== undefined]);
+  }
+  assert.deepEqual(got, [
+    ["another agent", "closed", "conversation-changed", "w1:p1", undefined, false],
+    ["clear", "closed", "conversation-changed", "w1:p1", undefined, false],
+    ["resume of another record", "closed", "conversation-changed", "w1:p1", undefined, false],
+    ["moved", "waiting", undefined, "w1:p7", "/work/tree", false],
+    ["ended by hand", "waiting", undefined, "w1:p1", undefined, true],
+  ]);
+});
+
+void test("cancel of an agent that a restart ended goes through the connector to the not-back list's dismissal", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-switch-missing-"));
+  const path = join(directory, "agent-identities.json");
+  await writeFile(join(directory, "config.toml"), "");
+  const tuple = { agent: "claude", source: "herdr:claude", kind: "id", value: "session-1" };
+  await saveAgentSwitch(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default", agentKind: "claude", tuple,
+    lastBoundTerminalId: "old-1", lastBoundPaneId: "w1:p1",
+    switch: { id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: "session-1", process: { pid: 11, startedAtMs: 100 },
+      home: { paneId: "w1:p1", terminalId: "old-1", cwd: "/work" }, deadlineAtMs: 5, goneAtMs: 5 } });
+  await rewriteIdentityHints(path, [{ cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", attached: { cwd: "/work" } }]);
+  const made = connectorLists(path, {
+    restartResume: { executable: join(directory, "herdr"), configPath: join(directory, "config.toml"), installConfigDirectory: directory },
+    herdrUpgradeStateRoot: directory,
+  });
+  t.after(async () => { await made.connector.stop(); await rm(directory, { recursive: true, force: true }); });
+  await made.list([], [{ paneId: "w1:p1", terminalId: "new-1", cwd: "/work" }]);
+  made.sockets.latest().receive(serializeFrame({ type: "connector.action.request", requestId: "cancel-missing", nodeId: "gateway",
+    action: "agent.switch", budgetMs: 10_000, fence: 0, daemonGeneration: 1, payload: { step: "cancel", switchId: "switch-1" } }));
+  const reply = () => made.sockets.latest().sent.map((frame) => parseConnectorFrame(frame))
+    .find((frame) => frame.type === "connector.action.reply");
+  assert.equal(await waitUntil(() => reply() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  assert.equal(reply()?.type === "connector.action.reply" && (reply() as { outcome: string }).outcome, "ok");
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.deepEqual([read.records[0]?.switch?.reason, read.records[0]?.attached], ["cancelled", undefined]);
 });

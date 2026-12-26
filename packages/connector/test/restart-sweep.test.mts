@@ -16,6 +16,7 @@ import {
   type IdentityDecision,
 } from "../src/agent-identities.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
+import { connectorLists } from "./support/connector-lists.mts";
 import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
@@ -1360,7 +1361,7 @@ void test("a paid conversation with no way to stay paid is refused once, not tri
 
 const SWITCHES = new Map<string, object | undefined>(Object.entries({
   none: undefined,
-  waiting: {},
+  waiting: { process: { pid: process.pid, startedAtMs: 100 }, deadlineAtMs: Number.MAX_SAFE_INTEGER },
   "waiting, process gone": { goneAtMs: 5 },
   stopped: { state: "stopped", reason: "start-unconfirmed", goneAtMs: 5 },
   closed: { state: "closed", reason: "not-stopped" },
@@ -1369,14 +1370,6 @@ const SWITCHES = new Map<string, object | undefined>(Object.entries({
 const switched = (changes: object) => ({ id: "switch-1", permissionMode: "bypass", state: "waiting", sessionId: sessionOf(1),
   home: { paneId: "w1:p1", terminalId: "old-1", cwd: FOLDER }, process: { pid: 11, startedAtMs: 100 }, deadlineAtMs: 900_000,
   ...changes }) as NonNullable<AgentIdentityRecord["switch"]>;
-
-/** What the binder writes for one list of the panes as they were before any restart. */
-async function bindList(path: string, agents: readonly RawAgentSnapshot[], counts: { since: ReadonlyMap<string, number> }, nowMs: number) {
-  const view = { panes: [pane(1, { terminalId: "old-1" }), pane(2, { terminalId: "old-2" })], run: undefined, counts, nowMs };
-  const stamped = stampFeedEvent({ event: "agent.list", agents }, await readAgentIdentities(path), "default", () => undefined, view);
-  await rewriteIdentityHints(path, [stamped.decide!]);
-  counts.since = stamped.goneSince ?? counts.since;
-}
 
 /**
  * Each cell: the sessions started after a Herdr restart (2 is an ordinary agent listed after the switched one),
@@ -1425,7 +1418,6 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
       const first = record(1, changes === undefined ? {} : { switch: switched(changes) });
       const other = event === "resume of another record" ? [record(3, { attached: undefined as never, lastBoundTerminalId: "gone-3", lastBoundPaneId: "w9:p9" })] : [];
       const made = await rig(context, [first, record(2, { lastBoundTerminalId: "old-2" }), ...other]);
-      const counts = { since: new Map<string, number>() };
       const lists = new Map<string, readonly RawAgentSnapshot[]>(Object.entries({
         "ended by hand": [second],
         clear: [agent(1, "old-1", "w1:p1", sessionOf(9)), second],
@@ -1433,8 +1425,16 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
         "another agent": [{ ...newCodex, terminal_id: "old-1" }, second],
       }));
       const before = lists.get(event);
-      if (before !== undefined) await bindList(made.path, before, counts, 0);
-      if (event === "ended by hand") await bindList(made.path, before!, counts, 60_000);
+      if (before !== undefined) {
+        const earlier = [pane(1, { terminalId: "old-1" }), pane(2, { terminalId: "old-2" })];
+        const made2 = connectorLists(made.path);
+        await made2.list(before, earlier);
+        if (event === "ended by hand") {
+          made2.state.now = 60_000;
+          await made2.list(before, earlier);
+        }
+        await made2.connector.stop();
+      }
       // Herdr restores a pane with the conversation it last held.
       const panes = [pane(1, event === "resume of another record" ? { session: tupleOf(3) } : {}), pane(2)];
       if (event === "cancel" || event === "dismiss") {
@@ -1472,4 +1472,21 @@ void test("a mark dropped before the pass stops no agent listed after it", async
   made.state.ready = true;
   await made.list([pane(1), pane(2)]);
   assert.deepEqual(made.state.started.map((target) => target.sessionId), [sessionOf(2)]);
+});
+
+void test("an agent resumed by hand in an open switch's shell between two Herdr restarts comes back, and no pane twice", async (context) => {
+  const made = await rig(context, [record(1, { switch: switched({ goneAtMs: 5 }) }),
+    record(3, { attached: undefined as never, lastBoundTerminalId: "gone-3", lastBoundPaneId: "w9:p9" })]);
+  await made.list([pane(1)]);
+  assert.equal(made.state.started.length, 0);
+  const resumed = { ...agent(3, "new-1", "w1:p1"), cwd: FOLDER };
+  // The sweep is on, so the connector knows that the switched agent is missing.
+  const second = connectorLists(made.path, {
+    restartResume: { executable: join(made.root, "herdr"), configPath: join(made.root, "config.toml"), installConfigDirectory: made.root },
+    herdrUpgradeStateRoot: made.root, daemonClient: { request: () => Promise.reject(new Error("no daemon")) },
+  });
+  await second.list([resumed], [pane(1, { session: tupleOf(3) })]);
+  await second.connector.stop();
+  await made.list([pane(1, { terminalId: "newer-1", session: tupleOf(3) })], [], 2);
+  assert.deepEqual(made.state.started.map((target) => [target.sessionId, target.paneId]), [[sessionOf(3), "w1:p1"]]);
 });

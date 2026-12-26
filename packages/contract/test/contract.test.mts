@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { AGENT_SWITCH_REFUSALS } from "../src/agent-switch.ts";
 import { ZodError } from "zod";
 import {
   agentGoneSchema,
@@ -1072,4 +1073,26 @@ void test("the Google sign-in link is Google's own address with its own redirect
   assert.equal(googleSignInUrl.safeParse(link()).success, true);
   for (const refused of [link({}, "https://accounts.google.example/o/oauth2/v2/auth"), link({ redirect_uri: "http://localhost:51122/oauth-callback" }),
     link({ extra: "1" }), link({ state: "a/b" }), `${link()}&state=again`]) assert.equal(googleSignInUrl.safeParse(refused).success, false, refused);
+});
+
+void test("every refused switch step has its fixed words", () => {
+  // Written out by hand, so a word added or changed in the table fails here until it is decided.
+  assert.deepEqual(AGENT_SWITCH_REFUSALS, {
+    unsupported: "This connector saves no switch",
+    notBuilt: "Not built yet",
+    running: "The switch is still running",
+    waiting: "Still waiting for Herdr",
+    notFound: "No such switch",
+    unrecorded: "Could not record the cancel",
+    unreadable: "Saved agents unreadable",
+    open: "A switch is already open",
+    twice: "Conversation saved twice",
+    twoPanes: "Conversation open twice",
+    changed: "Conversation changed",
+    bypass: "Bypass not allowed here",
+    gone: "Agent gone",
+    unnamed: "Give it a name first",
+    folder: "Folder unread",
+    process: "Process unread",
+  });
 });

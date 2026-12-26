@@ -97,6 +97,8 @@ type Assessment =
   /** `folder` is where the agent is to be started; `shut` are the better ones that cannot be entered. */
   | Readonly<{ kind: "candidate"; pane: ListedPane; folder: string; shut: readonly string[] }>;
 
+class UnrecordedDismissal extends Error {}
+
 /**
  * Brings back, once, the agents a Herdr restart ended. It runs only off complete lists, and its
  * one durable fact is the mark's `tried` terminal.
@@ -217,7 +219,7 @@ export class RestartSweep {
       run.dismissed.delete(cairnAgentId);
       if (unwanted !== undefined) throw unwanted as Error;
       if (moved) return "the agent changed";
-      throw new Error("restart sweep: the dismissal could not be recorded");
+      throw new UnrecordedDismissal("restart sweep: the dismissal could not be recorded");
     }
     run.forget(cairnAgentId);
     this.attempts.delete(cairnAgentId);
@@ -229,7 +231,12 @@ export class RestartSweep {
     await this.idle();
     if (!this.worked) return "waiting";
     if (this.options.run.missing?.has(cairnAgentId) !== true) return "not-missing";
-    const refused = await this.dismiss(cairnAgentId, assertWanted);
+    let refused: string | undefined;
+    try { refused = await this.dismiss(cairnAgentId, assertWanted); }
+    catch (error) {
+      if (!(error instanceof UnrecordedDismissal)) throw error;
+      return "unrecorded";
+    }
     if (refused === undefined) return "cancelled";
     // Back after all, so it lives and its switch only closes.
     if (refused === "the agent is back" || refused === "not in the list") return "not-missing";

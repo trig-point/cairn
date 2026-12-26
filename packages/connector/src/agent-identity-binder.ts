@@ -9,6 +9,7 @@ import type {
   AttachmentUpdate,
   IdentityDecision,
   IdentityHintUpdate,
+  IdentityUpdate,
   LaunchProcessUpdate,
   ProcessIdentity,
   ProviderTuple,
@@ -311,7 +312,7 @@ const ATTACHED_GONE_MS = 60_000;
 export type AttachmentView = Readonly<{
   panes: readonly ListedPane[];
   /** Absent where nothing is restarted after a Herdr restart. */
-  run: Pick<HerdrRun, "closed" | "missing" | "dismissed"> | undefined;
+  run: Pick<HerdrRun, "closed" | "missing" | "dismissed" | "pane"> | undefined;
   counts: GoneCounts;
   nowMs: number;
   /** What each terminal's agy holds, as this list arrived. */
@@ -349,7 +350,10 @@ function attachmentUpdates(
     const paneId = view.panes.find((pane) => pane.terminalId === record.lastBoundTerminalId)?.paneId;
     const lastBoundPaneId = paneId ?? record.lastBoundPaneId;
     const missing = view.run?.missing?.has(cairnAgentId) === true;
-    if (!missing && lastBoundPaneId !== undefined && boundPanes.has(lastBoundPaneId)) {
+    // An open switch starts its own agent, so its mark must not also hold a pane another agent now sits in.
+    const switchOpen = record.switch !== undefined && record.switch.state !== "closed";
+    const homePaneId = missing ? view.run?.pane(cairnAgentId, view.panes)?.paneId ?? lastBoundPaneId : lastBoundPaneId;
+    if ((!missing || switchOpen) && homePaneId !== undefined && boundPanes.has(homePaneId)) {
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
@@ -481,13 +485,15 @@ export function stampFeedEvent(
   launchProcesses: readonly LaunchProcessUpdate[];
   sessionRotations: readonly SessionRotation[];
   attachments: readonly (AttachmentUpdate | IdentityHintUpdate)[];
-  /** The hints and marks again, for the records and gone counts as they are when written. Puts the new counts in the view. */
+  /** Everything this list changes on a record, as `decide` works it out: a list with none has nothing to write. */
+  changes: readonly IdentityUpdate[];
+  /** The same, for the records and gone counts as they are when written. Puts the new counts in the view. */
   decide?: IdentityDecision;
   /** For a list that is not queued. Absent when this event could not be judged. */
   goneSince?: GoneSince;
 }> {
   if (event.event !== "agent.list") {
-    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [] };
+    return { event, hints: [], launchProcesses: [], sessionRotations: [], attachments: [], changes: [] };
   }
   if (store.kind === "unreadable") {
     return {
@@ -499,6 +505,7 @@ export function stampFeedEvent(
       launchProcesses: [],
       sessionRotations: [],
       attachments: [],
+      changes: [],
     };
   }
   const records = bindable(store.records, herdrSession);
@@ -508,6 +515,11 @@ export function stampFeedEvent(
   const marks = bypassMarks(event.agents, records, readings);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   const { hints, attachment } = recordChanges(agents, records, view, readings);
+  // The one place a list's changes are put together, so a new kind of change is written like the others.
+  const judge = (now: readonly AgentIdentityRecord[]) => {
+    const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
+    return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], ...switchUpdates(event.agents, now)] };
+  };
   return {
     event: {
       ...event,
@@ -528,12 +540,11 @@ export function stampFeedEvent(
       }),
     },
     hints,
+    changes: judge(records).updates,
     decide: (current) => {
-      const now = bindable(current, herdrSession);
-      const switched = switchUpdates(event.agents, now);
-      const changes = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
-      if (view !== undefined && changes.attachment !== undefined) view.counts.since = changes.attachment.goneSince;
-      return [...changes.hints, ...changes.attachment?.updates ?? [], ...switched];
+      const { judged, updates } = judge(bindable(current, herdrSession));
+      if (view !== undefined && judged.attachment !== undefined) view.counts.since = judged.attachment.goneSince;
+      return updates;
     },
     launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession),
     sessionRotations: sessionRotations(agents, records, readings),

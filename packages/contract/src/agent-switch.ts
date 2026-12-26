@@ -47,6 +47,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   running: "The switch is still running",
   waiting: "Still waiting for Herdr",
   notFound: "No such switch",
+  unrecorded: "Could not record the cancel",
   unreadable: "Saved agents unreadable",
   open: "A switch is already open",
   twice: "Conversation saved twice",

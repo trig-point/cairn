@@ -28,6 +28,7 @@ export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
   readonly #onDiagnostic: (message: string, error?: unknown) => void;
   #writing: Promise<void> | undefined;
   #next: readonly Update[] | undefined;
+  #failures = 0;
 
   public constructor(
     rewrite: (updates: readonly Update[]) => Promise<void>,
@@ -48,6 +49,11 @@ export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
     });
   }
 
+  /** How many writes failed, so a caller can tell that what it queued is not in the store. */
+  public get failures(): number {
+    return this.#failures;
+  }
+
   /** Settles once no write is in flight or queued. */
   public async idle(): Promise<void> {
     while (this.#writing !== undefined) {
@@ -62,6 +68,7 @@ export class IdentityHintWriter<Update = IdentityUpdate | IdentityDecision> {
       try {
         await this.#rewrite(updates);
       } catch (error: unknown) {
+        this.#failures += 1;
         this.#onDiagnostic("could not write agent identity updates", error);
       }
     }
