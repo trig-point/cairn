@@ -14,7 +14,8 @@ const run: Run = async (file, args) => (await execute(file, [...args], { timeout
  * editor has turned canonical input and echo off. Neither alone says it. A builtin, a sourced script, a prompt
  * hook and `read` leave canonical on.
  */
-export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platform, ask: Run = run): Promise<PromptState> {
+export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platform, ask: Run = run,
+  onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
   // Windows has no such reading yet; its ticket fills in this branch.
   if (platform !== "darwin" && platform !== "linux") return "unknown";
   const info = (typeof processInfo === "object" && processInfo !== null ? processInfo : {}) as Record<string, unknown>;
@@ -30,7 +31,8 @@ export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platfor
     const flags = (await ask("/bin/stty", ["-a", platform === "darwin" ? "-f" : "-F", `/dev/${tty}`])).split(/[\s;]+/u);
     if (!flags.includes("icanon") && !flags.includes("-icanon")) return "unknown";
     return flags.includes("-icanon") && flags.includes("-echo") ? "prompt" : "busy";
-  } catch {
+  } catch (error) {
+    onDiagnostic?.("a pane shell's prompt could not be read", error);
     return "unknown";
   }
 }
