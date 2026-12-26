@@ -195,7 +195,10 @@ void test("CAI-6069: a wait goes from the page task to its Map card and to the u
   const card = mapKeel(input, { kind: "wave", wave: 3 }).nodes.find((node) => node.id === "task:2.2");
   assert.deepEqual(card?.chips?.at(-1), { text: "Waits for: three green nights", tone: "neutral", title: "Waits for: three green nights" });
   assert.match(card?.ariaLabel ?? "", /waiting, Waits for: three green nights, wave 3$/u);
-  assert.match(visibleText(mapMarkup(input)), /2\.3 Waiting Waits for: three green nights/u);
+  assert.match(visibleText(mapMarkup(input)), /2\.3 Waits for: three green nights/u);
+  const unread = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.state === "waiting" ? { ...task, afterUnread: [{ ticket: "PER-1", state: "not-read" as const }] } : task)) };
+  assert.match(visibleText(mapMarkup(unread)), /2\.3 After PER-1 \(not read\)/u);
+  assert.match(visibleText(mapMarkup(mapFixture)), /2\.3 Waiting/u);
 });
 
 void test("a card and the unlinked list say why a ticket was not read and which such tickets come before a task", () => {
