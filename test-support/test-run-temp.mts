@@ -12,6 +12,10 @@ function warn(path: string, error: unknown): void {
   process.stderr.write(`Cairn test guard: could not clean up ${JSON.stringify(path)}: ${reason}\n`);
 }
 
+/** Names the folder where the test process guard signs each process it fails. */
+export const GUARD_FAILURE_VARIABLE = "CAIRN_TEST_GUARD_FAILURE_DIR";
+export const guardFailureSign = (directory: string, pid: number): string => join(directory, `guard-failed-${pid}`);
+
 export function removeRunDirectory(directory: string): void {
   try {
     rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -204,7 +204,7 @@ function notMeasuredSummary(packages: { directory: string; reason: string; lines
     `- <code>${summaryText(directory)}</code> not measured (${lines} added or modified lines): ${summaryText(reason.slice(0, 500))}`)];
 }
 
-function report(result: ReturnType<typeof measureChangedCoverage>, failures: string[]): void {
+export function report(result: ReturnType<typeof measureChangedCoverage>, failures: string[]): void {
   const config = JSON.parse(readFileSync("ci/coverage.json", "utf8")) as { floorPercent: number; minimumCoverableLines: number };
   const percent = result.coverable ? `${(100 * result.covered / result.coverable).toFixed(1)}%` : "N/A";
   console.log(runnerCommand("notice", `Changed-line coverage: ${percent} (${result.covered}/${result.coverable})`));

@@ -8,6 +8,7 @@ import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from
 import { NOT_MEASURED_SUFFIX, recordEmptyShard, TEST_FILE_PLAN_VARIABLE, TEST_VERDICT_FILE_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
+import { GUARD_FAILURE_VARIABLE, guardFailureSign, removeRunDirectory } from "../test-support/test-run-temp.mts";
 
 export function readTestTimeout(source = readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"), key: "testTimeoutMs" | "hangCeilingMs" = "testTimeoutMs"): number {
   const timeout: unknown = (JSON.parse(source) as Record<string, unknown>)[key];
@@ -105,7 +106,7 @@ function cutOffCoverageFile(directory: string): string | undefined {
 }
 
 /** A missing or unreadable verdict, or one another runner wrote, is not green. */
-function testsWereGreen(path: string, runner: number): boolean {
+export function testsWereGreen(path: string, runner: number): boolean {
   if (!existsSync(path)) return false;
   const verdict = JSON.parse(readFileSync(path, "utf8")) as { pid?: unknown; green?: unknown };
   return verdict.pid === runner && verdict.green === true;
@@ -124,13 +125,13 @@ function runBatch(options: string[], files: string[], coverageName: string): num
   const data = report === undefined ? undefined : mkdtempSync(join(environment.RUNNER_TEMP ?? tmpdir(), "cairn-v8-coverage-"));
   try {
     const verdict = data === undefined ? undefined : join(data, "verdict.json");
-    const variables = { ...(plan === undefined ? {} : { [TEST_FILE_PLAN_VARIABLE]: plan }), ...(data === undefined ? {} : { NODE_V8_COVERAGE: data, [TEST_VERDICT_FILE_VARIABLE]: verdict }) };
+    const variables = { ...(plan === undefined ? {} : { [TEST_FILE_PLAN_VARIABLE]: plan }), ...(data === undefined ? {} : { NODE_V8_COVERAGE: data, [TEST_VERDICT_FILE_VARIABLE]: verdict, [GUARD_FAILURE_VARIABLE]: data }) };
     const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...paths], { stdio: "inherit", env: { ...environment, ...variables }, windowsHide: true });
     if (result.error) throw result.error;
     if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
     if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);
     const unreported = report !== undefined && (!existsSync(report) || statSync(report).size === 0);
-    if (result.status === 1 && unreported && testsWereGreen(verdict!, result.pid)) {
+    if (result.status === 1 && unreported && testsWereGreen(verdict!, result.pid) && !existsSync(guardFailureSign(data!, result.pid))) {
       const reason = cutOffCoverageFile(data!);
       if (reason !== undefined) {
         writeFileSync(marker!, `${reason}\n`);
@@ -141,7 +142,7 @@ function runBatch(options: string[], files: string[], coverageName: string): num
     }
     return result.status ?? 1;
   } finally {
-    if (data !== undefined) rmSync(data, { recursive: true, force: true });
+    if (data !== undefined) removeRunDirectory(data);
   }
 }
 

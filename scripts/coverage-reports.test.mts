@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addedTime, checkPackageCoverage, COVERAGE_STEP, notMeasuredReasons, rewriteLcov, type Job } from "./coverage-reports.mts";
+import { addedTime, checkPackageCoverage, COVERAGE_STEP, main, notMeasuredReasons, rewriteLcov, type Job } from "./coverage-reports.mts";
 import { SHARDED_MARKER } from "./ci-test-shard.mts";
 
 const record = (path: string) => `TN:\nSF:${path}\nDA:1,1\nend_of_record\n`;
@@ -74,4 +74,15 @@ void test("a not-measured marker stands in for a package's node lcov file, never
   assert.equal(checkPackageCoverage(directory, "packages/fleet-settings"), 0);
   assert.deepEqual(notMeasuredReasons(directory, "packages/fleet-settings"), ["cut off"]);
   assert.throws(() => checkPackageCoverage(directory, "packages/core"), /packages\/core: its test run wrote no lcov file/u);
+});
+
+void test("the job summary names the package that was not measured", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-reports-summary-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, "packages/fleet-settings"), { recursive: true });
+  writeFileSync(join(directory, "packages/fleet-settings/node-test.not-measured"), "cut off\n");
+  const summary = join(directory, "summary.md");
+  context.mock.method(process.stdout, "write", () => true);
+  await main({ CI_SELECTION: JSON.stringify({ mode: "touched", packages: ["@cairn/fleet-settings"] }), CAIRN_COVERAGE_DIR: directory, GITHUB_STEP_SUMMARY: summary });
+  assert.match(readFileSync(summary, "utf8"), /^Coverage not measured for @cairn\/fleet-settings: cut off$/mu);
 });

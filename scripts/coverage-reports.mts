@@ -113,7 +113,7 @@ async function readAddedTime(environment: NodeJS.ProcessEnv): Promise<string> {
   return addedTime(current, seconds, runs);
 }
 
-async function main(environment: NodeJS.ProcessEnv): Promise<void> {
+export async function main(environment: NodeJS.ProcessEnv): Promise<void> {
   const selection = JSON.parse(environment.CI_SELECTION ?? "null") as { mode: string; packages: string[] } | null;
   const coverageDirectory = environment.CAIRN_COVERAGE_DIR;
   if (!selection || !Array.isArray(selection.packages) || !coverageDirectory) throw new Error("CI_SELECTION and CAIRN_COVERAGE_DIR are required");
