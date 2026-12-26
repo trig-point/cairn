@@ -4,7 +4,7 @@ export const EXIT_GRACE_MS = 5_000;
 type Output = { write(text: string, written: () => void): unknown; readonly _handle?: object | null | undefined };
 
 export type RunnerHost = {
-  readonly stdin: { readonly _handle?: object | null | undefined };
+  readonly stdin: { readonly isTTY?: boolean; readonly _handle?: object | null | undefined };
   readonly stdout: Output;
   readonly stderr: Output;
   activeResources(): readonly string[];
