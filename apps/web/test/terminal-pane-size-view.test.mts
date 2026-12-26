@@ -135,6 +135,25 @@ void test("another page's hold that lapses sends the open page's own fit once", 
   assert.deepEqual(resizes(refused), [], "a refusal does not say the other hold ended");
 });
 
+const look: PaneMachineEvent = { type: "view-focus-changed", focused: true };
+const away: PaneMachineEvent = { type: "view-focus-changed", focused: false };
+
+/** Another page's hold lapses while this page is not looked at; then it is looked at again. */
+function lapseUnseen(...events: readonly PaneMachineEvent[]): void {
+  const lapsed = paneLeaseChangedEvent({ kind: "stale-owner", epoch: 1, reason: "disconnected" });
+  const ended = run(attachedPage("held-by-someone-else"), ...events, lapsed);
+  assert.deepEqual(resizes(ended), []);
+  assert.deepEqual(resizes(run(ended.state, look)).map(({ width, height }) => ({ width, height })), [ownFit]);
+}
+
+void test("a page focused and then blurred sends no size at the lapse, and one at the next look", () => {
+  lapseUnseen(look, away);
+});
+
+void test("a page viewed without focus and then hidden sends no size at the lapse, and one at the next look", () => {
+  lapseUnseen(away, { type: "viewed" }, away);
+});
+
 void test("a focused page that had already viewed sends its fit again when another page's hold ends", () => {
   const viewed = run(attachedPage("unclaimed"), { type: "view-focus-changed", focused: true });
   assert.equal(resizes(viewed).length, 1);

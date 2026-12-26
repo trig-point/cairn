@@ -92,7 +92,7 @@ export interface PaneConnectionConfig {
 
 type PaneGeometry = NonNullable<PaneAttachMessage["geometry"]>;
 
-/** What a page knows about its own lease: the two fields the pane needs out of LeaseState. */
+/** What a page knows about its own lease: the fields the pane needs out of LeaseState. */
 export type PaneLeaseReading = Readonly<{ kind: string; epoch: number; reason?: string | null | undefined }>;
 
 /**
@@ -192,8 +192,8 @@ export interface PaneMachineState extends PaneConnectionConfig {
   readonly latestResizeSend: PaneResizeSend | undefined;
   /** A view that has not been sent yet: the page opened or refocused the pane. */
   readonly viewPending: boolean;
-  /** The page is visible and focused, which is when a non-holder's fit changes are sent. */
-  readonly viewFocused: boolean;
+  /** The page is visible and focused, which is when a non-holder sends. Undefined until the page says. */
+  readonly viewFocused: boolean | undefined;
   /** The size this page would fit at the operator's text size, whether or not it is watching. */
   readonly ownFit: PaneGeometry | undefined;
   /**
@@ -378,6 +378,8 @@ function flushPendingView(result: PaneMachineTransition): PaneMachineTransition 
     || state.connectionState !== "attached"
     || state.ownFit === undefined
     || !mayViewPane(state.resizeAuthority)
+    // A page nobody is looking at keeps its view; the next look sends it.
+    || (!holdsLease(state.resizeAuthority) && state.viewFocused === false)
   ) {
     return result;
   }
@@ -972,7 +974,7 @@ function reduceLeaseChange(
   const nextState: PaneMachineState = {
     ...state,
     resizeAuthority: authority,
-    viewPending: state.viewPending || (freed && state.viewFocused),
+    viewPending: state.viewPending || (freed && state.viewFocused === true),
     ...(newHold ? { latestResizeSend: undefined, sentResizeGeometry: undefined } : {}),
     ...(!holdsLease(authority) ? { resizeRecovery: false, settledResizeGeometry: undefined } : {}),
   };
@@ -1008,7 +1010,7 @@ function reduceBrowserResize(
         ...state,
         ownFit: event.ownFit,
         viewPending: state.viewPending
-          || (event.ownFit !== undefined && state.viewFocused && !holdsLease(state.resizeAuthority)),
+          || (event.ownFit !== undefined && state.viewFocused === true && !holdsLease(state.resizeAuthority)),
       };
   const geometryUnchanged = geometryMatches(state.geometry, event.geometry);
   const resizeTargetUnchanged = geometryMatches(state.resizeTarget, event.resizeTarget);
@@ -1151,7 +1153,7 @@ export function createPaneMachineState(config: PaneConnectionConfig): PaneMachin
     resizeCount: 0,
     latestResizeSend: undefined,
     viewPending: false,
-    viewFocused: false,
+    viewFocused: undefined,
     ownFit: undefined,
     layoutHeld: false,
   };
