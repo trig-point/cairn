@@ -137,6 +137,7 @@ try {
 `;
   let child;
   try {
+    // The process starts hidden; the script shows the paste window itself.
     child = options.start === undefined ? startWindowsScriptProcess(script, { sta: true }) : options.start(script, { sta: true });
   } catch (error) {
     if (signal.aborted) throw error;

@@ -99,6 +99,16 @@ await test("Windows paste exit zero returns the exact bytes", async () => {
   assert.deepEqual(chunk, Buffer.alloc(chunk.length));
 });
 
+await test("Windows paste window script keeps its exit codes, masked input and desktop check", async () => {
+  const child = pasteWindowChild();
+  let script = "";
+  const pending = readWindowsPasteWindow("token", fixture().signal, { start: text => { script = text; return child; } });
+  child.emit("close", 0);
+  await pending;
+  for (const part of ["[Environment]::UserInteractive", ".SessionId -eq 0) { exit 3 }", ".UseSystemPasswordChar = $true", "[Windows.Forms.DialogResult]::OK) { exit 2 }"])
+    assert.ok(script.includes(part), part);
+});
+
 await test("Windows paste exit two cancels without opening the hidden prompt", async () => {
   const runtime = fixture();
   const child = pasteWindowChild();

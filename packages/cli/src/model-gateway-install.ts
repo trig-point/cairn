@@ -1040,8 +1040,13 @@ async function withLoginHelper(inputs: ModelGatewayResourceInputs, plan: ModelGa
   if ("reason" in helper) return helper.reason;
   let removalProblem: string | undefined;
   let problem: string | undefined;
-  try { problem = await work(helper.id); }
-  finally { removalProblem = await removeLoginHelper(uncancelled(inputs), plan, helper.id); }
+  let returned = false;
+  try { problem = await work(helper.id); returned = true; }
+  finally {
+    removalProblem = await removeLoginHelper(uncancelled(inputs), plan, helper.id);
+    // A thrown error carries no reason back, so a helper that stays is named here.
+    if (!returned && removalProblem !== undefined) inputs.print(removalProblem);
+  }
   return problem ?? removalProblem;
 }
 
