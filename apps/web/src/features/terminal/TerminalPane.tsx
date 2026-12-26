@@ -30,6 +30,7 @@ import {
   type PaneMachineFailure,
   type PaneMachineState,
   type PaneLeaseReading,
+  DISPLAY_FAILURE,
   formatMachineFailure,
   formatSocketFailure,
   holderResizePending,
@@ -85,7 +86,6 @@ import {
 
 const PANE_STREAM_STALL_WINDOW_MS = 60_000;
 const PANE_RESIZE_REPLY_TIMEOUT_MS = 5_000;
-const DISPLAY_FAILURE = formatMachineFailure("terminal-creation-failed");
 const CONNECTOR_WAIT_NOTICE = "Waiting for this machine's connector to reconnect.";
 const CONNECTOR_WAIT_OVERDUE_NOTICE = `Connector not back after ${String(
   CLIENT_HELLO_TIMEOUT_MILLISECONDS / 1_000,

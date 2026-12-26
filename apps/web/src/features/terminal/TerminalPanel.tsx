@@ -43,6 +43,7 @@ export function TerminalPanel({ id, frame, waiting }: TerminalPanelProps): React
 
 const SIGN_IN_AGAIN = "Sign in again";
 const TERMINAL_GONE = "Terminal is gone";
+const RECONNECTING = "Reconnecting to the terminal.";
 
 function machineBlocker(feed: MachineFeed | undefined, machine: string): string | undefined {
   if (feed?.unavailable === "version-mismatch") {
@@ -77,7 +78,7 @@ function TerminalNotice({ line, onRetry }: Readonly<{
     <div className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 border-b border-border bg-surface px-2 py-0.5">
       <div className="min-w-0 flex-1 text-step--1 text-caution">
         {typeof line === "object" ? <TerminalFailureNotice failure={line} wrap />
-          : <p className="m-0" role={line === "Loading" ? "status" : "alert"}>{line}</p>}
+          : <p className="m-0" role={line === "Loading" || line === RECONNECTING ? "status" : "alert"}>{line}</p>}
       </div>
       {onRetry === undefined ? null
         : <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" onClick={onRetry}>Retry</button>}
@@ -128,8 +129,9 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
   const blocker = fleet === undefined
     ? "Loading"
     : attachBlocker(view, row, fleet.feeds.find((feed) => feed.machine === row?.nodeId));
-  const [started, setStarted] = useState(false);
-  if (blocker === undefined && !started) setStarted(true);
+  const [phase, setPhase] = useState<"waiting" | "started" | "shown">("waiting");
+  const started = phase !== "waiting";
+  if (blocker === undefined && !started) setPhase("started");
   const { wire, inputProblem, stop, gone, signedOut, restart } = useStreamStop(id, view, row, blocker);
   const pane = useTerminalPane({
     ...TERMINAL_PANE,
@@ -144,6 +146,8 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
     // A terminal has no lease. Unclaimed, the pane sends its size on focus and on change, and never retries.
     leaseState: { kind: "unclaimed", epoch: 1 },
   });
+  if (pane.frameState === "attached" && phase !== "shown") setPhase("shown");
+  const reconnecting = phase === "shown" && pane.frameState !== "attached" ? RECONNECTING : undefined;
   // A list being read again says nothing about a terminal already on screen.
   const current = started && blocker === "Loading" ? undefined : blocker;
   const line = shownLine({ signedOut, gone, reason: stop?.reason, current, paneError: inputProblem ?? pane.protocolError });
@@ -154,7 +158,7 @@ function AttachedTerminal({ id, frame: Frame }: Readonly<{ id: string; frame: Re
     <Frame
       row={row}
       pane={started ? pane.paneContent : null}
-      notice={<TerminalNotice line={line ?? pane.scrollbackLabel} onRetry={retry} />}
+      notice={<TerminalNotice line={line ?? reconnecting ?? pane.scrollbackLabel} onRetry={retry} />}
       keyRow={pane.keyRow}
       stopped={stop !== undefined}
       gone={gone}

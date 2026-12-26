@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Page } from "playwright";
 
-import { launchBrowser } from "./support/launched-browser.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { answerAttach, answerResize, attachedPage, emit, mountTerminalPage, nthSent, ROW, sentOf, typedOf, typingPage, type Wire } from "./support/terminal-page.mts";
 
 launchBrowser();
@@ -34,11 +35,22 @@ async function sizedPage(): Promise<Readonly<{ page: Page; size: { width: number
 
 void test("a re-attach at the size the page saw last sends nothing", async () => {
   const { page, size } = await sizedPage();
+  await emit(page, { type: "error", code: "internal", message: "Old stream error" });
+  const oldError = page.getByRole("button", { name: "The host reported a terminal error." });
+  await oldError.waitFor();
   await emit(page, { type: "pane.resync-required", operatorTerminalId: "one", epoch: 1, sequence: 2,
     epochReason: "overflow", reason: "slow-consumer" });
+  const reconnecting = page.getByText("Reconnecting to the terminal.", { exact: true });
+  await nthSent(page, "pane.attach", 2);
+  assert.equal(await reconnecting.count(), 1);
+  assert.equal(await oldError.count(), 0);
   await answerAttach(page, 2, "quiet", size.width, size.height);
+  await reconnecting.waitFor({ state: "detached" });
   await page.evaluate(() => window.terminalPage.drop());
+  await nthSent(page, "pane.attach", 3);
+  assert.equal(await reconnecting.count(), 1);
   await answerAttach(page, 3, "reconnected", size.width, size.height);
+  await reconnecting.waitFor({ state: "detached" });
   assert.equal((await sentOf(page, "pane.resize")).length, 1);
   await page.close();
 });
@@ -331,5 +343,35 @@ void test("another attach attempt clears the previous terminal error", async () 
   });
   await nthSent(page, "hello", 1);
   assert.equal(await failure.count(), 0);
+  assert.equal(await page.getByText("Reconnecting to the terminal.", { exact: true }).count(), 1);
+  await page.close();
+});
+
+void test("a pane change over a closed socket leaves its old detach failure hidden", async () => {
+  const page = await browser.newPage();
+  await page.route("**/src/main.tsx", (route) => route.fulfill({ body: "", contentType: "text/javascript" }));
+  await page.goto(sharedWebTestServerUrl());
+  const error = await page.evaluate(async () => {
+    const load = (path: string) => import(/* @vite-ignore */ location.origin + path);
+    const { act, createElement, createRoot, useTerminalPane } = await load("/terminal-resize-hook-harness.js") as
+      Pick<typeof import("react"), "act" | "createElement"> & Pick<typeof import("react-dom/client"), "createRoot"> &
+      Pick<typeof import("../src/features/terminal/index.ts"), "useTerminalPane">;
+    const { installFakePaneSocket } = await load("/test/support/fake-pane-socket.mts") as typeof import("./support/fake-pane-socket.mts");
+    const socket = installFakePaneSocket();
+    socket.holdHello();
+    let error: unknown;
+    function Pane({ paneId }: { paneId: string }): null {
+      error = useTerminalPane({ paneId, nodeId: "fixture-node", sessionId: "fixture-session", url: "/ws", token: "fixture-token" }).protocolError;
+      return null;
+    }
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(() => root.render(createElement(Pane, { paneId: "left" })));
+    if (!socket.sent.some((message) => message.type === "hello")) throw new Error("No socket opened");
+    socket.closeBeforeEvent();
+    await act(() => root.render(createElement(Pane, { paneId: "right" })));
+    await act(() => root.unmount());
+    return error;
+  });
+  assert.equal(error, null);
   await page.close();
 });

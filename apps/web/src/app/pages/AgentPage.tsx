@@ -44,6 +44,7 @@ import {
   type StopControl,
 } from "../../features/agent/index.ts";
 import {
+  DISPLAY_FAILURE,
   formatMachineFailure,
   machineCanStreamPanes,
   terminalKeySequence,
@@ -251,7 +252,7 @@ function terminalProtocolError(
   feedState: FeedState,
   protocolError: ReturnType<typeof useTerminalPane>["protocolError"],
 ): ReturnType<typeof useTerminalPane>["protocolError"] {
-  return feedState === "live"
+  return feedState === "live" || protocolError === DISPLAY_FAILURE
     ? protocolError
     : { line: formatMachineFailure("transport-failed").line, details: `Agent feed is ${feedState}.` };
 }

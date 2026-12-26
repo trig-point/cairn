@@ -60,6 +60,8 @@ export function formatMachineFailure(failure: PaneMachineFailure): TerminalConne
   return { line, details };
 }
 
+export const DISPLAY_FAILURE = formatMachineFailure("terminal-creation-failed");
+
 export function formatSocketFailure(failure: SidecarSocketFailure): TerminalConnectionFailure {
   const notice = formatMachineFailure(failure.type);
   return failure.type === "server-error"

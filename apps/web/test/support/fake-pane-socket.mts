@@ -37,6 +37,7 @@ export function installFakePaneSocket() {
     sent,
     closed: () => closed,
     holdHello: (): void => { holdHello = true; },
+    closeBeforeEvent: (): void => { const socket = sockets.at(-1); if (socket !== undefined) socket.readyState = 3; },
     helloAcknowledged: () => helloAcknowledged,
     drop: (): void => {
       const socket = sockets.at(-1);
