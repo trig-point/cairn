@@ -9,6 +9,7 @@ export const CODEX_STATUS_PARAGRAPH_PATTERN = new RegExp(
   "u",
 );
 export const CODEX_APPROVAL_FOOTER = "Press enter to confirm or esc to cancel";
+const STREAM_INTERRUPT_FOOTER = /^ {2,}(?:← for agents · )?esc to interrupt(?:$|\s{2,}| · )/u;
 
 export function readCodexStopScreen(lines: readonly string[]): "approval" | "question" | "menu" | "working" | "unclear" {
   const painted = lines.map((line) => line.trimEnd());
@@ -28,5 +29,7 @@ export function readCodexStopScreen(lines: readonly string[]): "approval" | "que
   const status = beforeStatus + 1;
   const activeRows = rows.slice(rows.findLastIndex((row) => row.startsWith("\u203a")));
   if (activeRows.some((row) => /^(?:›\s*\d+[.)]\s|\/\S+\s{1,})|\b(?:esc to cancel|enter to select)\b/iu.test(row))) return "menu";
-  return CODEX_STATUS_PARAGRAPH_PATTERN.test(painted[status] ?? "") ? "working" : "unclear";
+  const footer = painted.findLastIndex((row) => row !== "");
+  const streaming = footer > prompt && STREAM_INTERRUPT_FOOTER.test(painted[footer] ?? "");
+  return streaming || CODEX_STATUS_PARAGRAPH_PATTERN.test(painted[status] ?? "") ? "working" : "unclear";
 }
