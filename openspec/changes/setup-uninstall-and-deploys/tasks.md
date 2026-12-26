@@ -111,6 +111,7 @@ Seen on real upgrades. 1.1 comes first, because an upgrade can lose every agent 
 - [ ] 5.14 CAI-6925 OPS (no PR): find out whether deploys or agent work caused two graphics crashes on one fleet machine
   - First findings are in: no deploy caused them. A small log runs until Jan 15 in case it happens again.
 - [ ] 5.15 CAI-7081 OPS (no PR): one Run button turns Windows search on again on one fleet machine, for the Start menu and four personal folders only
+- [ ] 5.16 CAI-3169 A test run takes its temp folders with it: the test guard gives each run its own temp folder and removes it
 
 ## 6. Install tests that wait
 
@@ -286,6 +287,7 @@ Setup asks which model gateways to run; accounts are added in Settings afterward
     { "task": "5.7", "ticket": "CAI-5346", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator wants to reach that login screen; it needs a DNS entry and a few clicks on the machine.", "complexity": "judgment", "gate": "none" },
     { "task": "5.8", "ticket": "CAI-4001", "noPr": "OPS", "dependsOn": [], "waitsFor": "A lane needs that desktop and is stopped at the PIN page.", "complexity": "standard", "gate": "none" },
     { "task": "5.9", "ticket": "CAI-6594", "noPr": "OPS", "dependsOn": [], "waitsFor": "A cleaned folder has a write entry for a sandbox account again, or Codex is seen changing something in one of the remaining places.", "complexity": "standard", "gate": "none" },
+    { "task": "5.16", "ticket": "CAI-3169", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-3637", "noPr": null, "dependsOn": [], "waitsFor": "A good install night; then the two test machines run once as a pair.", "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-4539", "noPr": null, "dependsOn": [], "waitsFor": "A fault in the browser or uninstall stage costs a second full install run on the Mac.", "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-4515", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": "none" },
