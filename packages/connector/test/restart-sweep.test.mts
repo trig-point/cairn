@@ -1986,3 +1986,12 @@ void test("a Windows PowerShell's measured console modes say prompt or busy, and
     ["bash.exe", () => Promise.resolve(0x1e4), "unknown"],
   ] as const) assert.equal(await shellPrompt(info(shell), "win32", undefined, undefined, read), expected, shell);
 });
+
+void test("a saved switch knows its folder in a restored Windows pane that names it with a closing backslash", async (context) => {
+  for (const [platform, stopped] of [["win32", undefined], ["linux", "another folder"]] as const) {
+    const made = await switchRig(context, goneSwitch(), { platform });
+    await made.list([shellPane({ cwd: `${FOLDER}\\` })]);
+    const saved = (await made.stored()).switch;
+    assert.equal(saved?.detail === "another folder" ? saved.detail : undefined, stopped, platform);
+  }
+});

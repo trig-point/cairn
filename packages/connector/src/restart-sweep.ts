@@ -640,7 +640,9 @@ export class RestartSweep {
     if (folder === undefined) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    if (pane.cwd !== place.cwd) return reason("another folder");
+    // A restored PowerShell pane names its folder with a closing separator until the shell reports it.
+    const named = (cwd: string) => saved !== undefined && this.options.platform === "win32" ? cwd.replace(/(?<![:\\/])[\\/]+$/u, "") : cwd;
+    if (named(pane.cwd) !== named(place.cwd)) return reason("another folder");
     const unfit = this.settingsReason(record, saved);
     if (unfit !== undefined) return reason(unfit);
     try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }
