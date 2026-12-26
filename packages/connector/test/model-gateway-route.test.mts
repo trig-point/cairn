@@ -163,6 +163,7 @@ void test("a local Gemini review route needs a config, a safe key file and an ac
   status = "401 Unauthorized";
   assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The Gemini gateway refused this machine's key" });
   const before = heads.length;
+  assert.deepEqual(await openReviewGeminiRoute(connector, { platform: "win32" }), { refusal: "The Neon seat is unavailable on Windows" });
   assert.deepEqual(await openReviewGeminiRoute({ paths: connector.paths }), { refusal: "This machine's config has no Gemini gateway route" });
   chmodSync(paths.keyPath, 0o644);
   assert.deepEqual(await openReviewGeminiRoute(connector), { refusal: "The pool route is unusable: gateway-key-unsafe" });

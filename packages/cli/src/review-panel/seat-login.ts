@@ -50,11 +50,11 @@ export function readSeatLogin(seats: readonly Readonly<{ kind: string }>[], conf
   if (!seats.some(usesLogin)) return { kind: "own" };
   const { connector, unreadable } = config ?? readReviewConfig();
   if (unreadable !== undefined) return { kind: "unreadable", reason: unreadable };
-  const gemini = seats.some(usesGemini) && connector ? { gemini: connector } : {};
+  const gemini = seats.some(usesGemini) && connector?.modelGateway?.gemini ? { gemini: connector } : {};
   return connector?.reviewSeatsUsePool === true ? { kind: "pool", connector, ...gemini } : { kind: "own", ...gemini };
 }
 
-export type SeatLoginRoute = Readonly<{ refusal?: string; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute;
+export type SeatLoginRoute = Readonly<{ refusal?: string; cannotRunHere?: true; claudeRoute?: ClaudeGatewayRoute; codexRoute?: CodexGatewayRoute;
   geminiRoute?: GeminiGatewayRoute }>;
 export type SeatLogins = Readonly<{
   /** True while the round owns a listener, which nothing may then stall by blocking the event loop. */
@@ -64,20 +64,25 @@ export type SeatLogins = Readonly<{
 }>;
 
 /** One listener for the round's Claude seats, one for its Codex seat and one for its Gemini seat. Each seat waits only for its own. */
-export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
+export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal,
+  geminiHostRefusal: () => Promise<string | undefined> = () => Promise.resolve(undefined)): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
   const claude = pool && seats.some(usesClaude) ? openReviewClaudeRoute(pool, { signal }) : undefined;
   const codex = pool && seats.some(usesCodex) ? openReviewCodexRoute(pool, { signal }) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
-  const gemini = geminiConnector && seats.some(usesGemini) ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined;
+  const hostRefusal = seats.some(usesGemini) ? geminiHostRefusal() : undefined;
+  const gemini = geminiConnector && hostRefusal
+    ? hostRefusal.then(reason => reason === undefined ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined) : undefined;
   return {
-    listens: claude !== undefined || codex !== undefined || gemini !== undefined,
+    listens: claude !== undefined || codex !== undefined || (gemini !== undefined && process.platform !== "win32"),
     async for(seat) {
       if (!usesLogin(seat)) return {};
+      const cannot = usesGemini(seat) ? await hostRefusal : undefined;
+      if (cannot !== undefined) return { refusal: cannot, cannotRunHere: true };
       if (login.kind === "unreadable") return { refusal: login.reason };
       if (usesGemini(seat)) {
         const opened = await gemini;
-        if (opened === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
+        if (opened === undefined) return { refusal: "This machine's config has no Gemini gateway route", cannotRunHere: true };
         return "refusal" in opened ? { refusal: opened.refusal } : { geminiRoute: { env: opened.env } };
       }
       if (usesCodex(seat)) {

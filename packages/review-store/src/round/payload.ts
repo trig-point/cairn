@@ -56,8 +56,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
     changedFiles: sortedStrings(round.changedFiles),
     ...(round.selectedSeatIds === undefined ? {} : { selectedSeatIds: sortedStrings(round.selectedSeatIds) }),
     ...(round.expectedSeats === undefined ? {} : { expectedSeats: round.expectedSeats }),
-    // Marks a round stored since this seat votes; only rounds that had the seat carry it.
-    ...(round.census.some((entry) => entry.seatId === "neon-agy") ? { neonVotes: true } : {}),
+    ...(round.neonVotes === undefined ? {} : { neonVotes: round.neonVotes }),
     ...(round.verdictsBySeat === undefined
       ? {}
       : {

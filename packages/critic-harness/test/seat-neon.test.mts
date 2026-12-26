@@ -12,16 +12,28 @@ const neonAgy = (state: string) => `#!${process.execPath}
 const fs = require("node:fs");
 const home = ${JSON.stringify(state)}, mode = fs.readFileSync(home + "/mode", "utf8");
 fs.writeFileSync(home + "/seen.json", JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env),
-  home: process.env.HOME, route: [process.env.GOOGLE_GEMINI_BASE_URL, process.env.GEMINI_API_KEY],
+  home: process.env["HOME"], route: [process.env["GOOGLE_GEMINI_BASE_URL"], process.env["GEMINI_API_KEY"]],
   files: fs.readdirSync(process.cwd()), hooks: fs.existsSync(".agents/hooks.json"),
   settings: JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--settings") + 1], "utf8")), uses: fs.readFileSync("review-uses.txt", "utf8") }));
-if (mode === "busy") fs.writeFileSync(process.argv[process.argv.indexOf("--log-file") + 1],
-  "Run: attempt 1 failed (Error 503, Message: Gemini client key unavailable, Status: 503 Service Unavailable)");
-if (mode === "hang") setInterval(() => {}, 1000);
+const logged = status => "I1226 16:36:58.028559     587 machine_generate.go:599] Run: attempt 1 failed (Error " + status + ", Message: probe, Status: UNAVAILABLE, Details: []), retrying in 4s";
+const failedStep = () => console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "error_message", state: "DONE" } }));
+const agyLog = () => process.argv[process.argv.indexOf("--log-file") + 1];
+// The last line quotes a status as a patch would: it does not start one of agy's lines.
+if (mode === "busy" || mode === "retrying") fs.writeFileSync(agyLog(), logged(503) + "\\n+  Run: attempt 1 failed (Error 401, Message: quoted)\\n");
+if (mode === "recovered") fs.writeFileSync(agyLog(), logged(429) + "\\n");
+if (mode === "retrying") { failedStep(); fs.writeFileSync(home + "/failed", ""); setInterval(() => {}, 1000); }
+else if (mode === "recovered") {
+  failedStep();
+  console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", state: "DONE" } }));
+  console.log(JSON.stringify({ event: "result", result: { status: "ERROR", response: "", error: "print timeout" } }));
+}
+else
+ if (mode === "hang") setInterval(() => {}, 1000);
 else {
   console.log(JSON.stringify({ event: "init", init: { model: "gemini-4-neon-medium" } }));
   console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "tool", state: "DONE", tool_name: "read_file",
     tool_info: { parameters: { Path: process.cwd() + "/review-patch.diff" } } } }));
+  if (mode === "busy") failedStep();
   console.log(JSON.stringify({ event: "result", result: mode === "busy" ? { status: "ERROR", response: "", error: "print timeout" } : mode === "limit"
     ? { status: "ERROR", response: "", error: "You have exhausted your quota on this model." }
     : { status: "SUCCESS", response: "No findings: the change adds one function and its one caller still holds.\\nVERDICT: SHIP", usage: { input_tokens: 7 } } }));
@@ -75,7 +87,10 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   // The committed hooks file would run under the seat.
   assert.equal(hooks, false);
   assert.equal(args[args.indexOf("--model") + 1], "gemini-4-neon-medium");
-  assert.ok(args.includes("--no-server") && args.includes("--print-timeout"), args.join(" "));
+  assert.ok(args.includes("--no-server"), args.join(" "));
+  // The seat has the round's whole 900 s, and agy ends a little before it.
+  const printed = Number.parseInt(args[args.indexOf("--print-timeout") + 1] ?? "", 10);
+  assert.ok(printed > 600 && printed <= 890, args.join(" "));
   // The read tool refuses a relative path, so the prompt has to say where the files are.
   assert.ok(args.at(-1)?.includes(join(cwd, "review-patch.diff")), args.at(-1));
   // Only the route's two variables: not the parent's paid key, not its proxy.
@@ -122,6 +137,33 @@ void test("the Neon seat is left out with its reason at the limit and removes it
   stop.abort();
   assert.equal((await running).outcome.status, "no_output");
   assert.equal(existsSync(fixture.seen().cwd), false);
+});
+
+void test("a status a retry got past names nothing, and one still failing at the limit is named", neonSkip, async context => {
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
+  assert.equal((await fixture.launch("recovered")).outcome.status, "no_output");
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 900_000 ? limit.signal : timeout(ms));
+  const running = fixture.launch("retrying");
+  while (!existsSync(join(fixture.state, "failed"))) await checkpoint();
+  limit.abort(new DOMException("fixture", "TimeoutError"));
+  assert.deepEqual(await running, { outcome: { status: "unavailable", reason: "The Gemini gateway gave no usable answer" }, timedOut: true });
+});
+
+void test("an empty or denied end is named as that, whatever status the log still holds", context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-neon-log-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const log = join(folder, "agy.log");
+  writeFileSync(log, "I1226 16:36:58.028559     587 machine_generate.go:599] Run: attempt 1 failed (Error 429, Message: probe, Status: X)\n");
+  const reason = (result: object) => {
+    const capture = captureNeonOutput("/patch", log);
+    capture.record(JSON.stringify({ step_update: { step_type: "error_message", state: "DONE" } }));
+    capture.record(JSON.stringify({ result }));
+    return (capture.finish({ code: 0, diagnostic: "", droppedRow: false }) as { reason: string }).reason;
+  };
+  assert.deepEqual([reason({ status: "SUCCESS", response: "" }), reason({ status: "SUCCESS", response: "", denied_actions: ["read_file"] })],
+    ["agy returned an empty answer", "agy answered nothing after a denied action"]);
 });
 
 void test("a Neon answer that is empty, refused, denied or from another model is not a review", () => {

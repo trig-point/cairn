@@ -486,8 +486,8 @@ void test("the review tokens of a pull request count all its rounds, keep unknow
   assert.deepEqual(answer.unnamedRounds, [{ repository: "owner/repo", rounds: 1 }]);
 });
 
-void test("a stored round is marked only when the Neon seat was in it", () => {
-  const stored = (seatId: string) => JSON.parse(serializeRoundPayload({ repo: "owner/repo", targetRef: "sha", correlationId: "c", changedFiles: [], findings: [],
-    census: [{ seatId, outcome: { status: "reviewed" }, inspected: [] }] } as unknown as Parameters<typeof serializeRoundPayload>[0])) as { neonVotes?: boolean };
-  assert.deepEqual([stored("neon-agy").neonVotes, stored("codex").neonVotes], [true, undefined]);
+void test("a stored round carries the Neon mark only when its input does", () => {
+  const stored = (mark: object) => JSON.parse(serializeRoundPayload({ repo: "owner/repo", targetRef: "sha", correlationId: "c", changedFiles: [], findings: [], ...mark,
+    census: [{ seatId: "neon-agy", outcome: { status: "reviewed" }, inspected: [] }] } as unknown as Parameters<typeof serializeRoundPayload>[0])) as { neonVotes?: boolean };
+  assert.deepEqual([stored({ neonVotes: true }).neonVotes, stored({}).neonVotes], [true, undefined]);
 });

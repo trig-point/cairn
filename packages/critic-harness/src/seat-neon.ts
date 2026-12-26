@@ -17,8 +17,8 @@ import { trustedSeatPath } from "./seat-tools.ts";
 const NEON_AGY_MODEL = "gemini-4-neon-medium";
 // Only this owner's code may reach the operator's Google account.
 const NEON_REPOSITORY_OWNER = "trig-point";
-// Far below the round's limit, so a hung agy leaves this seat out instead of stopping the round.
-const SEAT_LIMIT_MS = 5 * 60_000;
+// agy's own timeout ends this much before the seat's limit, so that it can still report.
+const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
 // Linux caps one argument at 128 KiB, and the prompt is one.
 const PROMPT_ARGUMENT_LIMIT = 100 * 1024;
@@ -41,29 +41,36 @@ function neonUsage(usage: Record<string, unknown> | undefined): SeatUsage {
   const count = (name: string) => typeof usage?.[name] === "number" ? usage[name] : null;
   return { inputTokens: count("input_tokens"), outputTokens: count("output_tokens"), cachedInputTokens: count("cache_read_tokens"),
     reasoningTokens: count("thinking_tokens"), apiCalls: null, pool: null, costUsd: null, rateCardId: null,
-    costUnavailable: "Subscription account" };
+    costUnavailable: "Through the Gemini gateway" };
 }
 
-/** agy retries a limit or an outage until its print timeout, so only its log names the status. */
-function gatewayFailure(logPath: string | undefined, failure: string): SeatOutcome | undefined {
+// agy's own two line forms, from its glog prefix on: patch or answer text quoted in the log does not start a line so.
+const LOGGED_STATUS = /^[IWE]\d{4} [\d:.]+ +\d+ (?:machine_generate|errorreport)\.go:\d+\] (?:Run: attempt \d+ failed \(|(?:agent executor error: )?generating and executing: )Error (\d{3}), Message:/gmu;
+
+/** agy retries a limit or an outage until it is stopped, so then only its log names the status. */
+function gatewayFailure(logPath: string | undefined, ownError: string, stillFailing: boolean): SeatOutcome | undefined {
   let log = "";
-  // Without a log the reason falls back to what agy printed.
-  try { if (logPath !== undefined) log = readFileSync(logPath, "utf8"); } catch (error) { log = (error as Error).name; }
-  const status = [...`${log}\n${failure}`.matchAll(/\bError (\d{3}), Message:/gu)].at(-1)?.[1];
-  if (status === "429" || /quota|RESOURCE_EXHAUSTED/iu.test(failure)) return unavailable("The Neon account is at its usage limit");
+  // Without a log the reason falls back to what agy reported.
+  try { if (stillFailing && logPath !== undefined) log = readFileSync(logPath, "utf8"); } catch (error) { log = (error as Error).name; }
+  const status = /(?:^|: )Error (\d{3}), Message:/u.exec(ownError)?.[1] ?? [...log.matchAll(LOGGED_STATUS)].at(-1)?.[1];
+  if (status === "429" || /quota|RESOURCE_EXHAUSTED/iu.test(ownError)) return unavailable("The Neon account is at its usage limit");
   if (status === "401" || status === "403") return unavailable("The Gemini gateway refused this machine's key");
   if (status === "502" || status === "503") return unavailable("The Gemini gateway gave no usable answer");
   return undefined;
 }
 
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
-export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatCapture {
+export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatCapture & { gateway(): SeatOutcome | undefined } {
   let patchRead = false;
+  // A later finished step means a retry got past the last failed request.
+  let stillFailing = false;
   let model: unknown;
   let result: Line["result"];
   const toolCalls = new Map<string, number>();
   const unreadable: unknown[] = [];
+  const gateway = () => gatewayFailure(logPath, typeof result?.error === "string" ? result.error : "", stillFailing);
   return {
+    gateway,
     record(text) {
       let line: Line;
       // Kept and counted, never printed: a parse error quotes the line, which can hold a sign-in address.
@@ -71,24 +78,24 @@ export function captureNeonOutput(patchPath: string, logPath?: string): CliSeatC
       model = line.init?.model ?? model;
       result = line.result ?? result;
       const step = line.step_update;
+      if (step && step.state !== "ACTIVE" && step.step_type !== "user_input") stillFailing = step.step_type === "error_message";
       if (step?.step_type === "tool" && step.state !== "ACTIVE" && typeof step.tool_name === "string") {
         patchRead ||= step.state === "DONE" && Object.values(step.tool_info?.parameters ?? {}).includes(patchPath);
         toolCalls.set(step.tool_name, (toolCalls.get(step.tool_name) ?? 0) + 1);
       }
     },
-    finish({ code, diagnostic }) {
+    finish({ code }) {
       const answer = typeof result?.response === "string" ? result.response.trim() : "";
       if (code === 0 && result?.status === "SUCCESS" && answer) {
         if (model !== NEON_AGY_MODEL) return { status: "harness_error", reason: "agy did not report the requested model and effort" };
         if (!patchRead) return empty("agy answered without reading the patch");
         return { ...classifyCompletedReview(answer, neonUsage(result.usage), NEON_AGY_MODEL), toolCalls: Object.fromEntries(toolCalls) };
       }
-      const failure = `${typeof result?.error === "string" ? result.error : ""}\n${diagnostic}`;
-      const gateway = gatewayFailure(logPath, failure);
-      if (gateway !== undefined) return gateway;
-      // A denied read ends a headless turn with a success status and no text.
+      // A denied read ends a headless turn with a success status and no text. Both ends are named before any status.
       if (result?.denied_actions !== undefined && result.denied_actions !== null) return empty("agy answered nothing after a denied action");
       if (result?.status === "SUCCESS") return empty("agy returned an empty answer");
+      const refused = gateway();
+      if (refused !== undefined) return refused;
       return empty(`agy exit ${code} without an answer, ${unreadable.length} unreadable lines`);
     },
   };
@@ -139,10 +146,22 @@ function removeScratch(scratch: string): void {
   catch (error) { process.emitWarning(`Could not remove CLI review scratch (${(error as NodeJS.ErrnoException).code})`); }
 }
 
+/** Why this machine or checkout can never run the seat, asked before any listener opens. */
+export async function neonHostRefusal(repo: string, signal: AbortSignal): Promise<string | undefined> {
+  if (process.platform === "win32") return "The Neon seat is unavailable on Windows";
+  const real = realpathSync.native(repo);
+  const paths = trustedSeatPath(real, process.env.PATH);
+  const git = resolveReviewExecutable(real, paths, "git");
+  // The seat itself names a missing Git, which counts like any other failure.
+  if (!git) return undefined;
+  const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
+  return repositoryRefusal(real, args => checkoutGit(real, Date.now() + 30_000, args, env, git, reviewPreparation(undefined, signal)));
+}
+
 export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<SignedInReviewResult> {
   const done = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({ outcome, timedOut });
   if (process.platform === "win32") return done(unavailable("The Neon seat is unavailable on Windows"));
-  const timeoutMs = Math.min(SEAT_LIMIT_MS, Math.floor((input.timeoutMs ?? DEFAULT_TIMEOUT_MS) * 0.8));
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
@@ -187,16 +206,19 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     const prompt = neonPrompt(input, view.root, snapshot.omitted);
     if (Buffer.byteLength(prompt) > PROMPT_ARGUMENT_LIMIT) return done({ status: "truncated", reason: "The prompt exceeds the argument limit", usage: null });
     signal.throwIfAborted();
+    const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log);
     const launched = await runSeatCli({ command, cwd: view.root, env: neonEnvironment(home, route), drainClock: input.drainClock,
       // agy ends itself at the print timeout even if the kill is missed; --no-server leaves nothing running after it.
       args: ["--settings", settings, "--no-server", "--agent", AGENT, "--disable-slash-commands", "--model", NEON_AGY_MODEL,
         "--output-format", "stream-json", "--log-file", log,
-        "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`, `--print=${prompt}`] },
-    signal, captureNeonOutput(join(view.root, NEON_PATCH_FILE), log), input.processGate);
+        "--print-timeout", `${Math.max(1, Math.floor((deadline - PRINT_MARGIN_MS - Date.now()) / 1000))}s`, `--print=${prompt}`] },
+    signal, capture, input.processGate);
     preserveScratch ||= !launched.canRemoveScratch;
     if (preserveScratch) return { ...done({ status: "harness_error", reason: "CLI process termination could not be verified" }, launched.timedOut), unverifiedDrain: true };
     // A named refusal explains a run that used its whole time better than the limit does.
-    const late = launched.outcome.status === "unavailable" ? undefined : ownLimit();
+    const limit = launched.outcome.status === "unavailable" ? undefined : ownLimit();
+    // A stopped run is never finished by the capture, so the gateway's status is read here.
+    const late = limit && (capture.gateway() ?? limit);
     return done(late ?? launched.outcome, late !== undefined || launched.timedOut);
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
