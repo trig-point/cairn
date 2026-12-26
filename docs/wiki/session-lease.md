@@ -20,6 +20,12 @@ with takeover, or a lane report queued for that agent, takes the lease, delivers
 releases the lease straight away. Your next keystroke takes it back. A session held by a lane or a
 service connection is never taken this way; the prompt is refused and a report waits.
 
+Lane reports and automated prompts are not typed over your text. While an idle agent's input line
+holds a half-typed line or a menu is open, an automated prompt is refused and a lane report waits,
+for up to 30 minutes while its sender stays connected. The report arrives once the line is empty, and
+you can use the agent in the meantime. If the host stops first, the sender is told that the report
+was not sent.
+
 The browser renews the lease while the agent's page is showing and it can reach the host. If the lease runs out, the next thing you
 type takes it again. If a send was unconfirmed when the connection dropped, check the terminal or
 chat before sending it again.
