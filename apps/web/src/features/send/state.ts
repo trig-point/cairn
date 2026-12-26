@@ -46,7 +46,7 @@ export interface SendRecord {
   readonly pageImageIds?: readonly string[];
   readonly status: SendStatus;
   readonly errorCode?: ErrorMessage["code"];
-  /** The sidecar's line for a refused image send, which is short enough to show as written. */
+  /** The host's whole line for a refused prompt; only its known short lines are shown as written. */
   readonly errorMessage?: string;
   readonly unknownReason?: string;
   readonly deliveryNote?: string;
@@ -246,7 +246,7 @@ export class SendStateStore {
           ...currentRecord,
           status: "failed",
           errorCode: message.code,
-          ...(currentRecord.attachmentCount === undefined ? {} : { errorMessage: message.message }),
+          ...(currentRecord.kind === "prompt" ? { errorMessage: message.message } : {}),
         };
     this.records.set(currentRecord.requestId, nextRecord);
     this.publish();

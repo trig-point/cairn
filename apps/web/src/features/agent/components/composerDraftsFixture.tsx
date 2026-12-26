@@ -1,11 +1,11 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { AgentSurface } from "./AgentSurface.tsx";
 import { ComposerDraftReleaser } from "../composerDrafts.ts";
 import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.ts";
 import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
 import type { LeaseState } from "../../lease/index.ts";
-import type { RecentSend } from "../surfaceState.ts";
+import { SendStateStore } from "../../send/index.ts";
 
 /**
  * The composer's drafts across agent switches and feed events, with the app's own draft releaser
@@ -167,10 +167,12 @@ function useFixtureSource(snapshot: FleetSnapshot): FleetSource {
   return source;
 }
 
-function refusedRecord(record: RecentSend): RecentSend {
-  return record.status === "sent"
-    ? { ...record, status: "failed", errorCode: "internal", errorMessage: "Images could not be saved on the machine." }
-    : record;
+/** The host refuses one send that is still waiting; a settled one takes no second answer. */
+function refuse(store: SendStateStore, requestId: string): void {
+  const message = store.get(requestId)?.attachmentCount === undefined
+    ? "Failed to deliver session prompt to pane p1: Prompt not typed on machine orbit: a menu or question is open"
+    : "Images could not be saved on the machine.";
+  store.receive({ type: "error", requestId, code: "internal", message });
 }
 
 function ComposerDraftsPage(): React.JSX.Element {
@@ -184,10 +186,15 @@ function ComposerDraftsPage(): React.JSX.Element {
   const [promptUnavailable, setPromptUnavailable] = useState(false);
   const [confirmingKill, setConfirmingKill] = useState(false);
   const [sends, setSends] = useState<readonly string[]>([]);
-  const [records, setRecords] = useState<ReadonlyMap<string, readonly RecentSend[]>>(new Map());
+  const [sendStore] = useState(() => new SendStateStore());
+  const sentFromA = useRef<string[]>([]);
   const source = useFixtureSource(snapshot);
   const openAgent = openAgentId === null ? undefined : snapshot.agents.find((agent) => agent.id === openAgentId);
-  const paneRecords = openAgent === undefined ? [] : records.get(openAgent.paneId) ?? [];
+  const readRecords = () => sendStore.list(openAgent?.machine ?? "", openAgent?.sessionId ?? "");
+  const [subscribeSends] = useState(() => (listener: () => void) => sendStore.subscribe(listener));
+  const sessionRecords = useSyncExternalStore(subscribeSends, readRecords, readRecords);
+  const [asked, setAsked] = useState(false);
+  const waitingFromA = (): string[] => sentFromA.current.filter((requestId) => sendStore.get(requestId)?.status === "sent");
   return (
     <FleetSourceProvider source={source}>
       <ComposerDraftReleaser />
@@ -201,12 +208,11 @@ function ComposerDraftsPage(): React.JSX.Element {
           {(Object.keys(feedEvents) as FeedEventName[]).map((eventName) => (
             <button key={eventName} onClick={() => setSnapshot((current) => feedEvents[eventName](current))} type="button">{eventName}</button>
           ))}
-          <button
-            onClick={() => setRecords((current) => new Map([...current, [agentA.paneId, (current.get(agentA.paneId) ?? []).map(refusedRecord)]]))}
-            type="button"
-          >
-            Refuse A's send
-          </button>
+          <button onClick={() => waitingFromA().forEach((requestId) => refuse(sendStore, requestId))} type="button">Refuse A's send</button>
+          <button onClick={() => waitingFromA().slice(0, 1).forEach((requestId) => refuse(sendStore, requestId))} type="button">Refuse A's oldest send</button>
+          <button onClick={() => waitingFromA().slice(-1).forEach((requestId) => refuse(sendStore, requestId))} type="button">Refuse A's newest send</button>
+          <button onClick={() => waitingFromA().forEach((requestId) => sendStore.markRequestUnknown(requestId, "connection lost"))} type="button">Lose A's sends</button>
+          <button onClick={() => setAsked(true)} type="button">Ask A a question</button>
         </nav>
         <output className="p-2" data-story-sends>{sends.join("|")}</output>
         {openAgent === undefined ? <p data-fixture-home>Home</p> : (
@@ -221,7 +227,10 @@ function ComposerDraftsPage(): React.JSX.Element {
             leaseOwner="operator"
             leaseState={leaseState}
             machineFeed={machineFeed}
-            sends={paneRecords}
+            sends={sessionRecords}
+            sendStore={sendStore}
+            question={asked && openAgent.id === agentA.id ? { id: "fixture-question", acceptsText: true } : null}
+            onAnswer={(_questionId, answer) => setSends((previous) => [...previous, `answer:${answer}`])}
             terminal={{
               frameState: "attached",
               droppedOutput: false,
@@ -231,20 +240,17 @@ function ComposerDraftsPage(): React.JSX.Element {
             }}
             onSendPrompt={(prompt, attachments) => {
               setSends((previous) => [...previous, `${openAgent.name}:${prompt}:${String(attachments?.length ?? 0)} images`]);
-              const requestId = `fixture-${openAgent.paneId}-${String(paneRecords.length + 1)}`;
-              const record: RecentSend = {
-                id: requestId,
+              const requestId = `fixture-${openAgent.paneId}-${String(sends.length + 1)}`;
+              sendStore.begin({
                 requestId,
                 kind: "prompt",
                 nodeId: openAgent.machine,
                 sessionId: openAgent.sessionId ?? "",
                 text: prompt,
-                ...(attachments === undefined ? {} : { attachmentCount: attachments.length }),
-                sentAt: "2026-09-03T16:43:00",
-                status: "sent",
-              };
-              setRecords((current) => new Map([...current, [openAgent.paneId, [...(current.get(openAgent.paneId) ?? []), record]]]));
-              return true;
+                ...(attachments === undefined ? {} : { attachments }),
+              });
+              if (openAgent.paneId === agentA.paneId) sentFromA.current.push(requestId);
+              return { requestId };
             }}
           />
         )}

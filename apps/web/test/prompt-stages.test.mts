@@ -5,7 +5,7 @@ import type { ServerMessage } from "@cairn/contract";
 import { PROMPT_RECEIPT_TIMEOUT_MS, SendStateStore } from "../src/features/send/state.ts";
 import { ChatEchoStore, chatSentPrompts } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
-import { latestSendOutcomeLine } from "../src/features/agent/surfaceState.ts";
+import { heldSendOutcome, latestSendOutcomeLine } from "../src/features/agent/surfaceState.ts";
 
 const requestId = "prompt-stage-request", sessionId = "session-a";
 
@@ -209,4 +209,14 @@ void test("a prompt sent before its chat was ever opened is never shown there an
   assert.deepEqual(echoes.pending(scope, chatSentPrompts(store.list("machine-a", sessionId)), sessionId), []);
   store.receivePage(receipt(requestId));
   assert.equal(store.get(requestId)?.status, "seen");
+});
+
+void test("a refused plain text with a long technical line says Not sent, keeps the line as detail and adds nothing to the chat", () => {
+  const store = beginPrompt();
+  const message = "Failed to deliver session input to pane p1: Remote agent.prompt was refused for machine machine-a: internal";
+  store.receive({ type: "error", requestId, code: "internal", message });
+  const sends = store.list("machine-a", sessionId);
+  assert.deepEqual(heldSendOutcome(store.get(requestId)), { kind: "refused", notice: "Not sent" });
+  assert.equal(latestSendOutcomeLine(sends)?.detail, message);
+  assert.deepEqual(chatSentPrompts(sends), []);
 });

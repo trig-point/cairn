@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { isSlashPrompt } from "@cairn/contract";
 import { expect, userEvent, within } from "storybook/test";
 
@@ -728,20 +728,21 @@ const HELD_IMAGE_PROMPT = "the agent keeps this in its box";
 
 function PromptWithImagesSurface(): React.JSX.Element {
   const [sends, setSends] = useState<readonly string[]>([]);
-  const [records, setRecords] = useState<readonly RecentSend[]>([]);
+  const [sendStore] = useState(() => new SendStateStore());
+  const [subscribe] = useState(() => (listener: () => void) => sendStore.subscribe(listener));
+  const readRecords = () => sendStore.list("orbit", "session-invoice-retry");
+  const records = useSyncExternalStore(subscribe, readRecords, readRecords);
   // The refusal lands a render after the send, as a connector's reply does.
   useEffect(() => {
-    if (records.some((record) => record.status === "sent" && record.text === REFUSED_IMAGE_PROMPT)) {
-      setRecords((current) => current.map((record) => (record.status === "sent"
-        ? { ...record, status: "failed", errorCode: "internal", errorMessage: "Images could not be saved on the machine." }
-        : record)));
+    for (const { requestId, status, text } of records) {
+      if (status !== "sent") continue;
+      if (text === REFUSED_IMAGE_PROMPT) {
+        sendStore.receive({ type: "error", requestId, code: "internal", message: "Images could not be saved on the machine." });
+      } else if (text === HELD_IMAGE_PROMPT) {
+        sendStore.receive({ type: "error", requestId, code: "delivery-unconfirmed", message: "Still in the agent's input box" });
+      }
     }
-    if (records.some((record) => record.status === "sent" && record.text === HELD_IMAGE_PROMPT)) {
-      setRecords((current) => current.map((record) => (record.status === "sent"
-        ? { ...record, status: "unconfirmed", deliveryNote: "Still in the agent's input box" }
-        : record)));
-    }
-  }, [records]);
+  }, [records, sendStore]);
   return (
     <div className="grid h-screen min-h-0 grid-rows-[auto_minmax(0,1fr)]">
       <output className="p-2" data-story-sends>{sends.join("|")}</output>
@@ -750,6 +751,7 @@ function PromptWithImagesSurface(): React.JSX.Element {
           agent: { ...claudePickerAgent, liveness: "live", assignment: "waiting" },
           question: null,
           sends: records,
+          sendStore,
           attachmentsAvailable: true,
           onSendPrompt: (prompt, attachments) => {
             if (isSlashPrompt(prompt) && attachments !== undefined) {
@@ -758,18 +760,15 @@ function PromptWithImagesSurface(): React.JSX.Element {
             const imageNote = attachments === undefined ? "" : `:${String(attachments.length)} images:${attachments.map((attachment) => attachment.data.slice(0, 12)).join(",")}`;
             setSends((previousSends) => [...previousSends, `prompt:${prompt}${imageNote}`]);
             const requestId = `story-send-${String(records.length + 1)}`;
-            setRecords((current) => [...current, {
-              id: requestId,
+            sendStore.begin({
               requestId,
               kind: "prompt",
               nodeId: "orbit",
               sessionId: "session-invoice-retry",
               text: prompt,
-              ...(attachments === undefined ? {} : { attachmentCount: attachments.length }),
-              sentAt: "2026-09-03T16:43:00",
-              status: "sent",
-            }]);
-            return true;
+              ...(attachments === undefined ? {} : { attachments }),
+            });
+            return { requestId };
           },
         })}
       />
