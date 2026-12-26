@@ -1,5 +1,6 @@
 import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import { join, win32 } from "node:path";
+import { recordedHerdr } from "./recorded-herdr.ts";
 import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -96,6 +97,17 @@ async function checkGatewayContainers(request: HostInstallRequest, context: Host
   return reading.state === "done-and-ours" ? undefined : reading;
 }
 
+async function checkedHerdr(request: HostInstallRequest, context: HostInstallContext, manager: ServiceManager) {
+  return request.herdr === undefined && request.restartHerdr !== true ? recordedHerdr(context, () => manager) : undefined;
+}
+
+function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallContext, recorded: Awaited<ReturnType<typeof checkedHerdr>>,
+  lookup: Readonly<{ found: false } | { found: true; directory: string }>): string | undefined {
+  if (request.herdr !== undefined || recorded?.state === "kept") return request.herdr ?? (recorded as { program: string }).program;
+  if (!lookup.found) return undefined;
+  return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
+}
+
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
@@ -106,10 +118,12 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
-    const herdrLookup = await resolver("herdr");
+    const recorded = await checkedHerdr(request, context, manager);
+    if (recorded?.state === "broken") return conflict(recorded.reason);
+    const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
     const tunnelLookup = await resolver("cloudflared");
     const pathsFor = context.platform === "win32" ? win32 : { join };
-    const herdr = request.herdr ?? (herdrLookup.found ? pathsFor.join(herdrLookup.directory, context.platform === "win32" ? "herdr.exe" : "herdr") : undefined);
+    const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
     const cloudflared = request.cloudflared ?? (tunnelLookup.found ? pathsFor.join(tunnelLookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") : undefined);
     if (herdr === undefined || cloudflared === undefined) return unknown();
     const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared, herdr, problems, record);

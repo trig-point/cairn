@@ -134,6 +134,8 @@ export type InstallRequest =
   | MemberInstallRequest;
 
 export interface InstallContext {
+  /** Reads the version of the Herdr program a recorded job runs. */
+  herdrVersion?: (program: string) => Promise<string>;
   readonly environment: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
   readonly architecture?: string;
