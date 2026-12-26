@@ -512,6 +512,8 @@ void test("an outage ID repeated after a sidecar restart records nothing", async
   const world = await startWorld(context);
   await sendOutage(await openReporter(world), outageReport.requestId);
   await waitFor(() => batches.length === 1, "the first export");
+  // A close before the answer is read sends the report again, which is not what this case is about.
+  await waitForTransportQueue(world);
   await world.sidecar.close();
   const sidecar = await composeSidecar(world.config, { onDiagnostic: () => undefined });
   world.register(() => sidecar.close());
