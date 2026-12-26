@@ -2685,6 +2685,9 @@
     "packages/host-service/src/windows-atomic-session.ts#ATOMIC_SESSION_SOURCE": {
       "reason": "ATOMIC_SESSION_SOURCE starts PowerShell inside and hands callers data only"
     },
+    "packages/host-service/src/windows-powershell.ts#copyPrivateText": {
+      "reason": "copyPrivateText runs a fixed clipboard script and returns whether it held"
+    },
     "packages/host-service/src/windows-powershell.ts#nativeArgumentProblem": {
       "reason": "nativeArgumentProblem checks one launch argument and returns a refusal message; it starts nothing"
     },
