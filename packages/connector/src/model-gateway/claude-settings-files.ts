@@ -19,12 +19,6 @@ const AGENT_RECORD = ".agent";
 /** A typed `claude` can wait behind a slow shell (CAI-4477), so listings cannot remove a file during this grace period. */
 const SETTINGS_READ_GRACE_MS = 5 * 60_000;
 
-/** The pane a settings file was written for, or nothing for another kind of file. */
-function settingsFilePane(name: string): string | undefined {
-  const pane = SETTINGS_FILE.exec(name)?.[1];
-  return pane === undefined ? undefined : Buffer.from(pane, "hex").toString("utf8");
-}
-
 export type ClaudeSettingsFilesOptions = Readonly<{
   routeDirectory: string;
   platform?: NodeJS.Platform;
