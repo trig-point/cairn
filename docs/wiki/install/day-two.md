@@ -163,18 +163,18 @@ Setup asks which agents use the gateway, which machine runs it and the relay hos
 other answers stay as they are. It also needs a new [Cloudflare token](cloudflare.md#the-token),
 as the first setup did, to add the relay's DNS record. Confirm the summary and let setup finish:
 
-- If the host runs the gateway, Docker must be running on it. Setup starts the balancers and
-  asks for the [gateway sign-in](reference.md#gateway-sign-in).
+- If the host runs the gateway, Docker must be running on it. Setup starts the gateways
+  and ends with the address where you [add accounts](reference.md#gateway-sign-in).
 - If a member runs it, Docker must be running on that member. Setup prints the host's address
-  and waits. On that member, run `cairn setup --join <address>` and complete the gateway sign-in
-  there.
+  and waits at `Finish setup on <member>.` On that member, run `cairn setup --join <address>`. It
+  asks for no account and ends with the address where you [add accounts](reference.md#gateway-sign-in).
 
 The host's tunnel restarts to add the relay, so the web app and members drop for a moment. New
-agents on the host can't start until the gateway sign-in finishes. After that, run
+agents on the host can't start until the gateway has an account for their kind. After that, run
 `cairn setup` on each other member. Until a member does, it refuses new Claude
 and Codex agents. It refuses new Gemini agents too if the gateway serves Gemini; otherwise they use
 its own sign-in. A member's setup summary still shows `Gateway machine: none`; the host decides its
-route. Wait for the gateway sign-in before you run members: a member run earlier can stop,
+route. Add the accounts before you run members: a member run earlier can stop,
 or can switch to a gateway that isn't ready yet.
 
 If setup stops partway, run `cairn setup` again. The only way back to each machine's own logins

@@ -1,4 +1,5 @@
 import { DOCKER_DESKTOP_HOST } from "@cairn/contract/config";
+import { TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 
 type Account = { id?: string; name: string; upstream?: string; type: string; apiKey?: string; priority?: number; modelMap?: Record<string, string> | undefined };
 type TeamClaudeConfig = { accounts: Account[]; proxy: { port: number; apiKey?: string } };
@@ -16,7 +17,7 @@ export function companyApiKey(value: string): string | undefined {
 }
 
 export function companyName(value: string): string | undefined {
-  return /[\p{Cc}]/u.test(value) || value.length > 128 ? undefined : value || "company";
+  return /[\p{Cc}]/u.test(value) || value.length > 128 || value === TEAMCLAUDE_PLACEHOLDER_ACCOUNT ? undefined : value || "company";
 }
 
 export function companyUrl(value: string): string | undefined {
@@ -101,6 +102,7 @@ async function configureCompanyAccount(messages: typeof companyAccountFailures):
 
 export const TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT = [
   `const DOCKER_DESKTOP_HOST = ${JSON.stringify(DOCKER_DESKTOP_HOST)};`,
+  `const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = ${JSON.stringify(TEAMCLAUDE_PLACEHOLDER_ACCOUNT)};`,
   companyApiKey.toString(), companyName.toString(), companyUrl.toString(), validModelMap.toString(),
   `const problem = await (${configureCompanyAccount.toString()})(${JSON.stringify(companyAccountFailures)});`,
   'if (problem) { process.stdout.write(problem + "\\n"); process.exitCode = 1; }',

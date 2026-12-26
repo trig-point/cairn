@@ -14,7 +14,6 @@ import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/con
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { setupHostRequest, setupHostConfigStep, setupHostSteps } from "../src/setup-host.ts";
-import { checkLocalSetupGateway } from "../src/setup-gateway.ts";
 import { createSetupHostRuntime, checkSetupHost, checkSetupHostConfig, checkHostReachability, waitForHostNames } from "../src/setup-host-runtime.ts";
 import { createSetupCliResolver } from "../src/setup-command-runner.ts";
 import { recordInstalledAgentKinds } from "../src/installed-agent-commands.ts";
@@ -189,7 +188,7 @@ await test("a host setup run prints the join address once, last, or before it wa
       install: (_request, ready) => { installed = true; ready(); return Promise.resolve(); },
       reachable: () => Promise.resolve({ state: "done-and-ours" }),
       // The gateway member signs in only after it has the join line; waiting without it fails at once instead of polling.
-      gateway: { check: () => Promise.resolve(joins(lines).length > 0 ? { state: "done-and-ours" as const } : gatewayChecks++ === 0 ? { state: "absent" as const } : { state: "unknown" as const, reason: "Waited without a join line." }), login: () => assert.fail("The gateway signs in on the member.") },
+      gateway: { check: () => Promise.resolve(joins(lines).length > 0 ? { state: "done-and-ours" as const } : gatewayChecks++ === 0 ? { state: "absent" as const } : { state: "unknown" as const, reason: "Waited without a join line." }), finish: () => assert.fail("The gateway signs in on the member.") },
     }) }).filter((step) => step.id !== "host-connect");
     const context = { answers: run, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };
     const result = await runSetupSteps(steps, context, { mode: "interactive", isTTY: true, print });
@@ -200,13 +199,29 @@ await test("a host setup run prints the join address once, last, or before it wa
   }
 });
 
+await test("CAI-6887 with saved answers the host names the member to finish and exits 3, and a rerun goes on", options, async (testContext) => {
+  const root = await mkdtemp(join(tmpdir(), "setup-host-member-wait-")); testContext.after(() => rm(root, { recursive: true, force: true }));
+  const gatewayMember = { ...answers, gatewayKinds: ["claude"], destination: { ...answers.destination, modelGatewayMachine: "member" }, cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } satisfies SetupAnswers;
+  let ready = false, installs = 0;
+  const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: () => undefined, printJoin: () => undefined, runtime: () => ({
+    check: () => Promise.resolve({ state: "done-and-ours" }), install: () => { installs += 1; return Promise.resolve(); }, reachable: () => Promise.resolve({ state: "done-and-ours" }),
+    gateway: { check: () => Promise.resolve({ state: ready ? "done-and-ours" : "absent" }), finish: () => assert.fail("started a gateway here") } }) });
+  const context = { answers: gatewayMember, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: "darwin" as const, repositoryRoot: root };
+  const run = () => runSetupSteps(steps, context, { mode: "answers", isTTY: false, print: () => undefined });
+  const stopped = await run();
+  assert.deepEqual([stopped.exitCode, stopped.stepId, stopped.reason], [3, "host-gateway", "Finish setup on member."]);
+  ready = true;
+  assert.equal((await run()).exitCode, 0);
+  assert.equal(installs, 0);
+});
+
 await test("a deferred host prints its staged admit command before waiting for a gateway member", options, async () => {
   const gatewayMember = { ...answers, destination: { ...answers.destination, modelGatewayMachine: "member" } };
   for (const [platform, repositoryRoot] of [["win32", "C:\\Cairn's releases\\next"], ["darwin", "/Cairn's releases/next"]] as const) {
     const lines: string[] = [];
     const gateway = setupHostSteps({ deferLauncher: true, print: line => lines.push(line), printJoin: () => lines.push("join"),
       hostInstallArguments: () => Promise.resolve(cloud), runtime: () => ({
-        gateway: { check: () => Promise.resolve({ state: "done-and-ours" } as const), login: () => assert.fail() },
+        gateway: { check: () => Promise.resolve({ state: "done-and-ours" } as const), finish: () => assert.fail() },
         check: () => assert.fail(), install: () => assert.fail(), reachable: () => assert.fail(),
       }) }).find(step => step.id === "host-gateway")!;
     await gateway.action({ answers: gatewayMember, platform, repositoryRoot, environment: {} }, {
@@ -222,7 +237,7 @@ await test("a deferred host prints its staged admit command before waiting for a
   }
 });
 
-await test("answers mode stops before signing in to an installed gateway that reads absent", options, async testContext => {
+await test("CAI-6940 answers mode starts an installed gateway that does not run, asks nothing and says what is left to do", options, async testContext => {
   const root = await mkdtemp(join(tmpdir(), "setup-host-gateway-"));
   testContext.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
@@ -236,7 +251,7 @@ await test("answers mode stops before signing in to an installed gateway that re
     cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } satisfies SetupAnswers;
   const context = { answers: local, environment, platform: "darwin" as const, repositoryRoot: root };
   const print = () => undefined;
-  let logins = 0;
+  let installs = 0;
   const calls: (readonly string[])[] = [];
   const ports = JSON.stringify({ "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] });
   const mounts = JSON.stringify([{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }]);
@@ -248,7 +263,7 @@ await test("answers mode stops before signing in to an installed gateway that re
       if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: "teamclaude" });
       if (args[0] === "container" && args[1] === "inspect") {
         return Promise.resolve({ exitCode: 0, stdout: [containerId, TEAMCLAUDE_IMAGE, "unless-stopped", "bridge", ports, mounts,
-          "true", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null"].join("|") });
+          "false", "false", command, entrypoint, ports, `sha256:${"a".repeat(64)}`, "null", "exited"].join("|") });
       }
       if (args[0] === "image" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: `${entrypoint}|${command}|${JSON.stringify([MODEL_GATEWAY_IMAGES.claude.repoDigest])}` });
       assert.fail(`Unexpected Docker call: ${args.join(" ")}`);
@@ -258,13 +273,12 @@ await test("answers mode stops before signing in to an installed gateway that re
     printJoin: () => assert.fail("A local gateway does not need a join line."),
     runtime: () => createSetupHostRuntime({ ...context, docker, deferLauncher: true }, print, {
       hostCheck: () => Promise.resolve({ state: "done-and-ours" }),
-      login: () => { logins += 1; return Promise.resolve(0); },
-      install: () => assert.fail("An installed gateway must use login."),
+      keyCheck: () => assert.fail("A gateway that does not run has no key to check."),
+      install: () => { installs += 1; return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
     }) });
   const result = await runSetupSteps(steps.filter(step => step.id === "host-gateway"), context, { mode: "answers", isTTY: false, print });
-  assert.equal(logins, 0);
-  assert.equal(result.exitCode, 3, JSON.stringify(result));
-  assert.equal(result.reason, "Complete gateway sign-in in this terminal.");
+  assert.equal(installs, 1);
+  assert.deepEqual([result.exitCode, result.reason], [1, "A gateway is not ready. Restart its container, then rerun install.sh."]);
   assert.ok(calls.some(([command, subcommand]) => command === "container" && subcommand === "inspect"));
   assert.ok(calls.every(([command, subcommand]) =>
     command === "container" && (subcommand === "ls" || subcommand === "inspect") || command === "image" && subcommand === "inspect"));
@@ -290,10 +304,7 @@ await test("install runs without checking again, prints no join line, and refuse
   assert.equal(calls, 1);
   assert.equal(steps[0]!.applies({ ...context, answers: { ...answers, role: "member" } }), false);
   const local = { ...context, answers: { ...answers, destination: { ...answers.destination, modelGatewayMachine: "host" }, cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } };
-  await assert.rejects(steps[0]!.action(local, handoffs, signal), /Complete gateway sign-in in this terminal/u);
-  let task: string | undefined;
-  await steps[0]!.action(local, { ...handoffs, terminalTask: async (instruction: string, operation: () => Promise<void>) => { task = instruction; await operation(); } }, signal);
-  assert.equal(task, "Complete gateway sign-in in this terminal.");
+  await steps[0]!.action(local, { human: () => assert.fail(), terminal: () => assert.fail(), secret: () => assert.fail() }, signal);
   assert.equal(calls, 2);
 });
 
@@ -493,67 +504,18 @@ await test("deferred host setup names the installer when Herdr restart consent i
     /Rerun install\.ps1 with --restart-herdr\.$/u);
 });
 
-const signInRows: readonly { name: string; readings: Partial<Record<"claude" | "codex", "done-and-ours" | "absent" | "unknown">>; installs: boolean; mode?: "interactive"; refused?: true }[] = [
-  { name: "a signed-in Claude gateway installs", readings: { claude: "done-and-ours" }, installs: true },
-  { name: "a signed-in Codex gateway installs", readings: { codex: "done-and-ours" }, installs: true },
-  { name: "both gateways signed in install", readings: { claude: "done-and-ours", codex: "done-and-ours" }, installs: true },
-  { name: "one missing sign-in stops", readings: { claude: "done-and-ours", codex: "absent" }, installs: false },
-  { name: "a failed sign-in probe stops", readings: { claude: "unknown" }, installs: false },
-  { name: "a refused unattended install fails though the host reads installed", readings: { claude: "done-and-ours" }, installs: true, refused: true },
-  { name: "interactive setup keeps the terminal sign-in without probing first", readings: { claude: "done-and-ours" }, installs: true, mode: "interactive" },
-];
-for (const row of signInRows) await test(`local gateway setup: ${row.name}`, options, async () => {
-  const kinds = Object.keys(row.readings) as ("claude" | "codex")[];
-  const selected = { ...answers, gatewayKinds: kinds, destination: { ...answers.destination, modelGatewayMachine: "host" },
+for (const mode of ["answers", "interactive"] as const) for (const refused of [false, true])
+await test(`CAI-6940 ${mode} setup ${refused ? "fails when its gateway install is refused, though the host reads installed" : "installs a local gateway without a question"}`, options, async () => {
+  const selected = { ...answers, gatewayKinds: ["claude", "codex"], destination: { ...answers.destination, modelGatewayMachine: "host" },
     cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } satisfies SetupAnswers;
   const context = { answers: selected, environment: { HOME: tmpdir() }, platform: "darwin" as const, repositoryRoot: "/checkout" };
-  const lines: string[] = [];
-  const probed: string[] = [];
-  const prompts: unknown[] = [];
-  let installed = false;
-  let acceptsLiveCodex: boolean | undefined;
-  let strict: boolean | undefined;
-  const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: (line) => lines.push(line), printJoin: () => undefined,
+  let installed = false, tools: unknown[] = [];
+  const steps = setupHostSteps({ hostInstallArguments: () => Promise.resolve(cloud), print: () => undefined, printJoin: () => undefined,
     runtime: () => createSetupHostRuntime({ ...context, docker: ABSENT_DOCKER }, () => undefined, {
-      hostCheck: () => Promise.resolve({ state: installed ? "done-and-ours" : "absent" }),
-      gatewayCheck: (_context, _request, probeSignal, unattended) => (strict = unattended, checkLocalSetupGateway({ selection: { nodeId: "host", balancers: kinds },
-        installedHost: { state: "done-and-ours" }, signal: probeSignal,
-        record: { balancers: kinds, resources: [{ kind: "volume", name: "gateway-data", created: true }], publicCaPath: join(tmpdir(), "ca.pem") },
-        inspect: (_record, balancer) => { probed.push(balancer); const state = row.readings[balancer as "claude" | "codex"]!;
-          return Promise.resolve(state === "unknown" ? { state, reason: "Cannot check gateway accounts." } : { state }); } })),
-      install: async (_request, installContext) => {
-        installed = true;
-        acceptsLiveCodex = installContext.modelGatewayRuntime?.acceptLiveCodexSignIn;
-        // The interactive prompt reads this process's stdin, so only an answers run is asked.
-        if (row.mode === undefined) prompts.push(await installContext.modelGatewayRuntime?.loginPrompt?.("Add a company Claude account? [y/N] "));
-        if (row.refused) return { status: "refused", reason: "The gateway port is taken." };
-        return { status: "written", configPath: "/fixture", role: "host", nodeId: "host" };
-      },
+      hostCheck: () => Promise.resolve({ state: installed ? "done-and-ours" : "absent" }), gatewayCheck: () => assert.fail("The install needs no reading first."),
+      install: (_request, { modelGatewayRuntime }) => { installed = true; tools = [modelGatewayRuntime?.loginPrompt, modelGatewayRuntime?.dashboardBrowser];
+        return Promise.resolve(refused ? { status: "refused", reason: "The gateway port is taken." } : { status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
     }) });
-  const mode = row.mode ?? "answers";
-  // The handoffs a terminal gives: the sign-in task runs and nothing is probed.
-  if (mode === "interactive") {
-    const handoffs = { unattended: false, human: () => Promise.resolve(), terminal: () => Promise.resolve(), secret: () => Promise.resolve(),
-      terminalTask: async (instruction: string, operation: () => Promise<void>) => { lines.push(instruction); probed.push("terminal"); await operation(); } };
-    await steps[0]!.action(context, handoffs, signal);
-    assert.deepEqual(probed, ["terminal"]);
-    assert.equal(acceptsLiveCodex, undefined);
-    return;
-  }
-  const result = await runSetupSteps([steps[0]!], context, { mode, isTTY: true, print: (line) => lines.push(line) });
-  assert.equal(installed, row.installs, JSON.stringify(result));
-  if (row.refused) {
-    assert.equal(result.exitCode, 1, JSON.stringify(result));
-    assert.match(String(result.reason), /The gateway port is taken\./u);
-  } else if (row.installs) {
-    assert.equal(result.exitCode, 0, JSON.stringify(result));
-    assert.deepEqual(prompts, ["no"]);
-    assert.equal(acceptsLiveCodex, true);
-    assert.equal(strict, true);
-    assert.deepEqual(probed.toSorted(), kinds.toSorted());
-  } else {
-    assert.equal(result.exitCode, 3, JSON.stringify(result));
-    assert.equal(result.reason, "Complete gateway sign-in in this terminal.");
-    assert.ok(probed.length > 0, "the stop came from a probe reading");
-  }
+  const result = await runSetupSteps([steps[0]!], context, { mode, isTTY: mode === "interactive", print: () => undefined });
+  assert.deepEqual([result.exitCode, result.reason, tools], refused ? [1, "The gateway port is taken.", [undefined, undefined]] : [0, undefined, [undefined, undefined]]);
 });

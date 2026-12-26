@@ -22,7 +22,7 @@ export async function checkAddedGatewayResources(request: HostInstallRequest, co
   const sidecarPort = request.sidecarPort ?? await savedSidecarPort(paths.configPath);
   const codexGatewayImage = configuredCodexGatewayImage(context.environment);
   const portProblem = context.modelGatewayRuntime?.portProblem ?? gatewayPortProblem;
-  return installWait(context, "checking gateway Docker resources", context.clock ?? admissionClock, () => checkModelGatewayResources({ adapter: context.docker, codexGatewayImage, stateDirectory: paths.cairnState, record,
+  return installWait(context, "checking gateway Docker resources", context.clock ?? admissionClock, () => checkModelGatewayResources({ adapter: context.docker, codexGatewayImage, askForSignIn: false, stateDirectory: paths.cairnState, record,
     ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
     ...(sidecarPort === undefined ? {} : { sidecarPort }),
     portProblem,
