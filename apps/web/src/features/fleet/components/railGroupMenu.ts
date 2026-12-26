@@ -17,7 +17,9 @@ function disabledItem(label: string, title: string): RailRowMenuItem {
 }
 
 /** Why a row cannot be moved, or null when its Cairn id names it alone. */
-function unmovableReason(row: AgentRow, memberId: string | undefined, answers: RailRowGroupMenuInput["answers"]): string | null {
+export function railGroupMoveReason(row: AgentRow, answers: RailRowGroupMenuInput["answers"], writable: boolean): string | null {
+  if (!writable) return "Not available";
+  const memberId = rowMemberId(row);
   if (row.isParentStub === true) {
     return "This agent is gone";
   }
@@ -32,7 +34,7 @@ export function railRowGroupItems(input: RailRowGroupMenuInput): readonly RailRo
   const { row, currentGroupId, document, answers, writable, apply } = input;
   const memberId = rowMemberId(row);
   const otherGroups = (document?.groups ?? []).filter((group) => group.id !== currentGroupId);
-  const reason = writable ? unmovableReason(row, memberId, answers) : "Not available";
+  const reason = railGroupMoveReason(row, answers, writable);
   const items: RailRowMenuItem[] = [];
   if (otherGroups.length === 0) {
     if (currentGroupId === null) {

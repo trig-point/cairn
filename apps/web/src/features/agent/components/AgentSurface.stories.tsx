@@ -9,7 +9,7 @@ import {
   type KillEvidence,
   type TerminalFrameProps,
 } from "./AgentSurface.tsx";
-import { useTerminalPane } from "../../terminal/index.ts";
+import { formatMachineFailure, useTerminalPane } from "../../terminal/index.ts";
 import type { AnswerRecord } from "../../answer/index.ts";
 import type { LeaseState } from "../../lease/index.ts";
 import {
@@ -613,7 +613,7 @@ export const TerminalAttached: Story = {
     question: null,
     terminal: {
       ...attachedTerminal,
-      protocolError: "Terminal stream is unavailable. Socket connection failed.",
+      protocolError: formatMachineFailure("transport-failed"),
     },
   }),
 };
@@ -624,7 +624,7 @@ export const TerminalFailure: Story = {
     terminal: {
       ...attachedTerminal,
       frameState: "detached",
-      protocolError: "Terminal stream is unavailable. Socket connection failed.",
+      protocolError: formatMachineFailure("transport-failed"),
     },
   }),
 };
@@ -635,7 +635,7 @@ export const TerminalFrameTooLarge: Story = {
     terminal: {
       ...attachedTerminal,
       frameState: "detached",
-      protocolError: "Terminal stream is unavailable. A frame was too large to send.",
+      protocolError: formatMachineFailure("frame-too-large"),
     },
   }),
 };
