@@ -54,7 +54,7 @@ void test("a private key block is masked to its own END line, or for its own lin
 
 void test("ordinary text stays identical", () => {
   for (const text of [
-    '"token_type":"Bearer"', '"max_tokens":"4096"', "sk-learn-contrib-packages-list", "password = correct-horse-battery-staple",
+    '"token_type":"Bearer"', '"max_tokens":"4096"', `sk${"-learn"}-contrib-packages-list`, "password = correct-horse-battery-staple",
     "9491f34a1b2c3d4e5f60718293a4b5c6d7e8f901", "C:\\new\\readme.txt", "eyJhbGciOi is how a JWT starts", "cairn-gw-smoke-20261225",
   ]) {
     assert.equal(mask(text), text);

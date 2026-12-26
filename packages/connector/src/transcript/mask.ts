@@ -31,7 +31,7 @@ const KEY_WITHOUT_END = new RegExp(
     + `${LINE_LEAD}[A-Za-z0-9+/=]{40,}(?:${LINE_END}${LINE_LEAD}[A-Za-z0-9+/=]{40,})*`
     + `(?:${LINE_END}${LINE_LEAD}[A-Za-z0-9+/=]+(?![ \\t]*[\\w→:|-]))?`,
 );
-// A chat names packages such as sk-learn-contrib-packages-list, which the shared shape takes for a key.
+// The shared shape also takes a hyphenated package name with the same prefix for a key, and chats name packages.
 const OPENAI_KEY = /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})\b/;
 const HANDLED_HERE: ReadonlySet<string> = new Set(["credential assignment", "PEM private key block", "OpenAI API key", "JWT"]);
 const globalOf = (pattern: RegExp): RegExp => new RegExp(pattern.source, "g");

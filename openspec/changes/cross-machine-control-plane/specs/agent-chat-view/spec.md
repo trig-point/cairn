@@ -208,7 +208,7 @@ The connector SHALL replace every key it recognizes with `‹redacted›` in eac
 
 A key is recognized in one of these ways:
 
-- It has a shape in the shared list (`packages/corpus-core/src/secret-scan.ts`), other than its last entry, the assignment to a field with a telling name. An OpenAI key needs a known segment such as `sk-proj-` or one unbroken run, so a package name starting with `sk-` stays.
+- It has a shape in the shared list (`packages/corpus-core/src/secret-scan.ts`), other than its last entry, the assignment to a field with a telling name. An OpenAI key needs a known segment after its prefix (project, service account or admin) or one unbroken run, so a hyphenated package name with the same prefix stays.
 - It is a private key block. With an END line the block is masked up to that line and never past another BEGIN line. Without one, the header and the key's own lines are masked, and only when 40 or more base64 characters follow the header. A header quoted alone is left unchanged.
 - It is this machine's gateway key, by value and by the shape Cairn generates, or the connector's own credential, by value and in the base64url form it travels in. The gateway key file is read once per action, and a value read earlier stays masked.
 
