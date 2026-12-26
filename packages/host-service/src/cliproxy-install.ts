@@ -121,6 +121,16 @@ export async function verifyConfig(secret: string, text: string): Promise<unknow
   return object(config["api-keys"]).gemini;
 }
 
+/** The page settings as they are now. After a change without an answer, a failed read leaves the change unconfirmed. */
+async function readPanel(manage: CliproxyManagement, signal: AbortSignal, caller: AbortSignal | undefined, unanswered: unknown) {
+  const read = await manage({ method: "GET", path: CLIPROXY_PANEL_PATH }, signal).catch((error: unknown) => {
+    caller?.throwIfAborted();
+    throw unanswered === undefined ? error : new Error(PANEL_UNCONFIRMED, { cause: error });
+  });
+  if (read.status !== 200) throw new CliproxyReadError(PANEL_UNCONFIRMED, cliproxyHttpReadFailure(read.status));
+  return { state: panelState(object(parse(read.body) as unknown)), etag: read.etag };
+}
+
 /**
  * Sets the three page settings and nothing else, without a restart. "off" also ends a mix that Cairn never writes; "on" refuses it.
  * `beforeChange` runs only when there is something to change, and may still stop it.
@@ -129,20 +139,15 @@ export async function setPanel(manage: CliproxyManagement, wanted: "on" | "off",
   deadline: () => AbortSignal = () => cliproxyDeadline(caller)): Promise<void> {
   let unanswered: unknown;
   for (let attempt = 1; ; attempt += 1) {
-    const read = await manage({ method: "GET", path: CLIPROXY_PANEL_PATH }, deadline()).catch((error: unknown) => {
-      caller?.throwIfAborted();
-      throw unanswered === undefined ? error : new Error(PANEL_UNCONFIRMED, { cause: error });
-    });
-    if (read.status !== 200) throw new CliproxyReadError(PANEL_UNCONFIRMED, cliproxyHttpReadFailure(read.status));
-    const state = panelState(object(parse(read.body) as unknown));
+    const { state, etag } = await readPanel(manage, deadline(), caller, unanswered);
     if (state === wanted) return;
     if (state === undefined && wanted === "on") throw driftOf(PAGE_SETTINGS);
-    if (read.etag === undefined) throw new CliproxyReadError(CONFIG_PROBLEM, "malformed-response");
+    if (etag === undefined) throw new CliproxyReadError(CONFIG_PROBLEM, "malformed-response");
     if (attempt > 2) throw new Error(PANEL_UNCONFIRMED, { cause: unanswered });
     if (attempt === 1) await beforeChange?.();
     let status: number | undefined;
     try {
-      ({ status } = await manage({ method: "PATCH", path: CLIPROXY_PANEL_PATH, ifMatch: read.etag, body: wanted === "on" ? PANEL_ON : PANEL_OFF }, deadline()));
+      ({ status } = await manage({ method: "PATCH", path: CLIPROXY_PANEL_PATH, ifMatch: etag, body: wanted === "on" ? PANEL_ON : PANEL_OFF }, deadline()));
     } catch (error) {
       // A lost reply may follow a completed write, so the settings are read again, with a time limit of their own.
       caller?.throwIfAborted();
