@@ -2,7 +2,7 @@
 
 ### Requirement: A machine has a mode that every start obeys
 
-The host SHALL keep one mode per machine, normal, light or off, with its setter, the time it was set and an optional end time, and it MUST survive a restart. At the end time the mode MUST count as normal without further action. When a machine is off the host MUST refuse every new managed start, resume and restart on that machine before anything is created there, whoever asks. A light machine MUST allow at most two lanes, or its configured limit if that is lower, and no heavy command, and it MUST refuse when its count is unknown. Both MUST hold without any configured lane limit. The relaunch of an admitted permission restart MUST NOT be refused. An agent that Cairn restores after an update or a reboot keeps its place, unless a move holds that lane.
+The host SHALL keep one mode per machine, normal, light or off, with its setter, the time it was set and an optional end time, and it MUST survive a restart. At the end time the mode MUST count as normal without further action. When a machine is off the host MUST refuse every new managed start, resume and restart on that machine before anything is created there, whoever asks. A light machine MUST allow at most two lanes, or its configured limit if that is lower, and no heavy command until the machine has a measured number for them, and it MUST refuse when its count is unknown. Both MUST hold without any configured lane limit. The relaunch of an admitted permission restart MUST NOT be refused. An agent that Cairn restores after an update or a reboot keeps its place, unless a move holds that lane. The move's own restore of a lane it stopped but never committed MUST pass too.
 
 #### Scenario: Start on a machine that is off
 - **WHEN** a lane start names a machine that is off
@@ -22,7 +22,15 @@ The host SHALL keep one mode per machine, normal, light or off, with its setter,
 
 ### Requirement: One plane command covers the source inventory
 
-Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way. Lanes whose repository is configured to stay, Credit Genie's among them, and lanes whose repository cannot be read MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
+Cairn SHALL accept one authenticated command to move every Cairn-managed agent on a named source, including standalone agents and orchestrators. Cairn MUST atomically associate the initial request ID with one operation, refuse reuse with different input, and allow at most one active move for the source. A move that is confirmed complete, or whose cancel is reconciled, MUST free its source for a next move, and a replay of its first request MUST still return the finished operation. The command MUST take a duration and turn the source off for that time before it settles earlier starts and resumes and confirms the source inventory. The end of that time MUST NOT release a lane whose move is under way: until its owner is confirmed, the source MUST refuse every start that names the lane's session or thread, whichever path sends it, except the move's own restore. Lanes whose repository is configured to stay, Credit Genie's among them, and lanes whose repository cannot be read MUST be reported and left where they are. The command MUST be available to the director as an MCP tool, and it MUST accept an operation ID to recover interrupted work.
+
+#### Scenario: Resume of a lane that is being moved
+- **WHEN** the source is on again and somebody resumes a lane there, from the web, the CLI or a saved record, while its move is under way
+- **THEN** the source refuses that start and the move goes on
+
+#### Scenario: Second move from the same machine
+- **WHEN** a move from a source is confirmed complete and the operator asks for another one from it
+- **THEN** the second move starts, and the first request sent again returns the first operation
 
 #### Scenario: Several lanes on one machine
 - **WHEN** the operator requests a move from a connected source with Claude and Codex lanes
