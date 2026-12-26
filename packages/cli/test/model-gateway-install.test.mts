@@ -5838,6 +5838,7 @@ void test("gateway stop run again waits for a codex-lb that is still closing", a
   const { context, output, stopTakes, adapter } = await stoppable(t);
   stopTakes(MODEL_GATEWAY_STOP_SECONDS.codex * 1000);
   assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], context), 1);
+  assert.equal(output[1], "codex-lb: Still closing. Do not stop WSL. Run cairn model-gateway start once it has ended.");
   output.length = 0;
   assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], context), 0);
   assert.deepEqual(output, CLEAN);
