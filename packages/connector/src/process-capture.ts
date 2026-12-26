@@ -283,6 +283,15 @@ export function windowsShellState(read: ProcessTableRead, shellPid: number):
   return { kind: "idle", basename: parent.basename };
 }
 
+/** Git Bash always runs one child bash of itself; with nothing under that one it rests, though no prompt is proved. */
+export function gitBashAtRest(read: ProcessTableRead, shellPid: number): boolean {
+  if (read.kind !== "ok") return false;
+  const bash = (row: ProcessTableRow) => row.kind === "valid" && row.basename.toLowerCase() === "bash.exe";
+  const [child, ...more] = read.rows.filter((row) => row.parentPid === shellPid);
+  return read.rows.some((row) => row.pid === shellPid && bash(row)) && child !== undefined && more.length === 0 && bash(child)
+    && !read.rows.some((row) => row.parentPid === child.pid);
+}
+
 type Walk = Readonly<{
   members: readonly number[];
   stop: "parent-cycle" | "too-many-processes" | undefined;

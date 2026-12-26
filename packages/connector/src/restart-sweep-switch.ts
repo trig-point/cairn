@@ -44,6 +44,8 @@ export type SwitchSweep = Readonly<{
   refusal(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane, lists: RestartLists, saved: SavedSwitch):
     Promise<Readonly<{ reason: string }> | Readonly<{ folder: string }>>;
   shellState(paneId: string): Promise<"empty" | "not empty" | "not proved empty">;
+  /** Whether the pane holds a Git Bash with nothing running under it. */
+  gitBashAtRest(paneId: string): Promise<boolean>;
   /** False where no start may begin now. */
   launch(cairnAgentId: string, work: () => Promise<void>): Promise<boolean>;
   resume(target: LocalResume): Promise<unknown>;
@@ -130,9 +132,10 @@ export class SwitchStarts {
   private async atPrompt(saved: SavedSwitch, paneId: string, progress: Progress, epoch: number): Promise<boolean> {
     const shell = await this.sweep.shellState(paneId);
     if (shell === "not proved empty") this.pause(progress);
-    const prompt = shell === "empty" ? await this.prompt(paneId) : "busy";
+    const prompt = await this.prompt(saved, paneId, shell);
     if (!this.sweep.current(epoch)) return false;
-    if (prompt === "unknown") {
+    // A person's Start types once where nothing can tell.
+    if (prompt === "unknown" && saved.byPerson !== true) {
       await this.stop(saved, "start-refused", UNPROVED);
       return false;
     }
@@ -219,6 +222,7 @@ export class SwitchStarts {
         readyLine: async () => {
           held = await this.notFree(record, saved, pane);
           if (held === undefined) return "ready";
+          if (held === UNPROVED && saved.byPerson === true) return "unproved";
           return held === BUSY ? "busy" : "refused";
         } });
     } catch (error: unknown) {
@@ -245,8 +249,7 @@ export class SwitchStarts {
       if (now.agent !== undefined) return now.session === undefined ? BUSY : "Pane taken";
       if (await this.sweep.runningElsewhere(record) !== false) return "Conversation open elsewhere";
       // Last, because the question before it is slow and Ctrl+C would reach a program begun meanwhile.
-      if (await this.sweep.shellState(paneId) !== "empty") return BUSY;
-      const prompt = await this.prompt(paneId);
+      const prompt = await this.prompt(saved, paneId, await this.sweep.shellState(paneId));
       if (prompt === "prompt") return undefined;
       return prompt === "busy" ? BUSY : UNPROVED;
     } catch (error: unknown) {
@@ -255,7 +258,8 @@ export class SwitchStarts {
     }
   }
 
-  private async prompt(paneId: string): Promise<PromptState> {
+  private async prompt(saved: SavedSwitch, paneId: string, shell: "empty" | "not empty" | "not proved empty"): Promise<PromptState> {
+    if (shell !== "empty") return saved.byPerson === true && await this.sweep.gitBashAtRest(paneId) ? "unknown" : "busy";
     return await this.sweep.switches.shellPrompt(await this.sweep.processInfo(paneId));
   }
 
@@ -267,7 +271,8 @@ export class SwitchStarts {
     await this.sweep.switches.update(saved.id, (current) => {
       if (current.state !== "waiting") return undefined;
       // The end that stopped the old process has nothing left to say.
-      return { ...without(current, "detail", "endSentAtMs", "endSettled"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
+      // A tap is good for one start.
+      return { ...without(current, "detail", "endSentAtMs", "endSettled", "byPerson"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
     });
     const stored = await this.sweep.switches.read(saved.id);
     return stored?.state === "starting" && stored.written === true;

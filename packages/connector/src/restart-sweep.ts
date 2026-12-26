@@ -16,7 +16,7 @@ import type { HerdrRun, MissingAgent, RestartReason } from "./herdr-run.ts";
 import { argvNamesSession } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
-import { windowsShellState } from "./process-capture.ts";
+import { gitBashAtRest, windowsShellState } from "./process-capture.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import { SwitchStarts, type RestartLists, type SwitchStartOptions } from "./restart-sweep-switch.ts";
 import type { ProcessTableRead } from "./process-table.ts";
@@ -561,6 +561,11 @@ export class RestartSweep {
         return assessed.kind === "reason" ? { reason: assessed.reason } : { folder: assessed.folder };
       },
       shellState: async (paneId) => await this.shellState(paneId),
+      gitBashAtRest: async (paneId) => {
+        if (options.platform !== "win32") return false;
+        const info = await options.processInfo(paneId) as { shell_pid?: unknown };
+        return typeof info.shell_pid === "number" && gitBashAtRest(await options.processTable(), info.shell_pid);
+      },
       launch: async (cairnAgentId, work) => await this.launch(cairnAgentId, this.epoch, work),
       current: (epoch) => epoch === this.epoch,
       passes: (error) => !error.routeMissing && !error.final && !error.asks && !error.paid

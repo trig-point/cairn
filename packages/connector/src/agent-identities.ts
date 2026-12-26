@@ -93,6 +93,8 @@ export type SavedSwitch = AgentSwitch & Readonly<{
   goneAtMs?: number;
   /** A start line may have reached the pane. */
   written?: true;
+  /** A person tapped Start: the next start may type without proof of a prompt. */
+  byPerson?: true;
 }>;
 
 type AttachedMark = Readonly<{
@@ -887,6 +889,7 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     ...(value.endSettled === true && endSentAtMs !== undefined ? { endSettled: true as const } : {}),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     ...(value.written === true ? { written: true as const } : {}),
+    ...(value.byPerson === true ? { byPerson: true as const } : {}),
   } };
 }
 

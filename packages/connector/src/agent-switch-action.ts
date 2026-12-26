@@ -103,7 +103,7 @@ async function startAgain(switchId: string, owner: AgentIdentityRecord | undefin
     // Only a switch whose process is proved gone may wait for a start; nothing here proves it.
     if (saved.state !== "stopped" || saved.goneAtMs === undefined) return undefined;
     deps.assertWanted?.();
-    return started = { ...without(saved, "written", "reason", "detail", "endSentAtMs", "endSettled"), state: "waiting" };
+    return started = { ...without(saved, "written", "reason", "detail", "endSentAtMs", "endSettled"), state: "waiting", byPerson: true };
   });
   return shownSwitch(started);
 }

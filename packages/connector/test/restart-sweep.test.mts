@@ -32,6 +32,7 @@ import { fakeSource } from "./fake-claude-session-source.mts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
+import { gitBashAtRest } from "../src/process-capture.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
@@ -1889,7 +1890,6 @@ void test("a shell is at its prompt only in front of its terminal with canonical
     [front, "linux", tty(""), "unknown"],
     [front, "linux", () => Promise.reject(new Error("timed out")), "busy"],
     [{}, "linux", tty("-icanon -echo"), "unknown"],
-    [front, "win32", tty("-icanon -echo"), "unknown"],
     [{ ...front, foreground_processes: [{ pid: 10, name: "/bin/bash" }] }, "linux", tty("-icanon -echo"), "prompt"],
     [{ ...front, foreground_processes: [{ pid: 10, name: "fish" }] }, "linux", tty("-icanon -echo"), "unknown"],
   ] as const) assert.equal(await shellPrompt(info, platform, ask), expected, `${platform} ${expected}`);
@@ -1941,4 +1941,42 @@ void test("an agent named without a session right before a line counts as a busy
   made.state.fresh = () => shellPane({ agent: "claude" });
   await made.list([shellPane()]);
   assert.equal(asked, "busy");
+});
+
+void test("a person's Start types once where the prompt can't be told, without clearing, and Cairn's own start types nothing", async (context) => {
+  for (const [byPerson, prompt, asked] of [[true, "unknown", "unproved"], [true, "busy", undefined], [undefined, "unknown", undefined]] as const) {
+    let answer: string | undefined;
+    const made = await switchRig(context, goneSwitch(byPerson === undefined ? {} : { byPerson }),
+      { resume: async (target) => { answer = await target.readyLine!(); } });
+    made.state.prompt = () => Promise.resolve(prompt);
+    await made.list([shellPane()]);
+    assert.equal(answer, asked, `${byPerson} ${prompt}`);
+    // The tap is spent with the start it allowed.
+    if (answer !== undefined) assert.equal((await made.stored()).switch?.byPerson, undefined);
+  }
+});
+
+void test("a Git Bash at rest counts as can't tell for a person's Start, and as busy with a command under it", () => {
+  const row = (pid: number, parentPid: number, basename = "bash.exe") => ({ kind: "valid" as const, pid, parentPid, basename, startedAtMs: 1 });
+  for (const [rows, expected] of [
+    [[row(10, 1), row(11, 10)], true],
+    [[row(10, 1), row(11, 10), row(12, 11, "sleep.exe")], false],
+    [[row(10, 1), row(11, 10, "node.exe")], false],
+    [[row(10, 1)], false],
+  ] as const) assert.equal(gitBashAtRest({ kind: "ok", rows } as unknown as ProcessTableRead, 10), expected);
+});
+
+void test("a Windows PowerShell is at its prompt only at the measured console mode", async () => {
+  const info = (name: string) => ({ shell_pid: 10, foreground_processes: [{ pid: 10, name }] });
+  for (const [shell, read, expected] of [
+    ["powershell.exe", () => Promise.resolve(0x1e4), "prompt"],
+    ["powershell.exe", () => Promise.resolve(0x1f7), "unknown"],
+    ["powershell.exe", () => Promise.resolve(0x1e7), "unknown"],
+    ["powershell.exe", () => Promise.resolve(0x208), "unknown"],
+    ["powershell.exe", () => Promise.resolve(0x999), "unknown"],
+    ["powershell.exe", () => Promise.resolve(undefined), "unknown"],
+    ["powershell.exe", () => Promise.reject(new Error("no helper")), "unknown"],
+    ["cmd.exe", () => Promise.resolve(0x1e4), "unknown"],
+    ["bash.exe", () => Promise.resolve(0x1e4), "unknown"],
+  ] as const) assert.equal(await shellPrompt(info(shell), "win32", undefined, undefined, read), expected, shell);
 });

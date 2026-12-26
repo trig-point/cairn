@@ -5286,13 +5286,12 @@ export class ActionExecutor {
    * is left as it was.
    */
   private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
-    if (local.readyLine === undefined) return;
-    await this.awaitReadyLine(entry, local.readyLine);
+    if (local.readyLine === undefined || await this.awaitReadyLine(entry, local.readyLine) === "unproved") return;
     await this.clearPaneLine(entry, local);
     await this.awaitReadyLine(entry, local.readyLine);
   }
 
-  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<void> {
+  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<"ready" | "unproved"> {
     // A slow prompt hook runs again after each Ctrl+C, so the wait has all of the start's time but the agent's own.
     const deadline = Deadline.after(Math.max(0, entry.deadline.remainingMs() - RESUME_AFTER_SHELL_RESERVE_MS), this.clock);
     let state = await readyLine();
@@ -5300,7 +5299,8 @@ export class ActionExecutor {
       await this.waitForLaunchPoll(deadline);
       state = await readyLine();
     }
-    if (state !== "ready") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
+    if (state !== "ready" && state !== "unproved") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
+    return state;
   }
 
   /**

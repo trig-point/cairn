@@ -1,13 +1,31 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { consoleModeReader } from "@cairn/host-service";
+
 import { foregroundShellName } from "./environment-probe.ts";
 
 export type PromptState = "prompt" | "busy" | "unknown";
 type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const execute = promisify(execFile);
+const readConsoleMode = consoleModeReader();
+/** Measured on Windows PowerShell 5.1 with PSReadLine: only at its prompt. cmd and Git Bash show one mode always. */
+const POWERSHELL_PROMPT_MODE = 0x1e4;
 const run: Run = async (file, args) => (await execute(file, [...args], { timeout: 2_000, windowsHide: true })).stdout;
+
+/** Every other shell, number or failure says nothing about the prompt. */
+async function windowsPrompt(processInfo: unknown, readMode: typeof readConsoleMode,
+  onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
+  const shell = foregroundShellName(processInfo)?.toLowerCase().replace(/\.exe$/u, "");
+  if (shell !== "powershell") return "unknown";
+  try {
+    return await readMode((processInfo as { shell_pid: number }).shell_pid) === POWERSHELL_PROMPT_MODE ? "prompt" : "unknown";
+  } catch (error) {
+    onDiagnostic?.("a pane shell's console mode could not be read", error);
+    return "unknown";
+  }
+}
 
 /**
  * Whether the pane's shell stands at its own prompt: zsh or bash itself is in front of its terminal, and its line
@@ -16,8 +34,8 @@ const run: Run = async (file, args) => (await execute(file, [...args], { timeout
  * hook and `read` leave canonical on.
  */
 export async function shellPrompt(processInfo: unknown, platform: NodeJS.Platform, ask: Run = run,
-  onDiagnostic?: (message: string, error?: unknown) => void): Promise<PromptState> {
-  // Windows has no such reading yet; its ticket fills in this branch.
+  onDiagnostic?: (message: string, error?: unknown) => void, readMode = readConsoleMode): Promise<PromptState> {
+  if (platform === "win32") return await windowsPrompt(processInfo, readMode, onDiagnostic);
   if (platform !== "darwin" && platform !== "linux") return "unknown";
   const info = (typeof processInfo === "object" && processInfo !== null ? processInfo : {}) as Record<string, unknown>;
   const pid = info.shell_pid;
