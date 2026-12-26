@@ -525,6 +525,8 @@ export interface SpawnRecord extends SpawnDraft {
   readonly confirmation?: SpawnRouteOffer;
   readonly offer?: SpawnRouteOffer;
   readonly targetNodeId?: string;
+  /** The name the host gave a numbered start. Shown only: a retry sends `name`, the one asked for. */
+  readonly givenName?: string;
   /** How far the spawn has been observed to get, separate from whether the request settled. */
   readonly stage: ActionStage;
   /** The pane the machine created, known from the delivered stage onward. */
@@ -552,9 +554,6 @@ export class SpawnStateStore {
   private readonly now: () => string;
   private readonly onProtocolError: (error: Error) => void;
   private latest: string | null = null;
-  /** Requests a later saved setup took the form from. */
-  private readonly aside = new Set<string>();
-
   public constructor(options: SpawnStateStoreOptions = {}) {
     this.now = options.now ?? (() => new Date().toISOString());
     this.onProtocolError = options.onProtocolError ?? (() => undefined);
@@ -579,9 +578,7 @@ export class SpawnStateStore {
 
   public prepareRequest(draft: SpawnDraft, requestId: string, previousRequestId?: string): AgentSpawnMessage | AgentSpawnManagedMessage | undefined {
     const activeId = this.activeRequestId;
-    const takesOver = previousRequestId === undefined && draft.numberTakenName === true
-      && activeId !== null && acceptsSavedStart(this.get(activeId));
-    if (activeId !== null && activeId !== previousRequestId && !takesOver) return undefined;
+    if (activeId !== null && activeId !== previousRequestId) return undefined;
     const previous = previousRequestId === undefined ? undefined : this.get(previousRequestId);
     if (previousRequestId !== undefined && (previous === undefined || this.latest !== previousRequestId)) return undefined;
     // Route confirmation belongs to the previous start ID.
@@ -590,7 +587,7 @@ export class SpawnStateStore {
     const payload = continuing ?? draft;
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;
     const message = agentSpawnMessage(payload, requestId, continuing?.startId, confirmation);
-    const recorded = this.begin({ ...draftWithoutBypass(payload),
+    return this.begin({ ...draftWithoutBypass(payload),
       ...(payload.bypass === true ? { bypass: true } : {}),
       ...(payload.oneShot === true ? { oneShot: true } : {}),
       ...(payload.numberTakenName === true ? { numberTakenName: true } : {}),
@@ -598,17 +595,7 @@ export class SpawnStateStore {
       requestId,
       ...(message.type === "agent.spawn.managed" ? { startId: message.placement.startId } : {}),
       ...(confirmation === undefined ? {} : { confirmation }),
-    });
-    if (recorded && takesOver) this.aside.add(activeId);
-    return recorded ? message : undefined;
-  }
-
-  /** Confirmed starts that a later one took the form from; each still reports its own result. */
-  public startsBeside(requestId: string | null): readonly SpawnRecord[] {
-    return [...this.records.values()].filter((record) => record.requestId !== requestId
-      && this.aside.has(record.requestId)
-      // A managed start still waiting for its confirmation started nothing.
-      && (record.startId === undefined || record.confirmation !== undefined));
+    }) ? message : undefined;
   }
 
   public discardPreview(requestId: string): boolean {
@@ -660,7 +647,7 @@ export class SpawnStateStore {
     } else if (message.type === "agent.spawn.delivered") {
       this.records.set(message.requestId, {
         ...currentRecord,
-        name: message.name,
+        givenName: message.name,
         targetNodeId: message.nodeId,
         stage: advanceActionStage(currentRecord.stage, "delivered"),
         deliveredPaneId: message.paneId,
@@ -668,7 +655,7 @@ export class SpawnStateStore {
     } else if (message.type === "agent.spawn.pending") {
       this.records.set(message.requestId, {
         ...currentRecord,
-        name: message.name,
+        givenName: message.name,
         targetNodeId: message.nodeId,
         status: "start-unconfirmed",
         stage: advanceActionStage(currentRecord.stage, "delivered"),
@@ -764,7 +751,6 @@ export class SpawnStateStore {
 
   public reset(): void {
     this.records.clear();
-    this.aside.clear();
     this.latest = null;
     this.publish();
   }
@@ -776,16 +762,10 @@ export class SpawnStateStore {
   }
 }
 
-/** A saved setup may take over while the form's start only waits; an unsettled one keeps the form. */
-export function acceptsSavedStart(record: SpawnRecord | undefined): boolean {
-  return record?.status === "pending" || record?.status === "confirm";
-}
-
 function acknowledgedSpawn(record: SpawnRecord, message: AgentSpawnedMessage): SpawnRecord {
   return {
     ...record,
     status: "acknowledged",
-    name: message.name,
     stage: advanceActionStage(record.stage, "started"),
     ...(message.startedState === undefined ? {} : { startedState: message.startedState }),
     spawnedAgent: message,

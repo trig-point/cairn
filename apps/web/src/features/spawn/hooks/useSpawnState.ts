@@ -46,16 +46,3 @@ export function useSpawnRecord(requestId: string | null): SpawnRecord | undefine
 
   return record;
 }
-
-export function useSpawnStartsBeside(requestId: string | null): readonly SpawnRecord[] {
-  const { store } = useSpawnTransport();
-  const [records, setRecords] = useState<readonly SpawnRecord[]>(() => store.startsBeside(requestId));
-
-  useEffect(() => {
-    const update = (): void => setRecords(store.startsBeside(requestId));
-    update();
-    return store.subscribe(update);
-  }, [requestId, store]);
-
-  return records;
-}

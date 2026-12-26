@@ -5,7 +5,6 @@ import { deleteLaneTemplate, LaneTemplateError, renameLaneTemplate, requestLaneT
 
 import {
   useSpawnRecord,
-  useSpawnStartsBeside,
   useSpawnTransport,
   clearStoredSpawnDraft,
   handoverDeparted,
@@ -95,7 +94,6 @@ export function SpawnPage(): React.JSX.Element {
   const railWidthControls = useRailWidthControls();
   const [requestId, setRequestId] = useState<string | null>(() => spawnTransport.store.activeRequestId);
   const pendingRecord = useSpawnRecord(requestId);
-  const otherStarts = useSpawnStartsBeside(requestId);
 
   const spawnedAgent = pendingRecord?.status === "acknowledged"
     ? pendingRecord.spawnedAgent
@@ -210,7 +208,6 @@ export function SpawnPage(): React.JSX.Element {
               snapshot={visibleSnapshot}
               initialDraft={initialDraft}
               pendingRecord={pendingRecord}
-              otherStarts={otherStarts}
               recentLanes={auth === null ? undefined : {
                 lanes: recentLanesQuery.data,
                 isLoading: recentLanesQuery.isPending || recentLanesQuery.isFetching,

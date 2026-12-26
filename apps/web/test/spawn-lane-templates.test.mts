@@ -5,8 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { SavedLaneTemplatesProps } from "../src/features/spawn/components/SavedLaneTemplates.tsx";
 import { laneTemplatesResponseSchema } from "@cairn/contract";
 import { AGENT_NAME_MAX_LENGTH } from "../src/shared/agentNameInput.ts";
+import { spawnDeliveredNotice } from "../src/features/spawn/statusCopy.ts";
 import { spawnSubmitStep } from "../src/features/spawn/bypass.ts";
-import { draftFromTemplate, emptySpawnDraft, SpawnStateStore, templateFromDraft, updateSpawnDraft } from "../src/features/spawn/state.ts";
+import { draftFromTemplate, emptySpawnDraft, SpawnStateStore, templateFromDraft } from "../src/features/spawn/state.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
@@ -92,28 +93,26 @@ void test("a saved setup offers rename and delete only when wired, and delete as
   assert.deepEqual(calls, ["delete misc"]);
 });
 
-void test("a second saved start takes over from a waiting one, and a confirmed start still reports its name", () => {
+void test("a numbered start shows the given name and retries under the name that was asked for", () => {
   const store = new SpawnStateStore();
   const saved = draftFromTemplate({ id: "misc", kind: "codex", folder: "/dev", machine: "mac" });
-  const offer = (requestId: string) => {
-    const startId = store.get(requestId)?.startId ?? assert.fail("managed start");
-    store.receive({ type: "agent.spawn.placement", requestId, status: "confirm",
-      offer: { nodeId: "mac", startId, kind: "codex", route: { label: "Own login", revision: "a".repeat(64) } } });
-  };
-  // A start that already ended is not listed beside a later one.
-  assert.ok(store.prepareRequest(updateSpawnDraft(saved, "name", "earlier"), "earlier"));
-  store.receive({ type: "error", requestId: "earlier", code: "spawn-failed", message: "Start failed" });
-  assert.ok(store.prepareRequest(saved, "waiting"));
-  offer("waiting");
-  const second = store.prepareRequest(saved, "first");
-  assert.equal(second?.type === "agent.spawn.managed" ? second.numberTakenName : undefined, true);
-  offer("first");
-  assert.ok(store.prepareRequest(saved, "confirmed", "first"));
-  assert.ok(store.prepareRequest(saved, "latest"), "a confirmed start does not block the next setup");
-  // A typed start still waits its turn.
-  assert.equal(store.prepareRequest(updateSpawnDraft(saved, "name", "typed"), "typed"), undefined);
-  assert.deepEqual(store.startsBeside("latest").map((record) => record.requestId), ["confirmed"]);
-  store.receive({ type: "agent.spawned", requestId: "confirmed", nodeId: "mac", agentId: "agent-a", name: "misc-2", paneId: "pane",
-    occurrenceId: "0e9b2c3a-0000-4000-8000-000000000001", parentAgentId: null, sessionId: "session" });
-  assert.deepEqual(store.startsBeside("latest").map(({ status, name }) => [status, name]), [["acknowledged", "misc-2"]]);
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const asked = (message: ReturnType<SpawnStateStore["prepareRequest"]>) => message?.type === "agent.spawn.managed"
+    ? { name: message.name, numberTakenName: message.numberTakenName, startId: message.placement.startId }
+    : assert.fail("managed start");
+  const first = asked(store.prepareRequest(saved, "preview"));
+  store.receive({ type: "agent.spawn.placement", requestId: "preview", status: "confirm",
+    offer: { nodeId: "mac", startId: first.startId, kind: "codex", route } });
+  store.prepareRequest(saved, "confirmed", "preview");
+  store.receive({ type: "agent.spawn.delivered", requestId: "confirmed", nodeId: "mac", name: "misc-2", paneId: "pane" });
+  const delivered = store.get("confirmed") ?? assert.fail("recorded");
+  assert.match(spawnDeliveredNotice(delivered) ?? "", /waiting for misc-2 to start$/u);
+  store.receive({ type: "agent.spawn.pending", requestId: "confirmed", nodeId: "mac", name: "misc-2", paneId: "pane", waitedMs: 1 });
+  const retry = asked(store.prepareRequest(store.get("confirmed") ?? assert.fail("recorded"), "retry", "confirmed"));
+  assert.deepEqual(retry, { name: "misc", numberTakenName: true, startId: first.startId });
+  store.receive({ type: "agent.spawn.placement", requestId: "retry", status: "replay", nodeId: "mac",
+    result: { nodeId: "mac", agentId: "agent-a", name: "misc-2", paneId: "pane", occurrenceId: "0e9b2c3a-0000-4000-8000-000000000001",
+      parentAgentId: null, sessionId: "session" } });
+  assert.equal(store.get("retry")?.status, "acknowledged");
+  assert.equal(store.get("retry")?.spawnedAgent?.name, "misc-2");
 });

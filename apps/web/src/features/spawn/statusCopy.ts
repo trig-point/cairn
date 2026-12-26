@@ -14,7 +14,7 @@ export function spawnDeliveredNotice(record: SpawnRecord): string | null {
     return null;
   }
   const delivered = `Delivered: ${record.targetNodeId ?? record.machine} created pane ${record.deliveredPaneId ?? "(unnamed)"}`;
-  return record.status === "pending" ? `${delivered}; waiting for ${record.name} to start` : `${delivered}.`;
+  return record.status === "pending" ? `${delivered}; waiting for ${record.givenName ?? record.name} to start` : `${delivered}.`;
 }
 
 /** Never success: the spawn reached the machine and the agent did not appear within the wait. */
