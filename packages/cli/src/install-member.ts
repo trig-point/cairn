@@ -841,10 +841,10 @@ function withCorpusNode(plan: MemberConfigPlan, canonicalNodeId: string): Member
 /** The balancers come up before the route that serves them, so the restarted connector reports their CA. */
 async function installMemberBalancers(context: ResolvedMemberContext, plan: MemberConfigPlan): Promise<Extract<InstallOutcome, { status: "refused" }> | undefined> {
   installStep(context, "installing model gateway");
-  let loginIncomplete = false;
   const problem = await installModelGateway({
     adapter: context.docker,
     codexGatewayImage: plan.config.connector!.codexGatewayImage,
+    askForSignIn: false,
     ...(context.signal === undefined ? {} : { signal: context.signal }),
     stateDirectory: plan.paths.cairnState,
     rerunCommand: memberGatewayRerunCommand(plan.nodeId),
@@ -856,19 +856,13 @@ async function installMemberBalancers(context: ResolvedMemberContext, plan: Memb
     persist: () => writeInstallRecord(plan.paths.recordPath, plan.record, context.writeOperations),
     print: context.print ?? (() => undefined),
     clock: context.clock ?? admissionClock,
-    onLoginIncomplete: () => { loginIncomplete = true; },
     ...(context.modelGatewayRuntime?.dashboardSessionTransport === undefined ? {} : { dashboardSessionTransport: context.modelGatewayRuntime.dashboardSessionTransport }),
-    ...(context.modelGatewayRuntime?.dashboardBrowser === undefined ? {} : { dashboardBrowser: context.modelGatewayRuntime.dashboardBrowser }),
-    ...(context.loginPrompt === undefined ? {} : { loginPrompt: context.loginPrompt }),
-    ...(context.stdoutIsTerminal === undefined ? {} : { stdoutIsTerminal: context.stdoutIsTerminal }),
     ...(context.progress === undefined ? {} : { progress: context.progress }),
     ...(context.modelGatewayRuntime?.telemetry === undefined ? {} : { telemetry: context.modelGatewayRuntime.telemetry }),
     ...(context.modelGatewayRuntime?.plan === undefined ? {} : { planOverride: context.modelGatewayRuntime.plan }),
     ...(context.windows?.createPrivateDirectories === undefined ? {} : { createPrivateDirectories: context.windows.createPrivateDirectories }),
   });
-  return problem === undefined ? undefined : { status: "refused", reason: problem,
-    ...(loginIncomplete ? { gatewayKind: "sign-in-required" } : {}),
-  };
+  return problem === undefined ? undefined : { status: "refused", reason: problem };
 }
 
 /**

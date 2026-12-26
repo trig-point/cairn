@@ -12,6 +12,7 @@ import { installModelGateway } from "./model-gateway-install.ts";
 import { receiptSite } from "./install-receipt-writes.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { memberGatewayRerunCommand } from "./install-command.ts";
+import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
 import type { DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -38,8 +39,6 @@ export async function runModelGatewayLoginCommand(argumentsList: readonly string
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
   writeOperations?: ConfigWriteOperations;
-  /** Setup stops on the typed outcome instead of an exit code. */
-  propagatePublicationFailure?: true;
 }>): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
@@ -60,7 +59,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
   const { variant, keyChange, report, retryLine } = command;
   const progress = bindInstallProgress();
   const paths = resolveHostInstallPaths(context.environment, "");
-  const attempt = await tryTakeRunLock(paths.lockPath, "cairn model-gateway login");
+  const attempt = await tryTakeRunLock(paths.lockPath, GATEWAY_LOGIN_COMMAND);
   if (attempt.kind !== "held") {
     switch (attempt.kind) {
       case "busy": context.print("Model gateway is busy."); break;
@@ -79,20 +78,16 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     }
     if (keyChange !== undefined) return await changeInstalledGeminiKey(keyChange, record.modelGateway, context, progress);
     if (variant === "gemini") return await loginGemini(record.modelGateway, context, progress);
-    if (record.member !== undefined) {
-      context.print(`Retry: ${memberGatewayRerunCommand(record.member.nodeId)}`);
-      return 1;
-    }
     if (record.modelGateway === undefined) {
-      context.print("Model gateway install record unavailable.");
+      context.print(record.member === undefined ? "Model gateway install record unavailable." : `Retry: ${memberGatewayRerunCommand(record.member.nodeId)}`);
       return 1;
     }
     const writeOperations = context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
     const problem = await installModelGateway({
       progress, adapter: context.adapter, stateDirectory: paths.cairnState,
-      codexGatewayImage: configuredCodexGatewayImage(context.environment), everyKind: true,
+      codexGatewayImage: configuredCodexGatewayImage(context.environment), askForSignIn: true, everyKind: true,
       ...(context.signal === undefined ? {} : { signal: context.signal }),
-      rerunCommand: "cairn model-gateway login", platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"), writeOperations,
+      rerunCommand: GATEWAY_LOGIN_COMMAND, platform: context.platform, record, receipt: receiptSite(context.environment, context.platform, "model-gateway"), writeOperations,
       persist: () => writeInstallRecord(paths.recordPath, record, writeOperations),
       print: (line) => { if (line !== retryLine) context.print(line); },
       ...(context.confirmTeamClaudeLogin === undefined ? {} : { confirmTeamClaudeLogin: context.confirmTeamClaudeLogin }),
@@ -107,7 +102,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     context.print(retryLine);
     return 1;
   } catch (error) {
-    return await reportLoginFailure(report, error, context.print, retryLine, context.propagatePublicationFailure === true);
+    return await reportLoginFailure(report, error, context.print, retryLine);
   } finally {
     attempt.lock.release();
   }
@@ -126,8 +121,7 @@ function parseGatewayCommand(args: readonly string[]) {
   return { variant, keyChange, report, retryLine: `Retry: cairn model-gateway ${retried}` };
 }
 
-async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string, propagate: boolean): Promise<1> {
-  if (propagate && error instanceof ConfigPublicationError) throw error;
+async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string): Promise<1> {
   if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
   if (error instanceof GatewayImageUnreadable) { print(error.message); print(retryLine); return 1; }
   // A refused record keeps the prior one, so a retry is safe; an unconfirmed one must be checked first.

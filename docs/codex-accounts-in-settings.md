@@ -22,7 +22,7 @@ The host install also writes the two settings that let Settings use these logins
 
 The install writes the settings only in the run that makes the host the Codex gateway, and only if codex-lb is new or has Cairn's logins. If either setting is already there, it writes neither. Later runs never change them, so a setting you removed or turned off stays that way. With `--check`, the install prints a line only when it would add them.
 
-Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Set those up by hand, as described below.
+Cairn makes no logins in a codex-lb that already has a password, that Cairn did not create, or that runs an image you named. Setup counts such a gateway as ready, but Settings can't show its Codex accounts until you set the logins up by hand, as described below.
 
 Uninstalling Cairn deletes the three files together with codex-lb's Docker volume. If the volume stays, for example because Docker is stopped, uninstall keeps `codex-lb-logins.json` and names it: without it nobody can sign in to that codex-lb again. A later install uses the same file. Once the volume is gone, the next uninstall deletes the file.
 
@@ -113,6 +113,7 @@ The line above the list says what happened. "Not confirmed" means the list did n
 Press Add account below the list, or Sign in again on a row. The second shows only on an account that needs a sign-in. Open the link, enter the code and sign in to ChatGPT with the account you mean. The page says when it ends.
 
 - Adding an account that is already listed refreshes it, and the line reads "Not confirmed".
+- To add an account from a terminal instead, run `cairn model-gateway login` on the gateway machine and follow [its Codex steps](wiki/install/reference.md#gateway-sign-in). They need a browser on that machine.
 - Sign in again with another account says "Wrong account" and changes nothing.
 - A new code replaces the older one. There is no cancel: after you close the panel, the code still works until it expires.
 

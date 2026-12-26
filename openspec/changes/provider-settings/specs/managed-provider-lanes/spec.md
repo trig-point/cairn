@@ -89,7 +89,7 @@ Muse placement and relay SHALL use `profile: null`. Managed Muse SHALL require C
 
 ### Requirement: Antigravity keeps the exact conversation and workspace
 
-Gemini lanes SHALL use the registered Antigravity CLI with `gemini-4-neon` as the initial model and `profile: null`. The connector SHALL identify the executable and build under the actual service identity and bind the observed full conversation ID and canonical workspace. Resume SHALL validate both before invoking `agy --conversation <id>`. After Migration M, the Gemini CLI/API mode in Providers SHALL be one setting for the fleet and SHALL select **Own login** or **Inference gateway** for new launches, respectively. A conversation SHALL keep the route it began on in either mode. A member without a Gemini gateway route SHALL remain eligible for Own login in CLI mode with a qualified native sign-in. An Own-login resume SHALL use the bound native sign-in on the original member, even if the new-launch mode changed, and SHALL refuse if the bound sign-in or workspace cannot be verified or the provider is Off.
+Gemini lanes SHALL use the registered Antigravity CLI with `gemini-4-neon` as the initial model and `profile: null`. The connector SHALL identify the executable and build under the actual service identity and bind the observed full conversation ID and canonical workspace. Resume SHALL validate both before invoking `agy --conversation <id>`. A new launch SHALL use **Inference gateway** whenever the member's gateway serves Gemini. A conversation SHALL keep the route it began on. A member without a Gemini gateway SHALL use Own login with a qualified native sign-in. An Own-login resume SHALL use the bound native sign-in on the original member, even if the gateway now serves Gemini, and SHALL refuse if the bound sign-in or workspace cannot be verified or the provider is Off.
 
 For Inference gateway start and resume, the child SHALL receive `GOOGLE_GEMINI_BASE_URL` for the local inference listener and a placeholder in `GEMINI_API_KEY`. The connector's local port SHALL add the member's Gemini client key, and the request SHALL go through CLIProxyAPI using that client key. The upstream key and management credential SHALL stay on the gateway machine. The route SHALL NOT use TLS interception or a custom CA. If the gateway route is missing or fails, the launch SHALL refuse or surface a model error without attempting Own login or a direct provider request.
 
@@ -99,14 +99,14 @@ The production route SHALL support all wire models `agy` sends: `gemini-4-neon`,
 
 #### Scenario: Antigravity starts and resumes a Gemini lane
 - **WHEN** a qualified Antigravity lane answers and Cairn later resumes its bound conversation in the same workspace
-- **THEN** it keeps the lane and conversation identity and uses the same approved mode
+- **THEN** it keeps the lane and conversation identity and uses the same approved route
 
 #### Scenario: Resume asks for the wrong conversation
 - **WHEN** the full ID is absent, a prefix match, or bound to another workspace
 - **THEN** the connector refuses before starting the process
 
 #### Scenario: A member has Own login and no Gemini gateway route
-- **WHEN** the operator selects CLI mode and targets a member with a qualified native Google sign-in and no Gemini gateway route
+- **WHEN** the operator targets a member with a qualified native Google sign-in and no Gemini gateway
 - **THEN** Cairn offers Own login and launches with the native sign-in without a Gemini gateway probe
 
 #### Scenario: An Own-login conversation predates the Gemini gateway
