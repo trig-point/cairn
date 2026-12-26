@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -114,6 +114,11 @@ void test("another process holding the lock counts, also while it is stopped", {
     holder = Number(String((await once(shell.stdout, "data", { signal: AbortSignal.timeout(timeoutMs) }))[0]).trim());
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true);
     process.kill(holder, "SIGSTOP");
+    // The signal is delivered after kill returns, so the reading waits until the process shows as stopped.
+    const by = Date.now() + timeoutMs;
+    while (!execFileSync("/bin/ps", ["-o", "state=", "-p", String(holder)], { encoding: "utf8" }).trim().startsWith("T")) {
+      assert.ok(Date.now() < by, "the holder did not stop");
+    }
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true, "stopped");
   } finally {
     if (holder !== undefined) process.kill(holder, "SIGKILL");

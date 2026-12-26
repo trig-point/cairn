@@ -99,6 +99,10 @@ export class GeminiSessionSync {
   private readonly changed = new Set<string>();
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
   private readonly held = new Map<string, string | null>();
+  /** Terminals whose last read failed. Their proof stays, but a record is not marked from it. */
+  private readonly unread = new Set<string>();
+  /** Outlasts its agy, for a write that comes after the quit. */
+  private readonly last = new Map<string, string | null>();
   private folder: string | undefined;
   private summaries: string | undefined;
   private running: Promise<void> | undefined;
@@ -118,10 +122,17 @@ export class GeminiSessionSync {
 
   /** What each terminal's agy holds now, for the list that is being judged. */
   public heldNow(): ReadonlyMap<string, string | null> {
-    return new Map(this.held);
+    return new Map([...this.held].filter(([terminalId]) => !this.unread.has(terminalId)));
+  }
+
+  /** What the terminal's agy was last seen holding, also after it ended. */
+  public lastHeld(terminalId: string): string | null | undefined {
+    return this.last.get(terminalId);
   }
 
   private hold(terminalId: string, conversation: string | null): void {
+    this.unread.delete(terminalId);
+    this.last.set(terminalId, conversation);
     if (this.held.get(terminalId) === conversation) return;
     this.held.set(terminalId, conversation);
     // The record's mark follows this, and a quit can come before the next list.
@@ -146,6 +157,8 @@ export class GeminiSessionSync {
     this.panes.clear();
     this.changed.clear();
     this.held.clear();
+    this.unread.clear();
+    this.last.clear();
     this.diagnosed.clear();
     this.remembered.clear();
     this.folder = undefined;
@@ -233,6 +246,7 @@ export class GeminiSessionSync {
         }
       } catch (error: unknown) {
         state.again = true;
+        this.unread.add(agent.terminalId);
         this.onDiagnosticOnce(`Gemini pane ${agent.paneId}: processes not read.`, error);
       }
     }
@@ -246,6 +260,7 @@ export class GeminiSessionSync {
       for (const pane of read) {
         const state = this.panes.get(pane.paneId);
         if (state !== undefined) state.again = true;
+        this.unread.add(pane.terminalId);
       }
       throw error;
     }
@@ -256,6 +271,7 @@ export class GeminiSessionSync {
     const state = this.panes.get(pane.paneId)!;
     if (lock === "unknown") {
       state.again = true;
+      this.unread.add(pane.terminalId);
       return false;
     }
     if (lock === "none") {

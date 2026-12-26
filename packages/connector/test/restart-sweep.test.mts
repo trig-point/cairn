@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -26,7 +26,7 @@ import { LocalResumeRefusal, type LocalResume } from "../src/local-resume.ts";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
-import { RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
+import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
 import { tryTakeRunLock } from "@cairn/host-service";
 
@@ -262,6 +262,35 @@ for (const row of ROWS) {
   });
 }
 
+const WORKTREE = "/work/one/wt";
+type Folders = Readonly<{ name: string; at?: string; shut?: string; started: readonly (readonly [string, string | undefined])[]; codex?: true }>;
+const FOLDERS: readonly Folders[] = [
+  { name: "the agent's own folder wins over the shell's", started: [[FOLDER, WORKTREE]] },
+  { name: "an agent folder that cannot be entered gives way to the shell's", shut: WORKTREE, started: [[FOLDER, undefined]] },
+  { name: "a pane in the agent's folder is not the recorded pane", at: WORKTREE, started: [] },
+  { name: "a Codex is started in the shell's folder", started: [[FOLDER, undefined]], codex: true },
+];
+for (const row of FOLDERS) {
+  void test(`a restart's folder: ${row.name}`, async (context) => {
+    const attached = { cwd: FOLDER, working: true, agentFolder: WORKTREE };
+    const made = await rig(context, [row.codex ? codex({ attached }) : record(1, { attached })],
+      { folderExists: (folder) => Promise.resolve(folder !== row.shut) });
+    const at = { cwd: row.at ?? FOLDER };
+    await made.list([row.codex ? codexPane(at) : pane(1, at)]);
+    assert.deepEqual(made.state.started.map((target) => [target.cwd, target.startFolder]), row.started);
+    assert.equal(made.state.lines.some((line) => line.includes(`${String(row.shut)} cannot be entered; starting in ${FOLDER}`)), row.shut !== undefined);
+  });
+}
+
+void test("a folder without the search right cannot be entered", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-enter-"));
+  const barred = join(root, "barred");
+  await mkdir(barred, { mode: 0o600 });
+  context.after(async () => { await chmod(barred, 0o700); await rm(root, { recursive: true, force: true }); });
+  const report = () => assert.fail("a barred folder is not unread");
+  assert.deepEqual([await canEnterFolder(barred, report), await canEnterFolder(root, report)], [false, true]);
+});
+
 void test("a lost agent is started once in its pane and is back only when its process names the session", async (context) => {
   const made = await rig(context, [record(1)]);
   await made.list([pane(1)]);
@@ -347,6 +376,18 @@ void test("a Gemini whose lock cannot be read says so, and one opened meanwhile 
   assert.equal(await target!.stillFree!(), true);
   held = true;
   assert.equal(await target!.stillFree!(), false);
+});
+
+void test("a Gemini resume is free only when its lock is read as not held", async (context) => {
+  for (const [held, free] of [[false, true], [true, false], [undefined, false]] as const) {
+    let answer: boolean | undefined = false;
+    let stillFree: (() => Promise<boolean>) | undefined;
+    const made = await rig(context, [gemini()], { geminiHeld: () => Promise.resolve(answer),
+      resume: (request) => { stillFree = (request as unknown as { stillFree?: () => Promise<boolean> }).stillFree; return Promise.resolve(); } });
+    await made.list([geminiPane()]);
+    answer = held;
+    assert.equal(await stillFree?.(), free, String(held));
+  }
 });
 
 void test("a held upgrade lock starts nothing until it is free", async (context) => {

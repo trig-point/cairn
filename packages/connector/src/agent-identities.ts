@@ -73,6 +73,8 @@ type AttachedMark = Readonly<{
   otherSession?: true;
   /** The terminal a restart start was last written for; it is never started in twice. */
   tried?: string;
+  /** The folder the agent's own process was in, kept only when it is not the pane's `cwd`. */
+  agentFolder?: string;
 }>;
 
 /** A null mark removes it. */
@@ -100,7 +102,7 @@ export type SessionRotation = Readonly<{
   launchId: string | undefined;
   /** What the person had changed in the session being left. */
   changed?: SessionSettings;
-  /** What the terminal's agy holds when this is written. */
+  /** What the terminal's agy was last seen holding, asked as this is written, under the store's lock. */
   heldNow?: () => string | null | undefined;
 }>;
 
@@ -351,13 +353,14 @@ function changedSettings({ launchSettings }: StoredRecord, changed: SessionSetti
     ...(next === undefined ? {} : next === "auto" ? { effortAuto: true } : { effort: next }) } };
 }
 
-/** The mark for the new tuple, written with it: agy can be gone before the next list. */
+/** The mark for the new tuple, written with it: agy can be gone before the next list. With nothing known it stays. */
 function geminiMark(current: StoredRecord, update: SessionRotation): Partial<Pick<StoredRecord, "attached">> {
   if (current.agentKind !== "gemini" || current.attached === undefined) return {};
   const held = update.heldNow?.();
+  if (typeof held !== "string") return {};
   const attached = { ...current.attached };
   delete (attached as { otherSession?: true }).otherSession;
-  return { attached: typeof held === "string" && held !== update.tuple.value ? { ...attached, otherSession: true } : attached };
+  return { attached: held === update.tuple.value ? attached : { ...attached, otherSession: true } };
 }
 
 /**
@@ -651,6 +654,7 @@ function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecor
     ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
     ...(attached.otherSession === true ? { otherSession: true as const } : {}),
     ...(isText(attached.tried) ? { tried: attached.tried } : {}),
+    ...(isText(attached.agentFolder) ? { agentFolder: attached.agentFolder } : {}),
   } };
 }
 

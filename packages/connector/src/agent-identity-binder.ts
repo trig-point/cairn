@@ -379,10 +379,12 @@ function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, view: A
     : agent.agent_status === "working" || agent.agent_status === "blocked";
   const marked = attached?.otherSession === true;
   const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, view, true) ?? marked);
-  if (!cwd || (cwd === attached?.cwd && working === attached.working && away === marked)) return [];
+  const front = record.agentKind !== "claude" ? undefined : agent.cwd ? agent.foreground_cwd || undefined : attached?.agentFolder;
+  const agentFolder = front === cwd ? undefined : front;
+  if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
-  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }),
-    ...(away ? { otherSession: true as const } : {}), ...(tried === undefined ? {} : { tried }) } }];
+  return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(away ? { otherSession: true as const } : {}),
+    ...(tried === undefined ? {} : { tried }), ...(agentFolder === undefined ? {} : { agentFolder }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */

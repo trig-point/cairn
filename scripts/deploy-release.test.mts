@@ -163,10 +163,10 @@ void test("a verified target gets one Latest patch release with grouped notes an
     }
     assert.fail(JSON.stringify(args));
   });
-  assert.throws(() => publishDeployRelease(target, rollback, command), /Release service unavailable/u);
+  assert.throws(() => publishDeployRelease(target, rollback, command, "0.24.0"), /Release service unavailable/u);
   refuseRelease = false;
-  assert.equal(publishDeployRelease(target, rollback, command), "v0.24.1");
-  assert.equal(publishDeployRelease(target, rollback, command), "v0.24.1");
+  assert.equal(publishDeployRelease(target, rollback, command, "0.24.0"), "v0.24.1");
+  assert.equal(publishDeployRelease(target, rollback, command, "0.24.0"), "v0.24.1");
   assert.equal(tagWrites, 1);
   assert.equal(creates.length, 1);
   assert.deepEqual(attached.map(asset => asset.name), names);
@@ -188,14 +188,15 @@ void test("failed, rolled-back and dry deploys skip publication and a publish er
   assert.deepEqual(await releasePublication("run", 0, "DONE", () => "v0.24.1"), { tag: "v0.24.1" });
 });
 
-void test("a later deployment publishes past a tag pinned by an interrupted release", () => {
-  const tag = "v0.24.2";
-  const refs = new Map([["v0.24.0", previous], ["v0.24.1", rollback]]);
+/** Publishes with one earlier release, or none, and the given tags already there. Returns what was written. */
+function publishedWith(latest: string | undefined, packageVersion: string | undefined, pinned: [string, string][]) {
+  const refs = new Map([...latest === undefined ? [] : [[latest, previous] as const], ...pinned]);
   const writes: string[] = [];
+  let published = latest;
   const { command } = withReleaseFiles(args => {
     const endpoint = args.at(-1)!;
     if (endpoint.endsWith("releases?per_page=100")) {
-      return JSON.stringify([[{ tag_name: "v0.24.0", target_commitish: previous, draft: false, prerelease: false }]]);
+      return JSON.stringify([latest === undefined ? [] : [{ tag_name: latest, target_commitish: previous, draft: false, prerelease: false }]]);
     }
     if (endpoint.includes("/git/matching-refs/tags/")) {
       const prefix = endpoint.split("/").at(-1)!;
@@ -209,19 +210,46 @@ void test("a later deployment publishes past a tag pinned by an interrupted rele
       const name = args.find(argument => argument.startsWith("ref=refs/tags/"))!.slice("ref=refs/tags/".length);
       assert.equal(refs.has(name), false, "an existing ref must be preserved");
       refs.set(name, target);
-      writes.push(name);
+      writes.push("tag " + name);
       return "";
     }
     if (args[0] === "release" && args[1] === "create") {
-      writes.push(args[2]!);
+      published = args[2]!;
+      writes.push("release " + published);
       return "";
     }
-    if (endpoint.endsWith("/releases/latest")) return tag;
+    if (endpoint.endsWith("/releases/latest")) return published!;
     assert.fail(JSON.stringify(args));
   });
-  assert.equal(publishDeployRelease(target, rollback, command), tag);
-  assert.deepEqual(writes, [tag, tag]);
+  return { tag: publishDeployRelease(target, rollback, command, packageVersion), writes, refs };
+}
+
+void test("a later deployment publishes past a tag pinned by an interrupted release", () => {
+  const { tag, writes, refs } = publishedWith("v0.24.0", "0.24.0", [["v0.24.1", rollback]]);
+  assert.equal(tag, "v0.24.2");
+  assert.deepEqual(writes, ["tag v0.24.2", "release v0.24.2"]);
   assert.equal(refs.get("v0.24.1"), rollback);
+});
+
+void test("the next release number starts at the higher of the latest release and the package version", () => {
+  const rows: [string | undefined, string, [string, string][], string][] = [
+    ["v0.1.6", "0.26.0", [], "v0.26.0"],
+    ["v0.9.0", "0.26.0", [], "v0.26.0"],
+    ["v0.26.0", "0.26.0", [], "v0.26.1"],
+    ["v0.26.3", "0.26.0", [], "v0.26.4"],
+    ["v0.26.3", "1.0.0", [], "v1.0.0"],
+    [undefined, "0.26.0", [], "v0.26.0"],
+    ["v0.1.6", "0.26.0", [["v0.26.0", rollback]], "v0.26.1"],
+  ];
+  for (const [latest, version, pinned, expected] of rows) {
+    const { tag, writes } = publishedWith(latest, version, pinned);
+    assert.deepEqual([tag, writes], [expected, ["tag " + expected, "release " + expected]], `${latest} and ${version}`);
+  }
+  const reused = publishedWith("v0.1.6", "0.26.0", [["v0.26.0", target]]);
+  assert.deepEqual([reused.tag, reused.writes], ["v0.26.0", ["release v0.26.0"]], "a tag on this commit is not written again");
+  assert.throws(() => publishedWith("v0.1.6", "0.26", []), /not X\.Y\.Z: 0\.26/u);
+  const root = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+  assert.equal(publishedWith(undefined, undefined, []).tag, "v" + root);
 });
 
 void test("an existing release is reused only after GitHub confirms its tag is Latest", () => {
@@ -260,8 +288,8 @@ void test("the first deploy release publishes with a note that there is nothing 
     if (args.at(-1)!.endsWith("releases?per_page=100")) throw new Error("HTTP 502");
     return command(args, input);
   };
-  assert.throws(() => publishDeployRelease(target, rollback, unreadable), /HTTP 502/u);
-  assert.equal(publishDeployRelease(target, rollback, command), "v0.1.0");
+  assert.throws(() => publishDeployRelease(target, rollback, unreadable, "0.1.0"), /HTTP 502/u);
+  assert.equal(publishDeployRelease(target, rollback, command, "0.1.0"), "v0.1.0");
   const body = releases.at(-1)!.body;
   assert.match(body, /nothing to compare with/u);
   assert.doesNotMatch(body, /compare\//u);

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { CONNECTOR_PROTOCOL_VERSION, serializeFrame, type FeedEventListener, type RawAgentSnapshot } from "@cairn/contract/fleet";
 
@@ -11,11 +12,13 @@ import {
   recordSessionRotations,
   rewriteIdentityHints,
   type AgentIdentityRecord,
+  type SessionRotation,
 } from "../src/agent-identities.ts";
 import { label, sessionRotations, stamp, stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { mergeDispatchRoster } from "../src/dispatch-roster.ts";
+import type { HerdrDaemonClient } from "@cairn/herdr-client";
 import { fakeSockets } from "./support/fake-socket.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -439,6 +442,7 @@ const goneFor = (milliseconds: number): readonly Step[] => [GONE, { wait: millis
 const REMOVAL_HELD: readonly Step[] = [SEEN, GONE, { wait: 60_000 }, "hold-writes", GONE];
 
 type Row = Readonly<{
+  agentFolder?: string;
   name: string;
   steps: readonly Step[];
   marks: readonly (string | undefined)[];
@@ -506,6 +510,10 @@ const ROWS: readonly Row[] = [
     steps: [SEEN, GONE, { wait: 60_000 }, "break-store", GONE, "mend-store", GONE], marks: [undefined] },
   { name: "a marked agent listed in another folder gets the new folder",
     steps: [SEEN, { list: [{ ...running(), cwd: "/work/other" }] }], marks: ["/work/other"] },
+  { name: "an agent in another folder than its pane keeps both",
+    steps: [{ list: [{ ...running(), foreground_cwd: "/work/repo/wt" }] }], marks: [FOLDER], agentFolder: "/work/repo/wt" },
+  { name: "an agent back in its pane's folder forgets the other one",
+    steps: [{ list: [{ ...running(), foreground_cwd: "/work/repo/wt" }] }, { list: [{ ...running(), foreground_cwd: FOLDER }] }], marks: [FOLDER] },
   { name: "a dropped removal is made by the next list",
     steps: [SEEN, GONE, { wait: 60_000 }, "drop-next-write", GONE, GONE], marks: [undefined] },
   { name: "a return while the removal waits to be written keeps the mark",
@@ -582,6 +590,7 @@ function writeCounter(path: string) {
 }
 
 function assertFirst(row: Row, entry: AgentIdentityRecord | undefined, rewrites: number): void {
+  assert.equal(entry?.attached?.agentFolder, row.agentFolder);
   if (row.rewrites !== undefined) assert.equal(rewrites, row.rewrites);
   if (row.first === undefined) return;
   assert.deepEqual({ working: entry?.attached?.working, ...(entry?.attached?.otherSession === undefined ? {} : { otherSession: true }),
@@ -736,7 +745,7 @@ void test("a rotation writes the Gemini mark with the new conversation, for an a
   const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-mark-"));
   context.after(async () => await rm(directory, { recursive: true, force: true }));
   const path = join(directory, "agent-identities.json");
-  for (const [held, before, marked] of [[CLEARED, true, false], [THEIRS, false, true], [undefined, true, false], [null, true, false]] as const) {
+  for (const [held, before, marked] of [[CLEARED, true, false], [THEIRS, false, true], [undefined, true, true], [null, true, true], [undefined, false, false]] as const) {
     const { cairnAgentId, ...stored } = geminiRecord(CLAUDE_ID, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS,
       attached: { cwd: FOLDER, ...(before ? { otherSession: true } : {}) } });
     await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
@@ -755,3 +764,74 @@ void test("a second Gemini in a pane takes it over from the first", () => {
     () => undefined, { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0, geminiHeld: new Map([["term-1", THEIRS]]) });
   assert.deepEqual(attachments, [{ cairnAgentId: CLAUDE_ID, attached: null }, { cairnAgentId: CODEX_ID, attached: { cwd: FOLDER, working: false } }]);
 });
+
+void test("through the connector, the list that shows an agy gone is judged with what the sync last read",
+  { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" }, async (context) => {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-connector-"));
+    const geminiHome = join(directory, "gemini");
+    await mkdir(join(geminiHome, "antigravity-cli", "presence"), { recursive: true });
+    // This process stands in for agy: it holds the lock of the conversation it moved to.
+    const lock = await open(join(geminiHome, "antigravity-cli", "presence", `${CLEARED}.lock`), "w");
+    context.after(async () => { await lock.close(); await rm(directory, { recursive: true, force: true }); });
+    const summaries = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
+    summaries.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
+    summaries.prepare("INSERT INTO conversation_summaries VALUES (?, 2)").run(CLEARED);
+    summaries.close();
+    const path = join(directory, "agent-identities.json");
+    const { cairnAgentId, ...stored } = geminiRecord(CLAUDE_ID, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS,
+      lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
+    await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
+
+    let listener: FeedEventListener | undefined;
+    let listedSession = MINE;
+    const held = Promise.withResolvers<void>();
+    const rotations: SessionRotation[] = [];
+    const sockets = fakeSockets();
+    const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), onDiagnostic: () => undefined,
+      startCodexThreadServer: () => assert.fail("unexpected Codex process"), startMuseSessionServer: () => assert.fail("unexpected Muse process") });
+    const hintWriter = new IdentityHintWriter((updates) => rewriteIdentityHints(path, updates), () => undefined);
+    const daemon = { request: (_node: string, method: string) => {
+      if (method === "pane.get") return Promise.resolve({ pane: { terminal_id: "term-1", workspace_id: "w1", agent_session: geminiTuple(listedSession) } });
+      if (method === "pane.process_info") {
+        return Promise.resolve({ process_info: { foreground_process_group_id: process.pid,
+          foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } });
+      }
+      return Promise.resolve(method === "agent.get" ? { agent: {} } : {});
+    } };
+    const connector = shutdownFixture({
+      socketFactory: sockets.factory, reconnectDelayTimer: new ManualTimer(), transcript: { geminiHome },
+      daemonClient: daemon as unknown as HerdrDaemonClient,
+      feedSource: { nodeId: "gateway", subscribe: (subscribed) => { listener = subscribed; return () => { listener = undefined; }; },
+        refresh: () => held.resolve() },
+      agentIdentities: { ...identities, hintWriter, processes: {
+        reader: { observe: () => undefined, resetFeed: () => undefined, readingFor: () => ({ process: LAUNCH_PROCESS, listedSession }) },
+        rotations: { write: (updates: readonly SessionRotation[]) => { rotations.push(...updates); } },
+      } as unknown as NonNullable<ReturnType<typeof createAgentIdentities>["processes"]> },
+    });
+    context.after(async () => await connector.stop());
+    connector.start();
+    sockets.latest().open();
+    sockets.latest().receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: "gateway", fence: 0 }));
+    connector.daemonGenerationChanged(1);
+    const list = async (agents: readonly RawAgentSnapshot[]) => {
+      connector.panesListed([paneOf()]);
+      assert.ok(listener, "the feed subscribed");
+      listener({ event: "agent.list", agents });
+      await hintWriter.idle();
+    };
+    const mark = async () => {
+      const read = await readAgentIdentities(path);
+      assert.ok(read.kind === "ok");
+      return read.records[0]?.attached?.otherSession;
+    };
+
+    await list([agy(MINE)]);
+    await held.promise;
+    listedSession = CLEARED;
+    await list([agy(CLEARED)]);
+    // A rotation is written later, and asks then what the terminal's agy was last seen holding.
+    assert.equal(rotations.at(-1)?.heldNow?.(), CLEARED);
+    await list([]);
+    assert.equal(await mark(), true, "agy quit after the sync read its other conversation");
+    assert.equal(rotations.at(-1)?.heldNow?.(), CLEARED, "still answered after the quit");
+  });

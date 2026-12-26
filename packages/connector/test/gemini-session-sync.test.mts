@@ -293,6 +293,20 @@ void test("an agy in front that holds no conversation is told apart from one not
   assert.deepEqual(told, [undefined, undefined, undefined, undefined, null]);
 });
 
+void test("a read that fails says nothing to the record, and keeps the proof", async () => {
+  for (const [row, fail] of [["locks", { lockReadThrows: true }], ["unknown", { held: "unknown" as const }]] as const) {
+    const { state, sync, list } = pane();
+    await list();
+    Object.assign(state, fail);
+    state.folder += 1;
+    await list();
+    assert.deepEqual([sync.heldNow().has("term-1"), sync.proven("term-1", FIRST), sync.lastHeld("term-1")], [false, true, FIRST], row);
+    Object.assign(state, { lockReadThrows: false, held: { conversation: FIRST } });
+    await list();
+    assert.equal(sync.heldNow().get("term-1"), FIRST, row);
+  }
+});
+
 void test("an agy resumed by hand after a quit is read again when its first reading holds nothing", async () => {
   const { state, sync, list } = pane();
   await list();

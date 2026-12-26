@@ -273,7 +273,8 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
   const unnamed = rounds.filter(({ pr, at }) => pr === null && at >= instant(since));
   return {
     pullRequests: asked.map(({ repository, number, own }) => ({ repository, number, rounds: own?.length ?? null,
-      ...pullRequestTokens((own ?? []).flatMap(({ key }) => runs.get(key)!)) })),
+      ...pullRequestTokens((own ?? []).flatMap(({ key }) => runs.get(key)!)),
+      recorded: (own ?? []).map(({ recordedAt, commit, result }) => ({ recordedAt: new Date(instant(recordedAt)).toISOString(), commit: commitOf(commit), judged: result !== null })) })),
     unnamedRounds: [...Map.groupBy(unnamed, ({ repo }) => repo)].map(([repository, own]) => ({ repository, rounds: own.length })),
   };
 }
