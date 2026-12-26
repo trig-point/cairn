@@ -256,7 +256,7 @@ void test("the agent alert starts before a failing phone command finishes", asyn
   assert.equal(first.unsent, 1);
   assert.match(first.sendFailure ?? "", /phone failed/u);
 
-  deps.send = async (text) => { world.sent.push(text); };
+  deps.send = (text) => { world.sent.push(text); return Promise.resolve(); };
   assert.equal((await cycle()).unsent, 0);
   assert.deepEqual(agentAlerts, [message("bbbbbbbb", "Cannot reach the host")]);
   assert.deepEqual(world.sent, agentAlerts);
@@ -268,14 +268,14 @@ void test("an agent retry keeps the original time and lets the host update proce
   const machinePath = join(machine.folder, "machine.json");
   await writeFile(machinePath, JSON.stringify(machine));
   world.host = "unreachable";
-  deps.sendAgents = async () => { throw new Error("relay failed"); };
+  deps.sendAgents = () => Promise.reject(new Error("relay failed"));
   const first = await cycle();
   assert.equal(first.unsent, 1);
   assert.match(first.sendFailure ?? "", /agents.*relay failed/u);
   assert.deepEqual(watchdogProblems(machinePath, machine.stateFile, world.now), []);
 
   const agentAlerts: string[] = [];
-  deps.sendAgents = async (text) => { agentAlerts.push(text); };
+  deps.sendAgents = (text) => { agentAlerts.push(text); return Promise.resolve(); };
   assert.equal((await cycle()).unsent, 0);
   assert.deepEqual(agentAlerts, [message("bbbbbbbb", "Cannot reach the host")]);
   assert.deepEqual(world.sent, agentAlerts);
@@ -287,13 +287,13 @@ void test("a legacy queued alert goes to the phone once", async (context) => {
   const path = alertsPath(machine.folder);
   await writeFile(path, JSON.stringify({ open: ["unreachable"], pending: [legacyAlert] }));
   const agentAlerts: string[] = [];
-  deps.sendAgents = async (text) => { agentAlerts.push(text); };
+  deps.sendAgents = (text) => { agentAlerts.push(text); return Promise.resolve(); };
   world.host = "unreachable";
   await cycle();
   await cycle();
   assert.deepEqual(world.sent, [legacyAlert]);
   assert.deepEqual(agentAlerts, []);
-  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).pending, []);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { open: ["unreachable"], reported: [], pending: [] });
 });
 
 void test("the optional agent command uses the phone command format", async (context) => {

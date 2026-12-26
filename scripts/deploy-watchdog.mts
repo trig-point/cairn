@@ -192,7 +192,7 @@ export async function runCycle(machine: Machine, deps: Deps) {
   await mkdir(machine.folder, { recursive: true, mode: 0o700 });
   const outboxFile = alertsPath(machine.folder);
   const outbox = { reported: [], ...(await readJson(outboxFile) ?? { open: [], pending: [] }) as Partial<Outbox> } as Outbox;
-  const pendingAgents = outbox.pendingAgents === undefined ? [] : outbox.pendingAgents;
+  const { pendingAgents = [] } = outbox;
   if (![outbox.open, outbox.reported, outbox.pending, pendingAgents].every(Array.isArray)) {
     throw new Error(`${outboxFile} is not an alert queue`);
   }
