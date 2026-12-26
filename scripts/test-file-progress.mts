@@ -251,22 +251,44 @@ function readRecord(path: string): TestFileProgress | string {
   return candidate as TestFileProgress;
 }
 
+/** The text a test task really runs: Turbo names only the wrapper for a package that waits in line. */
+function testText(command: string, directory: unknown): string {
+  const waited = /scripts\/heavy\.mts (\S+)/u.exec(command)?.[1];
+  if (waited === undefined) return command;
+  if (typeof directory !== "string") throw new Error(`a task that runs ${command} names no package directory`);
+  const manifest = new URL(`../${directory.replaceAll("\\", "/")}/package.json`, import.meta.url);
+  const text = (JSON.parse(readFileSync(manifest, "utf8")) as { scripts?: Record<string, string> }).scripts?.[`${waited}:direct`];
+  if (text === undefined) throw new Error(`${directory} has no ${waited}:direct script`);
+  return text;
+}
+
+// The runners that never attach the reporter, so a selection of only these expects nothing.
+const REPORTERLESS = /^(?:vitest run\b|node test\/support\/run-web-test-suite\.mts)/u;
+
 /** Packages whose selected test task attaches this reporter, read from turbo's --dry=json selection. */
 export function expectedPackagesFromSelection(selectionFile: string, excluded: ReadonlySet<string> = new Set(), only: ReadonlySet<string> = new Set()): readonly string[] {
   const selection = JSON.parse(readFileSync(selectionFile, "utf8")) as { tasks?: unknown };
   if (!Array.isArray(selection.tasks)) throw new Error(`${selectionFile} has no tasks list`);
   const packages = new Set<string>();
   const tested = new Set<string>();
-  for (const task of selection.tasks as { task?: unknown; package?: unknown; command?: unknown }[]) {
+  const owing: string[] = [];
+  for (const task of selection.tasks as { task?: unknown; package?: unknown; command?: unknown; directory?: unknown }[]) {
     if (typeof task.task !== "string" || typeof task.package !== "string" || typeof task.command !== "string") {
       throw new Error(`${selectionFile} has a task without task, package and command strings`);
     }
     if (task.task !== "test" || task.command === "<NONEXISTENT>") continue;
     tested.add(task.package);
-    if (task.command.includes("scripts/test-file-progress.mts") && !excluded.has(task.package) && (only.size === 0 || only.has(task.package))) packages.add(task.package);
+    if (excluded.has(task.package) || (only.size > 0 && !only.has(task.package))) continue;
+    const text = testText(task.command, task.directory);
+    if (text.includes("scripts/test-file-progress.mts")) packages.add(task.package);
+    else if (!REPORTERLESS.test(text)) owing.push(task.package);
   }
   const missing = [...only].filter(name => !tested.has(name));
   if (missing.length > 0) throw new Error(`--only names no test task in ${selectionFile}: ${missing.join(", ")}`);
+  // A package left off the list passes the check whatever is missing, so its runner has to explain it.
+  if (owing.length > 0) {
+    throw new Error(`no test task in ${selectionFile} attaches the progress reporter for: ${owing.sort().join(", ")}`);
+  }
   return [...packages].sort();
 }
 
@@ -368,6 +390,7 @@ async function main(): Promise<number> {
     process.stdout.write(`Test package selection could not be read: ${error instanceof Error ? error.message : String(error)}\n`);
     selectionFailed = true;
   }
+  process.stdout.write(`Packages expected to report: ${expectedPackages.join(", ") || "none"}\n`);
   const summary = summarizeTestFileProgress(runnerTemp, expectedPackages);
   process.stdout.write(summary.text);
   const stepSummary = process.env.GITHUB_STEP_SUMMARY;

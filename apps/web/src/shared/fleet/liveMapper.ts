@@ -585,6 +585,10 @@ function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "ter
   };
 }
 
+function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop"> {
+  return message.guardedStop === true ? { guardedStop: true } : {};
+}
+
 function reduceFeedStatus(
   snapshot: FleetSnapshot,
   message: AgentFeedStatusMessage,
@@ -617,6 +621,7 @@ function reduceFeedStatus(
     ...(message.actionCapabilities === undefined
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
+    ...guardedStopField(message),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { renameSync, promises as fsPromises } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
-import { inspect } from "node:util";
+import { inspect, stripVTControlCharacters } from "node:util";
 import type { ProcessTableRead } from "../src/process-table.ts";
 import {
   HerdrDaemonClientError,
@@ -5457,6 +5457,84 @@ void test("input and keys read a pane's terminal once until the pane ends", asyn
   await send("pane.input", "reread");
   assert.deepEqual(client.calls.map(call => call.method), ["pane.send_text", "pane.get", "pane.send_keys", "pane.send_text", "pane.get"]);
 });
+
+const claudeStopFixture = (name: string): string =>
+  stripVTControlCharacters(readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8"));
+const codexStopFixture = (name: string, directory = "prompt"): string =>
+  stripVTControlCharacters(readFileSync(new URL(`../../sidecar/test/fixtures/${directory}/${name}.txt`, import.meta.url), "utf8"));
+const claudeWorking = claudeStopFixture("turn-running-ansi");
+const codexWorking = codexStopFixture("codex-0.174.0-working-ansi");
+const codexApproval = codexStopFixture("codex-windows-approval-visible");
+const codexDraft = codexStopFixture("codex-0.174.0-draft-ansi");
+const codexFolded = codexStopFixture("codex-0.162.1-queued-question-collapsed-plain");
+const draftLine = codexDraft.split(/\r?\n/u).find((line) => line.startsWith("›")) ?? "";
+const codexWorkingWithDraft = codexWorking.replace(/^›.*$/mu,
+  [draftLine, ...Array.from({ length: 5 }, () => "  draft continuation")].join("\n"));
+const stopCases = [
+  { title: "Claude sends one Esc", kind: "claude", screen: claudeWorking, writes: true },
+  { title: "Claude stops while a prompt is queued", kind: "claude", screen: claudeStopFixture("queued-while-busy"), writes: true },
+  { title: "Claude stops with bare composer rules", kind: "claude", screen: claudeStopFixture("bare-composer-rules"), writes: true },
+  { title: "Codex sends one Esc", kind: "codex", screen: codexWorking, writes: true, after: codexApproval, notice: "An approval is open" },
+  { title: "Codex stops during the hollow spinner frame", kind: "codex", screen: codexStopFixture("codex-0.179.0-working-plain", "stop"), writes: true },
+  { title: "Codex stops while the composer shows the stream interrupt hint", kind: "codex", screen: codexStopFixture("codex-0.179.0-streaming-plain", "stop"), writes: true },
+  { title: "Codex stops with a changing status heading", kind: "codex", screen: codexWorking.replace("• Working", "◦ Mapping the app structure"), writes: true },
+  { title: "Codex transcript marker receives no key", kind: "codex", screen: "• Working (2s • esc to interrupt)\n\n• A later assistant message\n\n› Ask Codex to do anything", refusal: "daemon-refused" },
+  { title: "Codex stops with a multiline draft", kind: "codex", screen: codexWorkingWithDraft, writes: true },
+  { title: "Claude approval stays open", kind: "claude", screen: "Do you want to proceed?\nEsc to cancel", refusal: "stop-approval-open" },
+  { title: "Claude question stays open", kind: "claude", screen: "Which option?\nEnter to select", refusal: "stop-question-open" },
+  { title: "Codex approval stays open", kind: "codex", screen: codexApproval, refusal: "stop-approval-open" },
+  { title: "Codex question stays open", kind: "codex", screen: "Which option?\nEnter to submit answer", refusal: "stop-question-open" },
+  { title: "Codex folded question stays open", kind: "codex", screen: codexFolded, refusal: "stop-question-open" },
+  { title: "Codex protects a folded question with no visible composer", kind: "codex", screen: codexFolded.slice(0, codexFolded.lastIndexOf("\n›")), refusal: "stop-question-open" },
+  { title: "Codex stops with a queued message", kind: "codex", screen: codexFolded.replace(/ {2}\? 1 question[^\n]*\n[^\n]+/u, "  A queued message"), writes: true },
+  { title: "Codex protects two folded questions behind a queued message", kind: "codex", screen: codexFolded.replace("? 1 question", "A queued message\n  ? 2 questions"), refusal: "stop-question-open" },
+  { title: "Codex stops with a clipped status", kind: "codex", screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, "$1…"), writes: true },
+  ...["", "…", " …", " ·…", " · background work"].map((suffix) => ({
+    title: `Codex accepts the status suffix ${JSON.stringify(suffix)}`, kind: "codex", writes: true,
+    screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, `$1${suffix}`),
+  })),
+  { title: "Codex rejects an ellipsis inside a status row", kind: "codex", screen: codexWorking.replace(/(esc to interrupt\))[^\n]*/u, "$1… more text"), refusal: "daemon-refused" },
+  ...[
+    { title: "Codex protects a wrapped approval footer", footer: "Press enter to confirm\n  or esc to cancel", refusal: "stop-approval-open" },
+    { title: "Codex protects a wrapped queue footer", footer: "enter submit ctrl+] skip\n  shift+→ main prompt", refusal: "stop-question-open" },
+    { title: "Codex protects a wrapped question footer", footer: "enter to submit\n  answer", refusal: "stop-question-open" },
+  ].map((scenario) => ({ ...scenario, kind: "codex", screen: `› Draft\n\n  Dialog footer\n  ${scenario.footer}\n  esc to interrupt` })),
+  { title: "Stop refuses a replacement session on the same pane", kind: "claude", screen: claudeWorking, session: "session-new", refusal: "daemon-refused" },
+  { title: "Codex menu stays open", kind: "codex", screen: `${codexWorking}\n› 1. Model\n2. Effort`, refusal: "stop-menu-open" },
+  { title: "Idle agent receives no key", kind: "claude", screen: claudeWorking, status: "idle", refusal: "daemon-refused" },
+  { title: "Unclear screen receives no key", kind: "codex", screen: "", refusal: "daemon-refused" },
+] as const;
+
+for (const scenario of stopCases) {
+  void test(scenario.title, async () => {
+    const client = new FakeDaemonClient();
+    const order: string[] = [];
+    client.enqueue("agent.get", { result: { agent: {
+      agent: scenario.kind, agent_session: { agent: scenario.kind, value: "session" in scenario ? scenario.session : "session-a" },
+      agent_status: "status" in scenario ? scenario.status : "working",
+    } } });
+    client.enqueue("pane.read", { result: { read: { text: scenario.screen } }, afterAdmission: () => { order.push("read"); } });
+    client.enqueue("pane.send_keys", { result: { type: "ok" }, afterAdmission: () => { order.push("key"); } });
+    if ("writes" in scenario) client.enqueue("pane.read", {
+      result: { read: { text: "after" in scenario ? scenario.after : "" } }, afterAdmission: () => { order.push("read"); },
+    });
+    const world = actionWorld(client);
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["escape"], stopSessionId: "session-a" }, "stop"), world.link);
+    await flushActionWork();
+    const written = client.calls.filter((call) => call.written);
+    if ("refusal" in scenario) {
+      assert.deepEqual(refusalReason(world.link), { code: scenario.refusal });
+      assert.deepEqual(written.map((call) => call.method), "session" in scenario ? ["agent.get"] : ["agent.get", "pane.read"]);
+    } else {
+      assert.deepEqual(order, ["read", "key", "read"]);
+      assert.deepEqual(written.filter((call) => call.method === "pane.send_keys").map((call) => call.params), [
+        { pane_id: "pane-a", keys: ["escape"] },
+      ]);
+      assert.equal(written.find((call) => call.method === "pane.send_keys")?.options.writeWithConnect, true);
+      assert.deepEqual(successfulResult(world.link), { accepted: true, ...("notice" in scenario ? { stopNotice: scenario.notice } : {}) });
+    }
+  });
+}
 
 void test("terminal.list joins marked workspaces with their panes and reports each asked pane", async () => {
   const client = new FakeDaemonClient();

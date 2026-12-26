@@ -262,6 +262,7 @@ export interface MachineFeed {
   actionCapabilities?: readonly string[];
   /** True when this machine's connector and this connection's sidecar both take prompt images. */
   promptAttachments?: boolean;
+  guardedStop?: boolean;
   /** True when this machine's connector takes plain terminals. */
   terminals?: boolean;
   /** The host's command that brings this machine to the host's build; absent when it offers none. */

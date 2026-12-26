@@ -86,6 +86,7 @@ export type FeedConsumerOptions = Readonly<{
   actionCapabilitiesFor?: (nodeId: string) => readonly UplinkActionName[];
   launchModelsFor?: (nodeId: string) => LaunchModels | undefined;
   promptAttachmentsFor?: (nodeId: string) => boolean;
+  guardedStopFor?: (nodeId: string) => boolean;
   sessionCommandsFor?: (nodeId: string) => boolean;
   /** Whether the node's connector stamps Claude agents with their session file's status. */
   readsClaudeSessionStatusFor?: (nodeId: string) => boolean;
@@ -2295,10 +2296,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals"> {
+  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals" | "guardedStop"> {
     const actionCapabilities = this.options.actionCapabilitiesFor?.(nodeId);
     const corpusApprovalEpoch = this.options.corpusApprovalEpochFor?.(nodeId);
     return {
+      ...(this.options.guardedStopFor?.(nodeId) === true ? { guardedStop: true } : {}),
       ...(corpusApprovalEpoch === undefined ? {} : { corpusApprovalEpoch }),
       // The list is read-only, so a fence change never withdraws it as it does terminal.open.
       ...(actionCapabilities?.includes("terminal.list") === true ? { terminals: true } : {}),

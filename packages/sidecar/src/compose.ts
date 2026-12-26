@@ -1,3 +1,4 @@
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -11,7 +12,7 @@ import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials }
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
 import type { LaunchTarget } from "./spawn/launches.ts";
-import { readRecentClosedLanes } from "./recent-lanes.ts";
+import { readRecentLaneHistory } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
@@ -36,7 +37,7 @@ import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
-import { SentImageStore } from "./sent-images.ts";
+import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
@@ -1253,6 +1254,7 @@ async function composeStartedSidecar(
       ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
+    guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => uplink?.sessionCommandsFor(nodeId) === true,
     readsClaudeSessionStatusFor: claudeSessionStatusCapability(
       config.daemon.nodeId,
@@ -1567,20 +1569,22 @@ async function composeStartedSidecar(
     (nodeId) => uplink?.sourceHoldFor(nodeId), config.spawn.daemonCallTimeoutMilliseconds);
   // Built once the asks are, further down.
   const failedSwitchAsks: { current?: FailedSwitchAsks } = {};
+  const restartPort = new RemoteRestartPort({
+    authority: machineAuthority,
+    capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
+    callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
+    startDeadlineMs: config.spawn.startTimeoutMilliseconds,
+    timer: options.fenceReadinessTimer,
+    clock: options.fenceReadinessClock,
+  });
+  const readPaidModel = restartPort.readPaidModel.bind(restartPort);
   const restartHandler = new AgentRestartHandler({
     onDiagnostic: diagnostics,
     onStartFailed: failed => { void failedSwitchAsks.current?.post(failed); },
     ...bulkMoves?.restartAdmission(leases),
     feed: consumer,
     leases,
-    port: new RemoteRestartPort({
-      authority: machineAuthority,
-      capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId),
-      callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
-      startDeadlineMs: config.spawn.startTimeoutMilliseconds,
-      timer: options.fenceReadinessTimer,
-      clock: options.fenceReadinessClock,
-    }),
+    port: restartPort,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
@@ -1607,6 +1611,7 @@ async function composeStartedSidecar(
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     accountRefusalFor,
     paidKeyRefusalFor,
+    readPaidModel,
     reservations,
     launchTarget,
     bulkMoves,
@@ -1784,7 +1789,8 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder);
+    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder,
+    { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
@@ -2088,7 +2094,7 @@ async function composeStartedSidecar(
       readFleetOccupancy: readOccupancy,
       readLaneCounts: () => countLiveLanes(consumer.laneCountInventory()),
       readRecentLanes: () => (
-        reservations === undefined ? [] : readRecentClosedLanes(reservations.closedLaneCandidates(), consumer)
+        reservations === undefined ? { lanes: [] } : readRecentLaneHistory(reservations.closedLaneCandidates(), consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
@@ -2096,7 +2102,7 @@ async function composeStartedSidecar(
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
-      sentImages: { read: async imageId => await sentImages?.read(imageId), diagnostics },
+      sentImages: { read: hostedImageReader(asks, sentImages), diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
@@ -2221,6 +2227,10 @@ async function composeStartedSidecar(
       return closePromise;
     },
   };
+}
+
+function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent: SentImageStore | undefined) {
+  return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
 }
 
 function composedSentImages(
@@ -2374,6 +2384,7 @@ function composedInputPort(options: Readonly<{
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
+    guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
@@ -2723,6 +2734,7 @@ function composedSpawnHandler(options: Readonly<{
   bulkMoves: BulkMoves | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
+  readPaidModel: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
@@ -2828,6 +2840,7 @@ function composedSpawnHandler(options: Readonly<{
     },
     accountRefusalFor: options.accountRefusalFor,
     paidKeyRefusalFor: options.paidKeyRefusalFor,
+    readPaidModel: options.readPaidModel,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),

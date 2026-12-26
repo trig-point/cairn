@@ -584,6 +584,9 @@ export type OperatorAskRequestMessage = {
     answer: string;
     updatedAt: string;
     option?: string | undefined;
+    attachments?: Array<{
+      data: string;
+    }> | undefined;
   } | {
     action: "retry";
     id: string;
@@ -725,6 +728,12 @@ export type OperatorAskResultMessage = {
       options: Array<string>;
       updatedAt: string;
       answer: string | null;
+      answerImages?: Array<{
+        id: string;
+        type: "png" | "jpeg";
+        sizeBytes: number;
+        state: "kept" | "gone" | "not-kept";
+      }> | undefined;
       ticket?: string | undefined;
       reviewRound?: {
         repository: string;
@@ -1444,6 +1453,7 @@ export type SessionKeysMessage = {
   epoch: number;
   data: string;
   effort?: boolean | undefined;
+  guardedStop?: boolean | undefined;
   takeover?: boolean | undefined;
 };
 
@@ -1914,6 +1924,7 @@ export type AgentFeedStatusMessage = {
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
+  guardedStop?: boolean | undefined;
   sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {

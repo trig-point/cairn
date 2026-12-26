@@ -208,7 +208,7 @@ type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frame
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[] }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -226,7 +226,8 @@ function promptWorld(
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
-    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })) };
+    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })),
+      ...(options.verifySubmission === true ? { verifySubmission: true as const } : {}) };
   executor.receive({
     type: "connector.action.request",
     requestId: "prompt-1",
@@ -431,6 +432,12 @@ void test("another input cannot press Enter between the two image pastes", hang,
     await settle();
     assert(world.frames.some(frame => { const reply = JSON.parse(frame) as ConnectorActionReplyFrame; return reply.requestId === "overlapping-read" && reply.outcome === "ok"; }));
   } finally { release.resolve(); await runUntilReply(world); }
+});
+
+void test("an image answer is refused before typing when the agent cannot prove submission", hang, async () => {
+  const world = promptWorld(new ScriptedDaemon("codex", [BEFORE_SCREEN]), { verifySubmission: true });
+  assert.equal((await runUntilReply(world))?.outcome, "refused");
+  assert.equal(world.daemon.methods().includes("agent.prompt"), false);
 });
 
 void test("a lost submit gets one Enter after the occupant is checked, and the prompt is typed once", hang, async () => {

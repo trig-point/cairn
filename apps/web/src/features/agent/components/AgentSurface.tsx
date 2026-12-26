@@ -18,7 +18,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { AnswerRecord } from "../../answer/index.ts";
-import { NOT_SENT_NOTICE } from "../../keyboard/index.ts";
+import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
 import {
   createUnclaimedLeaseState,
   type LeaseState,
@@ -94,10 +94,12 @@ import {
   composerRequestsSubmit,
   composerRequestsStop,
   keyboardOutcomeNotice,
+  isStopNotice,
   NOTICE_VISIBLE_MS,
   noticeExpired,
   visibleKeyboardOutcome,
 } from "../stopControl.ts";
+import { usesGuardedStop } from "../useStopControl.ts";
 
 type KeyboardOutcome = ReturnType<KeyboardStateStore["lastOutcome"]>;
 export type { KillEvidence } from "../surfaceState.js";
@@ -906,7 +908,12 @@ function composerStatusNotice(
   return submissionNotice === null ? null : <span className="text-step--1 text-ink-3" data-composer-status="" data-outcome="" role="status" title={submissionNotice}>{submissionNotice}</span>;
 }
 
-function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean): ReactNode {
+function canControlStop(agent: AgentRow, leaseState: LeaseState | undefined, takeoverAvailable: boolean | undefined): boolean {
+  return leaseState?.kind === "yours" || (usesGuardedStop(agent.agentKind) && takeoverAvailable === true);
+}
+
+function stopNotice(keyboardOutcome: KeyboardOutcome | null, pending: boolean, visible: boolean): ReactNode {
+  if (!visible && !(keyboardOutcome?.kind === "accepted" && keyboardOutcome.notice !== undefined)) return null;
   const text = pending ? "Interrupt pending" : keyboardOutcome?.kind === "accepted" ? keyboardOutcomeNotice(keyboardOutcome) : null;
   return text === null ? null : (
     <span
@@ -1145,7 +1152,7 @@ function PromptInput({
       ) : null}
       {actionButton}
       {noticeTarget === null ? null : createPortal(
-        <>{statusNotice}{stopIsVisible ? stopNotice(keyboardOutcome, stopIsPending) : null}</>,
+        <>{statusNotice}{stopNotice(keyboardOutcome, stopIsPending, stopIsVisible)}</>,
         noticeTarget,
       )}
     </form>
@@ -1221,8 +1228,8 @@ function KillDidNotTakeReport({
 function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   const disabledReason = terminal.keyboardDisabledReason ?? null;
   const refusal = terminal.keyboardRefusalReason ?? null;
-  const text = disabledReason ?? refusal;
-  const hasRefusalDetails = disabledReason === null && refusal !== null && refusal !== NOT_SENT_NOTICE;
+  const text = refusal === STOP_UNCONFIRMED_NOTICE ? refusal : disabledReason ?? refusal;
+  const hasRefusalDetails = disabledReason === null && refusal !== null && !isStopNotice(refusal);
   return (
     <p className="text-caution pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] content-center" data-keyboard-hint="" role="status"
       tabIndex={text === null || hasRefusalDetails ? undefined : 0} title={hasRefusalDetails ? undefined : text ?? undefined}>
@@ -1393,7 +1400,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const activeKeyboardNotice = keyboardOutcomeNotice(activeKeyboardOutcome);
   const stopIsVisible = stopsWithInterrupt(agent)
     && effectiveFeedState === "live"
-    && leaseState?.kind === "yours"
+    && canControlStop(agent, leaseState, takeoverAvailable)
     && keyboardDisabledReason === null
     && onStop !== undefined;
   const effectiveTerminal = {

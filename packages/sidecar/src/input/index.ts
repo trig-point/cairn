@@ -145,7 +145,14 @@ export type InputAdmissionVerdict =
   | { readonly kind: "operator-session-required" }
   | { readonly kind: "unauthorized" };
 
+export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
+  ["stop-approval-open", "An approval is open"],
+  ["stop-question-open", "A question is open"],
+  ["stop-menu-open", "A menu is open"],
+]);
+
 export type InputAdmissionValidator = Readonly<{
+  guardedStop?: true;
   admit(): InputAdmissionVerdict;
   beforeDispatch?(): void;
   expectedTerminalId?: string;
@@ -167,7 +174,7 @@ export interface DaemonInputPort {
     paneId: string,
     keys: readonly string[],
     admission: InputAdmissionValidator,
-  ): Promise<void>;
+  ): Promise<void | string>;
   /**
    * With attachments, resolves only once the machine reports a path for every image. composerGuard
    * asks the machine to type into a Claude pane only over a ready composer with no menu on screen.
@@ -180,7 +187,7 @@ export interface DaemonInputPort {
     admission: InputAdmissionValidator,
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
-    options?: Readonly<{ composerGuard?: boolean; requestId?: string;
+    options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
       requireIdleEmpty?: IdleEmptyPrompt }>,
   ): Promise<void>;
 }
@@ -856,6 +863,13 @@ function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; 
   return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
 }
 
+function releaseRefusedPrompt(failure: unknown, askImages: boolean, onNotTyped: SessionPromptContext["onPromptNotTyped"]): boolean {
+  const refused = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
+  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true);
+  else if (refused && askImages) onNotTyped?.(false);
+  return provesNothingTyped(failure) || refused || admissionVerdictFromFailure(failure) !== undefined;
+}
+
 function admissionVerdictFromFailure(
   failure: unknown,
 ): Exclude<InputAdmissionVerdict, { readonly kind: "ok" }> | undefined {
@@ -1140,6 +1154,9 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     current?: () => boolean,
   ): Promise<ServerMessage> {
+    if (message.guardedStop === true && (origin !== "operator" || message.effort === true || message.data !== "\x1b")) {
+      return createError(message.requestId, "validation-failed", "Not sent");
+    }
     if (message.effort === true) {
       if (origin !== "operator") {
         return createError(message.requestId, "operator-session-required", "Effort requires an operator session");
@@ -1348,6 +1365,7 @@ export class SessionInputHandler {
       inputAdmission: admission,
       admit,
     };
+    if (message.guardedStop === true) return await this.#deliverStop(message.requestId, admissionValidator);
     const pasteText = terminalPasteText(message.data);
     const keyBatches = pasteText === undefined ? daemonKeyBatchesForTerminalData(message.data) : [];
     if (keyBatches === undefined) {
@@ -1400,6 +1418,23 @@ export class SessionInputHandler {
       sessionId: message.sessionId,
     });
     return acceptedMessage;
+  }
+
+  async #deliverStop(requestId: string, validator: InputAdmissionValidator): Promise<ServerMessage> {
+    const { nodeId, paneId, sessionId } = validator.inputAdmission;
+    try {
+      const deliveryNote = await this.#port.sendKeys(nodeId, paneId, ["escape"], { ...validator, guardedStop: true });
+      return keysAcceptedSchema.parse({
+        type: "keys.accepted", requestId, nodeId, sessionId,
+        ...(typeof deliveryNote === "string" ? { deliveryNote } : {}),
+      });
+    } catch (failure: unknown) {
+      const code = routerCodeFromFailure(failure);
+      if (code === "delivery-unconfirmed") return createError(requestId, code, "Stop unconfirmed");
+      const notice = failure instanceof Error && [...STOP_REFUSAL_NOTICES.values()].includes(failure.message)
+        ? failure.message : "Not sent";
+      return createError(requestId, code ?? "internal", notice);
+    }
   }
 
   async #deliverOccurrenceKeys(
@@ -2138,6 +2173,8 @@ export class SessionInputHandler {
       if (occupied !== undefined) return occupied;
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
+      const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
+      const options = screenCheck(admission, message.requestId, idleEmpty);
       try {
         onPromptWriteIssued?.();
         claimKept = true;
@@ -2160,17 +2197,10 @@ export class SessionInputHandler {
             }));
           },
           message.attachments,
-          screenCheck(admission, message.requestId, idleEmpty),
+          askImages ? { ...options, requireImageSubmission: true } : options,
         );
       } catch (failure: unknown) {
-        if (provesNothingTyped(failure)) {
-          onPromptNotTyped?.(failure.composerBusy === true);
-        }
-        // An image refusal is proven before typing unless it says the delivery is unconfirmed, which a held prompt does too.
-        const refusedBeforeTyping = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
-        if (provesNothingTyped(failure) || refusedBeforeTyping || admissionVerdictFromFailure(failure) !== undefined) {
-          claimKept = false;
-        }
+        if (releaseRefusedPrompt(failure, askImages, onPromptNotTyped)) claimKept = false;
         return sessionPromptFailure(message.requestId, admission, failure, idleEmpty?.sessionCommand === true);
       }
       confirmWrite();
