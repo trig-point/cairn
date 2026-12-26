@@ -95,6 +95,39 @@ void test("guarded Escape uses the connector refusal to explain why no key was s
   }
 });
 
+void test("Clear line needs the connector's offer, and its failures name no row", async () => {
+  const sent: unknown[] = [];
+  let settlement: unknown = { outcome: "ok", result: { accepted: true, inputLine: { rows: ["left"] } } };
+  const authority = { dispatch: (...args: unknown[]) => {
+    sent.push(args[3]);
+    return { kind: "dispatched", settled: Promise.resolve({ settlement }) };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  let offered = false;
+  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+    capabilitiesFor: () => ["pane.keys"], clearLineFor: () => offered });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1 },
+    admit: () => ({ kind: "ok" }),
+    clearLineRows: ["SECRET draft"],
+    expectedTerminalId: "term-a",
+  };
+  const clear = () => remote.sendKeys(REMOTE_NODE_ID, REMOTE_PANE_ID, ["ctrl+u"], admission);
+  await assert.rejects(clear(), { message: "Not supported" });
+  assert.deepEqual(sent, []);
+  offered = true;
+  assert.deepEqual(await clear(), { rows: ["left"] });
+  assert.deepEqual(sent, [{ paneId: REMOTE_PANE_ID, keys: ["ctrl+u"], clearLine: { sessionId: "session-a", rows: ["SECRET draft"] },
+    expectedTerminalId: "term-a" }]);
+  for (const [outcome, code, message, routerCode] of [
+    ["refused", "not-found", "Agent session changed", "not-found"],
+    ["refused", "prompt-composer-unconfirmed", "Input line unreadable", "internal"],
+    ["unknown", "transport-failed", "Clear unconfirmed", "delivery-unconfirmed"],
+  ]) {
+    settlement = { outcome, reason: { code } };
+    await assert.rejects(clear(), { message, routerCode });
+  }
+});
+
 // These connectors send no harness report, so every compared field reads unknown, not reported (CAI-2440).
 
 
