@@ -25,8 +25,6 @@ export type LocalResume = Readonly<{
   unasked?: true;
   /** Asked right before the start is typed; false refuses it. */
   stillFree?: () => Promise<boolean>;
-  /** Whatever stands in the pane's input line is thrown away before the first key. Set in process only. */
-  clearLine?: true;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
   /** The route a saved switch was accepted on. Set in process only. */

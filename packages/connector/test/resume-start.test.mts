@@ -3523,7 +3523,7 @@ void test("a switch's resume drops whatever stood in the input line before its f
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
   harness.daemon.cwd = harness.directory;
   await recordLaunch(harness.path, "claude", undefined);
-  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true, clearLine: true }, 0);
-  assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]]]);
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true }, 0);
+  assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["pane.send_keys", ["ctrl+c"]]]);
   assert.ok(harness.log.indexOf("pane.send_keys") < harness.log.indexOf("agent.start"), harness.log.join());
 });

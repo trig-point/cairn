@@ -316,10 +316,16 @@ void test("a folder without the search right cannot be entered", { skip: process
 void test("a lost agent is started once in its pane and is back only when its process names the session", async (context) => {
   const made = await rig(context, [record(1)]);
   await made.list([pane(1)]);
-  assert.deepEqual(made.state.started, [{
+  assert.deepEqual(made.state.started.map((target) => Object.fromEntries(Object.entries(target).filter(([key]) => key !== "stillFree"))), [{
     type: "session.resume", unasked: true, kind: "claude", name: "lane-1", paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1),
   }]);
   assert.equal(await made.tried(1), "new-1");
+  // The shell is read again right before the typing, which begins by dropping the input line.
+  const { stillFree } = made.state.started[0]!;
+  assert.equal(await stillFree!(), true);
+  made.state.processes.set("w1:p1", resumed(sessionOf(9)));
+  assert.equal(await stillFree!(), false);
+  made.state.processes.delete("w1:p1");
   await made.list([pane(1)], [agent(1)]);
   assert.deepEqual(made.reasons(), ["started but not seen"]);
   made.state.processes.set("w1:p1", resumed(sessionOf(1)));
@@ -1567,7 +1573,7 @@ void test("a proved-gone switch is started once with its own mode and route, and
   await made.list([shellPane()]);
   const [first, ...more] = made.state.started as [LocalResume, ...LocalResume[]];
   const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "stillFree"));
-  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, clearLine: true, name: "lane-1", paneId: "w1:p1",
+  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, name: "lane-1", paneId: "w1:p1",
     terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1), permissionMode: "bypass", paidKey: "work", expectedRoute: route }, 0]);
   assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
 });

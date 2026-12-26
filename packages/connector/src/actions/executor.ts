@@ -4927,14 +4927,19 @@ export class ActionExecutor {
     if (local.stillFree !== undefined && !await local.stillFree()) {
       throw new ActionRefusalError("source-held", "The conversation is open elsewhere.");
     }
-    if (local.clearLine === true && !this.clearedLines.has(local)) await this.clearPaneLine(entry, local);
+    if (local.unasked === true && !this.clearedLines.has(local)) await this.clearPaneLine(entry, local);
   }
 
-  /** Enter must run our own line alone: an open paste is ended first, then Ctrl+C drops the line in every shell. */
+  /**
+   * Enter must run our own line alone: an open paste is ended, then Ctrl+C drops the line in every shell. Sent twice,
+   * because PowerShell's first one only copies where text is selected.
+   */
   private async clearPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
     const params = { pane_id: local.paneId };
     await this.requestDaemon(entry, "pane.send_text", { ...params, text: "\u001b[201~" }, "ok", undefined, { readOnly: true });
-    await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
+    for (let press = 0; press < 2; press += 1) {
+      await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
+    }
     this.clearedLines.add(local);
   }
 

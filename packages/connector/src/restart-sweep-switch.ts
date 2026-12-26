@@ -149,7 +149,7 @@ export class SwitchStarts {
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(saved.expectedRoute === undefined ? {} : { expectedRoute: saved.expectedRoute }),
         // No list proves what is in a terminal now; only this reading, right before the first key, does.
-        clearLine: true, stillFree: async () => (held = await this.notFree(record, saved, pane)) === undefined });
+        stillFree: async () => (held = await this.notFree(record, saved, pane)) === undefined });
     } catch (error: unknown) {
       this.sweep.log("restart sweep: switch start not confirmed", error);
       // Anything that may have reached the pane is looked for, never typed again.
