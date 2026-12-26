@@ -131,18 +131,19 @@ async function finish(run: StopRun, ran: readonly Server[], { ended, closing }: 
   if (problems.length === 0 && closing.length === 0 && run.signals.count === 0) {
     const synced = await installWait(run, "saving files", run.clock, async () => run.adapter.syncWsl?.())
       .catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: String(error) }));
-    if (synced === undefined) {
+    const interrupted = run.signals.count > 0;
+    if (!interrupted && synced === undefined) {
       print("Gateways stopped.");
       print(`Start them with: ${START}`);
       return 0;
     }
-    if (synced.exitCode === 0) {
+    if (!interrupted && synced?.exitCode === 0) {
       print("You can stop WSL now.");
       const staysDown = ran.filter((server) => server.state.restart !== "always");
       if (staysDown.length > 0) print(`${names(staysDown)}: run ${START} when WSL is back.`);
       return 0;
     }
-    problems.push("WSL could not save its files.");
+    if (!interrupted) problems.push("WSL could not save its files.");
   }
   if (run.signals.count > 0) print("Interrupted.");
   for (const problem of problems) print(problem);

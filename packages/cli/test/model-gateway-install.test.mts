@@ -5744,6 +5744,8 @@ const stopCases: readonly StopCase[] = [
       clock.step(60_000);
     })) }), code: 1, says: ["Docker is missing or unreachable. Native Docker: exit 1 (no server version). WSL Docker: exit 1 (no server version).", NOTHING_STOPPED], up: ALL_GATEWAYS },
   { label: "sends no second stop after Ctrl+C and starts again", arrange: ({ stopTakes }) => stopTakes(0, true), code: 1, says: [INTERRUPT_HINT, "Interrupted.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
+  { label: "starts again after Ctrl+C while WSL saves its files", arrange: ({ adapter }) => { adapter.syncWsl = () => { process.emit("SIGINT"); return Promise.resolve({ exitCode: 0, stdout: "" }); }; }, code: 1,
+    says: [INTERRUPT_HINT, "Interrupted.", ...ALL_AGAIN], up: ALL_GATEWAYS, stopped: ALL_GATEWAYS },
   { label: "names a server that WSL will not bring back", arrange: ({ codex }) => { codex.restart = "unless-stopped"; }, code: 0,
     says: [...CLEAN, "codex-lb: run cairn model-gateway start when WSL is back."], up: [], stopped: ALL_GATEWAYS },
   { label: "says nothing of WSL when Docker is not in it", arrange: ({ adapter }) => { adapter.syncWsl = () => Promise.resolve(undefined); }, code: 0,
