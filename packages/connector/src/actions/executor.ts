@@ -928,7 +928,7 @@ const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
-    || reason.cause?.startsWith("Paid key "))) return reason.cause!;
+    || reason.cause?.startsWith("Paid key "))) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
   if (reason.code === "gateway-unreachable") {
@@ -4802,7 +4802,7 @@ export class ActionExecutor {
   }
 
   private async requestedPaidModel(entry: PendingAction, { name, model, sessionId }: AgentPaidModelReadActionPayload): Promise<AgentPaidModelReadResult> {
-    const saved = model ?? await this.savedCodexModel(entry, sessionId!);
+    const saved = model ?? await this.savedCodexModel(entry, sessionId);
     return saved === undefined ? { answer: "unreadable" } : await this.paidModelReading(entry, name, saved);
   }
 
