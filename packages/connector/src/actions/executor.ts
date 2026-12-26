@@ -4253,7 +4253,10 @@ export class ActionExecutor {
     if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
     const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
       this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
-    dispatch(tree === undefined ? undefined : deadlineAtMs);
+    // Until then nobody else may call the end over. A key needs the action's time, and a hard end begun within it has its own limit.
+    const latestWriteAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs() + SWITCH_END_MAX_SCREEN_AGE_MS,
+      saved.deadlineAtMs);
+    dispatch(tree === undefined ? undefined : latestWriteAtMs);
     entry.sent = true;
     if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
     return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs);

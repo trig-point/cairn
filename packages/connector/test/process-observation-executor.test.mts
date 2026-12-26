@@ -30,6 +30,7 @@ import {
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "../src/actions/unrouted-gemini.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
+import { readAgentIdentities } from "../src/agent-identities.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { takeGeminiArguments } from "../src/gemini-launch-claim.ts";
@@ -204,7 +205,7 @@ async function turns(count = 5): Promise<void> {
 
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
-  extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
+  extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean; alive?: () => boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
@@ -231,6 +232,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs),
     processAlive: () => {
       if (options.leaves === true) return false;
+      if (options.alive !== undefined) return options.alive();
       clock.advance(10_000);
       return true;
     },
@@ -276,7 +278,12 @@ async function switchEndFixture(context: test.TestContext, options: {
     return reply.promise;
   };
   assert.equal((await ask(wish)).outcome, "ok");
-  return { end: () => ask({ step: "end", switchId: wish.switchId }),
+  const saved = async () => {
+    const stored = await readAgentIdentities(join(folder, "identities.json"));
+    assert.ok(stored.kind === "ok");
+    return stored.records.find((record) => record.switch !== undefined)?.switch;
+  };
+  return { executor, saved, end: () => ask({ step: "end", switchId: wish.switchId }),
     cancel: () => ask({ step: "cancel", switchId: wish.switchId }), calls, diagnostics, reads, keys, clock };
 }
 
@@ -314,6 +321,33 @@ void test("a Windows end succeeds when Claude ended and a captured child was alr
   assert.equal((await end()).outcome, "ok");
   assert.deepEqual(calls, [[11, 12]]);
   assert.equal(diagnostics.some((message) => message.includes("descendant") && message.includes("12")), true);
+});
+
+void test("a Windows end that waits for Claude to leave is not called over by a list, and presses nothing twice", async (context) => {
+  let alive = true;
+  let looks = 0;
+  context.mock.method(process, "kill", () => {
+    if (!alive) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    return true;
+  });
+  const { executor, end, saved, calls, keys, clock } = await switchEndFixture(context, { alive: () => { looks += 1; return alive; } });
+  const until = async (seen: () => boolean) => { while (!seen()) await new Promise<void>((resolve) => setImmediate(resolve)); };
+  void end();
+  await until(() => looks > 0);
+  const before = looks;
+  clock.advance(6_000);
+  await until(() => looks > before);
+  await executor.settleSwitches(1, () => 1);
+  assert.equal((await saved())?.endSettled, undefined);
+  await end();
+  assert.deepEqual([keys.length, calls], [2, []]);
+  alive = false;
+  clock.advance(50);
+  await until(() => calls.length > 0);
+  await executor.settleSwitches(2, () => 2);
+  await executor.settleSwitches(3, () => 3);
+  assert.equal(typeof (await saved())?.goneAtMs, "number");
+  assert.deepEqual(calls, [[12]]);
 });
 
 void test("a POSIX end reads the screen last and sends one SIGTERM to Claude", async (context) => {

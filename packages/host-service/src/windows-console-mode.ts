@@ -7,7 +7,7 @@ export const CONSOLE_MODE_LIMIT_MS = 5_000;
 // so one typed in the pane while attached does not end the helper.
 const BODY = `Add-CairnType -TypeDefinition @'
 using System;
-using System .Runtime .InteropServices;
+using System.Runtime.InteropServices;
 public static class CairnConsoleMode {
   [DllImport("kernel32.dll")] static extern bool FreeConsole();
   [DllImport("kernel32.dll")] static extern bool AttachConsole(uint processId);
