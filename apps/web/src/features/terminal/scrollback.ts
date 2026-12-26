@@ -307,6 +307,20 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
     }
   };
 
+  function holdAnswer(state: Extract<PaneRecentState, { kind: "rows" | "refused" }>, newerFrames: number, capturedFrames: number): void {
+    const screenOnly = state.kind === "rows" && state.coverage === "screen-only";
+    const full = state.kind === "rows" && !screenOnly;
+    // Neither a refused nor a screen-only answer may take away rows the reader already has.
+    if (full || held === undefined || held.rows.length === 0 || (screenOnly && !holdsHistory)) {
+      held = historyFromRead(state);
+      holdsHistory = full && state.rows.length > 0;
+    }
+    framesSinceRead = full ? newerFrames : Math.max(1, framesSinceRead + capturedFrames);
+    if (screenOnly) {
+      retryPause = setTimeout(endRetryPause, SCREEN_ONLY_RETRY_MS);
+    }
+  }
+
   // Every exit clears capture state; releases retain history and allow the next gesture to retry.
   function endRead(state: Extract<PaneRecentState, { kind: "rows" | "refused" }> | "not-sent" | "release" | "discard" = "release"): void {
     if (!awaitingRead) {
@@ -332,17 +346,7 @@ export function createPaneScrollback(options: PaneScrollbackOptions): PaneScroll
       held = { rows: held?.rows ?? [], headline: EARLIER_ROWS_UNAVAILABLE };
       framesSinceRead = 0;
     } else if (hasAnswer) {
-      const screenOnly = state.kind === "rows" && state.coverage === "screen-only";
-      const full = state.kind === "rows" && !screenOnly;
-      // Neither a refused nor a screen-only answer may take away rows the reader already has.
-      if (full || held === undefined || held.rows.length === 0 || (screenOnly && !holdsHistory)) {
-        held = historyFromRead(state);
-        holdsHistory = full && state.rows.length > 0;
-      }
-      framesSinceRead = full ? newerFrames : Math.max(1, framesSinceRead + frames.length);
-      if (screenOnly) {
-        retryPause = setTimeout(endRetryPause, SCREEN_ONLY_RETRY_MS);
-      }
+      holdAnswer(state, newerFrames, frames.length);
       rebuildDistance = distance;
       stayLiveAfterRebuild = false;
     } else {
