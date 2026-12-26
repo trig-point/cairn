@@ -320,6 +320,10 @@ function createAgentSurfaceProps({
   };
 }
 
+function stopKeyboardTarget(agent: SessionAgentRow | null | undefined) {
+  return agent == null ? {} : { keyboardKey: { nodeId: agent.machine, sessionId: agent.sessionId } };
+}
+
 /**
  * The surface while the pane's session is being replaced, or while the new session's lease is not
  * read yet: the same component, so the open chat and its switcher state stay mounted, with every
@@ -1112,10 +1116,9 @@ export function AgentPage(): React.JSX.Element {
     : { nodeId: paneAgent.machine, sessionId: paneAgent.sessionId };
   useLeaseKeepalive(activeLeaseKey);
   useLegacyInputClaim(activeLeaseKey, sendTransport.takeoverAvailable?.() === false, paneAgent?.feed, overviewViewRequested);
-  const noticeAgent = paneAgent ?? paused?.shown;
   const stopControl = useStopControl({
     agent: paneAgent, leaseState: paneLeaseState, guardedStopAvailable: paneMachineFeed?.guardedStop === true,
-    ...(noticeAgent == null ? {} : { keyboardKey: { nodeId: noticeAgent.machine, sessionId: noticeAgent.sessionId } }),
+    ...stopKeyboardTarget(paneAgent ?? paused?.shown),
   }, sendTransport);
   const handleSendKeys = useCallback((input: string, source: TerminalDataSource = "user"): boolean => {
     if (paneAgent === null || paneLeaseState === undefined) {
