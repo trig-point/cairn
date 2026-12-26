@@ -76,7 +76,7 @@ the images.
   agent's effort down or up while it is idle or working.
 - A Claude Code agent's page has a **Compact** button on a machine that takes session commands.
   It sends `/compact`, which frees context and keeps the same conversation. It is off while the
-  agent works, while a question or approval is open, and whenever the message box cannot send.?
+  agent works, while a question or approval is open, and whenever the message box cannot send.
   The page says `Compacted` once the conversation shows the new compaction.
 - **Stop** ends a running Claude Code or Codex turn and keeps the agent open. If a question,
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
