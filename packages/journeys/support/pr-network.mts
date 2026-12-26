@@ -192,6 +192,9 @@ export class PrNetwork {
       replyEntry("terminal.list.subscribe", request => {
         send({ type: "terminal.list", requestId: request.requestId, terminals: [] });
       }),
+      replyEntry("machine.update.subscribe", request => {
+        send({ type: "machine.update.list", requestId: request.requestId, runs: [] });
+      }),
       replyEntry("corpus.inbox", request => {
         send({ type: "corpus.inbox.listing", requestId: request.requestId, entries: this.entries });
       }),
