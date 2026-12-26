@@ -245,7 +245,7 @@
   },
   "packages/cli/src/command-telemetry.ts": {
     "count": 1,
-    "reason": "emitComponentRun: catch without a binding."
+    "reason": "emitLogRecord: catch without a binding."
   },
   "packages/cli/src/corpus-git.ts": {
     "count": 1,

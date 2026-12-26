@@ -321,7 +321,7 @@ function replacementMatches(previous: OwnedSidecar, current: OwnedSidecar, confi
     && (current.target.kind !== "launchd" || processes.length === 1) && equalDefinitions(previous.definitions, current.definitions) && resolveConfigFilePath(current.environment) === configPath
     && JSON.stringify(current.programArguments) === JSON.stringify(previous.programArguments);
 }
-async function sidecarReachable(config: CairnConfig, signal: AbortSignal): Promise<boolean> {
+export async function sidecarReachable(config: CairnConfig, signal: AbortSignal): Promise<boolean> {
   try {
     const response = await fetch(`http://${config.sidecar.bindHost}:${config.sidecar.port}${SIDECAR_HEALTHZ_PATH}`, { signal });
     return response.status === 200 || await isMissingOperatorEmailHealth(response);

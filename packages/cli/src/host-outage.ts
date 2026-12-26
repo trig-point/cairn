@@ -22,7 +22,8 @@ export async function emitHostOutage(startedAtMs: number, durationMs: number, en
 async function exporterSettings(environment: Readonly<NodeJS.ProcessEnv>): Promise<NodeJS.Dict<string>> {
   if (environment.OTEL_EXPORTER_OTLP_ENDPOINT && environment.OTEL_EXPORTER_OTLP_HEADERS) return {};
   try {
-    return parseEnv(await readFile(join(dirname(resolveConfigFilePath(environment)), "grafana-cloud.env"), "utf8"));
+    const saved = parseEnv(await readFile(join(dirname(resolveConfigFilePath(environment)), "grafana-cloud.env"), "utf8"));
+    return { OTEL_EXPORTER_OTLP_ENDPOINT: saved.OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_HEADERS: saved.OTEL_EXPORTER_OTLP_HEADERS };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw error;
@@ -33,10 +34,23 @@ async function exporterSettings(environment: Readonly<NodeJS.ProcessEnv>): Promi
 export function hostOutage(environment: Readonly<NodeJS.ProcessEnv>, emit: typeof emitHostOutage = emitHostOutage) {
   let startedAtMs: number | undefined;
   let endedAtMs: number | undefined;
+  const ended = new AbortController();
+  const answered = (): void => { endedAtMs ??= Date.now(); };
   return {
     stopping(running: boolean): void { startedAtMs = running ? Date.now() : undefined; },
-    answered(): void { endedAtMs ??= Date.now(); },
+    answered,
+    /** Looks for the sidecar's return without holding up the caller; report() ends the look. */
+    watch(healthy: (signal: AbortSignal) => Promise<boolean>, wait: (milliseconds: number, signal: AbortSignal) => Promise<void>): void {
+      if (startedAtMs === undefined) return;
+      void (async () => {
+        while (!ended.signal.aborted) {
+          if (await healthy(ended.signal)) { if (!ended.signal.aborted) answered(); return; }
+          await wait(100, ended.signal);
+        }
+      })().catch((error: unknown) => { process.emitWarning(new Error("Host outage end not observed", { cause: error })); });
+    },
     async report(): Promise<void> {
+      ended.abort();
       if (startedAtMs === undefined || endedAtMs === undefined) return;
       await emit(startedAtMs, endedAtMs - startedAtMs, environment);
     },

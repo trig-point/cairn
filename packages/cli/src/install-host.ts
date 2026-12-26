@@ -48,6 +48,7 @@ import { checkHostReadiness, observeMemberRoster } from "./host-install-readines
 import { hostServiceTarget, notificationHostService, planeConfigDigest, requiredHostServices } from "./host-install-services.ts";
 import { retireNotificationService } from "./host-install-notifications.ts";
 import { hostOutage, type HostOutage } from "./host-outage.ts";
+import { sidecarReachable } from "./revoke.ts";
 import { retireHostCorpusSync } from "./host-install-corpus-sync.ts";
 import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmissionBudget, type AdmissionFrontDoor } from "./admission-front-door.ts";
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
@@ -640,7 +641,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));
     await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
-      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage), {
+      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage, config), {
       platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: [programs.cloudflared],
       targets: () => [...plans.map((plan) => plan.spec.target), ...Object.values(record.services).map((saved) => saved.target)],
       record, persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations),
@@ -653,7 +654,6 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     step = "readiness";
     await restoreHerdr?.restored();
     let readiness = await finishHostReadiness(request, context, paths, manager, config, plans, record, configPlan.tunnelText, outage);
-    await outage.report();
     readiness = await linked.settle(readiness, (link) => servedRevisionProblem(config, link, context.servedRevision),
       (reason) => ({ status: "refused", reason, ...notificationRetryOutcome(record, paths.recordPath) }));
     const issues = readiness.status === "written" ? await restoreHerdr?.finish() : await restoreHerdr?.interrupted("Host services did not start");
@@ -672,6 +672,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
     return hostInstallFailure(error, step, paths, record, plans);
   } finally {
+    await outage.report();
     if (stage === "services") await recoverMemberHerdrConfig(paths, context.platform, context.writeOperations);
     // A rollback may have written the earlier config since.
     if (configWritten) await putRestartPairBack(paths, context);
@@ -806,7 +807,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
 
 async function applyHostServices(manager: ServiceManager, plans: readonly ServicePlan[], record: import("./host-install-record.ts").InstallRecord,
   paths: HostPaths, context: HostInstallContext, notificationPlanningFailed: boolean, checkHerdrRestart: ReturnType<typeof herdrRestartCheck>,
-  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">, outage: HostOutage): Promise<void> {
+  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">, outage: HostOutage, config: CairnConfig): Promise<void> {
   if (!notificationPlanningFailed && !plans.some((plan) => isNotificationService(plan.spec))) {
     const target = context.platform === "win32"
       ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}notify`.toLowerCase() }
@@ -824,10 +825,11 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
     const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
     const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
-    await noteSidecarStop(manager, plan, outage);
+    const sidecar = await noteSidecarStop(manager, plan, context, config, outage);
     try { await installWait(outer, `${serviceOperationLabel(plan.operation)} ${serviceName(plan.spec.target).split(".").at(-1)}`, clock, () => applyServicePlan(manager, linked.planned(plan), record, paths.recordPath, context.writeOperations, confirm, { ...inner, clock, installRole: "host", restartHerdr: consent },
       (applied) => recordServicePlan(receiptSite(context.environment, context.platform, "install-host"), applied), beforeStop, restoreGuard(plan)));
-      linked.started(plan); }
+      linked.started(plan);
+      sidecar?.watchReturn(); }
     catch (error) {
       if (!isNotificationService(plan.spec) || error instanceof ConfigPublicationError) throw error;
       record.notificationRetry = { operation: "application" };
@@ -836,12 +838,17 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
   }
 }
 
-async function noteSidecarStop(manager: ServiceManager, plan: ServicePlan, outage: HostOutage): Promise<void> {
-  if (plan.operation !== "replace" || !serviceName(plan.spec.target).endsWith(".sidecar")) return;
-  try {
-    const current = await manager.inspect(plan.spec.target);
-    outage.stopping(current.status === "present" && current.running);
-  } catch (error) { process.emitWarning(new Error("Host outage not recorded", { cause: error })); }
+/** For the replace that stops the sidecar: notes whether it was running, and hands back the look for its return. */
+async function noteSidecarStop(manager: ServiceManager, plan: ServicePlan, context: HostInstallContext, config: CairnConfig, outage: HostOutage) {
+  if (plan.operation !== "replace" || !serviceName(plan.spec.target).endsWith(".sidecar")) return undefined;
+  const clock = context.clock ?? admissionClock;
+  await installWait(context, "checking the running sidecar", clock, async () => {
+    try {
+      const current = await manager.inspect(plan.spec.target);
+      outage.stopping(current.status === "present" && current.running);
+    } catch (error) { process.emitWarning(new Error("Host outage not recorded", { cause: error })); }
+  });
+  return { watchReturn: () => outage.watch((signal) => (context.sidecarHealth ?? sidecarReachable)(config, signal), (milliseconds, signal) => clock.wait(milliseconds, signal)) };
 }
 
 async function retainPreUpgradeConfig(path: string, prior: string | undefined, next: string, operations: HostInstallContext["writeOperations"]): Promise<{ text: string | undefined; created: boolean }> {
