@@ -3,10 +3,13 @@ import { access, lstat, open, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { ConfigResolutionError } from "@cairn/contract/config";
+import { WEB_CONTENT_SECURITY_POLICY } from "@cairn/contract/web-content-policy";
+
+const HTML_CONTENT_TYPE = "text/html; charset=utf-8";
 
 const CONTENT_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
-  [".html", "text/html; charset=utf-8"],
+  [".html", HTML_CONTENT_TYPE],
   [".ico", "image/x-icon"],
   [".js", "text/javascript; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
@@ -80,9 +83,11 @@ export async function createStaticWebHandler(buildDirectory: string | undefined)
         sendError(response, 403, "web path refused");
         return;
       }
+      const contentType = CONTENT_TYPES.get(extname(file).toLowerCase()) ?? "application/octet-stream";
       response.writeHead(200, {
         "content-length": body.byteLength,
-        "content-type": CONTENT_TYPES.get(extname(file).toLowerCase()) ?? "application/octet-stream",
+        "content-type": contentType,
+        ...(contentType === HTML_CONTENT_TYPE ? { "content-security-policy": WEB_CONTENT_SECURITY_POLICY } : {}),
         "cache-control": cacheControlFor(root, file, indexFile),
         "x-content-type-options": "nosniff",
       });

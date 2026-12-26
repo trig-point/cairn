@@ -4,6 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./browser-validation": {
+      "types": "./dist/browser-validation.d.ts",
+      "import": "./dist/browser-validation.js"
+    },
+    "./web-content-policy": {
+      "types": "./dist/web-content-policy.d.ts",
+      "import": "./dist/web-content-policy.js"
+    },
     "./operator-ruling": {
       "types": "./dist/operator-ruling.d.ts",
       "import": "./dist/operator-ruling.js"
