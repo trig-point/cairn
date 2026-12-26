@@ -793,6 +793,7 @@ void test("CAI-6971: the director wait and reviewed at merge lines say what was 
     [{ directorWait: { state: "no-director" } }, "Director waits: no director", "No director is named"],
     [{ directorWait: { state: "not-read" } }, "Director waits: not read", "The stored messages could not be read"],
     [{ reviewedAtMerge: counts }, "Reviewed at merge: 10 yes, 2 other commit, 1 no round", `${merged}. Commit not known: 3. Result not recorded: 4`],
+    [{ reviewedAtMerge: { ...zero, commitNotKnown: 3, resultNotRecorded: 2 } }, "Reviewed at merge: not known for 5", `${merged}. Commit not known: 3. Result not recorded: 2`],
     [{ reviewedAtMerge: zero }, "Reviewed at merge: none merged", `${merged}. Commit not known: 0. Result not recorded: 0`],
     [{ reviewedAtMerge: { ...counts, noAccess: 1, notRead: 2, incomplete: true } }, "Reviewed at merge: 10 yes, 2 other commit, 1 no round (incomplete)",
       `${merged}. Commit not known: 3. Result not recorded: 4. In a repository without access: 1. Not read: 2. Some reads are missing or old`],

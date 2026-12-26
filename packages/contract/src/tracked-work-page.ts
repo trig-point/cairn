@@ -921,8 +921,10 @@ function reviewedAtMergeText(number: ReviewedAtMerge): Readonly<{ line: string; 
   ].join(". ");
   if (number.state === "not-read") return { line: "Reviewed at merge: not read", detail };
   const { atReviewed, atOther, neverReviewed, commitNotKnown, resultNotRecorded } = number;
-  const value = atReviewed + atOther + neverReviewed + commitNotKnown + resultNotRecorded === 0 ? "none merged"
-    : `${atReviewed} yes, ${atOther} other commit, ${neverReviewed} no round`;
+  const unknown = commitNotKnown + resultNotRecorded;
+  // Three zeros beside pull requests that could not be judged would read as a measured zero.
+  const value = atReviewed + atOther + neverReviewed > 0 ? `${atReviewed} yes, ${atOther} other commit, ${neverReviewed} no round`
+    : unknown === 0 ? "none merged" : `not known for ${unknown}`;
   return { line: `Reviewed at merge: ${value}${gaps ? " (incomplete)" : ""}`, detail };
 }
 
