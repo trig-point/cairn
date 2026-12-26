@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   AgentIdentityCache,
-  cancelAgentSwitch, deleteAgentIdentity, saveAgentSwitch, updateAgentSwitch,
+  cancelAgentSwitch, completeAgentSwitch, deleteAgentIdentity, saveAgentSwitch, updateAgentSwitch,
   readAgentIdentities,
   recordAgentIdentity,
   recordSessionRotations,
@@ -143,6 +143,7 @@ export function createAgentIdentities(options: Readonly<{
       cancelSwitch: async (switchId, assertWanted, unmark) => await cancelAgentSwitch(options.path, switchId, assertWanted, unmark),
       peek: () => switches.current(),
       updateSwitch: async (switchId, change) => await updateAgentSwitch(options.path, switchId, change),
+      completeSwitch: async (switchId) => await completeAgentSwitch(options.path, switchId),
       newClaudeSessionId: () => randomUUID(),
       openCodexThread: async ({ configArgs, invocation, ...request }) => await openCodexThread({
         ...request,

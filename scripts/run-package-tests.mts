@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
 import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from "./ci-test-shard.mts";
-import { recordEmptyShard, TEST_FILE_PLAN_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
+import { NOT_MEASURED_SUFFIX, recordEmptyShard, TEST_FILE_PLAN_VARIABLE, TEST_VERDICT_FILE_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
+import { GUARD_FAILURE_VARIABLE, guardFailureSign, removeRunDirectory } from "../test-support/test-run-temp.mts";
 
 export function readTestTimeout(source = readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"), key: "testTimeoutMs" | "hangCeilingMs" = "testTimeoutMs"): number {
   const timeout: unknown = (JSON.parse(source) as Record<string, unknown>)[key];
@@ -92,6 +93,25 @@ export function testEnvironment(environment: NodeJS.ProcessEnv = process.env, pl
   return platform === "win32" && environment.CI && temporary ? { ...environment, TEMP: temporary, TMP: temporary } : environment;
 }
 
+/** Why Node could not report coverage: the first V8 coverage file that is not whole JSON, if any. */
+function cutOffCoverageFile(directory: string): string | undefined {
+  for (const name of readdirSync(directory).filter((entry) => /^coverage-.*\.json$/u.test(entry)).sort()) {
+    try { JSON.parse(readFileSync(join(directory, name), "utf8")); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return `the V8 coverage file ${name} was cut off (${error.message})`;
+    }
+  }
+  return undefined;
+}
+
+/** A missing or unreadable verdict, or one another runner wrote, is not green. */
+export function testsWereGreen(path: string, runner: number): boolean {
+  if (!existsSync(path)) return false;
+  const verdict = JSON.parse(readFileSync(path, "utf8")) as { pid?: unknown; green?: unknown };
+  return verdict.pid === runner && verdict.green === true;
+}
+
 function runBatch(options: string[], files: string[], coverageName: string): number {
   if (files.length === 0) return 0;
   const report = nodeCoverageReport(process.env.CAIRN_COVERAGE_DIR, coverageName);
@@ -99,11 +119,31 @@ function runBatch(options: string[], files: string[], coverageName: string): num
   const paths = files.map((file) => resolve(repositoryRoot, file));
   const environment = testEnvironment();
   const plan = writeTestFilePlan(environment.RUNNER_TEMP, paths);
-  const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...paths], { stdio: "inherit", env: plan === undefined ? environment : { ...environment, [TEST_FILE_PLAN_VARIABLE]: plan }, windowsHide: true });
-  if (result.error) throw result.error;
-  if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
-  if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);
-  return result.status ?? 1;
+  const marker = report?.replace(/\.lcov$/u, NOT_MEASURED_SUFFIX);
+  if (marker !== undefined) rmSync(marker, { force: true });
+  // Node keeps a coverage folder it was given, so a cut-off file is still there to be seen after the run.
+  const data = report === undefined ? undefined : mkdtempSync(join(environment.RUNNER_TEMP ?? tmpdir(), "cairn-v8-coverage-"));
+  try {
+    const verdict = data === undefined ? undefined : join(data, "verdict.json");
+    const variables = { ...(plan === undefined ? {} : { [TEST_FILE_PLAN_VARIABLE]: plan }), ...(data === undefined ? {} : { NODE_V8_COVERAGE: data, [TEST_VERDICT_FILE_VARIABLE]: verdict, [GUARD_FAILURE_VARIABLE]: data }) };
+    const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...paths], { stdio: "inherit", env: { ...environment, ...variables }, windowsHide: true });
+    if (result.error) throw result.error;
+    if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
+    if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);
+    const unreported = report !== undefined && (!existsSync(report) || statSync(report).size === 0);
+    if (result.status === 1 && unreported && testsWereGreen(verdict!, result.pid) && !existsSync(guardFailureSign(data!, result.pid))) {
+      const reason = cutOffCoverageFile(data!);
+      if (reason !== undefined) {
+        writeFileSync(marker!, `${reason}\n`);
+        rmSync(report, { force: true });
+        process.stdout.write(`Coverage not measured: the tests passed, but ${reason}\n`);
+        return 0;
+      }
+    }
+    return result.status ?? 1;
+  } finally {
+    if (data !== undefined) removeRunDirectory(data);
+  }
 }
 
 /** Runs this package's selected test files, or its shard of them; returns the exit code. */
