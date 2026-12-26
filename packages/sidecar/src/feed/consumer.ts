@@ -801,7 +801,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return { agents, panes: machine.inventoryPanes };
   }
 
-  public getRoster({ completedOnly = false }: { completedOnly?: boolean } = {}): readonly AttributedAgentStateMessage[] {
+  public getRoster({ completedOnly = false, screenOnly = false }: { completedOnly?: boolean; screenOnly?: boolean } = {}): readonly AttributedAgentStateMessage[] {
     const roster: AttributedAgentStateMessage[] = [];
     for (const machine of this.machines.values()) {
       if (!machine.available || (completedOnly && !machine.rosterComplete)) {
@@ -809,10 +809,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
       for (const record of machine.agents.values()) {
         if (completedOnly && record.absenceObserved) continue;
-        if (record.message !== undefined) {
+        const message = screenOnly ? record.screenMessage ?? record.message : record.message;
+        if (message !== undefined) {
           roster.push(this.attributed(
             machine.source.nodeId,
-            refreshAgentStateSidecarNow(record.message, this.now()),
+            refreshAgentStateSidecarNow(message, this.now()),
           ));
         }
       }

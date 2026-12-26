@@ -157,6 +157,10 @@ export class ScriptedFeedSource implements DaemonFeedSource {
     this.requireLifecycle().open(generation);
   }
 
+  public inventorySession(sessionId: string): void {
+    this.requireLifecycle().inventorySession?.(sessionId);
+  }
+
   public close(reason: string): void {
     this.requireLifecycle().closed(reason);
   }
