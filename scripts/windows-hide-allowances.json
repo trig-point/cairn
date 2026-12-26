@@ -40,9 +40,9 @@
     "reason": "the macOS tool runner starts osascript and Security tools, which exist only on macOS"
   },
   "packages/cli/src/setup-handoffs.ts": {
-    "count": 2,
+    "count": 1,
     "category": "visible-interactive",
-    "reason": "runTerminalProgram runs the user's own terminal step with stdio inherited from the console that started setup, and openDesktopEditor starts Notepad for the person to paste into; hiding either would hide what the person must use"
+    "reason": "runTerminalProgram runs the user's terminal step in the console that started setup"
   },
   "packages/cli/src/setup-tool-windows-process.ts": {
     "count": 1,

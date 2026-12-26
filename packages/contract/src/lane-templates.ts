@@ -27,6 +27,9 @@ export const laneTemplatesResponseSchema = z.strictObject({
   templates: z.array(savedLaneTemplateSchema),
 });
 
+export const laneTemplateDeleteSchema = z.strictObject({ id: z.string().min(1) });
+export const laneTemplateRenameSchema = z.strictObject({ id: z.string().min(1), to: z.string().min(1) });
+
 export type SavedLaneTemplate = z.infer<typeof savedLaneTemplateSchema>;
 
 export class LaneTemplateError extends Error {
@@ -128,13 +131,37 @@ export async function requestLaneTemplates({ accessToken, signal }: Readonly<{
   return laneTemplatesResponseSchema.parse(await response.json()).templates;
 }
 
+async function writeLaneTemplates(accessToken: string | undefined, method: "POST" | "PATCH" | "DELETE", body: unknown): Promise<Response> {
+  const headers = new Headers({ "content-type": "application/json", ...(accessToken === undefined ? {} : { authorization: `Bearer ${accessToken}` }) });
+  return await fetch(LANE_TEMPLATES_PATH, { method, headers, body: JSON.stringify(body), cache: "no-store", mode: "same-origin", redirect: "error" });
+}
+
 /** Adds or replaces one template; the reply carries the whole saved list. */
 export async function saveLaneTemplate({ accessToken, template }: Readonly<{
   accessToken: string | undefined;
   template: SavedLaneTemplate;
 }>): Promise<SavedLaneTemplate[]> {
-  const headers = new Headers({ "content-type": "application/json", ...(accessToken === undefined ? {} : { authorization: `Bearer ${accessToken}` }) });
-  const response = await fetch(LANE_TEMPLATES_PATH, { method: "POST", headers, body: JSON.stringify(template), cache: "no-store", mode: "same-origin", redirect: "error" });
+  const response = await writeLaneTemplates(accessToken, "POST", template);
   if (!response.ok) throw new Error(`Lane template save failed (${response.status})`);
+  return laneTemplatesResponseSchema.parse(await response.json()).templates;
+}
+
+export async function renameLaneTemplate({ accessToken, id, to }: Readonly<{
+  accessToken: string | undefined;
+  id: string;
+  to: string;
+}>): Promise<SavedLaneTemplate[]> {
+  const response = await writeLaneTemplates(accessToken, "PATCH", { id, to });
+  if (response.status === 409) throw new LaneTemplateError("Name already in use");
+  if (!response.ok) throw new LaneTemplateError("Could not rename");
+  return laneTemplatesResponseSchema.parse(await response.json()).templates;
+}
+
+export async function deleteLaneTemplate({ accessToken, id }: Readonly<{
+  accessToken: string | undefined;
+  id: string;
+}>): Promise<SavedLaneTemplate[]> {
+  const response = await writeLaneTemplates(accessToken, "DELETE", { id });
+  if (!response.ok) throw new Error(`Lane template delete failed (${response.status})`);
   return laneTemplatesResponseSchema.parse(await response.json()).templates;
 }

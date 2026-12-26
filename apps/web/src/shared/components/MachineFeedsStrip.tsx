@@ -1,4 +1,5 @@
 import { formatAsOf, machineRemedyInstruction, machineUnavailableText } from "../chromeFormat.ts";
+import { hasDuplicateMachineName, machineNamesFromFeeds } from "../fleet/derive.ts";
 import type { MachineFeed } from "../fleet/model.js";
 import { useLayoutRange } from "../layoutRange.ts";
 import { FeedIndicator } from "./FeedIndicator.tsx";
@@ -31,11 +32,9 @@ function feedStatus(feed: MachineFeed, liveText: string): { word: string; since:
   return { word: feed.feed === "dropped" ? "feed dropped" : "unreachable", since };
 }
 
-function feedName(feed: MachineFeed, feeds: readonly MachineFeed[]): string {
-  const name = feed.machineName ?? feed.machine;
-  const duplicate = feeds.some((other) =>
-    other.machine !== feed.machine && (other.machineName ?? other.machine).toLowerCase() === name.toLowerCase()
-  );
+function feedName(feed: MachineFeed, machineNames: ReadonlyMap<string, string>): string {
+  const name = machineNames.get(feed.machine) ?? feed.machine;
+  const duplicate = hasDuplicateMachineName(feed.machine, machineNames);
   return duplicate && name.toLowerCase() !== feed.machine.toLowerCase() ? `${name} (${feed.machine})` : name;
 }
 
@@ -63,11 +62,12 @@ export function MachineFeedsStrip({
   const ordered = host === undefined ? orderedMembers : [host, ...orderedMembers];
   const firstNotLive = orderedMembers.find((feed) => feed.feed !== "live");
   const corpusWarnings = new Set<string>();
+  const machineNames = machineNamesFromFeeds(feeds);
   const rows = ordered.map((feed) => {
     const remedy = compact && !inner ? null : machineRemedyInstruction(feed);
     const live = feed.feed === "live";
     const agentCount = agentCounts?.get(feed.machine);
-    const name = feedName(feed, ordered);
+    const name = feedName(feed, machineNames);
     const hostWarning = feed.corpusHost === undefined ? null : `host-unreachable · ${feed.corpusHost.nodeId}`;
     const readerState = feed.corpusHelper?.state;
     const readerWarning = readerState === undefined || readerState === "ready" ? null : `Corpus reader ${readerState}`;
@@ -103,7 +103,7 @@ export function MachineFeedsStrip({
     );
   });
   if (collapseOnPhone) {
-    const unavailable = ordered.filter((feed) => feed.feed !== "live").map((feed) => feedName(feed, ordered));
+    const unavailable = ordered.filter((feed) => feed.feed !== "live").map((feed) => feedName(feed, machineNames));
     const warnings = [...corpusWarnings];
     if (unavailable.length > 0) warnings.push(`offline: ${unavailable.join(", ")}`);
     const count = `${String(ordered.length)} machine${ordered.length === 1 ? "" : "s"}`;

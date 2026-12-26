@@ -225,15 +225,17 @@ void test("a template saved with bypass waits for the bypass confirmation; one w
   const snapshot = snapshotWith({ bypass: "allowed" });
   const started: string[] = [];
   const confirming: string[] = [];
+  const numbered: (boolean | undefined)[] = [];
   const handlers = formModule.templateHandlers({
     formLocked: false, draft: emptySpawnDraft, snapshot, machineOptions: listSpawnMachineOptions(snapshot),
-    onSubmit: (draft) => started.push(draft.name), onSaveTemplate: undefined,
+    onSubmit: (draft) => { started.push(draft.name); numbered.push(draft.numberTakenName); }, onSaveTemplate: undefined,
     setLocalError: (error) => assert.equal(error, null), showDraft: () => undefined,
     confirmBypass: (draft) => confirming.push(draft.name),
   });
   handlers.start({ id: "risky", machine: "mac", kind: "codex", folder: "/workspace", bypass: true });
   handlers.start({ id: "plain", machine: "mac", kind: "codex", folder: "/workspace" });
   assert.deepEqual({ started, confirming }, { started: ["plain"], confirming: ["risky"] });
+  assert.deepEqual(numbered, [true]);
 });
 
 void test("saving a Gemini catalog model drops the effort carried over from Claude", async () => {

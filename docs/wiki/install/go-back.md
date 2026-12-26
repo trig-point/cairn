@@ -119,6 +119,8 @@ $state   = "$env:USERPROFILE\.local\state\cairn"
    & "$env:LOCALAPPDATA\Cairn\bin\cairn.cmd" tracked-work restore $backup --if-unchanged
    ```
 
+   The restore drops any connection reports that had not yet been sent to the collector.
+
    `Restore blocked by changes in <store>.<table>.` means that Cairn was used after this update.
    Nothing was changed. Start the stopped tasks, stay on the new release, and get help:
 

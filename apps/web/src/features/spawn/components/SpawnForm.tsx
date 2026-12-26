@@ -125,6 +125,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     effort: draft.effort,
     ...(draft.bypass === true ? { bypass: true } : {}),
     ...(draft.oneShot === true ? { oneShot: true } : {}),
+    ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
@@ -854,7 +855,7 @@ export function SpawnForm({
             data-walk="spawn-name"
             id="spawn-name"
             className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-            value={draft.name}
+            value={formLocked ? pendingRecord?.givenName ?? draft.name : draft.name}
             onChange={(changeEvent) => updateDraft("name", applyAgentNameInput(changeEvent.currentTarget, changeEvent.nativeEvent))}
             disabled={isPending}
           />

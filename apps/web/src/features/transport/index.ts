@@ -3,6 +3,7 @@ export {
   createClientRequestId,
   parseServerMessageFrame,
 } from "./hello.ts";
+export { transportReporter } from "./transport-outages.ts";
 export {
   createLiveFleetSocketBridge,
   transportStateForSocketStatus,

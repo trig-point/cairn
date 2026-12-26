@@ -37,6 +37,10 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   "tracked_items.canonical_project_id": "The project read fills the cached Linear ID through #readMembership (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts).",
 });
 
+const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
+  transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
+});
+
 function storesFor(fleetStatePath: string, includesRulings: boolean): readonly Store[] {
   return [
     { name: "tracked-work", livePath: trackedWorkStorePath(fleetStatePath) },
@@ -256,7 +260,9 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     // The sidecar may have stopped before opening its unversioned operator stores.
     if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
-    return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? TRACKED_WORK_REFRESH_EXCLUSIONS : undefined);
+    const exclusions = store.name === "tracked-work" ? TRACKED_WORK_REFRESH_EXCLUSIONS
+      : store.name === "operator-asks" ? OPERATOR_ASKS_EXCLUSIONS : undefined;
+    return compareSaved(live, savedPath, liveVersion, exclusions);
   } finally { live.close(); }
 }
 

@@ -109,5 +109,5 @@ void test("uninstall removes each config copy, keeps look-alike names and names 
   await assert.rejects(stat(fixture.paths.configPath), { code: "ENOENT" });
   assert.deepEqual(await copiesOf(fixture), []);
   for (const path of lookAlikes) assert.equal(await readFile(path, "utf8"), "{}");
-  assert.ok(fixture.output.includes(`Kept ${directory}: it also holds files Cairn did not write.`), fixture.output.join("\n"));
+  assert.ok(fixture.output.includes(`Kept ${directory}: files remain there.`), fixture.output.join("\n"));
 }));
