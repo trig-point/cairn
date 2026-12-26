@@ -429,6 +429,25 @@ void test("an answered ask shows the saved images in their recorded order", () =
     assert.deepEqual(ids, ["second", "first"]);
   }));
 
+void test("after a lost reply only someone else's answer discards the draft photo with a notice", async () => {
+  for (const answer of ["My answer", "Another answer"]) await withPage(cameraAnswerPage, async page => {
+    await page.getByRole("textbox", { name: "Reply" }).fill("My answer");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles(askPhoto);
+    await page.getByRole("button", { name: "Remove photo.png" }).waitFor();
+    await page.evaluate(() => window.storyAsks!.reads("hold"));
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await nextFrame(page, "operator.ask.request");
+    await page.evaluate(ask => {
+      window.storyAsks!.disconnect();
+      window.storyAsks!.replace(ask);
+      window.storyAsks!.reads("answer");
+      window.storyAsks!.connect();
+    }, { ...storedAsk, status: "answered", answer, answerImages: [{ id: "saved", type: "png", sizeBytes: 8, state: "gone" }] } satisfies OperatorAsk);
+    await page.getByRole("status").filter({ hasText: "Not delivered" }).waitFor();
+    assert.equal(await page.getByText("Photo not added", { exact: true }).count(), answer === "My answer" ? 0 : 1);
+  });
+});
+
 const DEFINITION = "The file is still open.";
 const answeredAsk: OperatorAsk = { ...storedAsk, status: "answered", answer: "Retry", delivery: "sending" };
 const storedAnswer: OperatorAnswer = {

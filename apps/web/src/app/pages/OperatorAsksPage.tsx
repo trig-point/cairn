@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type OperatorAsk } from "@cairn/contract";
@@ -350,13 +350,22 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const ask = detail.data?.ask;
   if (ask !== undefined && ask !== lastAsk) setLastAsk(ask);
   const draftAsk = ask ?? lastAsk;
-  const askStatus = draftAsk?.status;
+  const submitted = useRef<{ reply: string; drafts: DraftImageSnapshot["drafts"] } | undefined>(undefined);
+  const settled = useRef(false);
   useEffect(() => () => { images.dispose(); }, [images]);
   useEffect(() => {
-    if (askStatus === undefined || askStatus === "open") return;
+    if (draftAsk === undefined || draftAsk.status === "open" || settled.current) return;
+    settled.current = true;
+    const attempt = submitted.current;
+    const saved = draftAsk.answerImages;
+    if (draftAsk.status === "answered" && attempt !== undefined && draftAsk.answer === attempt.reply
+      && saved?.length === attempt.drafts.length
+      && attempt.drafts.every((draft, index) => saved[index]?.type === draft.imageType && saved[index]?.sizeBytes === draft.byteLength)) {
+      for (const draft of attempt.drafts) images.remove(draft.id);
+    }
     if (images.snapshot.drafts.length > 0 || images.snapshot.reading) refusePhoto();
     images.dispose();
-  }, [askStatus, images]);
+  }, [draftAsk, images]);
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
   const disabled = connection === 0 || ask === undefined || answer.isPending || changed;
@@ -388,6 +397,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
           if (ask === undefined || images.snapshot.reading) return;
           const drafts = images.snapshot.drafts;
           const attachments = encodedBatch(drafts);
+          if (attachments !== undefined) submitted.current = { reply, drafts };
           answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt,
             ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
           () => { for (const draft of drafts) images.remove(draft.id); });
