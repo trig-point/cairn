@@ -48,7 +48,12 @@ export type SwitchSettleDependencies = Readonly<{
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
   processExists(pid: number): boolean;
   nowMs(): number;
+  /** When each switch's start time was last read, kept between lists. */
+  lastReads: Map<string, number>;
 }>;
+
+/** A start-time read starts PowerShell on Windows; it is only there to notice a PID used again. */
+const BIRTH_READ_EVERY_MS = 60_000;
 
 /** A process that cannot be read is neither alive nor gone, so its switch waits. */
 export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promise<void> {
@@ -58,7 +63,15 @@ export async function settleAgentSwitches(deps: SwitchSettleDependencies): Promi
   if (updateSwitch === undefined || stored.kind !== "ok") return;
   for (const saved of stored.records.map((record) => record.switch)) {
     if (saved === undefined || saved.state !== "waiting" || saved.goneAtMs !== undefined) continue;
-    const birth = deps.processExists(saved.process.pid) ? await deps.readBirth(saved.process.pid) : "gone";
+    let birth: ProcessIdentity | "gone" | undefined = "gone";
+    if (deps.processExists(saved.process.pid)) {
+      const now = deps.nowMs();
+      const last = deps.lastReads.get(saved.id) ?? -Infinity;
+      // Once more as the deadline passes, which only a confirmed process may end the switch at.
+      if (now - last < BIRTH_READ_EVERY_MS && !(now >= saved.deadlineAtMs && last < saved.deadlineAtMs)) continue;
+      deps.lastReads.set(saved.id, now);
+      birth = await deps.readBirth(saved.process.pid);
+    }
     if (birth === undefined) continue;
     const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
     if (alive && deps.nowMs() < saved.deadlineAtMs) continue;

@@ -3196,8 +3196,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 22,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessTable in readPaneShellTable"
+      "count": 23,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in helloFrame (6); ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in settleSwitches per list (reads a start time at most once a minute while a permission switch is open); ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessTable in readPaneShellTable"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,

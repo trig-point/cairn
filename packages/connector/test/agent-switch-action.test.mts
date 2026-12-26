@@ -89,7 +89,7 @@ void test("only a process proved alive past the deadline ends the switch, and on
   ] as const) {
     const { path, deps } = await scratch(t);
     await runAgentSwitch(save, deps);
-    const settle = { identities: deps.identities, processExists: () => exists, nowMs: () => nowMs,
+    const settle = { identities: deps.identities, lastReads: new Map<string, number>(), processExists: () => exists, nowMs: () => nowMs,
       readBirth: async (pid: number) => startedAtMs === undefined ? undefined : { pid, startedAtMs } };
     await settleAgentSwitches(settle);
     const read = await readAgentIdentities(path);
@@ -124,4 +124,20 @@ void test("save keeps an agent's worktree folder, and what the old mark says", a
   const read = await readAgentIdentities(path);
   assert.ok(read.kind === "ok");
   assert.deepEqual(read.records[0]?.attached, { cwd: "/work", agentFolder: "/work/tree", working: true, tried: "term-0" });
+});
+
+void test("lists within a minute read the checked process's start time once, and once more at the deadline", async (t) => {
+  const { deps } = await scratch(t);
+  await runAgentSwitch(save, deps);
+  let nowMs = 2_000;
+  let reads = 0;
+  const settle = { identities: deps.identities, lastReads: new Map<string, number>(), processExists: () => true, nowMs: () => nowMs,
+    readBirth: async (pid: number) => { reads += 1; return { pid, startedAtMs: 100 }; } };
+  for (let list = 0; list < 20; list += 1, nowMs += 2_000) await settleAgentSwitches(settle);
+  assert.equal(reads, 1);
+  nowMs = 1_000 + SWITCH_STOP_DEADLINE_MS - 1;
+  await settleAgentSwitches(settle);
+  nowMs += 1;
+  await settleAgentSwitches(settle);
+  assert.equal(reads, 3);
 });
