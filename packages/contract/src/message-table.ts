@@ -1,4 +1,5 @@
 import { AGENT_ROLES } from "./agent-role.ts";
+import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
 import { CAIRN_AGENT_ID_PATTERN } from "./fleet/agent-id.ts";
@@ -79,6 +80,7 @@ const railGroupsField = {
 } as const;
 
 const requestIdField = { kind: "string", minLength: 1 } as const;
+const transportDropRequestIdPattern = "^[A-Za-z0-9._-]{1,64}$";
 const maxUsageRequestIdLength = 64;
 const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
@@ -372,9 +374,11 @@ const managedRouteField = {
 } as const;
 const managedStartId = { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source } as const;
 const startReleaseToken = { kind: "string", pattern: "^[\\s\\S]{1,81}$", optional: true } as const;
+// The paid key's name in Settings. Only the operator's page sends it; the relay has no field.
+const paidKeyField = { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true } as const;
 const managedOfferField = {
   kind: "object",
-  fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField },
+  fields: { nodeId: nodeIdField, startId: managedStartId, kind: requiredIdentifier, route: managedRouteField, paidKey: paidKeyField },
 } as const;
 const placementFields = {
   version: { kind: "literal", value: "1" },
@@ -405,6 +409,8 @@ const spawnLaunchFields = {
   resumeSessionId: { kind: "string", pattern: RESUME_SESSION_ID_PATTERN.source, optional: true },
   // The host closes the lane once its completion report reached its parent; absent is an ordinary lane.
   oneShot: { kind: "boolean", optional: true },
+  // Set by a saved-setup start: the host numbers a name already in use instead of refusing it.
+  numberTakenName: { kind: "boolean", optional: true },
 } as const;
 const launchRouteField = {
   kind: "union",
@@ -1727,7 +1733,7 @@ export const wireMessageTable = {
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
           "paid-agents": { agents: { kind: "array", items: { kind: "object", fields: {
             machine: nonEmptyStringField, agent: nonEmptyStringField, paidKey: { ...nonEmptyStringField, optional: true },
-            paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
+            paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
           error: {
@@ -1879,6 +1885,21 @@ export const wireMessageTable = {
       // Optional because a first connection has none, and a token the sidecar cannot place is
       // answered with a freshly minted identity rather than a refusal.
       resumeToken: { ...requiredIdentifier, optional: true },
+    },
+  },
+  "transport.drop": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "transport.drop" },
+      requestId: { kind: "string", pattern: transportDropRequestIdPattern },
+      source: { kind: "enum", values: ["fleet", "terminal"] },
+      hop: { kind: "enum", values: ["browser-to-cloudflare", "tunnel-to-origin", "origin-to-sidecar", "unknown hop"] },
+      cause: { kind: "enum", values: ["browser-offline", "cloudflare-tunnel", "sidecar-unreachable", "http-failure", "socket-closed", "socket-open-failed"] },
+      startedAtMs: { kind: "integer", min: 0 },
+      durationMs: { kind: "integer", min: 0 },
+      closeCode: { kind: "integer", values: TRANSPORT_DROP_CLOSE_CODES, optional: true },
+      closeReason: { kind: "enum", values: TRANSPORT_DROP_CLOSE_REASONS, optional: true },
+      httpStatus: { kind: "integer", min: 400, max: 599, optional: true },
     },
   },
   "agent.feed.subscribe": {
@@ -2121,6 +2142,7 @@ export const wireMessageTable = {
       epoch: epochField,
       // Empty only beside attachments: the sidecar refuses a prompt with neither text nor images.
       prompt: { kind: "string" },
+      sessionCommand: { kind: "literal", value: true, optional: true },
       // Images the operator attached, as canonical base64; PNG or JPEG, limits in prompt-attachments.
       attachments: {
         kind: "array",
@@ -2155,8 +2177,7 @@ export const wireMessageTable = {
       nodeId: nodeIdField,
       ...spawnLaunchFields,
       setupCheck: { kind: "boolean", optional: true },
-      // The paid key's name in Settings. Only the operator's page sends it; the relay and managed starts have no field.
-      paidKey: { kind: "string", pattern: "^[a-z0-9-]{1,32}$", optional: true },
+      paidKey: paidKeyField,
     },
   },
   "agent.spawn.managed": {
@@ -2166,6 +2187,7 @@ export const wireMessageTable = {
       requestId: requestIdField,
       ...spawnLaunchFields,
       placement: managedPlacementField,
+      paidKey: paidKeyField,
     },
   },
   "agent.spawn.release": {
@@ -2503,6 +2525,7 @@ export const wireMessageTable = {
           "kill-not-sent",
           "resync-required",
           "delivery-unconfirmed",
+          "session-command-menu-open",
           "version-mismatch",
           "unknown-message-type",
           "access-assertion-invalid",
@@ -2665,6 +2688,13 @@ export const wireMessageTable = {
       },
     ],
   },
+  "transport.drop.ack": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "transport.drop.ack" },
+      requestId: { kind: "string", pattern: transportDropRequestIdPattern },
+    },
+  },
   "hello.ack": {
     direction: "server-to-client",
     fields: {
@@ -2708,6 +2738,7 @@ export const wireMessageTable = {
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
       guardedStop: { kind: "boolean", optional: true },
+      sessionCommands: { kind: "boolean", optional: true },
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
@@ -2836,8 +2867,8 @@ export const wireMessageTable = {
       geminiRoute: { kind: "enum", values: ["gateway"], optional: true },
       // The name of the paid key that the agent's conversation is recorded on, whether or not its port works.
       paidKey: { ...nonEmptyStringField, optional: true },
-      // The paid record cannot be read, so the key is not known and a switch is refused.
-      paidRecord: { kind: "enum", values: ["unreadable"], optional: true },
+      // A switch is refused: the record cannot be read, or names a key that this agent was not started on.
+      paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
       // A lane's ticket from its machine's newest launched attempt. The host sends unknown when
       // that cannot be shown, including from a connector that predates the field.
       ticket: {

@@ -18,6 +18,14 @@ republishes the Pages site (`scripts/host-deploy-go.mts`, `scripts/deploy-releas
 A watchdog on another machine alerts when an update or the host fails, and names the page that says
 [what to do](wiki/install/go-back.md) (`scripts/deploy-watchdog.mts`). It never changes the host. An update refuses to start without a live
 watchdog.
+
+The watchdog's machine file requires `alertCommand` for phone alerts and accepts an optional
+`agentCommand` for agent alerts. Each is a JSON array containing the program followed by its
+arguments. Both commands receive the same message on standard input and run in parallel when
+configured. The agent command sends the oldest queued alert each cycle. Failed sends are retried
+on the next cycle. A delayed alert keeps its original `Since` time. Pending agent alerts do not
+block host updates and stay queued if the agent command is removed.
+
 Members are upgraded after the host, so a capability marked LIVE below runs on the host but may be
 older on a member that has not been upgraded yet.
 

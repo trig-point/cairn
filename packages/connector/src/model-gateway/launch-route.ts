@@ -4,16 +4,16 @@ import type { CodexGatewayRoute } from "@cairn/critic-harness";
 import { type CairnConfig } from "@cairn/contract/config";
 import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason,
   type ManagedRoute } from "@cairn/contract/fleet";
-import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidModel, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
 import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
-import { PAID_KEY_SETTING, PAID_MARKER_SETTING, PaidPaneReader, settingsPaid, type PaidPort } from "./paid-panes.ts";
-import { PAID_HOOK_WAIT_MILLISECONDS, paidConversationsPath, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
+import { PAID_KEY_SETTING, PAID_MARKER_SETTING, settingsPaid, type PaidPort } from "./paid-panes.ts";
+import { PAID_HOOK_WAIT_MILLISECONDS, writePaidHook, type LaunchAccount } from "../paid-conversations.ts";
 import { hookCommand } from "../claude-profile-probe.ts";
+import { protectGeminiLaunchRoot } from "../gemini-windows-launcher.ts";
 import { geminiChildEnvironment, type AgyProblem } from "../gemini-launch-env.ts";
 import type { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import { readClientKey, type ClientKeyRead } from "./client-key.ts";
@@ -32,11 +32,6 @@ const LOCAL_PROXY_BYPASS = "localhost,127.0.0.1,::1";
 const PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] as const;
 /** The state-root folder where standalone Claude profile launches keep their files. */
 export const PROFILE_LAUNCH_FOLDER = "claude-profile-launch";
-
-/** The paid mark for a process that holds no ports: the host, for the panes on its own machine. */
-export function paidPaneReader(stateRoot: string, onDiagnostic: (message: string) => void): PaidPaneReader {
-  return new PaidPaneReader(gatewayRouteDirectories(stateRoot).connector, paidConversationsPath(stateRoot), onDiagnostic);
-}
 
 /** One Claude review round's way through the pool: the seats' environment, or why there is none. */
 export type ReviewClaudeRoute =
@@ -85,6 +80,8 @@ export async function openReviewClaudeRoute(
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openReviewClaudeRoute(options);
 }
+
+const GEMINI_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["darwin", "linux", "win32"]);
 
 /** Where each production Claude gateway route writes its settings files. */
 export function gatewayRouteDirectories(stateRoot: string): Readonly<{ connector: string; profile: string }> {
@@ -138,7 +135,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   private windowsKeyVerdict: Readonly<{ identity: string; private: boolean }> | undefined;
   private windowsKeyCheck: Promise<void> | undefined;
   private readonly reopening: Promise<void>[] = [];
-  private readonly paidPanes: PaidPaneReader | undefined;
   private codexIngress: Promise<LaneIngress> | undefined;
   private geminiIngress: Promise<LaneIngress> | undefined;
   private claudeIngress: Promise<LaneIngress> | undefined;
@@ -149,8 +145,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   public constructor(options: GatewayLaunchRouteOptions) {
     super(options);
     this.gatewayOptions = options;
-    this.paidPanes = options.paidConversationsPath === undefined ? undefined
-      : new PaidPaneReader(options.routeDirectory, options.paidConversationsPath, (message) => options.onDiagnostic?.(message));
     this.gatewayPlatform = options.platform ?? process.platform;
     this.readKey = options.readKey ?? ((path) => readClientKey(path, this.gatewayPlatform));
   }
@@ -200,11 +194,6 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const key = this.readKey(this.gatewayOptions.clientKeyPath);
     if (key.kind === "read") await this.windowsKeyIsPrivate(key.identity);
     await Promise.all(this.reopening.splice(0));
-  }
-
-  /** A listed Claude is marked as paid as its files say: which key its conversation is on, whether or not the port works. */
-  protected override marked(event: RawFeedEvent): RawFeedEvent {
-    return this.paidPanes?.apply(event) ?? event;
   }
 
   public override recover(): void {
@@ -330,7 +319,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
   }
 
   private geminiRouteProblem(): LaunchRouteUnusableReason | undefined {
-    if (this.gatewayPlatform !== "darwin" && this.gatewayPlatform !== "linux") return "gemini-marked-platform-unsupported";
+    if (!GEMINI_PLATFORMS.has(this.gatewayPlatform)) return "gemini-marked-platform-unsupported";
     return this.geminiBaseUrl === undefined ? "route-target-unreadable" : undefined;
   }
 
@@ -346,7 +335,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
 
   /** What this machine itself can refuse a Gemini start for; only the port check waits for the connector. */
   public async geminiLocalRefusal(waitForPort?: () => Promise<void>): Promise<LaunchRouteOutcome | undefined> {
-    if (this.gatewayPlatform !== "darwin" && this.gatewayPlatform !== "linux") return this.refuseGemini("gemini-marked-platform-unsupported");
+    if (!GEMINI_PLATFORMS.has(this.gatewayPlatform)) return this.refuseGemini("gemini-marked-platform-unsupported");
     const agy = this.geminiAgyProblem();
     if (agy !== undefined) return this.refuseGemini(agy);
     const unusable = this.unusable("gemini");
@@ -372,22 +361,43 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     const route = this.managedRoute("gemini");
     if (baseUrl === undefined) return this.refuseGemini("port-not-ready");
     if (route === undefined) return this.refuseGemini("gateway-key-unsafe");
-    const settings = join(dirname(this.gatewayOptions.routeDirectory), "agy-gateway-settings.json");
+    const root = await this.geminiSettingsRoot();
+    if (root === undefined) return this.refuseGemini("route-target-unreadable");
+    const settings = join(root, "agy-gateway-settings.json");
     if (!writeFileDurably(settings, GEMINI_GATEWAY_SETTINGS, 0o600).written) return this.refuseGemini("route-target-unreadable");
     return { accepted: true, flags: ["--no-server", "--settings", settings], managedRoute: route, childEnv: geminiChildEnvironment(baseUrl),
+      ...(this.gatewayPlatform === "win32" ? { launchRoot: root } : {}),
       verify: async () => {
         const restore = await gate.verify();
         const problem = (restore === undefined ? undefined : this.restoreRefusal(restore)) ?? this.unusable("gemini") ?? this.geminiRouteProblem()
           ?? (baseUrl !== this.geminiBaseUrl ? "route-target-unreadable" : undefined);
         if (problem !== undefined) return this.refusedAtLaunch(problem);
         if (!sameManagedRoute(this.managedRoute("gemini"), route)) return this.refusedAtLaunch("route-changed");
-        try {
-          const file = lstatSync(settings);
-          if (file.isFile() && file.uid === process.getuid?.() && file.nlink === 1 && (file.mode & 0o777) === 0o600
-            && file.size === GEMINI_GATEWAY_SETTINGS.length && readFileSync(settings, "utf8") === GEMINI_GATEWAY_SETTINGS) return undefined;
-        } catch { /* A missing or replaced file cannot supply the provider setting. */ }
-        return this.refusedAtLaunch("route-target-invalid");
+        return await this.geminiSettingsIntact(settings) ? undefined : this.refusedAtLaunch("route-target-invalid");
       } };
+  }
+
+  /** On Windows the settings sit in the folder the launcher protects, never among the recovered routes. */
+  private async geminiSettingsRoot(): Promise<string | undefined> {
+    const stateRoot = dirname(this.gatewayOptions.routeDirectory);
+    if (this.gatewayPlatform !== "win32") return stateRoot;
+    const privacy = this.gatewayOptions.windowsPrivacy;
+    return privacy === undefined ? undefined : await protectGeminiLaunchRoot(stateRoot, privacy);
+  }
+
+  private async geminiSettingsIntact(settings: string): Promise<boolean> {
+    try {
+      const file = lstatSync(settings);
+      if (!file.isFile() || file.nlink !== 1 || file.size !== GEMINI_GATEWAY_SETTINGS.length
+        || readFileSync(settings, "utf8") !== GEMINI_GATEWAY_SETTINGS) return false;
+      // Windows has no owner or mode bits to read; the access list answers both.
+      return this.gatewayPlatform === "win32" ? await this.gatewayOptions.windowsPrivacy?.fileIsPrivate(settings) === true
+        : file.uid === process.getuid?.() && (file.mode & 0o777) === 0o600;
+    } catch (error: unknown) {
+      // A missing or replaced file cannot supply the provider setting.
+      this.gatewayOptions.onDiagnostic?.(`Gemini gateway settings could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown"})`);
+      return false;
+    }
   }
 
   /** The gate's own code also covers a check that could not be made, which a person must not read as restore being on. */

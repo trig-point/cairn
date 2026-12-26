@@ -1085,7 +1085,7 @@ export type TrackedWorkDirectorResultMessage = {
       machine: string;
       agent: string;
       paidKey?: string | undefined;
-      paidRecord?: "unreadable" | undefined;
+      paidRecord?: "unreadable" | "unmatched" | undefined;
     }>;
   } | {
     kind: "board-setting";
@@ -1222,6 +1222,19 @@ export type HelloMessage = {
   };
   capabilities: Array<string>;
   resumeToken?: string | undefined;
+};
+
+export type TransportDropMessage = {
+  type: "transport.drop";
+  requestId: string;
+  source: "fleet" | "terminal";
+  hop: "browser-to-cloudflare" | "tunnel-to-origin" | "origin-to-sidecar" | "unknown hop";
+  cause: "browser-offline" | "cloudflare-tunnel" | "sidecar-unreachable" | "http-failure" | "socket-closed" | "socket-open-failed";
+  startedAtMs: number;
+  durationMs: number;
+  closeCode?: 1000 | 1001 | 1002 | 1003 | 1005 | 1006 | 1007 | 1008 | 1009 | 1010 | 1011 | 1012 | 1013 | 1014 | 1015 | undefined;
+  closeReason?: "" | "redacted" | "router-closed" | "access-assertion-invalid" | "connection-handler-failed" | "hello-failed" | "hello-ack-send-failed" | "hello-error-send-failed" | "validation-failed" | "version-mismatch" | "service-restart" | undefined;
+  httpStatus?: number | undefined;
 };
 
 export type AgentFeedSubscribeMessage = {
@@ -1453,6 +1466,7 @@ export type SessionPromptMessage = {
   occurrenceId?: string | undefined;
   epoch: number;
   prompt: string;
+  sessionCommand?: true | undefined;
   attachments?: Array<{
     data: string;
   }> | undefined;
@@ -1486,6 +1500,7 @@ export type AgentSpawnMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
 };
@@ -1503,6 +1518,7 @@ export type AgentSpawnManagedMessage = {
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  numberTakenName?: boolean | undefined;
   placement: ({
     mode: "automatic";
     version: "1";
@@ -1516,6 +1532,7 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
   } | {
     mode: "explicit";
@@ -1530,9 +1547,11 @@ export type AgentSpawnManagedMessage = {
         revision: string;
         native?: "muse" | "gemini" | undefined;
       };
+      paidKey?: string | undefined;
     } | undefined;
     nodeId: string;
   });
+  paidKey?: string | undefined;
 };
 
 export type AgentSpawnReleaseMessage = {
@@ -1592,6 +1611,7 @@ export type AgentSpawnPlacementMessage = {
       revision: string;
       native?: "muse" | "gemini" | undefined;
     };
+    paidKey?: string | undefined;
   } | undefined;
   nodeId?: string | undefined;
   message?: string | undefined;
@@ -1802,7 +1822,7 @@ export type ErrorMessage = {
   type: "error";
   requestId?: string | undefined;
   operationId?: string | undefined;
-  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
   fieldPath?: string | undefined;
   configKey?: string | undefined;
@@ -1832,6 +1852,11 @@ export type ErrorMessage = {
     min: number;
     max: number;
   } | undefined;
+};
+
+export type TransportDropAckMessage = {
+  type: "transport.drop.ack";
+  requestId: string;
 };
 
 export type HelloAckMessage = {
@@ -1890,6 +1915,7 @@ export type AgentFeedStatusMessage = {
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
   guardedStop?: boolean | undefined;
+  sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;
   launchModels?: {
     claude?: Array<string> | undefined;
@@ -2286,7 +2312,7 @@ export type AgentStateMessage = {
   livePermissionMode?: "bypass" | "default" | "plan" | "accept-edits" | "auto" | "dont-ask" | undefined;
   geminiRoute?: "gateway" | undefined;
   paidKey?: string | undefined;
-  paidRecord?: "unreadable" | undefined;
+  paidRecord?: "unreadable" | "unmatched" | undefined;
   ticket?: ({
     status: "known";
     key: string;
@@ -3166,8 +3192,8 @@ export type AgentRestartResultMessage = {
   droppedFlags?: Array<string> | undefined;
 };
 
-export type ClientMessage = FleetHealthGetMessage | TerminalOpenMessage | TerminalKeysMessage | TerminalCloseMessage | TerminalListSubscribeMessage | TerminalRecentReadMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorInboxRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | OperatorAskRunMessage | OperatorAskOutputMessage | MachineUpdateRunMessage | MachineUpdateOutputMessage | MachineUpdateSubscribeMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkMayStartGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | DirectorStartupAsksRequestMessage | DirectorGatewayRequestMessage | TrackedWorkDirectorRequestMessage | TrackedWorkBoardSettingRequestMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentCommandRequestMessage | AgentRestartsRequestMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | AgentTicketSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
-export type ServerMessage = FleetHealthSnapshotMessage | TerminalKeysAcceptedMessage | TerminalOpenedMessage | TerminalClosedMessage | TerminalListMessage | TerminalRecentMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorInboxResultMessage | OperatorRulingResultMessage | MachineUpdateResultMessage | MachineUpdateListMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkMayStartResultMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | TrackedWorkOrchestratorSavedMessage | DirectorStartupAsksResultMessage | DirectorGatewayResultMessage | TrackedWorkDirectorResultMessage | TrackedWorkBoardSettingResultMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentCommandResultMessage | AgentRestartsResultMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentTicketSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
+export type ClientMessage = FleetHealthGetMessage | TerminalOpenMessage | TerminalKeysMessage | TerminalCloseMessage | TerminalListSubscribeMessage | TerminalRecentReadMessage | FleetRailGroupsRequestMessage | AgentRolesRequestMessage | DirectorInboxRequestMessage | OperatorRulingRequestMessage | OperatorAskRequestMessage | OperatorAskRunMessage | OperatorAskOutputMessage | MachineUpdateRunMessage | MachineUpdateOutputMessage | MachineUpdateSubscribeMessage | UsageGetMessage | TrackedWorkPageGetMessage | TrackedWorkSummaryGetMessage | TrackedWorkSliceGetMessage | TrackedWorkMayStartGetMessage | TrackedWorkRegisterMessage | TrackedWorkRemoveMessage | TrackedWorkOrchestratorSetMessage | DirectorStartupAsksRequestMessage | DirectorGatewayRequestMessage | TrackedWorkDirectorRequestMessage | TrackedWorkBoardSettingRequestMessage | GlossaryDefineMessage | FleetJoinAnswerMessage | HelloMessage | TransportDropMessage | AgentFeedSubscribeMessage | AgentFeedUnsubscribeMessage | PaneAttachMessage | PaneResizeMessage | PaneDetachMessage | PaneRecentReadMessage | AgentCommandRequestMessage | AgentRestartsRequestMessage | AgentSessionsListMessage | TranscriptReadMessage | TranscriptItemReadMessage | LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage | SessionInputMessage | SessionKeysMessage | OccurrenceKeysMessage | SessionPromptMessage | ReportStatusGetMessage | AgentSpawnMessage | AgentSpawnManagedMessage | AgentSpawnReleaseMessage | AgentSpawnStuckListMessage | DirectoryListMessage | DirectoryResolveMessage | CorpusReadMessage | CorpusCancelMessage | CorpusListMessage | CorpusPrefixesMessage | CorpusStatusMessage | CorpusPublicationMessage | CorpusInboxMessage | CorpusApprovalMessage | ProfileReadMessage | ProfileProposeMessage | CorpusPromoteMessage | CorpusDiscardMessage | AgentKillMessage | AgentParentSetMessage | AgentTicketSetMessage | FleetMachineNameSetMessage | AgentRenameMessage | AgentRestartMessage | AgentForgetMessage | AgentQuestionAnswerMessage;
+export type ServerMessage = FleetHealthSnapshotMessage | TerminalKeysAcceptedMessage | TerminalOpenedMessage | TerminalClosedMessage | TerminalListMessage | TerminalRecentMessage | FleetRailGroupsSnapshotMessage | AgentRolesSnapshotMessage | DirectorInboxResultMessage | OperatorRulingResultMessage | MachineUpdateResultMessage | MachineUpdateListMessage | OperatorAskResultMessage | UsageSnapshotMessage | TrackedWorkPageSnapshotMessage | TrackedWorkSummarySnapshotMessage | TrackedWorkSliceSnapshotMessage | TrackedWorkMayStartResultMessage | TrackedWorkRegisteredMessage | TrackedWorkRemovedMessage | TrackedWorkOrchestratorSavedMessage | DirectorStartupAsksResultMessage | DirectorGatewayResultMessage | TrackedWorkDirectorResultMessage | TrackedWorkBoardSettingResultMessage | GlossaryDefinitionMessage | FleetJoinResultMessage | FleetJoinRequestsMessage | AgentSpawnPlacementMessage | ProfileResultMessage | FleetMachineNameSavedMessage | ErrorMessage | TransportDropAckMessage | HelloAckMessage | AgentFeedStatusMessage | AgentStateMessage | AgentGoneMessage | PaneAttachedMessage | PaneSnapshotMessage | PaneOutputMessage | PaneResyncRequiredMessage | PaneResizedMessage | PaneDetachedMessage | PaneRecentMessage | AgentCommandResultMessage | AgentRestartsResultMessage | AgentSessionsListedMessage | TranscriptPageMessage | TranscriptItemChunkMessage | LeaseGrantedMessage | LeaseRejectedMessage | LeaseReleasedMessage | LeaseTransferredMessage | InputAcceptedMessage | KeysAcceptedMessage | PromptAcceptedMessage | PromptDeliveredMessage | ReportStatusMessage | PromptPendingMessage | QuestionAnswerAcceptedMessage | AgentSpawnedMessage | AgentSpawnDeliveredMessage | AgentSpawnPendingMessage | AgentSpawnReleaseResultMessage | AgentSpawnStuckListedMessage | DirectoryListingMessage | DirectoryResolvedMessage | CorpusDocumentMessage | CorpusListingMessage | CorpusPrefixListingMessage | CorpusStateMessage | CorpusPublicationStateMessage | CorpusApprovalResultMessage | CorpusInboxListingMessage | CorpusPromotedMessage | CorpusDiscardedMessage | AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage | AgentForgetResultMessage | AgentParentSetResultMessage | AgentTicketSetResultMessage | AgentRenameResultMessage | AgentRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

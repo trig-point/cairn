@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Image as ImageIcon } from "lucide-react";
 
 import { Button } from "../../../shared/ui/index.ts";
@@ -88,9 +88,12 @@ function usePromptAttachments(
   };
 }
 
-function draggingFiles(dragEvent: DragEvent<HTMLElement>): boolean {
-  return Array.from(dragEvent.dataTransfer.types).includes("Files");
+function draggingFiles(dragEvent: FileDrag): boolean {
+  return dragEvent.dataTransfer?.types.includes("Files") === true;
 }
+
+type FileDrag = Pick<DragEvent, "dataTransfer" | "preventDefault">;
+type FilePaste = Pick<ClipboardEvent, "clipboardData" | "preventDefault">;
 
 /** The short line that holds back a send carrying images to a route or machine that takes none. */
 export function imageSubmitRefusal(hasImages: boolean, attachmentsAvailable: boolean, sendRoute: string): string | null {
@@ -100,14 +103,56 @@ export function imageSubmitRefusal(hasImages: boolean, attachmentsAvailable: boo
 export interface ComposerImages extends PromptAttachmentsControl {
   readonly hasImages: boolean;
   readonly addImages: (files: readonly File[]) => void;
-  readonly onPaste: (clipboardEvent: ClipboardEvent<HTMLTextAreaElement>) => void;
-  readonly onDragOver: (dragEvent: DragEvent<HTMLFormElement>) => void;
-  readonly onDrop: (dragEvent: DragEvent<HTMLFormElement>) => void;
+  readonly onPaste: (clipboardEvent: FilePaste) => void;
+  readonly onDragOver: (dragEvent: FileDrag) => void;
+  readonly onDrop: (dragEvent: FileDrag) => void;
+}
+
+const ATTACHMENT_VIEWS = "[data-terminal-view]:not([inert]), [data-chat-view]:not([hidden])";
+
+function modalIsOpen(): boolean {
+  return document.querySelector('dialog:modal, [aria-modal="true"]:not([hidden]):not([data-state="closed"])') !== null;
+}
+
+function useViewImageEvents(pageRef: RefObject<HTMLDivElement | null>, handlers: Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop">): void {
+  useEffect(() => {
+    const page = pageRef.current;
+    if (page === null) return;
+    const inView = (event: Event): boolean => event.target instanceof Element && event.target.closest(ATTACHMENT_VIEWS) !== null;
+    const paste = (event: ClipboardEvent): void => {
+      const target = event.target;
+      if (event.defaultPrevented || !(target instanceof Element)
+        || event.clipboardData?.getData("text/plain") !== "" || modalIsOpen()) return;
+      const bodyPaste = target === document.body && page.querySelector(ATTACHMENT_VIEWS) !== null;
+      const viewPaste = page.contains(target) && (inView(event)
+        || target.closest('[data-view-tab][aria-selected="true"]') !== null);
+      if (bodyPaste || viewPaste) {
+        handlers.onPaste(event);
+        if (event.defaultPrevented) event.stopPropagation();
+      }
+    };
+    const dragOver = (event: DragEvent): void => {
+      if (inView(event) && !modalIsOpen()) handlers.onDragOver(event);
+    };
+    const drop = (event: DragEvent): void => {
+      if (inView(event) && !modalIsOpen()) handlers.onDrop(event);
+    };
+    // Capture paste before the terminal consumes it in xterm.
+    document.addEventListener("paste", paste, true);
+    page.addEventListener("dragover", dragOver);
+    page.addEventListener("drop", drop);
+    return () => {
+      document.removeEventListener("paste", paste, true);
+      page.removeEventListener("dragover", dragOver);
+      page.removeEventListener("drop", drop);
+    };
+  }, [pageRef, handlers]);
 }
 
 /** Paste, drop and picker input for the composer; each is inert while images are not offered. */
 export function useComposerImages(options: Readonly<{
   draft: ComposerDraft;
+  pageRef: RefObject<HTMLDivElement | null>;
   attachmentsAvailable: boolean;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
@@ -124,12 +169,11 @@ export function useComposerImages(options: Readonly<{
     options.onRouteChosen();
     void addFiles(files).then(options.onNotice);
   };
-  return {
-    ...control,
-    hasImages: control.attachments.length > 0,
-    addImages,
+  const handlers: Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> = {
     onPaste: (clipboardEvent) => {
-      const files = options.attachmentsAvailable ? Array.from(clipboardEvent.clipboardData.files) : [];
+      const data = clipboardEvent.clipboardData;
+      if (!options.attachmentsAvailable || data === null) return;
+      const files = Array.from(data.files);
       if (files.length > 0) {
         clipboardEvent.preventDefault();
         addImages(files);
@@ -143,10 +187,12 @@ export function useComposerImages(options: Readonly<{
     onDrop: (dragEvent) => {
       if (options.attachmentsAvailable && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
-        addImages(Array.from(dragEvent.dataTransfer.files));
+        addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
       }
     },
   };
+  useViewImageEvents(options.pageRef, handlers);
+  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
 }
 
 export function AttachmentStrip({
@@ -167,6 +213,7 @@ export function AttachmentStrip({
         <li className="relative" key={attachment.id}>
           <img
             alt={attachment.name}
+            draggable={false}
             className="block h-14 w-14 border border-border object-cover"
             src={attachment.previewUrl}
           />

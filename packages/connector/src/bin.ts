@@ -54,7 +54,7 @@ import {
 import { CONNECTOR_REVOKED_EXIT_CODE, CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_RELAY_REPLY_MARGIN_MS, sameAgentProfileIdentity, type DaemonFeedSource, type LaneCredential } from "@cairn/contract/fleet";
 import { resolveAgentIdentitiesPath } from "./agent-identities.ts";
 import { codexSessionRoute } from "./codex-paid-session.ts";
-import { paidAccount, paidConversationsPath } from "./paid-conversations.ts";
+import { paidConversationsPath, paidStartAccount } from "./paid-conversations.ts";
 import { createAgentIdentities } from "./agent-identity-runtime.ts";
 import { createCommandProofReader } from "./claude-command-proof.ts";
 import { createSessionSettingsReader } from "./session-settings.ts";
@@ -111,6 +111,7 @@ import { gatewayCaReport } from "./gateway-ca-report.ts";
 import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
 import { AGY_PATH_KEY } from "@cairn/host-service";
+import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
 import { resolveAidbRoot } from "@cairn/corpus-core/aidb-root";
@@ -360,6 +361,16 @@ export function providedWindowsHarnessPaths(environment: NodeJS.ProcessEnv) {
   };
 }
 
+/** Windows: one lookup of agy, shared by pane launches and `agy acp`. */
+function windowsAgyResolver(environment: NodeJS.ProcessEnv): WindowsAgyResolver | undefined {
+  if (process.platform !== "win32") return undefined;
+  const resolveCli = createWindowsAgentCliResolver(undefined, environment, "provided-path", environment);
+  return async () => {
+    const found = await resolveCli("agy");
+    return found.found ? found.executable : undefined;
+  };
+}
+
 function serviceWindowsHarness(environment: NodeJS.ProcessEnv): WindowsHarnessPort | undefined {
   if (process.platform !== "win32") return undefined;
   const resolveCli = createWindowsAgentCliResolver(undefined, environment, "provided-path", environment);
@@ -604,8 +615,9 @@ export async function buildConnector(
     config, nodeId: credential.nodeId, environment, localReader: corpusReader,
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
   });
+  const resolveWindowsAgy = windowsAgyResolver(environment);
   const connector = new FleetConnector({
-    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy }),
+    ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
     githubLaneCommands,
     githubLaneReady: windowsGitHubLaneReadiness(githubLaneCommands, windowsGitHubReady),
     machineName: () => {
@@ -661,7 +673,8 @@ export async function buildConnector(
           route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
             account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
             resolveClaudeHome(connectorConfig.transcript.claudeHome, environment, homedir()).path, directory, undefined, settings,
-          ))(paidAccount(paidConversationsPath(connectorConfig.paths.stateRoot), sessionId), "claude", pane, 3_000, cwd),
+          // A pinned resume names no key, so a paid conversation is refused.
+          ))(paidStartAccount(paidConversationsPath(connectorConfig.paths.stateRoot), sessionId, undefined), "claude", pane, 3_000, cwd),
           readApproval: (current, lifetime) => {
             if (!sameAgentProfileIdentity(current, identity)) throw new Error("Claude session pin changed.");
             return readResumeApproval(current, lifetime);
@@ -806,7 +819,7 @@ export async function buildConnector(
     probeClaudeNeverOpened: () => claudeStopsAtFirstStart(fleetGateway.usesOwnSignIn(),
       () => claudeNeverOpened(process.env.CLAUDE_CONFIG_DIR, homedir(), onDiagnostic)),
     launchRoutes: () => fleetGateway.launchRoutes(launchRoutesWith(launchRouteTable, modelGateway),
-      () => modelGateway?.route.report("gemini"), process.platform),
+      () => modelGateway?.route.report("gemini")),
     managedRoutes: () => launchRoutesWith(launchRouteTable, modelGateway, true),
     harness: harnessReport,
     laneCalibrationStateRoot: connectorConfig.paths.stateRoot,
@@ -814,7 +827,7 @@ export async function buildConnector(
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
     codexSessionRoute: (sessionId, signal, codexHome) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, onDiagnostic),
-    newGeminiStart: () => fleetGateway.newGeminiStart(process.platform),
+    newGeminiStart: () => fleetGateway.newGeminiStart(),
     launchRoute: fleetGateway.launchRoute((account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => launchArgsWith(
       account, launchRouteTable, modelGateway, kind, paneId, waitMs, claudeSettingsFiles,
       resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -863,7 +876,7 @@ export async function buildConnector(
       codexServer: sharedCodexAppServer,
       startMuseServer: () => createMuseServeClient(homedir(), onDiagnostic),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
-        onDiagnostic, environment, request.gatewayRoute),
+        onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
     }),
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     daemonClient,
@@ -894,7 +907,7 @@ export async function buildConnector(
       startCodexThreadServer: (configArgs, invocation, diagnostic = onDiagnostic) =>
         createCodexAppServer(connectorConfig.transcript, diagnostic, undefined, configArgs, invocation, environment),
       startMuseSessionServer: (cwd) => createMuseServeClient(cwd, onDiagnostic),
-      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, route),
+      startGeminiSessionServer: (cwd, route) => createGeminiAcpClient(cwd, onDiagnostic, environment, route, { resolveAgy: resolveWindowsAgy }),
       timer: {
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -977,7 +990,8 @@ export function createModelGateway(config: CairnConfig, secret: string, nodeId: 
   if (connectorConfig.modelGateway === undefined) return undefined;
   const restart = connectorConfig.restartResume;
   return new ModelGateway({
-    agyProblem: () => agyProblem(process.env[AGY_PATH_KEY], homedir(), writeDiagnostic),
+    // Windows registers no agy path: the launch resolves it and refuses by name when it can't.
+    agyProblem: () => agyProblem(process.env[AGY_PATH_KEY] ?? (process.platform === "win32" ? "agy" : undefined), homedir(), writeDiagnostic),
     ...overrides,
     ...(restart === undefined ? {} : { geminiRestoreGate: geminiRestoreGate(config, nodeId, restart) }),
     config: connectorConfig.modelGateway,

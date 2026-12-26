@@ -476,6 +476,8 @@ export const UPLINK_REFUSAL_CODES = [
   "stop-approval-open",
   "stop-question-open",
   "stop-menu-open",
+  "prompt-draft-present",
+  "prompt-messages-queued",
   // no ready Claude composer could be recognised on it,
   "prompt-composer-unconfirmed",
   // or the pane's agent or screen could not be read.
@@ -531,8 +533,9 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
   "gateway-key-unsafe": "Gateway key file is not private.",
   "herdr-native-restore-unverified": "Herdr still restores agents itself.",
   "herdr-config-unverified": "Herdr's restore setting could not be checked.",
-  "gemini-marked-platform-unsupported": "Gemini gateway does not support Windows yet.",
+  "gemini-marked-platform-unsupported": "Gemini gateway needs macOS, Linux or Windows.",
   "pane-shell-unsupported": "This pane's shell can't run the Gemini launcher.",
+  "agy-location-unsupported": "Install Antigravity in its default folder.",
   "missing-route-key": "Gateway route missing.",
   "unknown-route-key": GEMINI_UNEXPLAINED_REFUSAL,
   "bad-label": GEMINI_UNEXPLAINED_REFUSAL,
@@ -559,8 +562,8 @@ export const GEMINI_GATEWAY_REFUSALS = Object.freeze({
 export type GeminiGatewayRefusalReason = keyof typeof GEMINI_GATEWAY_REFUSALS;
 
 // Launch failures can include upstream error text, so the wire only carries fixed causes.
-export const START_REFUSAL_CAUSES = Object.freeze([
-  "Resume it in Cairn Web", "Launch it in Cairn Web",
+const START_REFUSAL_CAUSES = Object.freeze([
+  "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
   "A paid key runs only on this machine's Claude gateway route.",
@@ -571,7 +574,6 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   "A paid Codex agent needs its launch route.",
   "This paid key does not serve that model.", "The paid key's model list could not be read.",
   "This Codex session ran on a paid key that has no record.",
-  "This Codex session's file was not found or cannot be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
   "Managed launch runtime unverified",
@@ -604,7 +606,10 @@ export const START_REFUSAL_CAUSES = Object.freeze([
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
 ] as const);
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number];
+/** The one cause with a name in it: the paid key a resume has to be given. */
+export const paidConversationCause = (name: string) => `This conversation runs on paid key ${name}.` as const;
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -622,8 +627,8 @@ export function isRefusalLastFolder(folder: string): boolean {
   return folder.length >= 1 && folder.length <= 1_024 && !/\p{Cc}/u.test(folder);
 }
 
-function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause);
+export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
+  return allowedStartRefusalCauses.has(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause);
 }
 
 type StartAttemptActionPayload = Readonly<{ attemptId: string; revoke: boolean }>;
@@ -1142,7 +1147,7 @@ export type PromptInputActionPayload = Readonly<{
   /** Type into a Claude pane only over a ready composer with no menu on screen; absent types as before. */
   composerGuard?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
-  requireIdleEmpty?: Readonly<{ claudeSessionId: string }>;
+  requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
   /** Check text submission for Claude Code. Other agents keep write acknowledgment. */
   verifySubmission?: true;
   firstClaudeBrief?: Readonly<{ sessionId: string; terminalId: string }>;
@@ -1527,13 +1532,20 @@ export type AcceptedActionResult = Readonly<{
 const PROMPT_SUBMISSIONS = ["confirmed", "held", "unconfirmed"] as const;
 export type PromptSubmission = (typeof PROMPT_SUBMISSIONS)[number];
 
-/** Present only for a prompt that carried images: the absolute path of each, in batch order. */
+export const SESSION_COMMAND_CAPABILITY = "agent.session-command";
+
+export function isSessionCommandText(text: string): boolean {
+  return /^\/[^\s/]+(?=\s|$)/u.test(text) && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text);
+}
+
 export type PromptActionResult = AcceptedActionResult & Readonly<{
+  /** Present only for a prompt that carried images: the absolute path of each, in batch order. */
   attachmentPaths?: readonly string[];
   /** Submission evidence for a Claude Code image prompt or a requested text check. */
   submission?: PromptSubmission;
   /** Where the transcript ended before a `requireIdleEmpty` prompt was typed. */
   transcriptMark?: number;
+  sessionCommand?: "delivered" | "menu-open" | "unknown";
 }>;
 
 export type DirectoryListActionResult = Readonly<{
@@ -1989,6 +2001,7 @@ export type ConnectorHelloFrame = Readonly<{
   agentSessionsTokens?: true;
   /** Present when agent.command.proof and agent.prompt's requireIdleEmpty are served. */
   agentCommandProof?: true;
+  sessionCommands?: true;
   /** Whether this machine's config allows a bypass start. Absent means it cannot start one. */
   bypass?: HelloBypass;
   /** Present when agent.start can resume a past conversation; absent means it cannot. */
@@ -3193,12 +3206,14 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   }
   const first = promptIdentity(payload.firstClaudeBrief, "firstClaudeBrief");
   const expected = promptIdentity(payload.expectedAgent, "expectedAgent");
+  const idleEmpty = payload.requireIdleEmpty === undefined ? undefined : asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty");
   const base = {
     paneId: requiredString(payload, "paneId"),
     text: requiredText(payload, "text"),
     ...(payload.composerGuard === true ? { composerGuard: true as const } : {}),
-    ...(payload.requireIdleEmpty === undefined ? {} : { requireIdleEmpty: {
-      claudeSessionId: requiredString(asRecord(payload.requireIdleEmpty, "Uplink agent.prompt requireIdleEmpty"), "claudeSessionId"),
+    ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
+      claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),
+      ...offeredFlag(idleEmpty, "sessionCommand"),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
@@ -4344,12 +4359,14 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
     : {};
   const submission = result.submission;
   const mark = typeof result.transcriptMark === "number" ? { transcriptMark: result.transcriptMark } : {};
+  const command = result.sessionCommand;
+  const commandReceipt = command === "delivered" || command === "menu-open" || command === "unknown" ? { sessionCommand: command } as const : {};
   if (submission === undefined) {
-    return { accepted, ...attachmentPaths, ...mark };
+    return { accepted, ...attachmentPaths, ...mark, ...commandReceipt };
   }
   // An outcome this build does not know proves nothing, so it reads as unconfirmed.
   const known = PROMPT_SUBMISSIONS.find((candidate) => candidate === submission) ?? "unconfirmed";
-  return { accepted, ...attachmentPaths, submission: known };
+  return { accepted, ...attachmentPaths, ...commandReceipt, submission: known };
 }
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
@@ -5711,6 +5728,7 @@ function parseHelloFrame(
     ...offeredFlag(record, "agentSettingsRead"),
     ...offeredFlag(record, "agentSessionsTokens"),
     ...offeredFlag(record, "agentCommandProof"),
+    ...offeredFlag(record, "sessionCommands"),
     ...(bypass === undefined ? {} : { bypass }),
     ...(resume === undefined ? {} : { resume }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),

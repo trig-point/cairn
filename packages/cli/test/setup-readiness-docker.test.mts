@@ -12,6 +12,12 @@ function dockerAnswer(status: string, args: readonly string[], environment: Node
     const selected = args[2] === "--format" ? undefined : args[2];
     return answer(0, selected ? contexts.get(selected) : environment.DOCKER_HOST || contexts.get(environment.DOCKER_CONTEXT || "local"));
   }
+  if (args[0] === "info" && status === "socket-refused") {
+    return { ...answer(1), stderr: "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" };
+  }
+  if (args[0] === "info" && status === "stopped") {
+    return { ...answer(1), stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" };
+  }
   return answer(status === "stopped" ? 1 : 0, status === "malformed" ? "not a version" : "29.8.2");
 }
 mock.module("../src/setup-tool-process.ts", { namedExports: {
@@ -29,6 +35,7 @@ mock.module("../src/setup-tool-process.ts", { namedExports: {
   },
 } });
 const { createSetupReadinessRuntime } = await import("../src/setup-readiness-runtime.ts");
+const { checkSetupReadiness, createSetupReadinessSteps } = await import("../src/setup-readiness.ts");
 const context: SetupToolContext = { platform: "win32", architecture: "x64", environment: { SystemRoot: "C:\\Windows" }, signal: new AbortController().signal };
 
 void test("Docker endpoint table covers all host/context combinations in native and WSL", { skip: process.platform === "win32" }, async (testContext) => {
@@ -74,3 +81,27 @@ void test("a configured gateway endpoint is the only engine setup readiness asks
     assert.deepEqual(fixture.calls, ["native:--host"]);
   }
 });
+
+async function assertWslDockerReadiness(wsl: "socket-refused" | "stopped", state: "conflicting" | "absent", reason: string) {
+  fixture = { native: "missing", wsl, wslLocal: true, calls: [] };
+  const runtime = createSetupReadinessRuntime(context);
+  assert.deepEqual(await checkSetupReadiness("docker", context, runtime), { state, reason });
+  assert.deepEqual(fixture.calls, ["native:context", "wsl:context", "wsl:info"]);
+
+  const dockerStep = createSetupReadinessSteps(() => ({ gateway: true }), "x64", () => runtime)[1]!;
+  const handoffs: string[] = [];
+  await assert.rejects(dockerStep.action({ ...context, answers: {} }, {
+    human: async (label, check) => {
+      handoffs.push(label);
+      assert.deepEqual(await check(), { state, reason });
+    },
+  }, context.signal), { message: reason });
+  assert.deepEqual(handoffs, state === "absent" ? [reason] : []);
+}
+
+void test("WSL Docker readiness names the docker group when the socket refuses access", () =>
+  assertWslDockerReadiness("socket-refused", "conflicting",
+    "Docker in WSL: Join the docker group. https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway"));
+
+void test("WSL Docker readiness asks to start a stopped engine", () =>
+  assertWslDockerReadiness("stopped", "absent", "Start Docker with a running server"));

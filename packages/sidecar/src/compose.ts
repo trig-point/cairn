@@ -1,4 +1,5 @@
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
+import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -77,9 +78,7 @@ import {
   claudeSessionStatusReaderFor,
   claudePermissionModeReaderFromConfig,
   createPaneReaders,
-  paidPaneReader,
   stampAgentReadings,
-  type PaidPaneReader,
   type AgentReadings,
   machineLoadSampler,
   pushCheckSampler,
@@ -282,7 +281,6 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #identities: Readonly<{ cache: AgentIdentityCache; herdrSession: string }> | undefined;
   readonly #sessionStatus: ClaudeSessionStatusReader | undefined;
   readonly #laneTickets: LaneTicketReader | undefined;
-  readonly #paidPanes: PaidPaneReader | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
   readonly #paneReaders: PaneReaders | undefined;
   readonly #diagnostics: (message: unknown) => void;
@@ -307,8 +305,6 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#paneReaders = options.paneReaders;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
-    this.#paidPanes = options.connectorStateRoot === undefined ? undefined
-      : paidPaneReader(options.connectorStateRoot, (message) => options.diagnostics(message));
     this.nodeId = options.source.nodeId;
     if (options.source.heartbeatIntervalMs === undefined) {
       throw new Error("Local metadata feed source requires a heartbeat interval");
@@ -366,7 +362,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       identities: { apply: (event) => stampGeminiRoute(this.#stamp(event), this.#laneTickets,
         (message, error) => this.#diagnostics(error ?? message)) },
       laneTickets: { apply: (event) => this.#stampTickets(event) },
-      paidPanes: this.#paidPanes,
+      paidPanes: this.#paneReaders?.paidPanes,
       dispatchRoster: this.#roster ?? {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
       },
@@ -1257,6 +1253,7 @@ async function composeStartedSidecar(
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
+    sessionCommandsFor: (nodeId) => uplink?.sessionCommandsFor(nodeId) === true,
     readsClaudeSessionStatusFor: claudeSessionStatusCapability(
       config.daemon.nodeId,
       localSessionStatus !== undefined,
@@ -1726,6 +1723,7 @@ async function composeStartedSidecar(
       rebaselineTimeoutMs: config.attach.rebaselineTimeoutMilliseconds,
     },
     inputHandler,
+    sessionCommandRecords: senderIdentity,
     reportPrompts,
     resolvePromptSender,
     resizeHandler: paneSizing.resizeHandler,
@@ -1856,6 +1854,7 @@ async function composeStartedSidecar(
   // One for Settings and the director's tool.
   const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -1919,6 +1918,7 @@ async function composeStartedSidecar(
         consumer.restateStatuses(consumer.availability().keys(), true);
         context.send({ type: "fleet.machine.name.saved", requestId });
       } },
+      "transport.drop": transportReports.disposition,
       "fleet.rail-groups.request": railGroups.disposition,
       ...terminalOperator.dispositions,
       ...terminalView.dispositions,
@@ -1927,7 +1927,7 @@ async function composeStartedSidecar(
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
-            : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: "unreadable" as const } : { paidKey }) }]),
+            : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
         diagnostics, fleet: readLanes,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
@@ -2061,6 +2061,7 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
+      sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       githubAccess,
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
@@ -2078,6 +2079,7 @@ async function composeStartedSidecar(
         onDiagnostic: diagnostics,
       },
       railGroupsHosted: configuredUplink !== undefined,
+      transportDropsHosted: configuredUplink !== undefined,
       nodeId: config.daemon.nodeId,
       authenticateSetupHost: setupHostAuthenticator(hostNodeId, admissionGate, machineRegistry),
       readFleetOccupancy: readOccupancy,
@@ -2105,6 +2107,7 @@ async function composeStartedSidecar(
     rulings.close();
     askRuns.close();
     updates.close();
+    await transportReports.close();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2180,6 +2183,7 @@ async function composeStartedSidecar(
         rulings.close();
         askRuns.close();
         updates.close();
+        await transportReports.close();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();
@@ -2368,6 +2372,7 @@ function composedInputPort(options: Readonly<{
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
+    sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),
     callDeadlineMs: options.config.input.daemonCallDeadlineMilliseconds,
