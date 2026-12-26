@@ -87,8 +87,7 @@ function setRailMetaTitle(line: HTMLSpanElement | null, hoverTitle: string | und
     .filter(Boolean)
     .join(" · ");
   const tip = line.closest<HTMLElement>(".fleet-rail__row-tip");
-  if (tip !== null) tip.title = [hoverTitle, line.title].filter(Boolean).join("
-");
+  if (tip !== null) tip.title = [hoverTitle, line.title].filter(Boolean).join("\n");
 }
 
 function renderSharedConversation(row: AgentRow, context: RailRenderContext): React.JSX.Element | null {
