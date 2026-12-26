@@ -3,8 +3,11 @@ import test from "node:test";
 
 import type { AgentStateMessage } from "@cairn/contract";
 
+import { railRowGroupItems } from "../src/features/fleet/components/railGroupMenu.ts";
 import { groupAgents } from "../src/features/fleet/rollup.ts";
 import {
+  railGroupsDocumentFrom,
+  rowsByMemberId,
   rowMemberId,
   applyRailGroupsAction,
   type RailGroupsDocument,
@@ -70,4 +73,40 @@ void test("moving a member changes only its group placement", ceiling, () => {
   const fresh = reported({ ...bound, name: "renamed" });
   assert.equal(placeOf([fresh], { ...twoGroups, groups: groups ?? [] }, fresh), "G2");
   assert.deepEqual(groups?.map(group => group.memberIds), [[], [cairnId]]);
+});
+
+void test("a manually started row stays grouped after a reload and leaves on rename", ceiling, () => {
+  const row = reported();
+  const memberId = rowMemberId(row);
+  assert.ok(memberId);
+  const groups = applyRailGroupsAction(twoGroups.groups, { kind: "move", groupId: "g1", memberId });
+  assert.ok(groups);
+  const document = railGroupsDocumentFrom(JSON.parse(JSON.stringify({ ...twoGroups, groups })));
+  const restarted = reported({ agentId: "term-2" });
+  const renamed = reported({ name: "bar" });
+  const otherMachine = reported({ nodeId: "other" });
+  assert.equal(placeOf([restarted, otherMachine], document, restarted), "G1");
+  assert.equal(placeOf([restarted, otherMachine], document, otherMachine), "top");
+  assert.equal(placeOf([renamed], document, renamed), "top");
+  const reordered = applyRailGroupsAction(document?.groups ?? [], {
+    kind: "reorder", groupId: "g1", memberId, beforeMemberId: cairnId,
+  });
+  assert.ok(reordered);
+  const placement = placeRailGroups(groupAgents([reported({ ...bound, name: "peer" }), restarted]), { ...twoGroups, groups: reordered });
+  assert.equal(placement.named[0]?.units.flatMap(unitRows)[0], restarted);
+  const removed = applyRailGroupsAction(reordered, { kind: "remove", memberId });
+  assert.ok(removed);
+  assert.equal(placeOf([restarted], { ...twoGroups, groups: removed }, restarted), "top");
+});
+
+void test("two manually started rows with the same machine and name cannot move", ceiling, () => {
+  const row = reported();
+  const duplicate = reported({ agentId: "term-2" });
+  const [move] = railRowGroupItems({
+    row, currentGroupId: null, document: twoGroups, answers: rowsByMemberId([row, duplicate]),
+    writable: true, apply: () => assert.fail("ambiguous move"),
+  });
+  assert.ok(move);
+  assert.equal(move.disabled, true);
+  assert.equal(move.title, "Another agent has this name");
 });

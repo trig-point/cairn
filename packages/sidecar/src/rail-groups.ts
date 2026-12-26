@@ -1,4 +1,7 @@
-import { fleetRailGroupsSnapshotSchema, RAIL_GROUP_NAME_MAX_LENGTH, type FleetRailGroupsSnapshotMessage } from "@cairn/contract";
+import {
+  fleetRailGroupsSnapshotSchema, railMemberIds, railMemberName, railNameKey, RAIL_GROUP_NAME_MAX_LENGTH,
+  validRailMemberOrder, withRailMemberIds, type FleetRailGroupsSnapshotMessage,
+} from "@cairn/contract";
 import type { DatabaseSync } from "node:sqlite";
 
 import { isLiveOperator } from "./access/index.ts";
@@ -35,16 +38,17 @@ function serialize({ groups, memory }: Stored): string {
 
 /** A page that has not seen a swap writes the old ID back; one that removes the agent sends neither ID. */
 function followSuccessors(incoming: Groups, stored: Stored): Groups {
-  const current = new Set(stored.groups.flatMap(group => group.memberIds));
-  const sent = new Set(incoming.flatMap(group => group.memberIds));
+  const current = new Set(stored.groups.flatMap(railMemberIds));
+  const sent = new Set(incoming.flatMap(railMemberIds));
   const successors = new Map([...current].flatMap(id => (stored.memory.get(id)?.replaced ?? []).map(old => [old, id] as const)));
   const follow = (id: string) => {
     const successor = current.has(id) ? undefined : successors.get(id);
-    if (successor === undefined || sent.has(successor)) return id;
+    if (successor === undefined) return id;
+    if (sent.has(successor)) return railMemberName(id) === undefined ? id : undefined;
     sent.add(successor);
     return successor;
   };
-  return incoming.map(group => ({ ...group, memberIds: group.memberIds.map(follow) }));
+  return incoming.map(group => withRailMemberIds(group, railMemberIds(group).flatMap(id => follow(id) ?? [])));
 }
 
 /** A name on a machine belongs to the member that held it last, so every other member there gives it up. */
@@ -58,12 +62,13 @@ function releaseName(memory: Map<string, Memory>, holder: string, node: string, 
 
 /** Records each listed member's machine and name, then gives a free member's place to the agent now under its name. */
 function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
-  const listed = new Map(feed.getRoster().flatMap(({ nodeId, message }) =>
+  const roster = feed.getRoster();
+  const listed = new Map(roster.flatMap(({ nodeId, message }) =>
     message.cairnAgentIdStatus === "bound" && message.cairnAgentId
       ? [[message.cairnAgentId, { id: message.cairnAgentId, node: nodeId, name: message.agentName,
         topLevel: message.parentRef === undefined && message.parentLinksUnavailable !== true }] as const]
       : []));
-  const members = new Set(groups.flatMap(group => group.memberIds));
+  const members = new Set(groups.flatMap(railMemberIds));
   // Every member reads the old memory before any name is released, so rail order changes nothing.
   const seen = [...members].flatMap(id => {
     const agent = listed.get(id);
@@ -84,7 +89,11 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
     for (const newcomer of waiting) {
       const { id, node, name } = newcomer;
       if (name === undefined || newcomers.some(other => other.id !== id && other.node === node && other.name === name)) continue;
-      const match = [...members].flatMap(member => memory.get(member) ?? []).find(known => {
+      const namedKey = railNameKey(node, name);
+      const namedMember = claim === "name" && members.has(namedKey) ? { id: namedKey, replaced: [] } : undefined;
+      if (namedMember !== undefined && (!feed.absenceProvenFor(node) || roster.filter(({ nodeId, message }) =>
+        nodeId === node && message.agentName === name).length !== 1)) continue;
+      const match = namedMember ?? [...members].flatMap(member => memory.get(member) ?? []).find(known => {
         if (known.node !== node || known[claim] !== name) return false;
         const holder = listed.get(known.id);
         if (holder === undefined) return feed.absenceProvenFor(node);
@@ -97,7 +106,7 @@ function followRoster({ groups, memory }: Stored, feed: Feed): Stored {
       memory.set(id, { id, node, name, replaced: [match.id, ...match.replaced].slice(0, REPLACED_IDS_KEPT) });
     }
   }
-  return { memory, groups: groups.map(group => ({ ...group, memberIds: group.memberIds.map(id => successors.get(id) ?? id) })) };
+  return { memory, groups: groups.map(group => withRailMemberIds(group, railMemberIds(group).map(id => successors.get(id) ?? id))) };
 }
 
 /**
@@ -125,20 +134,20 @@ function updateStored(db: DatabaseSync, feed: Feed, change: (stored: Stored) => 
 
 function validGroups(groups: Groups): boolean {
   const ids = new Set(groups.map(group => group.id));
-  const members = groups.flatMap(group => group.memberIds);
+  const members = groups.flatMap(railMemberIds);
   return ids.size === groups.length && new Set(members).size === members.length
-    && groups.every(group => group.name.trim() === group.name
+    && groups.every(group => validRailMemberOrder(group) && group.name.trim() === group.name
       && group.name.length > 0 && group.name.length <= RAIL_GROUP_NAME_MAX_LENGTH);
 }
 
 function importGroups(db: DatabaseSync, { groups: kept, memory }: Stored, incoming: Groups): Stored {
   const groups = [...kept];
   const ids = new Set(groups.map(group => group.id));
-  const members = new Set(groups.flatMap(group => group.memberIds));
+  const members = new Set(groups.flatMap(railMemberIds));
   const recordImport = db.prepare("INSERT INTO rail_group_imports VALUES (?) ON CONFLICT(id) DO NOTHING");
   for (const group of incoming) {
     if (recordImport.run(group.id).changes === 0 || ids.has(group.id)) continue;
-    groups.push({ ...group, memberIds: group.memberIds.filter(memberId => !members.has(memberId)) });
+    groups.push(withRailMemberIds(group, railMemberIds(group).filter(memberId => !members.has(memberId))));
   }
   return { groups, memory };
 }

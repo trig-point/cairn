@@ -1,16 +1,15 @@
-import { RAIL_GROUP_NAME_MAX_LENGTH } from "@cairn/contract";
+import {
+  fleetRailGroupsSnapshotSchema, railMemberIds, railMemberName, railNameKey, RAIL_GROUP_NAME_MAX_LENGTH,
+  validRailMemberOrder, withRailMemberIds, type RailGroupMembers,
+} from "@cairn/contract";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
 import type { AgentRow } from "../../shared/fleet/model.ts";
 
-/**
- * The host stores display groups by Cairn agent ID, which stays stable when an agent's session
- * changes. Grouping an orchestrator moves its lanes with it.
- */
-export interface RailGroup {
+/** Grouping an orchestrator moves its lanes with it. */
+export interface RailGroup extends RailGroupMembers {
   readonly id: string;
   readonly name: string;
-  readonly memberIds: readonly string[];
   readonly expanded: boolean;
 }
 
@@ -33,27 +32,33 @@ export type RailGroupsAction =
   /** Said by neighbour, not by position: a group also holds members the page does not show. Null is the end. */
   | { readonly kind: "reorder"; readonly groupId: string; readonly memberId: string; readonly beforeMemberId: string | null };
 
-/** The Cairn agent id a row is grouped by, or undefined when it has none and cannot be grouped. */
+function rowNameKey(row: AgentRow): string | undefined {
+  return row.liveness !== "pending" && row.agentName?.trim()
+    ? railNameKey(row.machine, row.agentName) : undefined;
+}
+
+/** The key a top-level row can be grouped by. */
 export function rowMemberId(row: AgentRow): string | undefined {
   if (row.isParentStub === true) {
     const reference = row.identityRef;
     return reference?.kind === "id" && CAIRN_AGENT_ID_PATTERN.test(reference.id) ? reference.id : undefined;
   }
-  return row.cairnAgentId;
+  return row.cairnAgentId ?? (row.parentId === null && row.parentRef === undefined ? rowNameKey(row) : undefined);
 }
 
 /**
- * The rows each Cairn id names. Live rows answer first; a stub answers only an id no live row
- * holds. Two or more answering rows mean the id places none of them.
+ * The rows each member key names. Live rows answer first; a stub answers only an id no live row
+ * holds. Two or more answering rows mean the key places none of them.
  */
 export function rowsByMemberId(rows: readonly AgentRow[]): ReadonlyMap<string, readonly AgentRow[]> {
   const liveAnswers = new Map<string, AgentRow[]>();
   const stubAnswers = new Map<string, AgentRow[]>();
   for (const row of rows) {
     const memberId = rowMemberId(row);
-    if (memberId !== undefined) {
-      const target = row.isParentStub === true ? stubAnswers : liveAnswers;
-      target.set(memberId, [...(target.get(memberId) ?? []), row]);
+    const target = row.isParentStub === true ? stubAnswers : liveAnswers;
+    const name = row.isParentStub === true ? undefined : rowNameKey(row);
+    for (const key of new Set([memberId, name])) {
+      if (key !== undefined) target.set(key, [...(target.get(key) ?? []), row]);
     }
   }
   const answers = new Map<string, readonly AgentRow[]>(liveAnswers);
@@ -75,18 +80,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseGroup(value: unknown): RailGroup | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const { id, name, memberIds, expanded } = value;
-  if (typeof id !== "string" || id.length === 0
-    || typeof name !== "string" || !isValidRailGroupName(name)
-    || typeof expanded !== "boolean"
-    || !Array.isArray(memberIds)
-    || !memberIds.every((memberId) => typeof memberId === "string" && CAIRN_AGENT_ID_PATTERN.test(memberId))) {
-    return null;
-  }
-  return { id, name, memberIds: memberIds as string[], expanded };
+  const group = fleetRailGroupsSnapshotSchema.shape.groups.element.safeParse(value);
+  return group.success && isValidRailGroupName(group.data.name) && validRailMemberOrder(group.data) ? group.data : null;
 }
 
 /** The stored value as a current document, or null when it fails any rule. */
@@ -104,7 +99,7 @@ export function railGroupsDocumentFrom(parsed: unknown): RailGroupsDocument | nu
       return null;
     }
     groupIds.add(group.id);
-    for (const memberId of group.memberIds) {
+    for (const memberId of railMemberIds(group)) {
       if (memberIds.has(memberId)) {
         return null;
       }
@@ -120,7 +115,7 @@ export function serializeRailGroupsDocument(document: RailGroupsDocument): strin
 }
 
 function without(group: RailGroup, memberId: string): RailGroup {
-  return { ...group, memberIds: group.memberIds.filter((stored) => stored !== memberId) };
+  return withRailMemberIds(group, railMemberIds(group).filter((stored) => stored !== memberId));
 }
 
 /** The action applied to a document's groups, or null when it no longer fits (its group is gone). */
@@ -147,25 +142,25 @@ export function applyRailGroupsAction(
         ? null
         : groups.map((group) => group === target ? { ...group, expanded: action.expanded } : group);
     case "move":
-      if (target === undefined || !CAIRN_AGENT_ID_PATTERN.test(action.memberId)) {
+      if (target === undefined || (!CAIRN_AGENT_ID_PATTERN.test(action.memberId) && railMemberName(action.memberId) === undefined)) {
         return null;
       }
       return groups.map((group) => {
         const remaining = without(group, action.memberId);
-        return group === target ? { ...remaining, memberIds: [...remaining.memberIds, action.memberId] } : remaining;
+        return group === target ? withRailMemberIds(remaining, [...railMemberIds(remaining), action.memberId]) : remaining;
       });
     case "remove":
       return groups.map((group) => without(group, action.memberId));
     case "reorder": {
-      if (target === undefined || !target.memberIds.includes(action.memberId)) {
+      if (target === undefined || !railMemberIds(target).includes(action.memberId)) {
         return null;
       }
-      const others = without(target, action.memberId).memberIds;
+      const others = railMemberIds(target).filter((memberId) => memberId !== action.memberId);
       const at = action.beforeMemberId === null ? others.length : others.indexOf(action.beforeMemberId);
       return at < 0
         ? null
         : groups.map((group) => group === target
-          ? { ...group, memberIds: others.toSpliced(at, 0, action.memberId) }
+          ? withRailMemberIds(group, others.toSpliced(at, 0, action.memberId))
           : group);
     }
   }

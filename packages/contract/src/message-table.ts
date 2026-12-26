@@ -74,6 +74,11 @@ const railGroupsField = {
     id: { kind: "string", minLength: 1 },
     name: { kind: "string", minLength: 1, maxLength: RAIL_GROUP_NAME_MAX_LENGTH },
     memberIds: { kind: "array", items: { kind: "string", pattern: CAIRN_AGENT_ID_PATTERN.source } },
+    memberNames: { kind: "array", optional: true, items: { kind: "object", fields: {
+      nodeId: { kind: "string", minLength: 1 },
+      name: { kind: "string", minLength: 1 },
+      index: { kind: "integer", min: 0 },
+    } } },
     expanded: { kind: "boolean" },
   } },
 } as const;

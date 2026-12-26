@@ -1490,13 +1490,14 @@ async function railHost(context: TestContext, agents: Parameters<typeof agentLis
     return seen;
   }
   const store = (record: unknown) => rail.db.prepare("INSERT INTO rail_groups VALUES (1, ?)").run(JSON.stringify(record));
+  const stored = (): unknown => JSON.parse(String(rail.db.prepare("SELECT record FROM rail_groups WHERE id = 1").get()?.record));
   const handOver = () => rail.feed.evictSessionlessRecords("member");
   const members = () => groups().map(group => group.memberIds);
   const list = (...next: Parameters<typeof agentList>[0]) => rail.source.emit(agentList(next));
   const listOther = (...next: Parameters<typeof agentList>[0]) => rail.other.emit(agentList(next));
   const restartHost = () => { rail.close(); rail = open(); };
   const group = (id: string, ...memberIds: string[]) => ({ id, name: id, expanded: true, memberIds });
-  return { groups, members, list, listOther, restartHost, group, watch, store, handOver };
+  return { groups, members, list, listOther, restartHost, group, watch, store, stored, handOver };
 }
 
 void test("a new agent under a member's name on that machine takes its place", async context => {
@@ -1509,6 +1510,37 @@ void test("a new agent under a member's name on that machine takes its place", a
   rail.list(bound(third, "peer"), bound(second, "boss"));
   assert.deepEqual(page.at(-1), [[second, third]], "a subscribed page is told");
   assert.deepEqual(rail.members(), [[second, third]]);
+});
+
+void test("a manually started group member gets an ID in its saved place", async context => {
+  const rail = await railHost(context, [rawAgent("worker", { name: "worker" }), bound(third, "peer")]);
+  const group = { ...rail.group("build", third), memberNames: [{ nodeId: "member", name: "worker", index: 0 }] };
+  rail.groups({ action: "replace", groups: [group] });
+  rail.restartHost();
+  assert.deepEqual(rail.groups(), [group]);
+  rail.listOther(bound(second, "worker"));
+  assert.deepEqual(rail.groups(), [group]);
+  rail.list(bound(first, "worker"), bound(third, "peer"), rawAgent("duplicate", { name: "worker" }));
+  assert.deepEqual(rail.groups(), [group], "an unbound row still makes the name ambiguous");
+  rail.list(bound(first, "worker"), bound(third, "peer"));
+  assert.deepEqual(rail.groups(), [rail.group("build", first, third)]);
+  assert.deepEqual(rail.groups({ action: "replace", groups: [group] }), [rail.group("build", first, third)]);
+  assert.deepEqual(rail.groups({ action: "replace", groups: [group, rail.group("spare", first)] }),
+    [rail.group("build", third), rail.group("spare", first)]);
+});
+
+void test("the previous host reads every group and ID from a record with name members", async context => {
+  const rail = await railHost(context, [rawAgent("worker", { name: "worker" })]);
+  const groups = [rail.group("build", first, third), rail.group("spare", second)];
+  rail.groups({ action: "replace", groups: [
+    { ...groups[0]!, memberNames: [{ nodeId: "member", name: "worker", index: 1 }] }, groups[1]!,
+  ] });
+  const oldGroup = fleetRailGroupsSnapshotSchema.shape.groups.element.pick({
+    id: true, name: true, memberIds: true, expanded: true,
+  });
+  assert.deepEqual(oldGroup.array().parse(rail.stored()), groups);
+  assert.deepEqual(rail.groups()[0]?.memberIds, [first, third]);
+  assert.deepEqual(rail.groups()[0]?.memberNames, [{ nodeId: "member", name: "worker", index: 1 }]);
 });
 
 void test("a restart without a gap moves the place from the renamed member, across a host restart", async context => {

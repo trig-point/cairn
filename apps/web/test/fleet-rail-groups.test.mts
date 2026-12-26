@@ -213,11 +213,11 @@ void test("the stored document round-trips, and every semantic rule rejects", ce
   assert.equal(parseRailGroupsDocument("{"), null, "not json");
 });
 
-void test("the menu offers Move only on a row whose Cairn id names it alone", ceiling, () => {
+void test("the menu offers Move on uniquely identified rows", ceiling, () => {
   const fleet = [
     agent("term_1", "test-flake-ts", { cairnAgentId: ids.flake }),
     agent("term_2", "hand-started"),
-    agent("term_3", "starting", { sessionId: null }),
+    agent("term_3", "starting", { sessionId: null, agentName: null }),
     agent("term_4", "twin-a", { cairnAgentId: ids.other }),
     agent("term_5", "twin-b", { cairnAgentId: ids.other }),
   ];
@@ -236,9 +236,8 @@ void test("the menu offers Move only on a row whose Cairn id names it alone", ce
   assert.deepEqual(movable.map((item) => item.label), ["Move to cg"]);
   movable[0]?.onSelect();
   assert.deepEqual(applied, [{ kind: "move", groupId: "g", memberId: ids.flake }]);
-  for (const index of [1, 2]) {
-    assert.deepEqual(itemsFor(index).map((item) => [item.label, item.disabled, item.title]), [["Move to group", true, "Not ready to group"]]);
-  }
+  assert.deepEqual(itemsFor(1).map((item) => item.label), ["Move to cg"]);
+  assert.deepEqual(itemsFor(2).map((item) => [item.label, item.disabled, item.title]), [["Move to group", true, "Not ready to group"]]);
   assert.deepEqual(itemsFor(3).map((item) => [item.label, item.disabled, item.title]), [["Move to group", true, "Another agent has this id"]]);
   assert.deepEqual(itemsFor(0, { currentGroupId: "g" }).map((item) => item.label), ["Remove from group"]);
   assert.deepEqual(itemsFor(0, { document: null }).map((item) => item.title), ["Make a group first"]);

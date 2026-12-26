@@ -198,5 +198,9 @@ export class RailGroupsStore {
 }
 
 function wireGroups(groups: readonly RailGroup[]) {
-  return groups.map(group => ({ ...group, memberIds: [...group.memberIds] }));
+  return groups.map(group => ({
+    ...group,
+    memberIds: [...group.memberIds],
+    memberNames: group.memberNames === undefined ? undefined : [...group.memberNames],
+  }));
 }

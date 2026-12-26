@@ -236,3 +236,4 @@ export {
   type LaneTemplate,
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
+export { railMemberIds, railMemberName, railNameKey, validRailMemberOrder, withRailMemberIds, type RailGroupMembers } from "./rail-group-members.ts";

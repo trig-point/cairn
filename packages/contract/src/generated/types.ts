@@ -162,6 +162,11 @@ export type FleetRailGroupsRequestMessage = {
       id: string;
       name: string;
       memberIds: Array<string>;
+      memberNames?: Array<{
+        nodeId: string;
+        name: string;
+        index: number;
+      }> | undefined;
       expanded: boolean;
     }>;
   } | {
@@ -170,6 +175,11 @@ export type FleetRailGroupsRequestMessage = {
       id: string;
       name: string;
       memberIds: Array<string>;
+      memberNames?: Array<{
+        nodeId: string;
+        name: string;
+        index: number;
+      }> | undefined;
       expanded: boolean;
     }>;
   });
@@ -182,6 +192,11 @@ export type FleetRailGroupsSnapshotMessage = {
     id: string;
     name: string;
     memberIds: Array<string>;
+    memberNames?: Array<{
+      nodeId: string;
+      name: string;
+      index: number;
+    }> | undefined;
     expanded: boolean;
   }>;
 };

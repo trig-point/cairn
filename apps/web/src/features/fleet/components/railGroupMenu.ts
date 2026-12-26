@@ -1,3 +1,5 @@
+import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
+
 import { rowMemberId, type RailGroupsAction, type RailGroupsDocument } from "../railGroups.ts";
 import type { AgentRow } from "../types.ts";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
@@ -16,7 +18,7 @@ function disabledItem(label: string, title: string): RailRowMenuItem {
   return { label, onSelect: () => undefined, disabled: true, title };
 }
 
-/** Why a row cannot be moved, or null when its Cairn id names it alone. */
+/** Why a row cannot be moved, or null when its member key names it alone. */
 function unmovableReason(row: AgentRow, memberId: string | undefined, answers: RailRowGroupMenuInput["answers"]): string | null {
   if (row.isParentStub === true) {
     return "This agent is gone";
@@ -24,7 +26,8 @@ function unmovableReason(row: AgentRow, memberId: string | undefined, answers: R
   if (memberId === undefined) {
     return "Not ready to group";
   }
-  return answers.get(memberId)?.length === 1 ? null : "Another agent has this id";
+  if (answers.get(memberId)?.length === 1) return null;
+  return CAIRN_AGENT_ID_PATTERN.test(memberId) ? "Another agent has this id" : "Another agent has this name";
 }
 
 /** The group items on a top-level row's menu: one Move per other group, and Remove when grouped. */

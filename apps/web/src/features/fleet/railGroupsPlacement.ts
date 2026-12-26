@@ -1,3 +1,5 @@
+import { railMemberIds } from "@cairn/contract";
+
 import { rowMemberId, rowsByMemberId, type RailGroup, type RailGroupsDocument } from "./railGroups.ts";
 import type { AgentGroup, AgentRow } from "./types.ts";
 
@@ -46,7 +48,7 @@ interface MemberLocation {
 
 /**
  * Lays the stored groups over the groupAgents output. Every row lands in exactly one place: a unit
- * whose head's Cairn id a group holds goes there, and otherwise stays where groupAgents put it.
+ * whose head's member key a group holds goes there, and otherwise stays where groupAgents put it.
  */
 export function placeRailGroups(
   agentGroups: readonly AgentGroup[],
@@ -60,7 +62,7 @@ export function placeRailGroups(
   const answers = rowsByMemberId(units.flatMap(unitRows));
   const locations = new Map<string, MemberLocation>();
   storedGroups.forEach((group, groupIndex) => {
-    group.memberIds.forEach((memberId, position) => locations.set(memberId, { groupIndex, position }));
+    railMemberIds(group).forEach((memberId, position) => locations.set(memberId, { groupIndex, position }));
   });
 
   const placedUnits = storedGroups.map((): { unit: RailUnit; position: number }[] => []);

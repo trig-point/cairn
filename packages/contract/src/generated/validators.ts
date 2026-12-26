@@ -153,6 +153,11 @@ export const fleetRailGroupsRequestSchema = zod.object({
       "id": zod.string().min(1),
       "name": zod.string().min(1),
       "memberIds": zod.array(zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "u"))),
+      "memberNames": zod.array(zod.object({
+        "nodeId": zod.string().min(1),
+        "name": zod.string().min(1),
+        "index": zod.number().int().min(0),
+      }).strip()).optional(),
       "expanded": zod.boolean(),
     }).strip()),
   }).strict(), zod.object({
@@ -161,6 +166,11 @@ export const fleetRailGroupsRequestSchema = zod.object({
       "id": zod.string().min(1),
       "name": zod.string().min(1),
       "memberIds": zod.array(zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "u"))),
+      "memberNames": zod.array(zod.object({
+        "nodeId": zod.string().min(1),
+        "name": zod.string().min(1),
+        "index": zod.number().int().min(0),
+      }).strip()).optional(),
       "expanded": zod.boolean(),
     }).strip()),
   }).strict()]),
@@ -172,6 +182,11 @@ export const fleetRailGroupsSnapshotSchema = zod.object({
     "id": zod.string().min(1),
     "name": zod.string().min(1),
     "memberIds": zod.array(zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "u"))),
+    "memberNames": zod.array(zod.object({
+      "nodeId": zod.string().min(1),
+      "name": zod.string().min(1),
+      "index": zod.number().int().min(0),
+    }).strip()).optional(),
     "expanded": zod.boolean(),
   }).strip()),
 }).strip();
