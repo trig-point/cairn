@@ -19,7 +19,7 @@ import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
-import { AttachImageButton, AttachmentStrip, imageInputHandlers } from "../../features/agent/components/PromptAttachments.tsx";
+import { AttachImageButton, AttachmentStrip, imageInputHandlers, refusePhoto } from "../../features/agent/components/PromptAttachments.tsx";
 import { DraftImageList, encodedBatch, type DraftImageSnapshot } from "../../features/send/index.ts";
 
 const lateReceiptPollWindowMs = 30_000;
@@ -318,20 +318,22 @@ function useAskWrite() {
   const queryClient = useQueryClient();
   type WriteOperation = Extract<AskOperation, { action: "answer" | "retry" }>;
   const mutation = useMutation({ mutationFn: async ({ operation, connectionId, transport }: {
-    operation: WriteOperation; connectionId: number; transport: OperatorAskClient | undefined;
+    operation: WriteOperation; connectionId: number; transport: OperatorAskClient | undefined; saved?: () => void;
   }) => {
     if (transport?.connection() !== connectionId) throw new Error("Operator asks unavailable");
     const result = await transport.request(operation);
     if (result?.kind !== "detail") throw new Error("Answer unconfirmed");
     return result;
   }, onSuccess: (result, submitted) => {
+    if (result.ask.status === "answered") submitted.saved?.();
     queryClient.setQueryData([...askQueryKey(submitted.connectionId), "detail", submitted.operation.id], result);
     void queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "list"] });
   }, onError: (_error, submitted) => Promise.all([
     queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "detail", submitted.operation.id] }),
     queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "list"] }),
   ]) });
-  return { ...mutation, submit: (operation: WriteOperation) => mutation.mutate({ operation, connectionId: connection, transport: client }) };
+  return { ...mutation, submit: (operation: WriteOperation, saved?: () => void) =>
+    mutation.mutate({ operation, connectionId: connection, transport: client, ...(saved === undefined ? {} : { saved }) }) };
 }
 
 function AskDetail({ askId }: { askId: string }): React.JSX.Element {
@@ -348,8 +350,13 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const ask = detail.data?.ask;
   if (ask !== undefined && ask !== lastAsk) setLastAsk(ask);
   const draftAsk = ask ?? lastAsk;
+  const askStatus = draftAsk?.status;
   useEffect(() => () => { images.dispose(); }, [images]);
-  useEffect(() => { if (ask?.status === "answered") images.dispose(); }, [ask?.status, images]);
+  useEffect(() => {
+    if (askStatus === undefined || askStatus === "open") return;
+    if (images.snapshot.drafts.length > 0 || images.snapshot.reading) refusePhoto();
+    images.dispose();
+  }, [askStatus, images]);
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
   const disabled = connection === 0 || ask === undefined || answer.isPending || changed;
@@ -379,9 +386,11 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
         }}
         submit={(reply, option) => {
           if (ask === undefined || images.snapshot.reading) return;
-          const attachments = encodedBatch(images.snapshot.drafts);
+          const drafts = images.snapshot.drafts;
+          const attachments = encodedBatch(drafts);
           answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt,
-            ...(attachments === undefined ? {} : { attachments: [...attachments] }) });
+            ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
+          () => { for (const draft of drafts) images.remove(draft.id); });
         }} />
       {answer.isError && <p role="alert">{answer.error.message}</p>}
     </>}
@@ -416,7 +425,7 @@ export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSe
   const answer = [option, reply.trim()].filter(Boolean).join(": ");
   const tooLong = [...answer].length > 20_000;
   const canSend = !disabled && !images?.reading && answer.length > 0 && !tooLong;
-  const input = images === undefined ? undefined : imageInputHandlers(!disabled, images.add);
+  const input = images === undefined ? undefined : imageInputHandlers(!disabled, images.add, refusePhoto);
   return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
     onDragOver={input?.onDragOver} onDrop={input?.onDrop}>
     <div className="flex flex-wrap gap-2">

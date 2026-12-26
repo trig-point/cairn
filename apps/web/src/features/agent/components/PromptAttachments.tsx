@@ -178,7 +178,11 @@ export function useComposerImages(options: Readonly<{
   return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
 }
 
-export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void):
+export function refusePhoto(): void {
+  toast.error("Photo not added");
+}
+
+export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void, onRejectedDrop?: () => void):
   Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> {
   return {
     onPaste: (clipboardEvent) => {
@@ -191,14 +195,15 @@ export function imageInputHandlers(available: boolean, addImages: (files: readon
       }
     },
     onDragOver: (dragEvent) => {
-      if (available && draggingFiles(dragEvent)) {
+      if ((available || onRejectedDrop !== undefined) && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
       }
     },
     onDrop: (dragEvent) => {
-      if (available && draggingFiles(dragEvent)) {
+      if ((available || onRejectedDrop !== undefined) && draggingFiles(dragEvent)) {
         dragEvent.preventDefault();
-        addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
+        if (available) addImages(Array.from(dragEvent.dataTransfer?.files ?? []));
+        else onRejectedDrop?.();
       }
     },
   };
@@ -282,7 +287,7 @@ export function AttachImageButton({
         return;
       }
       if (receiver.current === null) {
-        toast.error("Photo not added");
+        refusePhoto();
       } else {
         receiver.current(files);
       }

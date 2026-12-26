@@ -49,6 +49,7 @@ interface PageHarness {
     back: () => void;
     forward: () => void;
   };
+  readonly SentImagesProvider: typeof import("@cairn/chat-view/sentImages").SentImagesProvider;
   readonly createPageStory: (initialEntry: string, scenario: "allLive", options: Record<string, unknown>) => ReactNode;
 }
 
@@ -605,6 +606,11 @@ export async function openDashboardPage(
       return (children: ReactNode) => harness.createElement(shared.AgentRolesContext.Provider, { value: bridge.client }, children);
     })();
     const askToaster = operatorAsks === undefined ? undefined : (await import(`${harnessOrigin}/src/shared/ui/sonner.tsx`) as typeof import("../../src/shared/ui/sonner.tsx")).Toaster;
+    const savedImages = !askDetails.some(ask => ask.answerImages?.length) ? undefined : await (async () => {
+      const { createSentImageSource } = await import(`${harnessOrigin}/src/features/transport/sent-images.ts`) as typeof import("../../src/features/transport/sent-images.ts");
+      const { SentImageDialog } = await import(`${harnessOrigin}/src/features/chat/SentImageDialog.tsx`) as typeof import("../../src/features/chat/SentImageDialog.tsx");
+      return (children: ReactNode) => harness.createElement(harness.SentImagesProvider, { source: createSentImageSource(undefined), viewer: SentImageDialog, children });
+    })();
     await harness.act(async () => {
       const page = harness.createElement(
         chat.ChatTranscriptProvider,
@@ -627,8 +633,9 @@ export async function openDashboardPage(
         : harness.createElement(terminalViews.TerminalProvider, { value: terminalBridge.client }, page);
       const hovered = hoverProviders === undefined ? story : hoverProviders(story);
       const content = agentRoles === undefined ? hovered : agentRoles(hovered);
-      harness.createRoot(container).render(askToaster === undefined ? content
-        : harness.createElement("div", { className: "contents" }, content, harness.createElement(askToaster, {})));
+      const rendered = savedImages?.(content) ?? content;
+      harness.createRoot(container).render(askToaster === undefined ? rendered
+        : harness.createElement("div", { className: "contents" }, rendered, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
   }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true });

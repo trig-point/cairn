@@ -370,13 +370,63 @@ void test("a photo returned after the ask was answered says Photo not added", ()
   withPage(cameraAnswerPage, async page => {
     const camera = await openAskCamera(page);
     await page.getByRole("textbox", { name: "Reply" }).fill("Answered");
+    await page.locator("[data-prompt-attachment-input]").setInputFiles(askPhoto);
+    await page.getByRole("button", { name: "Remove photo.png" }).waitFor();
     await page.evaluate(ask => window.storyAsks!.replace(ask), { ...storedAsk, status: "answered" as const, answer: "Answered" });
     await page.getByRole("button", { name: "Send reply" }).click();
     await page.getByRole("status").filter({ hasText: "Not delivered" }).waitFor();
+    assert.equal(await page.getByText("Photo not added", { exact: true }).count(), 0);
     await camera.setFiles(askPhoto);
     const refused = page.getByText("Photo not added", { exact: true });
     await refused.or(page.getByRole("button", { name: "Remove photo.png" })).waitFor();
     assert.equal(await refused.count(), 1);
+  }));
+
+void test("file drops keep the ask draft and only an enabled form adds the image", () =>
+  withPage(cameraAnswerPage, async page => {
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await reply.fill("Keep this");
+    const drop = (target: typeof reply, name: string) => target.evaluate((element, selected) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)], selected));
+      return ["dragover", "drop"].map(type => element.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
+    }, name);
+    assert.deepEqual(await drop(reply, "kept.png"), [false, false]);
+    const kept = page.getByRole("button", { name: "Remove kept.png" });
+    await kept.waitFor();
+    assert.deepEqual(await drop(page.getByRole("heading", { name: storedAsk.title }), "outside.png"), [false, false]);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    assert.deepEqual(await drop(reply, "offline.png"), [false, false]);
+    await page.getByText("Photo not added", { exact: true }).waitFor();
+    assert.equal(await reply.inputValue(), "Keep this");
+    assert.equal(await kept.count(), 1);
+    assert.equal(await page.getByRole("button", { name: /Remove (outside|offline)/u }).count(), 0);
+  }));
+
+void test("a photo kept offline is refused aloud once when the ask was withdrawn", () =>
+  withPage(cameraAnswerPage, async page => {
+    const camera = await openAskCamera(page);
+    await page.evaluate(() => window.storyAsks!.disconnect());
+    await page.getByText("Operator asks unavailable").waitFor();
+    await camera.setFiles(askPhoto);
+    await page.getByRole("button", { name: "Remove photo.png" }).waitFor();
+    await page.evaluate(ask => {
+      window.storyAsks!.replace(ask);
+      window.storyAsks!.connect();
+    }, { ...storedAsk, status: "withdrawn" as const });
+    await page.getByText("withdrawn", { exact: true }).waitFor();
+    const notice = page.getByText("Photo not added", { exact: true });
+    assert.equal(await notice.count(), 1);
+  }));
+
+void test("an answered ask shows the saved images in their recorded order", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, status: "answered", answer: "Two pictures",
+    answerImages: ["second", "first"].map(id => ({ id, type: "png", sizeBytes: 8, state: "gone" })),
+  }] }, async page => {
+    await page.getByText("Two pictures", { exact: false }).waitFor();
+    const ids = await page.locator("[data-chat-sent-image]").evaluateAll(items => items.map(item => item.getAttribute("data-chat-sent-image")));
+    assert.deepEqual(ids, ["second", "first"]);
   }));
 
 const DEFINITION = "The file is still open.";
