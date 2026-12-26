@@ -3,15 +3,26 @@ import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } f
 import { GATEWAY_MOVE_LABEL, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerAvailable, teamClaudeCaPath, volumeLabelState } from "./model-gateway-install.ts";
-import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, foreignVolumeLine, leftoverDockerLine, removeContainer, removeVolume } from "./uninstall-docker.ts";
+import { dockerServerUnreachable, findRecordedContainer, foreignContainerLine, foreignVolumeLine, leftoverDockerLine, removeContainer, removeVolume, volumeGone } from "./uninstall-docker.ts";
+import { codexLoginPaths } from "./codex-lb-logins.ts";
+import type { KeptPath } from "./uninstall-state.ts";
 import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
+
+const CODEX_VOLUME = "codex-lb-data";
+
+/** Without its saved logins nobody can sign in to codex-lb's data again, so the file stays as long as that volume may. */
+export async function heldCodexLogins(cairnState: string, adapter: ModelGatewayDockerAdapter): Promise<KeptPath[]> {
+  const path = codexLoginPaths(cairnState).saved;
+  if (await entryAt(path) === undefined || await volumeGone(adapter, CODEX_VOLUME)) return [];
+  return [{ path, reason: `it holds the password for Docker volume ${CODEX_VOLUME}`, volume: CODEX_VOLUME }];
+}
 
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
 // from the pinned repository, at any tag, so a balancer from an older build is found too.
 const BALANCERS = [
   { image: MODEL_GATEWAY_IMAGES.claude.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.claude, `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`], volume: "teamclaude-data" },
-  { image: MODEL_GATEWAY_IMAGES.codex.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.codex], volume: "codex-lb-data" },
+  { image: MODEL_GATEWAY_IMAGES.codex.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.codex], volume: CODEX_VOLUME },
 ] as const;
 
 function cairnImage(image: string, reference: string): boolean {

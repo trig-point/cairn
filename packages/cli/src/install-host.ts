@@ -740,6 +740,7 @@ async function installGatewayAfterHostReadiness(request: HostInstallRequest, con
     rerunCommand: hostGatewayRerunCommand(request.nodeId, request.relayHostname),
     platform: context.platform,
     receipt: receiptSite(context.environment, context.platform, "model-gateway"),
+    writeOperations: context.writeOperations,
     record,
     ...(request.modelGatewayKinds === undefined ? {} : { balancers: request.modelGatewayKinds }),
     persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations).catch((cause: unknown) => {
