@@ -235,9 +235,7 @@ function rowHover(
   const pinned = context.pinnedMachines?.has(row.machine) === true;
   const options = { pinned, opensWithoutSession, machineName: context.machineNames.get(row.machine) ?? row.machine };
   const details = railRowHoverTitle(row, options);
-  const title = context.band === "narrow"
-    ? railRowHoverTitle(row, { ...options, name })
-    : details;
+  const title = railRowHoverTitle(row, { ...options, name });
   return { title, details };
 }
 
@@ -256,7 +254,7 @@ function renderRowName(
 ): React.JSX.Element {
   const nameClassName = `${extraClassName} fleet-rail__row-name`.trim();
   if (band !== "narrow") {
-    return <span className={nameClassName}>{name}</span>;
+    return <span className={nameClassName} title={name}>{name}</span>;
   }
   return (
     <>
@@ -314,9 +312,10 @@ function renderGroupSummary(
   rollup: ReturnType<typeof rollupGroup>,
   showQuietAge: boolean,
 ): React.JSX.Element {
+  const parts = getGroupSummaryParts(rollup, showQuietAge);
   return (
-    <span className="fleet-rail__summary">
-      {getGroupSummaryParts(rollup, showQuietAge).map((summaryPart) => (
+    <span className="fleet-rail__summary" title={parts.join(" · ")}>
+      {parts.map((summaryPart) => (
         <span className="fleet-rail__summary-part" key={summaryPart}>
           {summaryPart}
         </span>
@@ -480,9 +479,9 @@ function renderGroupRow(
         {groupRowBehavior.disabled && hover.details !== undefined
           ? <span className="fleet-rail__hidden-text">{hover.details}</span>
           : null}
+        {renderStuckSentence(group.orchestrator)}
         {showSummary ? renderGroupSummary(rollup, showQuietAge) : null}
       </span>
-      {renderStuckSentence(group.orchestrator)}
     </button>
   );
 
@@ -532,8 +531,8 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
         {renderGroupingCaution(lane)}
         {renderSharedConversation(lane, context)}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
+        {renderStuckSentence(lane)}
       </span>
-      {renderStuckSentence(lane)}
     </button>
   );
 
@@ -581,7 +580,7 @@ function renderGroup(
         ) : null}
       </div>
       {isExpanded && !emptyDirector ? (
-        <GroupLanes className="fleet-rail__lane-tree" id={groupDomId}>
+        <GroupLanes className={orchestrator === null ? "fleet-rail__lane-tree fleet-rail__lane-tree--unparented" : "fleet-rail__lane-tree"} id={groupDomId}>
           {childGroups.map((child) => renderGroup(child, expandedGroupIds, onGroupToggle, context, false))}
           {group.lanes.map((lane) => renderLaneRow(lane, context, group.orchestrator === null))}
         </GroupLanes>

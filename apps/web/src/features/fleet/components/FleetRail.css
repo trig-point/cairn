@@ -202,6 +202,10 @@
   padding-inline-start: calc(var(--spacing-2) + var(--fleet-rail-leading-slot, var(--fleet-rail-control-size) + var(--spacing-2)));
 }
 
+.fleet-rail__lane-tree--unparented {
+  --fleet-rail-leading-slot: 0px;
+}
+
 /* A standalone member has no group border beside its name. */
 .fleet-rail__unit:not(:has(> .fleet-rail__group)) {
   --fleet-rail-leading-slot: calc(var(--fleet-rail-control-size) + var(--spacing-2) + 1px);
@@ -249,22 +253,21 @@
 .fleet-rail__row-meta {
   min-width: 0;
   flex-basis: 100%;
-  flex-wrap: wrap;
 }
 
-/* Wrapping keeps long status text inside the row; right-aligned nowrap text overflows. */
-.fleet-rail__row-status {
-  display: inline-flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: baseline;
-  gap: var(--spacing-1);
+.fleet-rail__row-meta {
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-.fleet-rail__row-name {
+.fleet-rail__row-name,
+.fleet-rail__row-status,
+.fleet-rail__summary {
+  display: block;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fleet-rail__bypass-mark {
@@ -288,7 +291,6 @@
 }
 
 .fleet-rail__stuck-copy {
-  flex-basis: 100%;
   color: var(--color-caution);
   font-size: var(--step--1);
 }
@@ -317,7 +319,7 @@
 }
 
 .fleet-rail__summary {
-  flex-wrap: wrap;
+  flex: 1 1 0;
   color: var(--color-ink-3);
   font-size: var(--step--1);
 }
@@ -450,25 +452,6 @@
 .fleet-rail__resize-handle:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
-}
-
-.fleet-rail--narrow .fleet-rail__row-primary {
-  flex-wrap: nowrap;
-}
-
-.fleet-rail--narrow .fleet-rail__row-name {
-  flex: 1 1 auto;
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Keyboard focus is the only place a truncated name must reveal itself without a pointer. */
-.fleet-rail--narrow .fleet-rail__row:focus-visible .fleet-rail__row-name {
-  overflow: visible;
-  overflow-wrap: anywhere;
-  white-space: normal;
 }
 
 .fleet-rail--narrow .fleet-rail__lane-tree {
