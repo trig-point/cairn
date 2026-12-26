@@ -242,6 +242,6 @@ void test("a session command needs both capability reports and is never resent a
   fixture.bridge.callbacks.onClose({} as CloseEvent);
   assert.equal((await result).outcome, "unknown");
   fixture.bridge.callbacks.onOpen({} as Event, () => true, () => undefined);
-  assert.equal(fixture.sentPayloads.filter((payload) => JSON.parse(payload).sessionCommand === true).length, 1);
+  assert.equal(fixture.sentPayloads.filter((payload) => (JSON.parse(payload) as { sessionCommand?: unknown }).sessionCommand === true).length, 1);
   fixture.bridge.callbacks.onClose({} as CloseEvent);
 });
