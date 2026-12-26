@@ -1527,6 +1527,9 @@ void test("a manually started group member gets an ID in its saved place", async
   assert.deepEqual(rail.groups({ action: "replace", groups: [group] }), [rail.group("build", first, third)]);
   assert.deepEqual(rail.groups({ action: "replace", groups: [group, rail.group("spare", first)] }),
     [rail.group("build", third), rail.group("spare", first)]);
+  rail.list(bound(first, "registered-worker"), bound(third, "peer"), rawAgent("worker", { name: "worker" }));
+  assert.deepEqual(rail.groups({ action: "replace", groups: [group, rail.group("spare", first)] }),
+    [group, rail.group("spare", first)], "another row can take the former name");
 });
 
 void test("the previous host reads every group and ID from a record with name members", async context => {

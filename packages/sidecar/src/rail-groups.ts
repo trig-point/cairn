@@ -37,14 +37,19 @@ function serialize({ groups, memory }: Stored): string {
 }
 
 /** A page that has not seen a swap writes the old ID back; one that removes the agent sends neither ID. */
-function followSuccessors(incoming: Groups, stored: Stored): Groups {
+function followSuccessors(incoming: Groups, stored: Stored, feed: Feed): Groups {
   const current = new Set(stored.groups.flatMap(railMemberIds));
   const sent = new Set(incoming.flatMap(railMemberIds));
   const successors = new Map([...current].flatMap(id => (stored.memory.get(id)?.replaced ?? []).map(old => [old, id] as const)));
   const follow = (id: string) => {
     const successor = current.has(id) ? undefined : successors.get(id);
     if (successor === undefined) return id;
-    if (sent.has(successor)) return railMemberName(id) === undefined ? id : undefined;
+    if (sent.has(successor)) {
+      const name = railMemberName(id);
+      return name === undefined || feed.getRoster().some(({ nodeId, message }) =>
+        nodeId === name.nodeId && message.agentName === name.name && !message.cairnAgentId
+        && message.parentRef === undefined && message.parentLinksUnavailable !== true) ? id : undefined;
+    }
     sent.add(successor);
     return successor;
   };
@@ -186,7 +191,7 @@ export function createRailGroupsDisposition(
       }
       const groups = operation.action === "read" ? readStored(db).groups : updateStored(db, feed, stored =>
         operation.action === "replace"
-          ? { groups: followSuccessors(operation.groups, stored), memory: stored.memory }
+          ? { groups: followSuccessors(operation.groups, stored, feed), memory: stored.memory }
           : importGroups(db, stored, operation.groups)).groups;
       subscribers.add(context);
       context.send({ type: "fleet.rail-groups.snapshot", groups, requestId });
