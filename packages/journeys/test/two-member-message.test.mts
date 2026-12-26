@@ -16,6 +16,10 @@ import { WORK_CEILING_MS } from "../support/processes.mts";
 
 const publicOrigin = `https://${randomUUID()}.invalid`;
 const postTrigger = "Post the journey asks";
+const askTitle = "Choose";
+const askAgentReady = "Journey ask agent ready";
+const askPostFailure = "Ask post failed:";
+const readbackMarker = "Journey reply readback marker";
 const answerText = "First reply line\nSecond reply line\n\nLast reply line";
 const askSetupFile = "operator-asks-journey.json";
 type AskSetup = { configHome: string; nodeId: string; publicOrigin: string; ids: string[] };
@@ -86,16 +90,20 @@ async function runStandIn(): Promise<void> {
   if (askJourney) {
     process.stdin.setRawMode(true);
     process.stdout.write("\x1b[?2004h");
-    await respond("Journey ask agent ready");
+    await respond(askAgentReady);
     await readSubmittedPrompts(async (prompt) => {
       report("working");
       if (prompt.includes(postTrigger)) {
-        await postJourneyAsks(root, JSON.parse(await readFile(askSetup, "utf8")) as AskSetup);
+        try {
+          await postJourneyAsks(root, JSON.parse(await readFile(askSetup, "utf8")) as AskSetup);
+        } catch (error) {
+          console.log(`${askPostFailure} ${error instanceof Error ? error.message : String(error)}`);
+        }
       } else {
         // Draw the whole pasted turn, including blank lines, as Claude does above its composer.
         console.log(`❯ ${prompt.replaceAll("\n", "\n  ")}`);
       }
-      await respond("Journey ask agent ready");
+      await respond(askAgentReady);
     });
     return;
   }
@@ -231,11 +239,13 @@ async function postJourneyAsks(root: string, setup: AskSetup): Promise<void> {
   await writeFile(command, "echo Journey command ran");
   for (const id of setup.ids) {
     const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)),
-      "ask", "post", "--id", id, "--crew", "journey", "--title", "Choose", "--body-file", body,
+      "ask", "post", "--id", id, "--crew", "journey", "--title", askTitle, "--body-file", body,
       "--command-file", command, "--machine", setup.nodeId, "--folder", process.cwd()], {
       env: { ...process.env, XDG_CONFIG_HOME: setup.configHome }, encoding: "utf8", windowsHide: true,
     });
-    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    if (result.status !== 0) {
+      throw new Error(result.stderr.trim() || result.error?.message || `cairn ask post exited ${result.status}`);
+    }
     assert.equal(result.stdout.trim(), `${setup.publicOrigin}${OPERATOR_ASKS_PATH}/${id}`);
     console.log(`Posted ask ${id}`);
   }
@@ -268,6 +278,36 @@ async function paneText(client: PlaneClient, { nodeId, paneId }: Lane): Promise<
   const reply = await exchange(client, { type: "pane.recent.read", requestId: randomUUID(), nodeId, paneId });
   assert.ok(reply.type === "pane.recent" && reply.nodeId === nodeId && reply.paneId === paneId, JSON.stringify(reply));
   return reply.text.replace(/^ {2}/gmu, "");
+}
+
+async function waitForPaneText(client: PlaneClient, lane: Lane, marker: string, reportPostFailure = false): Promise<string> {
+  let lastText = "";
+  try {
+    for (;;) {
+      lastText = await paneText(client, lane);
+      if (reportPostFailure) {
+        const failure = lastText.indexOf(askPostFailure);
+        if (failure !== -1) throw new Error(lastText.slice(failure).split(`\n${askAgentReady}`, 1)[0]);
+      }
+      if (lastText.includes(marker)) return lastText;
+    }
+  } catch (error) {
+    throw new Error(`Pane ${lane.nodeId}/${lane.paneId} did not show ${marker}:\n${lastText}`, { cause: error });
+  }
+}
+
+async function readAfterMarker(client: PlaneClient, lane: Lane): Promise<string> {
+  client.send({ type: "session.prompt", requestId: randomUUID(), nodeId: lane.nodeId, sessionId: lane.sessionId,
+    occurrenceId: lane.occurrenceId, epoch: 1, takeover: true, prompt: readbackMarker });
+  return waitForPaneText(client, lane, readbackMarker);
+}
+
+const askHeading = (id: string): string => `Operator answer to "${askTitle}" (ask ${id}):`;
+
+function askTurns(text: string, id: string): string[] {
+  const heading = askHeading(id);
+  return text.split(`\n${heading}\n`).slice(1).map(afterHeading =>
+    `${heading}\n${afterHeading.split(`\n${askAgentReady}`, 1)[0]}`);
 }
 
 async function refuseAskActions(client: PlaneClient, id: string, updatedAt: string, runRefusal: string) {
@@ -368,7 +408,7 @@ if (process.argv.includes("--version")) {
       operator.send({ type: "session.prompt", requestId: "post-journey-asks", nodeId, sessionId: lane.sessionId,
         occurrenceId: lane.occurrenceId, epoch: 1, takeover: true, prompt: postTrigger });
       for (const askId of [id, goneId]) {
-        while (!(await paneText(operator, lane)).includes(`Posted ask ${askId}`)) harness.signal.throwIfAborted();
+        await waitForPaneText(operator, lane, `Posted ask ${askId}`, true);
       }
       const open = await askDetail(operator, { action: "get", id });
       assert.equal(open.deliveryPane, lane.paneId);
@@ -395,13 +435,14 @@ if (process.argv.includes("--version")) {
       console.log("ASK lane and service refused for answer and run, ask open, terminal list empty");
       await askDetail(operator, { action: "answer", id, updatedAt: open.updatedAt, answer: answerText });
       const delivered = await settledAsk(operator, id);
-      const receivedText = await paneText(operator, lane);
-      const exactCount = receivedText.split(answerText).length - 1;
-      const controlText = await paneText(operator, control);
-      assert.ok(answerText.split("\n").filter(Boolean).every(line => !controlText.includes(line)), "Reply text reached the control pane");
-      console.log(`ASK receipt posting-pane=${lane.nodeId}/${lane.paneId} matches=${exactCount} control-pane=${control.nodeId}/${control.paneId} delivery=${delivered.delivery ?? "missing"}`);
-      assert.deepEqual({ exactCount, delivery: delivered.delivery }, { exactCount: 1, delivery: "delivered" },
-        `Posting pane:\n${receivedText.split("\n").slice(-20).join("\n")}`);
+      const [receivedText, controlText] = await Promise.all([readAfterMarker(operator, lane), readAfterMarker(operator, control)]);
+      const turns = askTurns(receivedText, id);
+      const expected = `${askHeading(id)}\n\n${answerText}`;
+      assert.deepEqual(askTurns(controlText, id), [], `Control pane:\n${controlText}`);
+      assert.ok(answerText.split("\n").filter(Boolean).every(line => !controlText.includes(line)), `Control pane:\n${controlText}`);
+      console.log(`ASK receipt posting-pane=${lane.nodeId}/${lane.paneId} turns=${turns.length} control-pane=${control.nodeId}/${control.paneId} delivery=${delivered.delivery ?? "missing"}`);
+      assert.deepEqual({ turns, delivery: delivered.delivery }, { turns: [expected], delivery: "delivered" },
+        `Posting pane:\n${receivedText}`);
       assert.equal(delivered.status, "answered");
       assert.equal(delivered.answer, answerText);
 
