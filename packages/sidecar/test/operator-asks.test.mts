@@ -1379,7 +1379,7 @@ void test("CAI-6822: an ask post is refused for a folder its machine does not re
   const disposition = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true, undefined, undefined,
     () => true, undefined, {}, (nodeId, folder) => { checked.push(`${nodeId} ${folder}`); return answer; });
   context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
-  const lane = { version: PROTOCOL_VERSION_MAX, laneNodeId: "m5", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  const lane = { version: PROTOCOL_VERSION_MAX, laneNodeId: "member-a", laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
   const send = async (operation: AskOperation) => {
     const sent: ServerMessage[] = [];
     await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
@@ -1389,7 +1389,7 @@ void test("CAI-6822: an ask post is refused for a folder its machine does not re
     assert.ok(reply?.type === "operator.ask.result" && reply.result.kind === "detail");
     return reply.result.folderUnchecked === true ? "stored, unchecked" : "stored";
   };
-  const command = { nodeId: "m1", folder: "C:/Program Files/Git/srv/repo", text: "git push" };
+  const command = { nodeId: "member-b", folder: "C:/Program Files/Git/srv/repo", text: "git push" };
   const post = (id: string, extra: object = { command }) => ({ action: "post" as const, id, crew: "build", title: "Push?", body: "Run it.", options: [], ...extra });
   const id = randomUUID();
   assert.equal(await send(post(id)), "Folder is invalid: C:/Program Files/Git/srv/repo");
@@ -1399,7 +1399,7 @@ void test("CAI-6822: an ask post is refused for a folder its machine does not re
   answer = Promise.resolve("invalid");
   assert.equal(await send(post(id)), "stored", "the same post gives the same ask");
   assert.equal(await send(post(randomUUID(), {})), "stored", "an ask without a command");
-  assert.deepEqual(checked, ["m1 C:/Program Files/Git/srv/repo", "m1 C:/Program Files/Git/srv/repo"]);
+  assert.deepEqual(checked, ["member-b C:/Program Files/Git/srv/repo", "member-b C:/Program Files/Git/srv/repo"]);
 
   // The same post can be stored while this one still waits for the machine.
   const held = Promise.withResolvers<"invalid">();
