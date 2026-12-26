@@ -192,7 +192,7 @@ void test("a new Codex gateway host gets both Codex usage settings with the path
   const written = JSON.parse(planned!.configText) as CairnConfigInput;
   configSchema.parse(written);
   assert.deepEqual(settings({ config: written }), added);
-  assert.equal(planned!.codexUsageAdded, true);
+  assert.equal(planned!.codexUsageAdded, "connector.providerUsage.codex and sidecar.providerUsage.codex");
   assert.deepEqual(await readdir(home, { recursive: true }), before);
 });
 
@@ -228,7 +228,7 @@ for (const [name, change] of [
   const rerun = await planRequest(request);
   assert.deepEqual(rerun.problems, []);
   assert.deepEqual(settings(rerun.planned!), settings({ config: kept }));
-  assert.equal(rerun.planned!.codexUsageAdded, false);
+  assert.equal(rerun.planned!.codexUsageAdded, undefined);
   assert.deepEqual(listings, []);
 });
 
@@ -256,14 +256,52 @@ for (const [name, sidecar, connector] of [
   assert.deepEqual(settings(planned!), { ...NO_SETTINGS, ...sidecar, connector: "providerUsage" in connector ? connector.providerUsage : undefined });
 });
 
-void test("a gateway without Codex, or on another machine, gets no Codex usage settings", async (context) => {
-  const { listings, planRequest, request, settings } = await codexGatewayPlans(context);
+/** The same gateway on a member. */
+function onMember(request: HostInstallRequest): HostInstallRequest {
   const elsewhere = { ...request, modelGatewayMachine: "gateway" };
   delete elsewhere.modelGateway;
-  for (const other of [{ ...request, modelGatewayKinds: ["claude"] }, elsewhere] satisfies HostInstallRequest[]) {
+  return elsewhere;
+}
+
+void test("a gateway without Codex, here or on a member, gets no Codex usage settings", async (context) => {
+  const { listings, planRequest, request, settings } = await codexGatewayPlans(context);
+  for (const other of [{ ...request, modelGatewayKinds: ["claude"] }, { ...onMember(request), modelGatewayKinds: ["claude"] }] satisfies HostInstallRequest[]) {
     const { planned, problems } = await planRequest(other);
     assert.deepEqual(problems, []);
     assert.deepEqual(settings(planned!), NO_SETTINGS);
   }
   assert.deepEqual(listings, []);
+});
+
+const MANAGED = { codex: { mode: "managed" } } as const;
+for (const [name, saved, expected] of [
+  ["left alone", MANAGED, MANAGED],
+  ["removed", undefined, undefined],
+  ["turned off", { codex: { mode: "off" } }, { codex: { mode: "off" } }],
+] as const) void test(`CAI-6954 the host reads a new Codex gateway on a member through it, and a rerun keeps the setting ${name}`, async (context) => {
+  const { listings, planRequest, request, save, settings } = await codexGatewayPlans(context);
+  const { planned, problems } = await planRequest(onMember(request));
+  assert.deepEqual(problems, []);
+  assert.deepEqual([settings(planned!), planned!.codexUsageAdded], [{ providerUsage: MANAGED, connector: undefined }, "sidecar.providerUsage.codex"]);
+  await save(planned!, { ...planned!.config, sidecar: { ...planned!.config.sidecar, providerUsage: saved } });
+  const rerun = await planRequest(onMember(request));
+  assert.deepEqual([rerun.problems, settings(rerun.planned!).providerUsage, rerun.planned!.codexUsageAdded], [[], expected, undefined]);
+  // The host cannot see the member's Docker.
+  assert.deepEqual(listings, []);
+});
+
+void test("CAI-6954 a Codex gateway that moves from a member to this host gets the reader it needs here", async (context) => {
+  const { planRequest, request, save, settings, added } = await codexGatewayPlans(context);
+  const { planned } = await planRequest(onMember(request));
+  await save(planned!, planned!.config);
+  const moved = await planRequest({ ...request, overwrite: true });
+  assert.deepEqual([moved.problems, settings(moved.planned!), moved.planned!.codexUsageAdded], [[], added, "connector.providerUsage.codex"]);
+});
+
+void test("CAI-6954 a host whose usage setting is a person's own keeps it when a member becomes the Codex gateway", async (context) => {
+  const { ownLogins, planRequest, request, save, settings } = await codexGatewayPlans(context);
+  const older = await ownLogins(), providerUsage = { codex: { mode: "explicit", nodeId: "other" } } as const;
+  await save(older, { ...older.config, sidecar: { ...older.config.sidecar, providerUsage } });
+  const { planned, problems } = await planRequest(onMember(request));
+  assert.deepEqual([problems, settings(planned!), planned!.codexUsageAdded], [[], { providerUsage, connector: undefined }, undefined]);
 });
