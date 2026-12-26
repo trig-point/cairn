@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isResumeSessionId, paidKeyName, RESUME_SESSION_ID_PATTERN } from "@cairn/contract";
+import { paidConversationCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import { writeFileDurably } from "./durable-write.ts";
 
 export type LaunchAccount = string | null;
@@ -12,7 +13,8 @@ export function paidConversationsPath(stateRoot: string): string {
   return join(stateRoot, "paid-sessions");
 }
 
-export function paidAccount(folder: string | undefined, sessionId: string): LaunchAccount {
+/** For marks, lists and refusals. A launch takes its account from `paidStartAccount` alone. */
+export function recordedPaidKey(folder: string | undefined, sessionId: string): LaunchAccount {
   if (folder === undefined || !isResumeSessionId(sessionId)) return null;
   const path = join(folder, sessionId);
   let name: string;
@@ -24,6 +26,35 @@ export function paidAccount(folder: string | undefined, sessionId: string): Laun
   }
   if (!paidKeyName.safeParse(name).success) throw new Error(`${path} holds no paid key name`);
   return name;
+}
+
+export class PaidStartRefusal extends Error {
+  /** Null where the conversation is on no paid key; undefined where its record cannot be read. */
+  public readonly recorded: LaunchAccount | undefined;
+  public readonly refusal: StartRefusalCause;
+
+  public constructor(refusal: StartRefusalCause, recorded: LaunchAccount | undefined, options?: ErrorOptions) {
+    super(refusal, options);
+    this.refusal = refusal;
+    this.recorded = recorded;
+  }
+}
+
+/**
+ * The account of a start, and the only way a record becomes one: a resumed conversation's recorded key
+ * has to be the key that was named. Refused where they differ in any way, or the record cannot be read.
+ */
+export function paidStartAccount(folder: string | undefined, sessionId: string | undefined, named: string | undefined): LaunchAccount {
+  if (sessionId === undefined) return named ?? null;
+  let recorded: LaunchAccount;
+  try {
+    recorded = recordedPaidKey(folder, sessionId);
+  } catch (error: unknown) {
+    throw new PaidStartRefusal("The paid record for this conversation cannot be read.", undefined, { cause: error });
+  }
+  if (recorded === (named ?? null)) return recorded;
+  throw new PaidStartRefusal(recorded === null ? "This conversation does not run on that paid key."
+    : paidConversationCause(recorded), recorded);
 }
 
 /** Codex has no hook: its session is put on the list before its pane starts. */
