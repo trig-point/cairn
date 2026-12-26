@@ -71,10 +71,10 @@ function pane() {
 void test("a cleared agent's conversation is recorded on its route before Herdr hears of it", async () => {
   const { sync, list, cleared } = pane();
   // The listed conversation has its route remembered too.
-  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${FIRST}`]);
   assert.equal(sync.proven("term-1", FIRST), true);
   cleared();
-  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
   assert.equal(sync.proven("term-1", SECOND), true);
   assert.equal(sync.proven("term-1", FIRST), false);
 });
@@ -108,7 +108,7 @@ void test("an unsaved conversation is reported only at a later status change tha
   await list();
   state.saved = false;
   cleared();
-  assert.deepEqual(await list(), ["read"]);
+  assert.deepEqual(await list(), ["read", "refresh"]);
   assert.deepEqual(await list(), [], "not looked at again on every list");
   sync.statusChanged("w1:p1");
   assert.deepEqual(await list(), ["read"], "the first message's status change can still find no step");
@@ -138,7 +138,7 @@ void test("a lock reading that throws is made again on the next list", async () 
   state.lockReadThrows = true;
   assert.deepEqual(await list(), ["read"]);
   state.lockReadThrows = false;
-  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
 
 void test("no lock, a failed reading, a changed process and an unrouted agy report nothing", async () => {
@@ -174,7 +174,7 @@ void test("a busy database has the pane looked at again", async () => {
   await list();
   state.busy = true;
   cleared();
-  assert.deepEqual(await list(), ["read"]);
+  assert.deepEqual(await list(), ["read", "refresh"]);
   state.busy = false;
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
@@ -184,7 +184,7 @@ void test("a new daemon generation drops the lock proofs and pane states", async
   await list();
   sync.reset();
   assert.equal(sync.proven("term-1", FIRST), false);
-  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${FIRST}`]);
 });
 
 void test("a pane listed as agy with no agy in front stops being looked at", async () => {
@@ -218,7 +218,7 @@ void test("a lock reading that keeps failing is diagnosed once", async () => {
 void test("a listed conversation whose route could not be recorded is asked again", async () => {
   const { state, sync, list } = pane();
   state.routed = false;
-  assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${FIRST}`]);
   state.routed = true;
   sync.statusChanged("w1:p1");
   assert.deepEqual(await list(), ["read", `record ${FIRST}`]);
@@ -232,7 +232,7 @@ void test("a report Herdr ignored is sent again on the next list", async () => {
   await list();
   cleared();
   state.takes = false;
-  assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`]);
+  assert.deepEqual(await list(), ["read", "refresh", `record ${SECOND}`, `report ${SECOND}`]);
   state.takes = true;
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
@@ -272,4 +272,53 @@ void test("the stamp changes for a new lock file and for a resume that only rewr
   } finally {
     await rm(geminiHome, { recursive: true, force: true });
   }
+});
+
+void test("a fresh list is asked for as soon as the held conversation changes, reported or not", async () => {
+  for (const [name, set] of [["first read", {}], ["unsaved", { saved: false }], ["refused", { routed: false }]] as const) {
+    const { state, list, cleared } = pane();
+    if (name !== "first read") { await list(); cleared(); Object.assign(state, set); }
+    assert.deepEqual((await list()).slice(0, 2), ["read", "refresh"], name);
+  }
+});
+
+void test("an agy in front that holds no conversation is told apart from one not read", async () => {
+  const { state, sync, list } = pane();
+  state.held = "none";
+  const told: (string | null | undefined)[] = [];
+  for (let reading = 0; reading < 5; reading += 1) {
+    await list();
+    told.push(sync.heldNow().get("term-1"));
+  }
+  assert.deepEqual(told, [undefined, undefined, undefined, undefined, null]);
+});
+
+void test("a read that fails says nothing to the record, and keeps the proof", async () => {
+  for (const [row, fail] of [["locks", { lockReadThrows: true }], ["unknown", { held: "unknown" as const }]] as const) {
+    const { state, sync, list } = pane();
+    await list();
+    Object.assign(state, fail);
+    state.folder += 1;
+    await list();
+    assert.deepEqual([sync.heldNow().has("term-1"), sync.proven("term-1", FIRST), sync.lastHeld("term-1")], [false, true, FIRST], row);
+    Object.assign(state, { lockReadThrows: false, held: { conversation: FIRST } });
+    await list();
+    assert.equal(sync.heldNow().get("term-1"), FIRST, row);
+  }
+});
+
+void test("an agy resumed by hand after a quit is read again when its first reading holds nothing", async () => {
+  const { state, sync, list } = pane();
+  await list();
+  state.inFront = false;
+  sync.statusChanged("w1:p1");
+  await list();
+  Object.assign(state, { inFront: true, held: "none" });
+  sync.statusChanged("w1:p1");
+  await list();
+  assert.equal(sync.heldNow().get("term-1"), null);
+  // The lock appears, and nothing else happens in the pane.
+  state.held = { conversation: FIRST };
+  await list();
+  assert.equal(sync.heldNow().get("term-1"), FIRST);
 });
