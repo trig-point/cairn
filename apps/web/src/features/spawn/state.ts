@@ -1,4 +1,6 @@
 import {
+  RECENT_FOLDERS_LIMIT,
+  recentFolderKey,
   UNLINKABLE_PARENT_REASON,
   advanceActionStage,
   isGroupLeader,
@@ -12,6 +14,7 @@ import {
   type ErrorMessage,
   type FleetGroupableAgent,
   type RecentClosedLane,
+  type RecentLaneHistory,
   type SavedLaneTemplate,
   type ServerMessage,
 } from "@cairn/contract";
@@ -298,6 +301,34 @@ export function spawnDraftFromDeepLink(
       ? {}
       : { parentAgentId: link.parent, parentNodeId: link.parentMachine ?? null }),
   };
+}
+
+export function recentLanesView(query: Readonly<{
+  data: RecentLaneHistory | undefined; isError: boolean; isFetching: boolean; isPending: boolean;
+}>) {
+  return {
+    lanes: query.data?.lanes,
+    folders: query.isError ? undefined : query.data?.folders,
+    isLoading: query.isPending || query.isFetching,
+    isError: query.isError,
+  };
+}
+
+export function recentFolderChoices(
+  machine: string,
+  folders: RecentLaneHistory["folders"],
+  agents: readonly Pick<AgentRow, "machine" | "cwd">[],
+): string[] {
+  if (folders === undefined) return [];
+  const ranked = Object.hasOwn(folders, machine) ? folders[machine] ?? [] : [];
+  const paths = new Map(ranked.map((path) => [recentFolderKey(path), path]));
+  for (const agent of agents) {
+    if (paths.size >= RECENT_FOLDERS_LIMIT) break;
+    if (agent.machine !== machine || !agent.cwd) continue;
+    const key = recentFolderKey(agent.cwd);
+    if (!paths.has(key)) paths.set(key, agent.cwd);
+  }
+  return [...paths.values()];
 }
 
 export function recentLanesRefreshKey(

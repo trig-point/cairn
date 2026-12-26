@@ -12,6 +12,9 @@ import {
   filterKeyAction,
   folderFilterView,
   initialDirectoryPickerState,
+  chooseRecentFolder,
+  directoryResolutionError,
+  visibleRecentFolders,
 } from "../src/features/spawn/picker-state.ts";
 
 // Test contract corrected because: the picker no longer keeps a listing history stack. CAI-1888
@@ -134,4 +137,33 @@ void test("keys do nothing while an input method is composing", () => {
   assert.deepEqual(press("ArrowDown", false), { type: "highlight", step: 1, paths: ["Developer"] });
   assert.equal(press("Enter", true), null);
   assert.equal(press("ArrowDown", true), null);
+});
+
+void test("recent folders show only with an empty picker input", () => {
+  const folders = ["/work/recent"];
+  assert.deepEqual(visibleRecentFolders("", folders), folders);
+  assert.deepEqual(visibleRecentFolders("recent", folders), []);
+  assert.deepEqual(visibleRecentFolders("/work/", folders), []);
+  assert.deepEqual(visibleRecentFolders("", []), []);
+});
+
+void test("a recent folder fills the field before validation answers", () => {
+  const checkedPaths: string[] = [];
+  let field = "";
+  chooseRecentFolder(" /work/project ", path => { field = path; }, path => {
+    assert.equal(field, path);
+    checkedPaths.push(path);
+  });
+  assert.equal(field, "/work/project");
+  assert.deepEqual(checkedPaths, ["/work/project"]);
+});
+
+void test("a folder check shows refusals only while its path is still in the field", () => {
+  const missing = "Folder not found: /work/bad";
+  const outside = "The directory is outside the machine spawn root.";
+  assert.equal(directoryResolutionError("validate", "/work/bad", " /work/bad ", missing), missing);
+  assert.equal(directoryResolutionError("validate", "/work/bad", "/work/good", missing), null);
+  assert.equal(directoryResolutionError("validate", "/work/outside", "/work/good", outside), null);
+  assert.equal(directoryResolutionError("validate", undefined, "/work/good", outside), null);
+  assert.equal(directoryResolutionError("open", "/work/outside", "/work/good", outside), outside);
 });
