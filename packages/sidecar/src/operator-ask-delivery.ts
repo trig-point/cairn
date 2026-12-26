@@ -87,8 +87,9 @@ function planAnswer(feed: AskFeed, ask: Parameters<AskDelivery["plan"]>[0], desi
   const director = copyToDirector ? directorStatus(feed, designation) : undefined;
   const directorMachine = designation?.ref.node;
   const directorTarget = director?.target;
-  const sameRecipient = destination !== undefined && directorMachine === machine
-    && directorTarget?.sessionId === destination.sessionId;
+  const sameRecipient = directorTarget !== undefined && destination !== undefined && directorMachine === machine
+    && (directorTarget.sessionId === destination.sessionId
+      || (destination.cairnAgentId !== undefined && directorTarget.cairnAgentId === destination.cairnAgentId));
   return {
     target: destination ?? target,
     ...(destination === undefined ? {
@@ -146,6 +147,7 @@ export function askAnswerDelivery(
     const ownerId = randomUUID();
     let epoch: number | undefined;
     let mayHaveTyped = false;
+    let finished = false;
     const releaseLease = () => {
       if (epoch !== undefined) leases.release(key, ownerId, epoch, requestId);
       epoch = undefined;
@@ -160,6 +162,7 @@ export function askAnswerDelivery(
       const pending = input.handleClientMessage({
         type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: 1,
         prompt: `${heading}\n\n${ask.answer}`,
+        ...(ask.attachments === undefined ? {} : { attachments: ask.attachments }),
       }, ownerId, () => onLateDelivery({ ...destination, delivery: "delivered" }), undefined, lifetime, "operator", () => {
         if (targetPresent()) {
           // The chat tab takes the lease back on its next send.
@@ -171,7 +174,9 @@ export function askAnswerDelivery(
         }
         return { type: "error", requestId, code: "no-lease", message: "Posting pane unavailable" };
       }, undefined, () => {
-        if (lifetime.aborted && mayHaveTyped) onLateDelivery({ ...destination, delivery: "not-delivered" });
+        if ((lifetime.aborted || (finished && ask.attachments !== undefined)) && mayHaveTyped) {
+          onLateDelivery({ ...destination, delivery: "not-delivered", deliveryReason: "Prompt refused before typing" });
+        }
         mayHaveTyped = false;
       }, {
         current,
@@ -186,8 +191,15 @@ export function askAnswerDelivery(
         },
       });
       const result = await pending;
-      if (result.type === "prompt.delivered" || result.type === "prompt.accepted") {
+      finished = true;
+      if (result.type === "prompt.delivered" || (ask.attachments === undefined && result.type === "prompt.accepted")) {
         return { ...destination, delivery: "delivered" } as const;
+      }
+      if (ask.attachments !== undefined) {
+        if (mayHaveTyped) return { ...destination, delivery: "unconfirmed", deliveryReason: "Image submission unconfirmed" } as const;
+        const reason = result.type === "error" && (result.code === "operator-session-required" || result.message === "This machine can't take images yet.")
+          ? result.message : "Prompt refused before typing";
+        return { ...destination, delivery: "not-delivered", deliveryReason: reason } as const;
       }
       return mayHaveTyped ? { ...destination, delivery: "unconfirmed" } as const
         : { ...destination, delivery: "not-delivered", deliveryReason: "Prompt refused" } as const;
@@ -220,20 +232,32 @@ export function askAnswerDelivery(
       const bound = bindTarget(feed, nodeId, target);
       return bound && { target: bound, githubRepo: checkedRepository(target.githubRepo) };
     },
-    async send(ask, lifetime, _manualRetry, saveRetryState, onLateDelivery, rebind) {
+    async send(ask, lifetime, manualRetry, saveRetryState, onLateDelivery, rebind) {
       const { recipientMachine: machine, recipientTarget: recipient, director } = ask;
-      const unavailable = () => unavailableTarget(feed, machine, director, recipient.occurrenceId, lifetime);
+      let effective = recipient;
+      const unavailable = () => unavailableTarget(feed, machine, director, effective.occurrenceId, lifetime);
       // A queued answer is authorized for the launch recorded when it was planned.
-      const original = recipient.occurrenceId === undefined ? undefined : activeTarget(feed, machine, recipient, recipient.occurrenceId);
+      const imageRetry = manualRetry && ask.attachments !== undefined;
+      if (imageRetry && feed.rosterGenerationFor(machine) === undefined) return unavailable();
+      if (imageRetry && recipient.cairnAgentId !== undefined && activeTarget(feed, machine, recipient, recipient.occurrenceId) === undefined) {
+        const matches = feed.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
+          nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
+        const match = matches.length === 1 ? matches[0]?.message : undefined;
+        if (match !== undefined && match.sessionId !== recipient.sessionId) {
+          return { delivery: "not-delivered", deliveryReason: director ? "Director conversation changed" : "Asking conversation changed", retryableDelivery: false };
+        }
+        if (match !== undefined) effective = bindTarget(feed, machine, match) ?? recipient;
+      }
+      const original = effective.occurrenceId === undefined ? undefined : activeTarget(feed, machine, effective, effective.occurrenceId);
       if (original === undefined) return unavailable();
       if (!hasEmptyPromptRecognizer(original.agentKind)) {
         return { delivery: "not-delivered", deliveryReason: `Answer delivery is not supported for ${original.agentKind ?? "this agent"}` };
       }
       const current = () => !lifetime.aborted
-        && activeTarget(feed, machine, recipient, original.occurrenceId)?.paneId === original.paneId && rebind(currentOwner(ask.machine));
+        && activeTarget(feed, machine, effective, original.occurrenceId)?.paneId === original.paneId && rebind(currentOwner(ask.machine));
       if (!current() || !saveRetryState("sending")) return settleGone({ delivery: "not-delivered" }, unavailable);
       // Typed at once, busy or idle: the agent holds a mid-turn message and reads it when its turn ends.
-      return settleGone(await attempt(ask, original, lifetime, current, saveRetryState, onLateDelivery), unavailable);
+      return settleGone(await attempt({ ...ask, recipientTarget: effective }, original, lifetime, current, saveRetryState, onLateDelivery), unavailable);
     },
   };
 }

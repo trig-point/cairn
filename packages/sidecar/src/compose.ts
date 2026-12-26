@@ -37,7 +37,7 @@ import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
 import { createAgentRolesDisposition, SenderIdentityStore, storedRoleLookup } from "./sender-identity.ts";
-import { SentImageStore } from "./sent-images.ts";
+import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
@@ -1788,7 +1788,8 @@ async function composeStartedSidecar(
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder);
+    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder,
+    { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
@@ -2100,7 +2101,7 @@ async function composeStartedSidecar(
       saveRepositoryLayout: async (repository, layout) => await repositoryMaps?.setLayout(repository, layout) ?? "unavailable",
       onboardingStarts,
       linearTickets: { lookUp: trackedWork.lookUpTicket, diagnostics },
-      sentImages: { read: async imageId => await sentImages?.read(imageId), diagnostics },
+      sentImages: { read: hostedImageReader(asks, sentImages), diagnostics },
       githubPullRequests: { lookUp: lookUpPullRequest, diagnostics },
       githubCommits: { lookUp: lookUpCommit, diagnostics },
       onConnection: (connection) => router.onConnection(connection),
@@ -2225,6 +2226,10 @@ async function composeStartedSidecar(
       return closePromise;
     },
   };
+}
+
+function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent: SentImageStore | undefined) {
+  return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
 }
 
 function composedSentImages(
