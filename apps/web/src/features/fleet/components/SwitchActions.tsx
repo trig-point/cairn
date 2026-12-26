@@ -1,8 +1,8 @@
-import type { AgentSwitch } from "@cairn/contract";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useContext } from "react";
 
 import type { SwitchAct } from "../../../shared/fleet/agent-restarts.ts";
+import type { RowSwitch } from "../../../shared/fleet/model.ts";
 import { switchLine, switchTooltip } from "../switchWords.ts";
 import { askRestarts, AgentRestartsContext, notBackKey } from "./agentRestartsContext.ts";
 import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
@@ -10,7 +10,7 @@ import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
 /** One saved switch: its line, then Start and Cancel. A closed one is dismissed by cancelling it. */
 export function SavedSwitch({ nodeId, saved, paneGone = false, children }: {
   nodeId: string;
-  saved: AgentSwitch;
+  saved: RowSwitch;
   paneGone?: boolean;
   /** Stands between the line and the buttons while no switch is under way. */
   children?: React.ReactNode;
@@ -38,7 +38,7 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, children }: {
     },
   });
   // From the tap to the answer the row reads as switching, not as still stopped.
-  const shown: AgentSwitch = action.isPending && action.variables === "start"
+  const shown: RowSwitch = action.isPending && action.variables === "start"
     ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting" } : saved;
   const line = switchLine(shown, paneGone);
   if (line === undefined) return null;

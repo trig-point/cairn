@@ -1,6 +1,6 @@
-import type { AgentSwitch, AgentSwitchReason } from "@cairn/contract";
+import type { AgentSwitchReason } from "@cairn/contract";
 
-import type { AgentRow } from "../../shared/fleet/model.ts";
+import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 
 /** The machine's own words that may reach a row, and how a person reads them. */
 const DETAIL_WORDS: ReadonlyMap<string, string> = new Map([
@@ -25,7 +25,7 @@ const DETAIL_WORDS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** A detail this page does not know, for the line's tooltip only. */
-export const switchTooltip = ({ reason, detail }: AgentSwitch): string | undefined =>
+export const switchTooltip = ({ reason, detail }: RowSwitch): string | undefined =>
   reason === "start-refused" && detail !== undefined && !DETAIL_WORDS.has(detail) ? detail : undefined;
 
 function reasonWords(reason: AgentSwitchReason | undefined, detail: string | undefined): string | undefined {
@@ -44,7 +44,7 @@ function reasonWords(reason: AgentSwitchReason | undefined, detail: string | und
 }
 
 /** The row's one line about a saved switch, or nothing once it is done or cancelled. */
-export function switchLine({ state, permissionMode, reason, detail }: AgentSwitch, paneGone = false): string | undefined {
+export function switchLine({ state, permissionMode, reason, detail }: RowSwitch, paneGone = false): string | undefined {
   if (state === "switched") return undefined;
   if (state === "waiting" || state === "starting") return `Switching to ${permissionMode}`;
   const why = reasonWords(paneGone && state === "stopped" ? "no-home-pane" : reason, detail);
@@ -54,7 +54,7 @@ export function switchLine({ state, permissionMode, reason, detail }: AgentSwitc
 }
 
 /** A switch that can still take effect, or still waits for the person. */
-export const isOpenSwitch = (saved: AgentSwitch | undefined): boolean =>
+export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
   saved !== undefined && saved.state !== "closed" && saved.state !== "switched";
 
 /** What a switch ends besides the turn, said before the click. */
