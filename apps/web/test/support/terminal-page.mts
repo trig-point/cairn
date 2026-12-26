@@ -21,6 +21,7 @@ declare global {
       closed: () => number;
       asked: () => boolean;
       drop: () => void;
+      join: () => void;
       reconnect: () => void;
       machine: (fields: Partial<MachineFeed>) => void;
       emit: (message: Record<string, unknown>) => void;
@@ -49,6 +50,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       createPageStory: typeof import("../../src/app/pages/storySupport.tsx").createPageStory;
     }>;
     const { storySendTransport, answeringRecentTransport } = await load("/src/app/pages/storySupport.tsx") as typeof import("../../src/app/pages/storySupport.tsx");
+    const { JoinDialog } = await load("/src/app/components/JoinDialog.tsx") as typeof import("../../src/app/components/JoinDialog.tsx");
     const { KillStateStore } = await load("/src/features/kill/state.ts") as typeof import("../../src/features/kill/state.ts");
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../../src/shared/fleet/fixtureSource.ts");
@@ -81,6 +83,13 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         const snapshot = createFixtureSnapshot("allLive");
         source.push({ ...snapshot, agents: snapshot.agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }),
           ...(row.sessionId === "session-invoice-retry" ? { assignment: questionId === null ? "working" as const : "question" as const, questionId } : {}) })) });
+      },
+      join: () => {
+        const seen = "2026-11-01T12:00:00.000Z";
+        source.push({ ...source.snapshot(), joinRequests: { state: "ready", requests: [{
+          requestId: "a".repeat(32), nodeId: "new-node", machineName: "New Machine", os: "darwin",
+          comparisonValue: "0123-4567-89ab-cdef", firstSeen: seen, lastSeen: seen,
+        }] } });
       },
       reconnect: () => { transport.disconnect(); transport.connect(); },
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
@@ -129,7 +138,11 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         sent.push({ type: "agent.paste", requestId: "", input });
         return true;
       } },
-    })));
+    }), createElement(JoinDialog, { source, answerJoin: (requestId, decision) => {
+      sent.push({ type: "fleet.join.answer", requestId, decision });
+      source.push({ ...source.snapshot(), joinRequests: { state: "ready", requests: [] } });
+      return true;
+    } })));
   }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
