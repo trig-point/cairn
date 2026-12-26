@@ -510,7 +510,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Starts after 7.54. The merged 7.54 runs once with a real Claude Code, a made-up key and a stand-in upstream, on macOS and on Windows.
 
-- [ ] 7.55 The start page offers paid keys and shows a conversation's saved one (CAI-7070)
+- [x] 7.55 The start page offers paid keys and shows a conversation's saved one (CAI-7070)
 
   Starts after 7.40. The account field, locked on the saved key of a listed resume and open on "Subscriptions" for one the list doesn't hold, the key in the confirmation, a line where the key list can't be read, and the guide.
 

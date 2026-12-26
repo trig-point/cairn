@@ -83,8 +83,10 @@ export class PastConversationsStore {
 
 /** A resume waits for the list, which holds the key that it is billed to. */
 export function savedChoiceReading(state: PastConversationsState | undefined, listed: boolean,
-  { kind, resumeSessionId }: Readonly<{ kind: string; resumeSessionId?: string | undefined }>): boolean {
-  return listed && kind === "claude" && resumeSessionId !== undefined && (state === undefined || state.kind === "pending");
+  { kind, resumeSessionId, workingDirectory }: Readonly<{ kind: string; resumeSessionId?: string | undefined; workingDirectory: string }>): boolean {
+  // With no folder there is no list to ask for, so there is nothing to wait on.
+  return listed && kind === "claude" && resumeSessionId !== undefined && workingDirectory.trim() !== ""
+    && (state === undefined || state.kind === "pending");
 }
 
 /** openIn names the agent already running the conversation, which cannot be opened twice. */

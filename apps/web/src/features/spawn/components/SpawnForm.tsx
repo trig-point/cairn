@@ -632,6 +632,19 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
   };
 }
 
+/** A held start and a listed resume have their key already; only a listed row can say its record is unreadable. */
+function paidFieldState(isHeld: boolean, saved: Readonly<{ paidRecord?: unknown }> | undefined) {
+  return { locked: isHeld || saved !== undefined, recordUnreadable: !isHeld && saved?.paidRecord !== undefined };
+}
+
+/** A resume's record holds its row's key, which is not the person's choice and stays out of the draft. */
+function draftOfRecord(record: SpawnRecord): SpawnDraft {
+  if (record.resumeSessionId === undefined) return record;
+  const { paidKey, ...draft } = record;
+  void paidKey;
+  return draft;
+}
+
 /** The resumed Claude conversation's row in the list that the picker reads. */
 function useResumedSession({ machine, workingDirectory, resumeSessionId }: SpawnDraft) {
   const state = usePastConversations(machine, "claude", workingDirectory.trim());
@@ -654,7 +667,7 @@ export function SpawnForm({
   const [draft, setDraft] = useState<SpawnDraft>(() => ({
     ...emptySpawnDraft,
     ...readStoredSpawnDraft(),
-    ...(pendingRecord ?? initialDraft),
+    ...(pendingRecord === undefined ? initialDraft : draftOfRecord(pendingRecord)),
   }));
   const skipStoredDraftWriteRef = useRef(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -705,7 +718,10 @@ export function SpawnForm({
   }, [selectedAgentKind, onClaudeChosen]);
   const savedSession = resumed.saved;
   const readingSavedChoice = savedChoiceReading(resumed.state, machineListsSessions(selectedMachineOption?.feed),
-    { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId });
+    { kind: selectedAgentKind, resumeSessionId: draft.resumeSessionId, workingDirectory: draft.workingDirectory });
+  // What the next press sends: the start already held, or else the form's. The account field shows this one value.
+  const held = bypassToConfirm ?? (formLocked ? pendingRecord : undefined);
+  const sends = held ?? withSavedPaidKey(draft, savedSession);
 
   useEffect(() => {
     if (parentResolution.kind !== "none") {
@@ -770,7 +786,7 @@ export function SpawnForm({
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
     submitEvent.preventDefault();
     if (formLocked || readingSavedChoice) return;
-    const prepared = prepareSpawnDraft(withSavedPaidKey(draft, savedSession), snapshot, selectedMachineOption, kindAvailable, bypass);
+    const prepared = prepareSpawnDraft(sends, snapshot, selectedMachineOption, kindAvailable, bypass);
     if (typeof prepared === "string") {
       setLocalError(prepared);
       return;
@@ -896,9 +912,10 @@ export function SpawnForm({
           disabled={isPending}
           onClear={() => updateDraft("resume", null)}
         />
-        {selectedAgentKind !== "claude" ? null : (
-          <PaidKeyField paidKeys={paidKeys} unread={paidKeysUnread} chosen={draft.paidKey} resuming={draft.resumeSessionId !== undefined}
-            saved={savedSession} disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
+        {(held?.kind ?? selectedAgentKind) !== "claude" ? null : (
+          <PaidKeyField paidKeys={paidKeys} unread={paidKeysUnread} value={sends.paidKey}
+            {...paidFieldState(held !== undefined, draft.resumeSessionId === undefined ? undefined : savedSession)}
+            disabled={isPending} onChange={(name) => updateDraft("paidKey", name)} />
         )}
 
         <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">

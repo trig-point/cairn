@@ -1,23 +1,16 @@
-import type { AgentSessionsListedMessage } from "@cairn/contract";
-
-type ResumedSession = AgentSessionsListedMessage["entries"][number];
-
-/** What a Claude start runs on: the saved key of a listed conversation, and otherwise a choice. */
-export function PaidKeyField({ paidKeys, unread, chosen, resuming, saved, disabled, onChange }: Readonly<{
+/** The account that the next press sends: a paid key by its name, or the subscriptions. */
+export function PaidKeyField({ paidKeys, unread, value = "", locked, recordUnreadable, disabled, onChange }: Readonly<{
   paidKeys: readonly string[];
   /** Why the keys could not be listed; null where they were, or none are set up. */
   unread: string | null;
-  chosen: string | undefined;
-  resuming: boolean;
-  /** The resumed conversation's row in the machine's list; undefined while the list does not hold it. */
-  saved: ResumedSession | undefined;
+  value: string | undefined;
+  /** The key is the conversation's own, or a start already holds it. */
+  locked: boolean;
+  recordUnreadable: boolean;
   disabled: boolean;
   onChange: (name: string | null) => void;
 }>): React.JSX.Element {
-  const locked = resuming && saved !== undefined;
-  const value = (locked ? saved.paidKey : chosen) ?? "";
-  const unreadableRecord = locked && saved.paidRecord !== undefined;
-  // A chosen key stays listed while the list is read again, or the field would show Subscriptions.
+  // A sent key stays listed while the list is read again, or the field would show Subscriptions.
   const names = value === "" || paidKeys.includes(value) ? paidKeys : [...paidKeys, value];
   return (
     <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-paid-key">
@@ -30,7 +23,7 @@ export function PaidKeyField({ paidKeys, unread, chosen, resuming, saved, disabl
         disabled={disabled || locked}
         onChange={(changeEvent) => onChange(changeEvent.currentTarget.value || null)}
       >
-        {!unreadableRecord ? (
+        {!recordUnreadable ? (
           <>
             <option value="">Subscriptions</option>
             {names.map((name) => <option key={name} value={name}>Paid key: {name}</option>)}

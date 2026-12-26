@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { PAID_KEY_PREFIX, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type SavedLaneTemplate } from "@cairn/contract";
+import { PAID_KEY_PREFIX, requestLaneTemplates, requestProviderAccounts, requestRecentClosedLanes, saveLaneTemplate, type ProviderAccountsResponse, type SavedLaneTemplate } from "@cairn/contract";
 
 import {
   useSpawnRecord,
@@ -48,6 +48,18 @@ function QueryState({ message, error }: { message: string; error?: boolean }): R
   );
 }
 
+/**
+ * The paid keys that a start can name, and why they could not be read.
+ * Exported for its test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
+export function paidKeyChoices(read: ProviderAccountsResponse | undefined, failed: boolean) {
+  const paidKeys = read?.status !== "available" ? undefined : read.accounts.flatMap(({ paidKey, displayLabel }) =>
+    paidKey === undefined || displayLabel === null ? [] : [displayLabel.slice(PAID_KEY_PREFIX.length)]);
+  const paidKeysUnread = failed ? "request refused" : read?.status === "unavailable" ? reasonText[read.reason] : null;
+  return { paidKeys, paidKeysUnread };
+}
+
 export function SpawnPage(): React.JSX.Element {
   const navigate = useNavigate();
   const search = useSearch({ from: "/_authenticated/agents/new" });
@@ -82,10 +94,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const paidKeys = claudeAccounts.data?.status !== "available" ? undefined : claudeAccounts.data.accounts.flatMap(({ paidKey, displayLabel }) =>
-    paidKey === undefined || displayLabel === null ? [] : [displayLabel.slice(PAID_KEY_PREFIX.length)]);
-  const paidKeysUnread = claudeAccounts.isError ? "request refused"
-    : claudeAccounts.data?.status === "unavailable" ? reasonText[claudeAccounts.data.reason] : null;
+  const { paidKeys, paidKeysUnread } = paidKeyChoices(claudeAccounts.data, claudeAccounts.isError);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),

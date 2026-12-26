@@ -377,7 +377,6 @@ export function updateSpawnDraft(
       // Bypass does not: each machine allows it or not.
       return {
         ...draftWithoutBypass(currentDraft),
-        ...newStartPaidKey(currentDraft),
         ...(currentDraft.oneShot === true ? { oneShot: true } : {}),
         machine: fieldValue ?? "",
         workingDirectory: "",
@@ -472,11 +471,6 @@ function draftWithoutPaidKey(draft: SpawnDraft): SpawnDraft {
   return rest;
 }
 
-/** A new start keeps the choice through an edit; a resumed conversation's key is its own. */
-function newStartPaidKey(draft: SpawnDraft): Pick<SpawnDraft, "paidKey"> {
-  return draft.resumeSessionId !== undefined || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey };
-}
-
 /**
  * A resume names the key saved in its row, so the host checks that key and asks for no subscription.
  * With no row the person's choice stands, and the host refuses one that is not the conversation's.
@@ -487,7 +481,7 @@ export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: 
 }
 
 function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
-  return { ...draftWithoutBypass(draft), ...newStartPaidKey(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}) };
+  return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}) };
 }
 
 function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
@@ -500,6 +494,7 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
     parentNodeId: draft.parentNodeId,
     model: draft.model,
     effort: draft.effort,
+    ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
 }
 
@@ -614,7 +609,6 @@ export class SpawnStateStore {
       ...(payload.bypass === true ? { bypass: true } : {}),
       ...(payload.oneShot === true ? { oneShot: true } : {}),
       ...(payload.resumeSessionId === undefined ? {} : { resumeSessionId: payload.resumeSessionId }),
-      ...(payload.paidKey === undefined ? {} : { paidKey: payload.paidKey }),
       requestId,
       ...(message.type === "agent.spawn.managed" ? { startId: message.placement.startId } : {}),
       ...(confirmation === undefined ? {} : { confirmation }),

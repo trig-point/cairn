@@ -1155,17 +1155,24 @@ void test("a paid start Cairn places says why no machine took it", async () => {
     { why: "A pinned profile cannot use a paid key.", requester: { profile: "work" } },
     { why: "This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
     { why: unusable, reading: unusable },
+    // A second machine that fails for another cause: its paid refusal wins, and a folder leaves the usual answer.
+    { why: "Paid key work is not in Settings.", refusal: "This machine has no gateway for a paid key.", second: "Paid key work is not in Settings." },
+    { why: "No eligible machine", refusal: "This machine has no gateway for a paid key.", second: "folder" },
+    { why: "No eligible machine", reading: unusable, second: "folder" },
   ];
-  for (const { why, requester = {}, kind = "claude", refusal, reading } of rows) {
+  for (const { why, requester = {}, kind = "claude", refusal, reading, second } of rows) {
     const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
-    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
-      () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
-    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, paidKeyRefusalFor: () => Promise.resolve(refusal),
+    const nodes = second === undefined ? [nodeId] : [nodeId, "machine-b"];
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2, "machine-b": 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: Object.fromEntries(nodes.map(node => [node, { slotOccupancy: 0, launchCredits: [] }])) }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
+      paidKeyRefusalFor: (node) => Promise.resolve(node === nodeId ? refusal : second),
       machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
       ...(reading === undefined ? {} : { launchRouteFor: () => ({ route: "unusable" as const, reason: "unreadable" as const }) }),
-      placement: { nodes: () => [nodeId], read: () => reading ?? { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
-      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+      placement: { nodes: () => nodes, read: (node) => node === nodeId && reading !== undefined ? reading : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
+      directoryResolver: { resolve: (request) => request.nodeId !== nodeId && second === "folder"
+        ? Promise.reject(new Error("no such folder")) : Promise.resolve({ absolutePath: "/workspace/project" }) },
     });
     try {
       const anywhere = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", paidKey: "work", workingDirectory: ".",
