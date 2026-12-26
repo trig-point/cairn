@@ -215,13 +215,13 @@ const orderedRows = [
 const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
 
 /** The rail with one named group, on a host the test answers by hand. */
-async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
+async function openRail(context: BrowserContextOptions = {}, groups: readonly RailGroup[] = [storedGroup], rows: readonly AgentRow[] = orderedRows): Promise<Page> {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const origin = sharedWebTestServerUrl();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`);
-  await page.evaluate(async ({ origin, rows, machineFeeds, group }) => {
+  await page.evaluate(async ({ origin, rows, machineFeeds, groups }) => {
     const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
     const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`) as
       typeof import("../src/features/fleet/components/RailRowMenu.tsx");
@@ -244,10 +244,10 @@ async function openRail(context: BrowserContextOptions = {}): Promise<Page> {
       })));
     window.railWire = { sent, opened, show, reply: (frame) => { store.receive(frame); } };
     store.connect();
-    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups: [group] });
+    store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups });
     show(rows);
-  }, { origin, rows: orderedRows, machineFeeds: feeds, group: storedGroup });
-  await unitRow(page, "scratch").waitFor();
+  }, { origin, rows, machineFeeds: feeds, groups });
+  await page.locator('[data-agent-name="scratch"]').waitFor();
   return page;
 }
 
@@ -438,4 +438,84 @@ void test("focus stays on a row moved from its menu, so the next move needs no t
   await move("Move up", () => unitRow(page, "api-orch").click({ button: "right" }));
   await rowFocused(page, "api-orch");
   await page.context().close();
+});
+
+const destination = { id: "destination", name: "Destination", memberIds: [], expanded: false };
+
+async function holdOverGroup(page: Page, name: string): Promise<void> {
+  const row = page.locator(`[data-agent-name="${name}"]`);
+  const header = page.locator('[data-rail-group-header="destination"]');
+  const from = (await row.boundingBox())!;
+  const to = (await header.boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 20, to.y + to.height / 2, { steps: 4 });
+  await page.mouse.move(to.x + 30, to.y + to.height / 2);
+  await page.mouse.move(to.x + 40, to.y + to.height / 2);
+}
+
+for (const { name, memberId, ungrouped } of [
+  { name: "web-orch", memberId: second, ungrouped: true },
+  { name: "api-orch", memberId: first, ungrouped: false },
+]) {
+  void test(`drag moves ${name} to ${ungrouped ? "a folded" : "an open"} group header`, ceiling, async (testContext) => {
+    const source = { ...storedGroup, memberIds: ungrouped ? [first, away, last] : storedGroup.memberIds };
+    const target = { ...destination, expanded: !ungrouped };
+    const page = await openRail({}, [source, target]);
+    testContext.after(() => page.context().close());
+    await holdOverGroup(page, name);
+    assert.equal(await page.locator('[data-rail-drop="group"]:has([data-rail-group-header="destination"])').count(), 1);
+    await page.mouse.up();
+    const saved = await page.evaluate(() => {
+      const { operation } = window.railWire.sent.at(-1)!;
+      return operation.action === "replace" ? operation.groups : null;
+    });
+    assert.deepEqual(saved?.map((group) => group.memberIds), [
+      source.memberIds.filter((id) => id !== memberId), [memberId],
+    ]);
+  });
+}
+
+for (const cancellation of ["outside", "Escape", "group disappears"] as const) {
+  void test(`a group move is cancelled when ${cancellation}`, ceiling, async (testContext) => {
+    const page = await openRail({}, [storedGroup, destination]);
+    testContext.after(() => page.context().close());
+    const marker = page.locator('[data-rail-drop="group"]');
+    const header = page.locator('[data-rail-group-header="destination"]');
+    const snapshot = (groups: RailGroup[]) => page.evaluate((groups) =>
+      window.railWire.reply({ type: "fleet.rail-groups.snapshot", groups }), groups);
+    await holdOverGroup(page, "scratch");
+    assert.equal(await marker.count(), 1);
+    if (cancellation === "outside") {
+      const rail = (await page.getByRole("complementary", { name: "Fleet" }).boundingBox())!;
+      await page.mouse.move(rail.x + 10, rail.y + rail.height - 4);
+    } else if (cancellation === "Escape") {
+      await page.keyboard.press("Escape");
+    } else {
+      await snapshot([storedGroup]);
+      await header.waitFor({ state: "detached" });
+      await snapshot([storedGroup, destination]);
+      await header.waitFor();
+      const box = (await header.boundingBox())!;
+      await page.mouse.move(box.x + 35, box.y + 6, { steps: 2 });
+    }
+    assert.equal(await marker.count(), 0);
+    await page.mouse.up();
+    assert.deepEqual(await sentOrders(page), []);
+  });
+}
+
+void test("a row with an ambiguous Cairn ID starts no drag", ceiling, async (testContext) => {
+  const page = await openRail({}, [storedGroup, destination], [
+    ...orderedRows,
+    agent("term_duplicate", "other-scratch", { cairnAgentId: last }),
+  ]);
+  testContext.after(() => page.context().close());
+  await page.locator('[data-agent-name="scratch"]').click({ button: "right" });
+  assert.equal(await page.getByRole("menuitem", { name: "Move to group" }).isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await holdOverGroup(page, "scratch");
+  assert.equal(await page.locator('[draggable="true"]').count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await sentOrders(page), []);
 });

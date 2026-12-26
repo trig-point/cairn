@@ -42,10 +42,17 @@ export function railOrderItems({ row, placed, writable, apply }: {
   ];
 }
 
+interface Landing {
+  readonly groupId: string;
+  readonly element: Element;
+  readonly before?: string | null;
+}
+
 interface Drag {
   readonly memberId: string;
-  /** The row it would land before, null for the end, or undefined with no landing place. */
-  readonly before?: string | null;
+  readonly fromGroup: string | null;
+  readonly element: Element;
+  readonly landing: Landing | undefined;
 }
 
 /** The first unit whose middle is below the pointer, or null for the end. */
@@ -59,87 +66,139 @@ function landingBefore(list: Element, pointerY: number): string | null {
 
 /** Only the unit's own head row starts a drag: not a lane, a field, or anything on a touch screen. */
 function startsAtHead(unit: Element, target: EventTarget, pointerType: string): boolean {
-  const row = unit.querySelector(".fleet-rail__row");
+  const row = unit.matches(".fleet-rail__row") ? unit : unit.querySelector(".fleet-rail__row");
   // A disabled button passes the pointer to its title wrapper.
   const handle = row?.closest(".fleet-rail__row-tip") ?? row;
   return pointerType !== "touch" && target instanceof Node && handle?.contains(target) === true
     && handle.querySelector("input") === null;
 }
 
+/** One browser drag can cross the rail, but only a named group can accept it. */
+export function useRailDrag(
+  groups: readonly PlacedRailGroup[],
+  writable: boolean,
+  apply: (action: RailGroupsAction) => void,
+) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const landingGroup = drag?.landing?.groupId;
+  if (drag !== null && (!writable || (landingGroup !== undefined && !groups.some(({ group }) => group.id === landingGroup)))) {
+    setDrag(null);
+  }
+
+  function landingAt(event: React.DragEvent): Landing | undefined {
+    if (drag === null || !drag.element.isConnected || !(event.target instanceof Element)
+      || !event.dataTransfer.types.includes(RAIL_MEMBER_DRAG_TYPE)) {
+      return undefined;
+    }
+    const group = event.target.closest("[data-rail-group]");
+    const groupId = group?.getAttribute("data-rail-group");
+    if (group === null || groupId === null || groupId === undefined) return undefined;
+    if (groupId !== drag.fromGroup) return { groupId, element: group };
+    const list = event.target.closest(".fleet-rail__unit-list");
+    return list === null ? undefined : { groupId, element: list, before: landingBefore(list, event.clientY) };
+  }
+
+  return {
+    landing: drag?.landing,
+    start: (memberId: string, fromGroup: string | null, element: Element) => setDrag({ memberId, fromGroup, element, landing: undefined }),
+    handlers: {
+      onDragEnd: () => setDrag(null),
+      onDragEnter: (event: React.DragEvent) => {
+        if (landingAt(event) !== undefined) event.preventDefault();
+      },
+      onDragOver: (event: React.DragEvent) => {
+        if (drag === null) return;
+        const landing = landingAt(event);
+        if (landing !== undefined) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        }
+        if (landing?.groupId !== drag.landing?.groupId || landing?.before !== drag.landing?.before) {
+          setDrag({ ...drag, landing });
+        }
+      },
+      onDragLeave: (event: React.DragEvent) => {
+        const element = drag?.landing?.element;
+        if (drag !== null && element !== undefined
+          && !(event.relatedTarget instanceof Node && element.contains(event.relatedTarget))) {
+          setDrag({ ...drag, landing: undefined });
+        }
+      },
+      onDrop: (event: React.DragEvent) => {
+        const landing = landingAt(event);
+        setDrag(null);
+        if (drag === null || landing === undefined || event.dataTransfer.getData(RAIL_MEMBER_DRAG_TYPE) !== drag.memberId) return;
+        event.preventDefault();
+        const { groupId, before } = landing;
+        const { memberId } = drag;
+        if (before === undefined) {
+          apply({ kind: "move", groupId, memberId });
+          return;
+        }
+        const placed = groups.find(({ group }) => group.id === groupId);
+        if (placed === undefined) return;
+        const members = shownMemberIds(placed);
+        const current = members[members.indexOf(memberId) + 1] ?? null;
+        if (before !== memberId && before !== current) {
+          apply({ kind: "reorder", groupId, memberId, beforeMemberId: before });
+        }
+      },
+    },
+  };
+}
+
+export function railDragSourceProps(
+  memberId: string,
+  groupId: string | null,
+  enabled: boolean,
+  start: ReturnType<typeof useRailDrag>["start"],
+) {
+  return {
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      event.currentTarget.draggable = enabled && startsAtHead(event.currentTarget, event.target, event.pointerType);
+    },
+    onDragStart: (event: React.DragEvent<HTMLElement>) => {
+      if (event.target !== event.currentTarget) return;
+      if (!enabled) {
+        event.preventDefault();
+        return;
+      }
+      event.dataTransfer.setData(RAIL_MEMBER_DRAG_TYPE, memberId);
+      event.dataTransfer.effectAllowed = "move";
+      start(memberId, groupId, event.currentTarget);
+    },
+  };
+}
 /**
  * A named group's top-level units, which the operator drags into order with the browser's own drag
  * and drop. `memberIds` and `children` are in the same order.
  */
-export function RailUnitList({ memberIds, enabled, onReorder, children }: {
+export function RailUnitList({ memberIds, canDrag, groupId, destination, start, children }: {
   readonly memberIds: readonly string[];
-  readonly enabled: boolean;
-  readonly onReorder: (memberId: string, beforeMemberId: string | null) => void;
+  readonly canDrag: (index: number) => boolean;
+  readonly groupId: string;
+  readonly destination: Landing | undefined;
+  readonly start: ReturnType<typeof useRailDrag>["start"];
   readonly children: React.ReactNode;
 }): React.JSX.Element {
-  const [drag, setDrag] = useState<Drag | null>(null);
-  // A row that leaves the group ends its drag for good, even if it comes back before the release.
-  if (drag !== null && (!enabled || !memberIds.includes(drag.memberId))) {
-    setDrag(null);
-  }
+  const before = destination?.groupId === groupId ? destination.before : undefined;
   return (
-    <div
-      className="fleet-rail__unit-list"
-      onDragOver={(event) => {
-        if (drag === null) {
-          return;
-        }
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        const before = landingBefore(event.currentTarget, event.clientY);
-        if (before !== drag.before) {
-          setDrag({ memberId: drag.memberId, before });
-        }
-      }}
-      onDragLeave={(event) => {
-        if (drag !== null && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setDrag({ memberId: drag.memberId });
-        }
-      }}
-      onDrop={(event) => {
-        if (drag === null) {
-          return;
-        }
-        event.preventDefault();
-        setDrag(null);
-        const before = landingBefore(event.currentTarget, event.clientY);
-        const current = memberIds[memberIds.indexOf(drag.memberId) + 1] ?? null;
-        if (before !== drag.memberId && before !== current) {
-          onReorder(drag.memberId, before);
-        }
-      }}
-    >
+    <div className="fleet-rail__unit-list">
       {/* Not Children.map, whose keys follow the child's: a redrawn row must not remount its dragged unit. */}
       {Children.toArray(children).map((child, index) => {
         const memberId = memberIds[index];
         if (memberId === undefined) {
           return child;
         }
-        const landing = drag?.before === memberId ? "before"
-          : drag?.before === null && index === memberIds.length - 1 ? "after" : undefined;
+        const landing = before === memberId ? "before"
+          : before === null && index === memberIds.length - 1 ? "after" : undefined;
         return (
           <div
             key={memberId}
             className="fleet-rail__unit"
             data-rail-unit={memberId}
             data-rail-drop={landing}
-            onPointerDown={(event) => {
-              event.currentTarget.draggable = enabled && startsAtHead(event.currentTarget, event.target, event.pointerType);
-            }}
-            onDragStart={(event) => {
-              // Selected text dragged out of a field inside the unit bubbles here too.
-              if (event.target !== event.currentTarget) {
-                return;
-              }
-              event.dataTransfer.setData(RAIL_MEMBER_DRAG_TYPE, memberId);
-              event.dataTransfer.effectAllowed = "move";
-              setDrag({ memberId });
-            }}
-            onDragEnd={() => setDrag(null)}
+            {...railDragSourceProps(memberId, groupId, canDrag(index), start)}
           >
             {child}
           </div>

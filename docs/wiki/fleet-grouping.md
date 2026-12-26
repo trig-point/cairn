@@ -126,6 +126,7 @@ An orchestrator that starts again under the same name on the same machine keeps 
 
 To put a named group's rows in your own order, drag a top-level row up or down inside the group. A
 line shows where it will land, an orchestrator takes its lanes along, and Escape cancels the drag.
+To move a top-level row to another group, drop it anywhere on that group, including a folded header.
 The row's menu has **Move up** and **Move down** for a touch screen or the keyboard. The order is
 stored with the group, so it survives a reload and every browser shows it. Lanes under an
 orchestrator, and rows outside a named group, can't be reordered.
