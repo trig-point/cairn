@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type BigIntStats } from "node:fs";
 import { win32 } from "node:path";
 import { verifyPrivateAccess } from "@cairn/critic-harness";
@@ -5,6 +6,8 @@ import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withWi
 
 const MAX_CLIENT_KEY_FILE_BYTES = 4096;
 const KEY_PATTERN = /^[\x21-\x7e]{1,1024}$/u;
+const GENERATED_GATEWAY_KEY = { prefix: "cairn-gw-", randomBytes: 24 } as const;
+export const GENERATED_GATEWAY_KEY_PATTERN = new RegExp(`${GENERATED_GATEWAY_KEY.prefix}[0-9a-f]{${String(GENERATED_GATEWAY_KEY.randomBytes * 2)}}`);
 const KEY_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 export type ClientKeyRead =
@@ -13,6 +16,10 @@ export type ClientKeyRead =
 
 type OpenKey = Readonly<{ descriptor: number; stats: BigIntStats; identity: string }>;
 const unsafe = { kind: "unusable", reason: "gateway-key-unsafe" } as const;
+
+export function generatedGatewayKey(): string {
+  return `${GENERATED_GATEWAY_KEY.prefix}${randomBytes(GENERATED_GATEWAY_KEY.randomBytes).toString("hex")}`;
+}
 
 export function fileIdentity(stats: BigIntStats): string {
   return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs, stats.uid, stats.mode].join(":");

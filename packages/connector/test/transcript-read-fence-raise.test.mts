@@ -22,6 +22,8 @@ import {
   type TranscriptReader,
   type TranscriptReaderPage,
 } from "../src/transcript/registry.ts";
+import { outputSliceOf } from "../src/transcript/indexed-paging.ts";
+import type { MaskedText } from "../src/transcript/mask.ts";
 import { agentItem } from "./support/transcript-fixtures.mts";
 
 const NODE_ID = "node-fence-raise";
@@ -49,8 +51,7 @@ class HeldReader implements TranscriptReader {
 
   public readItem(): Promise<TranscriptItemOutput> {
     return new Promise((resolve) => {
-      const bytes = Buffer.from(HELD_OUTPUT_TEXT, "utf8");
-      this.held.push(() => resolve({ bytes, totalBytes: bytes.length }));
+      this.held.push(() => resolve(outputSliceOf(HELD_OUTPUT_TEXT as MaskedText, 0, HELD_OUTPUT_TEXT.length)));
     });
   }
 
