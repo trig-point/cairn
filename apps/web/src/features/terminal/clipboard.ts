@@ -58,6 +58,7 @@ export interface TerminalClipboardOptions {
   readonly terminal: TerminalClipboardTerminal;
   readonly clipboard: TerminalClipboardAccess;
   readonly bracketed: () => boolean;
+  readonly canStartPaste?: () => boolean;
   /** A plain shell gets spaces and line breaks as they are. */
   readonly keepBlank?: boolean;
   /** Returns false when the page sends pastes some other way, which leaves the paste to xterm. */
@@ -125,6 +126,7 @@ export function bindTerminalClipboard(options: TerminalClipboardOptions): Termin
       }
       return false;
     }
+    if (options.canStartPaste?.() === false) return false;
     options.clipboard.readText().then(
       (clipboardText) => {
         if (!disposed) {

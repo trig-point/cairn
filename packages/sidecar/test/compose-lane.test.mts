@@ -3,7 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
-import { IncomingMessage } from "node:http";
+import { createServer, IncomingMessage } from "node:http";
+import { text } from "node:stream/consumers";
+import { inspect } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -343,7 +345,7 @@ async function openLane(world: World, resumeToken?: string, secret = LANE_SECRET
   return { socket: dial.socket, messages, hello };
 }
 
-async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL]): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
+async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], extraCapabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
   const socket = accessAssertion === undefined ? await openWebSocket(world.sidecar, protocols)
     : new WebSocket(`ws://127.0.0.1:${world.sidecar.address.port}/ws`, [SIDECAR_AUTH_SUBPROTOCOL], {
       origin: ALLOWED_ORIGIN, headers: { "cf-access-jwt-assertion": accessAssertion },
@@ -354,7 +356,7 @@ async function openBrowser(world: World, accessAssertion?: string, protocols = [
   socket.on("message", (data: RawData) => messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage));
   const hello = await runClientHello(socket, {
     requestId: "browser-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-    capabilities: [LEASE_RENEW_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY], timeoutMilliseconds: 2_000,
+    capabilities: [LEASE_RENEW_CAPABILITY, JOIN_REQUESTS_CAPABILITY, JOIN_ANSWER_CAPABILITY, ...extraCapabilities], timeoutMilliseconds: 2_000,
   });
   return { socket, messages, hello };
 }
@@ -443,6 +445,255 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
   });
 }));
+
+const outageReport = { type: "transport.drop", requestId: "outage-retry-test", source: "fleet", hop: "origin-to-sidecar",
+  cause: "sidecar-unreachable", startedAtMs: 100, durationMs: 250 };
+
+async function transportCollector(context: TestContext, holdFirst = false, statuses: number[] = []) {
+  const batches: string[] = [];
+  const firstResponse = Promise.withResolvers<import("node:http").ServerResponse>();
+  const collector = createServer((request, response) => {
+    void text(request).then((batch) => {
+      batches.push(batch);
+      firstResponse.resolve(response);
+      if (!holdFirst || batches.length > 1) response.writeHead(statuses.shift() ?? 200).end();
+    }, () => { response.writeHead(400).end(); });
+  });
+  collector.listen(0, "127.0.0.1");
+  context.after(() => new Promise<void>((resolve) => {
+    collector.closeAllConnections();
+    collector.close(() => resolve());
+  }));
+  await once(collector, "listening");
+  const address = collector.address();
+  assert.ok(address && typeof address === "object");
+  const priorEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const priorHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${address.port}`;
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=synthetic";
+  context.after(() => {
+    if (priorEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = priorEndpoint;
+    if (priorHeaders === undefined) delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
+    else process.env.OTEL_EXPORTER_OTLP_HEADERS = priorHeaders;
+  });
+  return { batches, firstResponse: firstResponse.promise };
+}
+
+async function sendOutage(connection: Awaited<ReturnType<typeof openBrowser>>, requestId: string) {
+  connection.socket.send(JSON.stringify({ ...outageReport, requestId }));
+  const reply = () => connection.messages.find((message) => "requestId" in message && message.requestId === requestId);
+  await waitFor(() => reply() !== undefined, "transport report acknowledgement");
+  assert.deepEqual(reply(), { type: "transport.drop.ack", requestId });
+}
+
+const openReporter = (world: World) => openBrowser(world, undefined, undefined, ["transport.drop"]);
+
+async function waitForTransportQueue(world: World): Promise<void> {
+  await waitFor(() => {
+    const store = new DatabaseSync(`${world.config.sidecar.fleet?.statePath}.operator-asks`, { readOnly: true });
+    try { return store.prepare("SELECT 1 FROM transport_reports WHERE payload IS NOT NULL LIMIT 1").get() === undefined; }
+    finally { store.close(); }
+  }, "transport queue to settle");
+}
+
+void test("one transport report records one event, and a repeat of its outage ID records nothing", async (context) => {
+  const { batches } = await transportCollector(context);
+  const world = await startWorld(context);
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitFor(() => batches.length === 1, "the first export");
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitForTransportQueue(world);
+  assert.equal(batches.length, 1);
+  const exported = JSON.parse(batches[0]!) as { resourceLogs: { scopeLogs: { logRecords: { body: { stringValue: string }; attributes: { key: string }[] }[] }[] }[] };
+  const [record, ...others] = exported.resourceLogs[0]!.scopeLogs[0]!.logRecords;
+  assert.equal(others.length, 0);
+  assert.equal(record!.body.stringValue, "cairn.transport_drop");
+  assert.deepEqual(record!.attributes.map((attribute) => attribute.key),
+    ["event.name", "event.id", "source", "cause", "hop", "started_at_ms", "duration_ms"]);
+});
+
+void test("an outage ID repeated after a sidecar restart records nothing", async (context) => {
+  const { batches } = await transportCollector(context);
+  const world = await startWorld(context);
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitFor(() => batches.length === 1, "the first export");
+  // A close before the answer is read sends the report again, which is not what this case is about.
+  await waitForTransportQueue(world);
+  await world.sidecar.close();
+  const sidecar = await composeSidecar(world.config, { onDiagnostic: () => undefined });
+  world.register(() => sidecar.close());
+  const connection = await openReporter({ ...world, sidecar });
+  await sendOutage(connection, outageReport.requestId);
+  await sendOutage(connection, "next-outage");
+  await waitForTransportQueue(world);
+  assert.equal(batches.length, 2);
+});
+
+void test("an acknowledged report is exported after a restart when its first export fails", async (context) => {
+  const collector = await transportCollector(context, true);
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, { diagnostics });
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  const response = await withTestDeadline(collector.firstResponse, "collector holding the first attempt");
+  response.writeHead(503).end();
+  await waitFor(() => transportLines(diagnostics).length > 0, "the retry line");
+  await world.sidecar.close();
+  const sidecar = await composeSidecar(world.config, { onDiagnostic: () => undefined });
+  world.register(() => sidecar.close());
+  await waitFor(() => collector.batches.length >= 2, "startup replay of the acknowledged report");
+  assert.equal(collector.batches[0], collector.batches[1]);
+  await waitForTransportQueue(world);
+});
+
+const transportLines = (diagnostics: unknown[]) => diagnostics.map(String).filter((line) => line.includes("Transport outage"));
+
+async function restartSidecar(world: World, config = world.config) {
+  await world.sidecar.close();
+  const diagnostics: unknown[] = [];
+  const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { diagnostics.push(message); } });
+  world.register(() => sidecar.close());
+  return { world: { ...world, sidecar }, diagnostics };
+}
+
+void test("unreadable exporter settings are reported without any value from them", async (context) => {
+  await transportCollector(context);
+  const started = await restartSidecar(await startWorld(context));
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization: Basic c2VjcmV0=";
+  await sendOutage(await openReporter(started.world), outageReport.requestId);
+  await waitFor(() => transportLines(started.diagnostics).length > 0, "the header diagnostic");
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=synthetic";
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://user:c2VjcmV0@[collector";
+  const restarted = await restartSidecar(started.world);
+  await waitFor(() => transportLines(restarted.diagnostics).length > 0, "the endpoint diagnostic");
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:1";
+  process.env.OTEL_EXPORTER_OTLP_HEADERS = "X-Test=c2VjcmV0%ff";
+  const escaped = await restartSidecar(restarted.world);
+  await waitFor(() => transportLines(escaped.diagnostics).length > 0, "the escape diagnostic");
+  const everything = inspect([started.diagnostics, restarted.diagnostics, escaped.diagnostics], { depth: 6 });
+  assert.doesNotMatch(everything, /c2vjcmv0|URI malformed/iu);
+  assert.match(inspect(escaped.diagnostics, { depth: 6 }), /Telemetry export settings are invalid/u);
+});
+
+void test("a report the collector rejects for good is released with its status, and the next one is exported", async (context) => {
+  const { batches } = await transportCollector(context, false, [400]);
+  const started = await restartSidecar(await startWorld(context));
+  const connection = await openReporter(started.world);
+  await sendOutage(connection, outageReport.requestId);
+  await sendOutage(connection, "next-outage");
+  await waitForTransportQueue(started.world);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(transportLines(started.diagnostics), ["Error: Transport outage export rejected with status 400; report released."]);
+});
+
+void test("closing the sidecar ends an export under way, and the next start sends it again", async (context) => {
+  const collector = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
+  // The export deadline never fires on the stopped clock, so only cancellation lets the close finish.
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let closing: Promise<void>;
+  let dropped: Promise<unknown>;
+  try {
+    connection.socket.send(JSON.stringify(outageReport));
+    dropped = once(await held, "close");
+    closing = world.sidecar.close();
+  } finally {
+    context.mock.timers.reset();
+  }
+  await withTestDeadline(closing, "sidecar close while an export is held");
+  await withTestDeadline(dropped, "the held collector connection closing");
+  const restarted = await restartSidecar(world);
+  await waitFor(() => collector.batches.length >= 2, "the report sent again");
+  await waitForTransportQueue(restarted.world);
+});
+
+void test("a host without a configured uplink does not offer transport reporting", async (context) => {
+  const world = await startWorld(context);
+  const { sidecar } = world.config;
+  const config = { ...world.config, sidecar: { ...sidecar, fleet: { ...sidecar.fleet!, machines: [], uplink: undefined } } };
+  const restarted = await restartSidecar(world, config);
+  const connection = await openReporter(restarted.world);
+  assert.equal(connection.hello.peerCapabilities.includes("transport.drop"), false);
+});
+
+void test("a full transport queue replies with a retryable error", async (context) => {
+  const { firstResponse } = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  await sendOutage(connection, outageReport.requestId);
+  await withTestDeadline(firstResponse, "collector holding the first report");
+  for (let index = 0; index < 128; index += 1) {
+    connection.socket.send(JSON.stringify({ ...outageReport, requestId: `queued-${index}` }));
+  }
+  await waitFor(() => connection.messages.some((message) =>
+    message.type === "error" && message.code === "operation-capacity-exhausted"), "explicit transport retry reply");
+});
+
+void test("a host with no exporter configured releases each transport report", async (context) => {
+  const configHome = await mkdtemp(join(tmpdir(), "cairn-no-exporter-"));
+  const names = ["XDG_CONFIG_HOME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS"] as const;
+  const prior = names.map((name) => [name, process.env[name]] as const);
+  context.after(async () => {
+    for (const [name, value] of prior) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(configHome, { recursive: true, force: true });
+  });
+  const world = await startWorld(context);
+  for (const name of names) delete process.env[name];
+  process.env.XDG_CONFIG_HOME = configHome;
+  await sendOutage(await openReporter(world), outageReport.requestId);
+  await waitForTransportQueue(world);
+});
+
+void test("a stalled telemetry export does not block the next socket message", async (context) => {
+  const collector = await transportCollector(context, true);
+  const world = await startWorld(context);
+  const connection = await openReporter(world);
+  // Created before the clock stops, so the hang ceiling still runs.
+  const held = withTestDeadline(collector.firstResponse, "the held telemetry request");
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    connection.socket.send(JSON.stringify(outageReport));
+    const response = await held;
+    connection.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-report" }));
+    await waitFor(() => connection.messages.some((message) => message.type === "agent.feed.status"), "feed status while export is held");
+    assert.equal(response.writableEnded, false);
+    response.writeHead(200).end();
+  } finally {
+    context.mock.timers.tick(2_000);
+    context.mock.timers.reset();
+  }
+});
+
+void test("transport drop capability and reporting require a current operator on an Access host", async (context) => {
+  const { batches } = await transportCollector(context);
+  const world = await startWorld(context, {});
+  const credentials = ["transport.drop"];
+  const viewer = await openBrowser(world, await world.assertion("viewer@example.invalid"), undefined, credentials);
+  const operator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL), undefined, credentials);
+  const longerExpiry = Math.floor(Date.now() / 1_000) + 900;
+  const currentOperator = await openBrowser(world, await world.assertion(OPERATOR_EMAIL, false, longerExpiry), undefined, credentials);
+  assert.equal(operator.hello.peerCapabilities.includes("transport.drop"), true);
+  assert.equal(viewer.hello.peerCapabilities.includes("transport.drop"), false);
+  viewer.socket.send(JSON.stringify(outageReport));
+  viewer.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-viewer-report" }));
+  await waitFor(() => viewer.messages.some((message) => message.type === "agent.feed.status"), "feed status after viewer report");
+  assert.ok(viewer.messages.some((message) => message.type === "error"
+    && message.requestId === outageReport.requestId && message.code === "unauthorized"));
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() + 301_000 });
+  operator.socket.send(JSON.stringify(outageReport));
+  operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed-after-expiry" }));
+  await waitFor(() => operator.messages.some((message) => message.type === "agent.feed.status"), "feed status after credential expiry");
+  assert.ok(operator.messages.some((message) => message.type === "error"
+    && message.requestId === outageReport.requestId && message.code === "unauthorized"));
+  await sendOutage(currentOperator, "authorized-outage");
+  await waitForTransportQueue(world);
+  assert.equal(batches.length, 1);
+});
 
 void test("CAI-5803: an operator browser and a lane are told the sidecar answers tracked work slices, and an opted-in lane also keeps report queueing", (context) => withSharedPowerShell(async () => {
   const world = await startWorld(context, { usage: true });
