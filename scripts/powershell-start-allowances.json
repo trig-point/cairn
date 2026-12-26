@@ -371,10 +371,6 @@
     "count": 10,
     "reason": "measured when this guard was added; not reduced yet"
   },
-  "packages/sidecar/test/provider-settings.test.mts": {
-    "count": 3,
-    "reason": "measured when this guard was added; not reduced yet"
-  },
   "packages/sidecar/test/self-revoke.test.mts": {
     "count": 17,
     "reason": "measured when this guard was added; not reduced yet"

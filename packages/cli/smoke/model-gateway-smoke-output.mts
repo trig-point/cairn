@@ -11,11 +11,10 @@ const SAFE_TEAMCLAUDE_LOG_SHAPES = [
 ];
 
 const SAFE_SMOKE_OUTPUT_SHAPES = [
-  /^SMOKE_SKIPPED_LOGIN_RETRY_EXIT=0$/u,
-  /^SMOKE_(?:PROCESS_EXIT|FRESH_INSTALL_EXIT|LOGIN_INSTRUCTIONS_EXIT|TEAMCLAUDE_SERVER_ABSENT_EXIT|EMPTY_VOLUME_RERUN_EXIT|EMPTY_VOLUME_RERUN_STATE_EXIT|CLEANUP_EXIT|TEAMCLAUDE_LOGS_EXIT)=\d+$/u,
+  /^SMOKE_(?:FRESH_INSTALL|RERUN|CLEANUP|TEAMCLAUDE_LOGS)_EXIT=\d+$/u,
   /^SMOKE_INSPECT_[A-Za-z0-9_.-]+_EXIT=\d+$/u,
   /^SMOKE_CONTAINERS=cairn-gw-smoke-[a-z0-9-]+-teamclaude,cairn-gw-smoke-[a-z0-9-]+-teamclaude-login,cairn-gw-smoke-[a-z0-9-]+-codex-lb$/u,
-  /^SMOKE_LOOPBACK_PORTS=teamclaude-unstarted:\d+,codex-lb-dashboard:\d+,codex-lb-oauth:\d+$/u,
+  /^SMOKE_LOOPBACK_PORTS=teamclaude:\d+,codex-lb-dashboard:\d+,codex-lb-oauth:\d+$/u,
   /^SMOKE_CLEANUP_SKIP_(?:CONTAINER|VOLUME)=cairn-gw-smoke-[a-z0-9-]+: identity changed$/u,
   /^SMOKE_CLEANUP_FAILED=cleanup failed$/u,
   /^SMOKE_FAILED=check failed$/u,
