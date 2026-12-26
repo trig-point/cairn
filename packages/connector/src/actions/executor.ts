@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
@@ -21,17 +22,18 @@ import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows
 import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
-import { managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
-  type MarkedAgentKind, type ManagedRoute, type ManagedStartSettlement } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
+  type MarkedAgentKind, type ManagedRoute, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
-import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
+import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
 import type { CodexSessionRoute } from "../codex-paid-session.ts";
+import { claudePaidKey } from "../model-gateway/paid-panes.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
@@ -39,7 +41,7 @@ import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
-import { runAgentSwitch, settleAgentSwitches, type MissingCancel } from "../agent-switch-action.ts";
+import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
@@ -48,7 +50,7 @@ import { isGeminiMarkerLink, markedProcess, nativeLaunchTarget, prepareManagedLa
 import { randomUUID } from "node:crypto";
 import { LANE_CANARY_NAME } from "../spawn-relay-client.ts";
 import { buildPaneCliProbe, classifyPaneCliShell, paneCliCopyIdentity, readPaneCliProbe, type PaneCliReading, type PaneShellFamily } from "../pane-cli-probe.ts";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
 import { sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
@@ -79,6 +81,7 @@ import {
 import type {
   AgentCliPresence,
   AgentPermissionMode,
+  LaunchRoutes,
   SupportedAgentKind,
   DirectoryListMessage,
   DirectoryResolveMessage,
@@ -236,12 +239,15 @@ import {
 } from "../process-table.ts";
 import {
   captureProcessTree,
+  switchWindowsBranch,
   membersStillRunning,
   paneProcessInfoFrom,
   windowsShellState,
   type IdentityPlatform,
   type ProcessCapture,
 } from "../process-capture.ts";
+
+const SWITCH_END_MAX_SCREEN_AGE_MS = 5_000;
 
 const MANAGED_LAUNCH_READS = new Set(["agent.get", "agent.list", "pane.get", "pane.list", "pane.process_info", "pane.read"]);
 
@@ -418,8 +424,11 @@ export type ActionExecutorOptions = Readonly<{
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
   seedTrust?: (
-    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true }>,
+    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true; checkOnly?: true }>,
   ) => Promise<TrustSeedOutcome>;
+  switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
+  switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
+  switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
    * neither action is offered, because a report built on a table nobody read would claim coverage.
@@ -428,7 +437,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
-  endProcesses?: (targets: readonly WindowsProcessIdentity[]) => Promise<WindowsProcessEnding>;
+  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
   /**
    * The Cairn agent ID records (CAI-2034). Absent, an agent.start that carries an ID launches as
    * before and reports it unrecorded with reason no-store.
@@ -1005,6 +1014,10 @@ export class ActionExecutor {
   private readonly switchSeenDead = new Map<string, number>();
   private readonly sessionSettings: ActionExecutorOptions["sessionSettings"];
   private readonly readPaidModel: ActionExecutorOptions["readPaidModel"];
+  private readonly switchClaudeSessions: ActionExecutorOptions["switchClaudeSessions"];
+  private readonly switchRoute: ActionExecutorOptions["switchRoute"];
+  private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
+  private readonly switchEndWrites: SwitchEndWrites = new Map();
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
   private readonly windowsPrivacy: StarterRecordPrivacy | undefined;
@@ -1036,7 +1049,7 @@ export class ActionExecutor {
   /** Freed when the read's command ends, not when its reply goes, so a late command holds its slot. */
   private readonly observations = new Map<string, PendingAction>();
   private readonly processTable: ProcessTablePort | undefined;
-  private readonly endProcesses: (targets: readonly WindowsProcessIdentity[]) => Promise<WindowsProcessEnding>;
+  private readonly endProcesses: NonNullable<ActionExecutorOptions["endProcesses"]>;
   private readonly maxObservationActions: number;
   private readonly fenceOutstanding: FenceOutstandingSet;
   private readonly seenRequestIds = new Map<ActionControlLink, Set<string>>();
@@ -1109,6 +1122,9 @@ export class ActionExecutor {
     this.sessionSettings = options.sessionSettings;
     this.readPaidModel = options.readPaidModel;
     this.startProcessReader = options.startProcessReader;
+    this.switchClaudeSessions = options.switchClaudeSessions;
+    this.switchRoute = options.switchRoute;
+    this.switchGatewayReady = options.switchGatewayReady;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.windowsPrivacy = options.windowsPrivacy;
     this.transcripts = options.transcripts;
@@ -2283,7 +2299,7 @@ export class ActionExecutor {
       return;
     }
     const ending = await this.withinCloseReserve<WindowsProcessEnding>(entry, () =>
-      this.endProcesses(survivors).catch((error: unknown) => ({ ended: [], failures: [String(error)] })));
+      this.endCapturedProcesses(survivors).catch((error: unknown) => ({ ended: [], failures: [String(error)] })));
     const left = survivors.filter((survivor) => ending?.ended.includes(survivor.pid) !== true).map((survivor) => survivor.pid);
     this.onDiagnostic(`pane ${paneId} closed; ended ${JSON.stringify(ending?.ended ?? [])} still running after the close`
       + (left.length === 0 ? "" : `, left ${JSON.stringify(left)} (${ending === undefined ? "out of time" : JSON.stringify(ending.failures)})`));
@@ -3896,6 +3912,7 @@ export class ActionExecutor {
         identities,
         lastReads: this.switchReads,
         seenDead: this.switchSeenDead,
+        endWrites: this.switchEndWrites,
         list,
         newestList,
         onError: (message, error) => this.onDiagnostic(message, error),
@@ -3926,6 +3943,12 @@ export class ActionExecutor {
     }
     return await runAgentSwitch(payload, {
       identities,
+      end: {
+        preflight: async (owner, saved) => await this.checkSwitchResume(entry, owner, saved),
+        send: async (saved, dispatch) => await this.sendSwitchEnd(entry, saved, dispatch),
+        writes: this.switchEndWrites,
+      },
+      onError: this.onDiagnostic,
       listAgents: async () => await this.listStartAgents(entry),
       processInfo: async (paneId) => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
         undefined, { readOnly: true })).process_info,
@@ -3938,6 +3961,164 @@ export class ActionExecutor {
       assertWanted: () => this.assertRunnable(entry),
       ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
     });
+  }
+
+  private async checkSwitchResume(entry: PendingAction, owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void> {
+    const { home, sessionId, permissionMode } = saved;
+    const cwd = home.agentFolder ?? home.cwd;
+    const { lastName: name } = owner;
+    if (name === undefined || !isValidAgentName(name)) throw switchRefusal("unnamed");
+    if (permissionMode === "bypass" && !this.allowBypass) throw switchRefusal("bypass");
+    if (!isAbsolute(cwd)) throw switchRefusal("folderUnavailable");
+    await this.switchCheck("folderUnavailable", async () => {
+      await access(cwd, fsConstants.X_OK);
+      if (!(await stat(cwd)).isDirectory()) throw switchRefusal("folderUnavailable");
+    });
+    const agents = await this.switchCheck("gone", () => this.listStartAgents(entry));
+    const source = agents.find((row) => row.terminal_id === home.terminalId && row.pane_id === home.paneId);
+    const others = agents.filter((row) => row !== source);
+    if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
+    if (others.some((row) => row.agent_session?.agent === "claude" && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
+    await this.checkSwitchRoute(entry, saved, cwd);
+    await this.switchCheck("github", async () => {
+      this.requireGitHubLaneReady();
+      if (owner.githubRepo === undefined) return;
+      if (this.githubLaneCommands === undefined) throw switchRefusal("github");
+      await probeGitHubWorktree(cwd, this.githubLaneCommands, entry.abort.signal, owner.githubRepo, this.environment, true);
+    });
+    const trust = await this.switchCheck("trust", async () => await this.seedTrust?.({
+      kind: "claude", workingDirectory: cwd, permissionMode, checkOnly: true,
+    }));
+    if (trust !== "already-trusted" && trust !== "seeded") throw switchRefusal("trust");
+  }
+
+  private async checkSwitchRoute(entry: PendingAction, saved: SavedSwitch, cwd: string): Promise<void> {
+    const { sessionId, expectedRoute } = saved;
+    const { conversation } = await this.switchCheck("conversationUnreadable", () => this.answerResume(entry, sessionId, cwd));
+    if (conversation !== "held") throw switchRefusal(conversation === "profile-unverified" ? "profile"
+      : conversation === "saved-twice" ? "twice" : conversation === "unreadable" ? "conversationUnreadable" : "conversationUnavailable");
+    const account = this.switchPaidAccount(saved);
+    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
+    if (route?.current?.route === "unusable") throw switchRefusal("signIn");
+    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameManagedRoute(route?.managed, expectedRoute)) {
+      throw switchRefusal("routeChanged");
+    }
+    if (expectedRoute === undefined && this.ownSignIn?.() !== true) throw switchRefusal("signIn");
+    if (account !== null && route?.managed?.label !== GATEWAY_ROUTE_LABEL) throw switchRefusal("signIn");
+    if (expectedRoute?.label === GATEWAY_ROUTE_LABEL
+      && !await this.switchCheck("signIn", () => this.switchGatewayReady?.(Math.floor(entry.deadline.remainingMs() / 2)) ?? Promise.resolve(false))) {
+      throw switchRefusal("signIn");
+    }
+    await this.switchCheck("signIn", () => this.checkAgentPresence(entry, "claude"));
+  }
+
+  private switchPaidAccount(saved: SavedSwitch): LaunchAccount {
+    try {
+      return paidStartAccount(this.paidConversationsPath, saved.sessionId, saved.paidKey);
+    } catch (error: unknown) {
+      if (!(error instanceof PaidStartRefusal)) throw error;
+      throw switchRefusal(error.recorded === undefined ? "paidUnreadable" : "paidChanged");
+    }
+  }
+
+  private async switchCheck<Result>(reason: keyof typeof SWITCH_WORDS, run: () => Promise<Result>): Promise<Result> {
+    try {
+      return await run();
+    } catch (error: unknown) {
+      this.onDiagnostic(`Switch check failed: ${reason}`, safeErrorName(error));
+      throw switchRefusal(reason);
+    }
+  }
+
+  private async sendSwitchEnd(entry: PendingAction, saved: SavedSwitch, dispatch: (deadlineAtMs?: number) => void): Promise<boolean | "endLate"> {
+    const { home, process: target, sessionId } = saved;
+    const { paneId, terminalId } = home;
+    const windows = this.platform === "win32";
+    if (!windows && this.platform !== "darwin" && this.platform !== "linux") throw switchRefusal("unsupported");
+    const readInfo = async () => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+      "pane_process_info", undefined, { readOnly: true })).process_info;
+    const tree = windows ? await this.switchWindowsTree(entry, target, await this.switchCheck("tree", readInfo)) : undefined;
+    await this.resizesSettled(entry, paneId);
+    const pane = await this.switchCheck("changed", () => this.readBoundLaunchPane(entry, paneId, terminalId));
+    if (pane.cwd !== home.cwd) throw switchRefusal("changed");
+    const sessions = await this.switchCheck("process", async () => await this.switchClaudeSessions?.());
+    if (sessions?.get(target.pid) !== sessionId) throw switchRefusal("changed");
+    if ([...sessions].some(([pid, session]) => pid !== target.pid
+      && (session === sessionId || tree?.targets.some((member) => member.pid === pid)))) throw switchRefusal("twoPanes");
+    const info = await this.switchCheck("process", readInfo);
+    const account = this.switchPaidAccount(saved);
+    const seenKey = await this.switchCheck("paidUnreadable", () => Promise.resolve(claudePaidKey(info)));
+    if (seenKey === undefined) throw switchRefusal("launchUnreadable");
+    if (seenKey !== account) throw switchRefusal("paidChanged");
+    const birth = await this.switchCheck("process", async () => await this.startProcessReader?.readBirth(target.pid,
+      { timeoutMs: entry.deadline.remainingMs(), signal: entry.abort.signal }));
+    if (birth === undefined) throw switchRefusal("process");
+    if (birth.startedAtMs !== target.startedAtMs) throw switchRefusal("processChanged");
+    const finalInfo = await this.switchCheck("process", readInfo);
+    if (agentProcessId(finalInfo) !== target.pid || (tree !== undefined && asOptionalRecord(finalInfo)?.shell_pid !== tree.shellPid)) {
+      throw switchRefusal("processChanged");
+    }
+    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved);
+    if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
+    const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
+      this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
+    dispatch(tree === undefined ? undefined : deadlineAtMs);
+    entry.sent = true;
+    if (tree === undefined) return this.signalSwitchClaude(entry, target.pid);
+    const outcome = await this.endCapturedProcesses(tree.targets, { deadlineAtMs, connectorPid: process.pid });
+    if (outcome.ended.length === 0) {
+      entry.sent = false;
+      return outcome.late === true ? "endLate" : false;
+    }
+    if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
+    const unconfirmed = tree.targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
+    if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
+    return true;
+  }
+
+  private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
+    try {
+      process.kill(pid, "SIGTERM");
+      return true;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not signal Claude", safeErrorName(error));
+      entry.sent = false;
+      return false;
+    }
+  }
+
+  private async requireSwitchIdleAndEmpty(entry: PendingAction, { home, sessionId }: SavedSwitch): Promise<number> {
+    const { paneId, terminalId } = home;
+    const current = await this.switchCheck("changed", () => this.paneAgent(entry, paneId, { readOnly: true }));
+    if (!sameClaudeOccupant(current, { sessionId, terminalId, paneId })) throw switchRefusal("changed");
+    const status = asOptionalRecord(current)?.agent_status;
+    if (status !== "idle" && status !== "done") throw switchRefusal("busy");
+    const screen = await this.switchCheck("input", async () => {
+      const reply = await this.requestDaemon(entry, "pane.read",
+        { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+      return readIdleEmptyComposer(requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    });
+    if (screen !== "ready") throw switchRefusal(screen === "busy" ? "busy" : screen === "draft" || screen === "queued" ? "draft" : "input");
+    return this.wallClock().getTime();
+  }
+
+  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): Promise<WindowsProcessEnding> {
+    return this.endProcesses(targets, options);
+  }
+
+  private async switchWindowsTree(entry: PendingAction, target: ProcessIdentity, info: unknown) {
+    const capturedAtMs = this.wallClock().getTime();
+    const port = this.requireProcessTable();
+    const table = await this.switchCheck("tree", () => this.readTable(entry, port));
+    if (table.kind !== "ok") throw switchRefusal("tree");
+    const processInfo = paneProcessInfoFrom(requireRecord(info, "switch process info"));
+    const tree = captureProcessTree({ processInfo, rows: table.rows, agentKind: "unknown", platform: "windows",
+      capturedAtMs, startResolutionMs: START_TIME_RESOLUTION_MS.windows, maxProcesses: DEFAULT_KILL_MAX_CAPTURED_PROCESSES });
+    if (tree.status !== "observed") throw switchRefusal("tree");
+    const branch = switchWindowsBranch(tree, target.pid);
+    if (branch === "outside") throw switchRefusal("outsideChild");
+    if (branch === undefined) throw switchRefusal("tree");
+    return { shellPid: tree.shellPid, targets: [target, ...branch] };
   }
 
   private waitForLaunchPoll(deadline: Deadline): Promise<void> {
@@ -8140,6 +8321,10 @@ function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false
     return new ActionRefusalError(route.code, cause, cause);
   }
   return new ActionRefusalError(route.code ?? "invalid-payload", route.reason, route.startCause ?? route.reason);
+}
+
+function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
+  return startRefusal(SWITCH_WORDS[words]);
 }
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
