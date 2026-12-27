@@ -27,6 +27,7 @@
     "@cairn/critic-harness": "workspace:*",
     "@cairn/herdr-client": "workspace:*",
     "@cairn/host-service": "workspace:*",
+    "@cairn/review-store": "workspace:*",
     "@cairn/sidecar": "workspace:*",
     "smol-toml": "1.9.1",
     "ws": "8.21.3"

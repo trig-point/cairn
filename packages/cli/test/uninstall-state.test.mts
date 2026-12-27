@@ -51,6 +51,20 @@ void test("uninstall removes the folder of sent images beside the default and a 
   for (const folder of folders) assert.ok(plan.remove.includes(folder), folder);
 });
 
+void test("uninstall removes a move's plan and yes with a cut-off write of each, and no look-alike", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  const stage = ".123.0b9d0f6e-2f0c-4a56-9a52-0d6a5b0c7e11.tmp";
+  const own = ["host-move.json", "host-move-yes.json", `host-move.json${stage}`, `host-move-yes.json${stage}`];
+  const personal = ["host-move.json.backup", `my-host-move.json${stage}`];
+  await mkdir(paths.cairnState, { recursive: true });
+  for (const name of [...own, ...personal]) await writeFile(join(paths.cairnState, name), "{}\n");
+  const plan = await planState(await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []));
+  for (const name of own) assert.ok(plan.remove.includes(join(paths.cairnState, name)), name);
+  for (const name of personal) assert.ok(!plan.remove.includes(join(paths.cairnState, name)), name);
+});
+
 async function scratch() {
   const root = await mkdtemp(join(await realpath(tmpdir()), "cairn-uninstall-state-"));
   roots.push(root);
