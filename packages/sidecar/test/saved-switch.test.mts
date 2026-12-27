@@ -27,25 +27,25 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   const seen = { writes: [] as string[], saves: 0, reads: 0, readsAtEnd: 0, box: EMPTY_BOX };
   const port: SavedSwitchPort = {
     connection: () => link,
-    switchStep: async (_node, _caller, payload: AgentSwitchActionPayload): Promise<SwitchStep> => {
+    switchStep: (_node, _caller, payload: AgentSwitchActionPayload) => {
       if (payload.step === "save") seen.saves += 1;
       else {
         seen.writes.push(payload.step);
         seen.readsAtEnd = seen.reads;
       }
-      return { kind: "done", switch: { id: payload.switchId, permissionMode: "bypass", state: "waiting" } };
+      return Promise.resolve<SwitchStep>({ kind: "done", switch: { id: payload.switchId, permissionMode: "bypass", state: "waiting" } });
     },
-    promptWrapUp: async (): Promise<SwitchPromptStep> => {
+    promptWrapUp: () => {
       seen.writes.push("prompt");
-      return { kind: "done", submission: options.submission ?? "unconfirmed" };
+      return Promise.resolve<SwitchPromptStep>({ kind: "done", submission: options.submission ?? "unconfirmed" });
     },
-    sendKeys: async (_node, _caller, _pane, keys) => {
+    sendKeys: (_node, _caller, _pane, keys) => {
       seen.writes.push(keys.join());
-      return { kind: "done" };
+      return Promise.resolve({ kind: "done" });
     },
-    readScreen: async () => {
+    readScreen: () => {
       seen.reads += 1;
-      return { kind: "read", text: seen.box };
+      return Promise.resolve({ kind: "read", text: seen.box });
     },
   };
   const outcome = runSavedSwitch({
@@ -65,7 +65,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
         return () => {};
       },
     },
-    paidKeyRefusalFor: async () => options.keyRefusal,
+    paidKeyRefusalFor: () => Promise.resolve(options.keyRefusal),
     inAgentOrder: async (_node, _session, _occurrence, operation) => await operation(),
     schedule: (callback) => {
       expire = callback;
