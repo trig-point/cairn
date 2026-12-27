@@ -9,11 +9,10 @@ import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { runScript, withSharedPowerShell } from "@cairn/host-service";
-import { openAsks, openInbox, openOperatorRulings, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
+import { nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
-import { settleStoppedSwap } from "../src/tracked-work-rollback.ts";
 
 const query = (path: string, sql: string) => {
   const database = new DatabaseSync(path);
@@ -89,10 +88,15 @@ function host(context: TestContext) {
   const { paths, live } = layout(root);
   const tasks = new Map([["cairn.herdr", "<Task>old</Task>"], ["cairn.sidecar", "<Task>old</Task>"], ["other.task", "<Task>other</Task>"]]);
   const variables = new Map([["HERDR_SOCKET_PATH", "old"]]);
-  const link: { release: string; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"];
+  const link: { release: string; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"], off = new Set<string>();
   const system: HostSystem = {
     readTasks: (names) => Promise.resolve(Object.fromEntries([...tasks].filter(([name]) => names.includes(name)))),
-    putTasks: (put, gone) => { for (const [name, xml] of Object.entries(put)) tasks.set(name, xml); for (const name of gone) tasks.delete(name); return Promise.resolve(); },
+    putTasks: (put, gone, disable) => {
+      for (const [name, xml] of Object.entries(put)) { tasks.set(name, xml); off.delete(name); }
+      for (const name of gone) tasks.delete(name);
+      for (const name of disable) off.add(name);
+      return Promise.resolve();
+    },
     variable: (name, change) => {
       if (change.action === "set") variables.set(name, change.value);
       if (change.action === "delete") variables.delete(name);
@@ -105,7 +109,7 @@ function host(context: TestContext) {
   };
   const lines: string[] = [];
   const output = { print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
-  return { root, paths, live, tasks, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" } } };
+  return { root, paths, live, tasks, off, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" } } };
 }
 
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.
@@ -161,7 +165,8 @@ cases.push(suite.test("a way back puts back what the installer writes, with its 
   assert.deepEqual([existsSync(added), existsSync(ownPicture)], [false, true]);
   assert.deepEqual([Object.fromEntries(tasks), Object.fromEntries(variables), link], [{ "cairn.herdr": "<Task>old</Task>", "cairn.sidecar": "<Task>old</Task>", "other.task": "<Task>other</Task>" }, { HERDR_SOCKET_PATH: "old" }, { release: "cairn-old" }]);
   assert.deepEqual(leftovers(root), []);
-  assert.match(lines.at(-3) ?? "", /^Put back: .*\bconfig, config-before-upgrade\b.*\.$/u);
+  assert.match(lines.at(-4) ?? "", /^Put back: .*\bconfig, config-before-upgrade\b.*\.$/u);
+  assert.equal(lines.at(-3), "Tasks and settings put back: cairn.sidecar, cairn.extra, HERDR_SOCKET_PATH, HERDR_CONFIG_PATH.");
   assert.equal(lines.at(-2), "Removed what the update added: service-launchers.", "Herdr's task did not change, so nobody is asked to restart it");
   assert.equal(new Set(hostStateFiles(paths).map(({ entry }) => entry.name)).size, HOST_STATE.length);
 }));
@@ -276,17 +281,121 @@ cases.push(suite.test("a way back that needs something busy stops before its fir
   }
 }));
 
-cases.push(suite.test("the way back asks for a Herdr restart only when Herdr's own task changed", async (context) => {
-  const { live, tasks, lines, folder, host: saved } = host(context);
+cases.push(suite.test("a restore that finds a held file, or a set with a part missing, changes nothing", async (context) => {
+  const { live, tasks, off, lines, folder, host: saved } = host(context);
   assert.equal(await saveHostState(saved, folder), 0);
-  tasks.set("cairn.herdr", "<Task>new</Task>");
   writeFileSync(live("config"), "new config");
-  const renamer = { renameTemporaryDocument: () => Promise.reject(new Error("held")) };
-  await assert.rejects(restoreHostState({ ...saved, renamer }, folder), /held/u);
-  assert.equal(tasks.get("cairn.herdr"), "<Task>old</Task>", "the first run put the task back and then failed");
-  assert.equal(await restoreHostState(saved, folder), 0);
-  assert.equal(tasks.get("cairn.herdr"), "<Task>old</Task>");
-  assert.equal(lines.at(-1), HERDR_WENT_BACK);
+  tasks.set("cairn.sidecar", "<Task>new</Task>");
+  const renamer = { renameTemporaryDocument: (from: string, to: string) => to === live("config") ? Promise.reject(new Error("EBUSY")) : nodeRevocationStateFilesystem.renameTemporaryDocument(from, to) };
+  await assert.rejects(restoreHostState({ ...saved, renamer }, folder), /^Error: config is held by another program\.$/u);
+  const setFile = join(folder, "set.json"), whole = JSON.parse(readFileSync(setFile, "utf8")) as Record<string, unknown>;
+  for (const part of ["paths", "machine", "files", "tasks", "variables", "release", "absent", "registered", "unlisted"]) {
+    writeFileSync(setFile, JSON.stringify({ ...whole, [part]: undefined }));
+    assert.equal(await restoreHostState(saved, folder), 1, part);
+    assert.equal(lines.at(-1), "The folder holds no complete saved set.", part);
+  }
+  assert.deepEqual([readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar"), [...off], existsSync(join(folder, "restore-plan.json"))], ["new config", "<Task>new</Task>", [], false]);
+}));
+
+/** A host with only the stores a case needs: opening each of them takes its time. */
+function smallHost(context: TestContext, stores: readonly string[]) {
+  const each = host(context);
+  for (const { name, kind } of HOST_STATE) if (kind === "sqlite" && !stores.includes(name)) for (const side of ["", "-wal", "-shm"]) rmSync(each.live(name) + side, { force: true });
+  return each;
+}
+
+/** A restore whose changes can stop: `when` counts them, and nothing works after the stop. */
+function stopping({ host: saved, off }: ReturnType<typeof host>, when: number, after: boolean) {
+  let count = 0, stopped = false;
+  const change = async (work: () => Promise<unknown>): Promise<void> => {
+    count += 1;
+    if (!stopped && (count < when || count === when && after)) await work();
+    stopped ||= count >= when;
+    if (stopped) throw new Error("stopped");
+  };
+  const { system } = saved;
+  const whileOff = (work: () => Promise<unknown>) => change(() => { assert.deepEqual([...off], ["cairn.sidecar"], "Cairn cannot start by itself"); return work(); });
+  return { done: () => count, host: { ...saved,
+    renamer: { renameTemporaryDocument: (from: string, to: string) => from === to ? Promise.resolve() : whileOff(() => nodeRevocationStateFilesystem.renameTemporaryDocument(from, to)) },
+    system: { ...system, putTasks: (...each: Parameters<HostSystem["putTasks"]>) => change(() => system.putTasks(...each)),
+      switchRelease: (release: string) => whileOff(() => system.switchRelease(release)),
+      variable: async (...each: Parameters<HostSystem["variable"]>) => { if (each[1].action !== "read") await whileOff(() => system.variable(...each)); return system.variable(each[0], { action: "read" }); } } } };
+}
+
+cases.push(suite.test("a restore stopped before or after any of its changes ends the same and says the same when it runs again", async (context) => {
+  const each = smallHost(context, ["tracked-work", "terminals", "review-places"]), { root, live, tasks, off, variables, link, lines, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  const added = join(dirname(live("service-launchers")), "added.ps1");
+  const update = (): void => {
+    for (const name of ["config", "publisher-config", "command"]) writeFileSync(live(name), `new ${name}`);
+    for (const name of ["terminals", "review-places"]) reshape(live(name));
+    rmSync(live("lane-templates"));
+    writeFileSync(added, "");
+    tasks.set("cairn.sidecar", "<Task>new</Task>").set("cairn.herdr", "<Task>new</Task>");
+    variables.set("HERDR_SOCKET_PATH", "new");
+    link.release = "cairn-new";
+    lines.length = 0;
+  };
+  const state = () => [...["config", "publisher-config", "command", "lane-templates"].map((name) => readFileSync(live(name), "utf8")),
+    ...["terminals", "review-places"].map((name) => query(live(name), "SELECT * FROM kept")), existsSync(added), Object.fromEntries(tasks), [...off], Object.fromEntries(variables), link.release,
+    leftovers(root), readdirSync(folder).filter((name) => name.includes("plan"))];
+  const before = [...state()];
+  update();
+  const whole = stopping(each, Infinity, false);
+  assert.equal(await restoreHostState(whole.host, folder), 0, lines.join("\n"));
+  const said = [...lines];
+  assert.deepEqual(state(), before);
+  assert.equal(said.at(-1), HERDR_WENT_BACK);
+  assert.ok(whole.done() > 10, `only ${String(whole.done())} changes`);
+  const changes = Array.from({ length: whole.done() }, (_, index) => index + 1);
+  // The plan is saved again after the first change and around the last one; elsewhere "after" is "before the next".
+  for (const [when, after] of [...changes.map((when) => [when, false] as const), ...[1, whole.done() - 1, whole.done()].map((when) => [when, true] as const)]) {
+    update();
+    await assert.rejects(restoreHostState(stopping(each, when, after).host, folder), /stopped|move each file back by hand/u);
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder), 0, `${String(when)} ${String(after)}: ${lines.join("\n")}`);
+    assert.deepEqual([lines, state()], [said, before], `stopped ${after ? "after" : "before"} change ${String(when)}`);
+  }
+}));
+
+cases.push(suite.test("a stopped restore does not go on over what somebody did since", async (context) => {
+  const cases: readonly (readonly [string, (each: ReturnType<typeof host>) => void])[] = [
+    ["an installer ran", ({ live }) => { writeFileSync(live("install-record"), "{}"); }],
+    ["Cairn ran while a store was aside", ({ live }) => { run(live("tracked-work"), "CREATE TABLE fresh (one)"); }],
+    ["Cairn runs or was killed", ({ live }) => { writeFileSync(`${live("tracked-work")}-wal`, "rows"); }],
+    ["another release", ({ link }) => { link.release = "cairn-third"; }],
+  ];
+  for (const [name, change] of cases) {
+    const each = smallHost(context, ["tracked-work"]), { root, live, tasks, link, lines, folder, host: saved } = each;
+    assert.equal(await saveHostState(saved, folder), 0);
+    writeFileSync(live("config"), "new config");
+    link.release = "cairn-new";
+    await assert.rejects(restoreHostState(stopping(each, 3, false).host, folder), /stopped|move each file back by hand/u);
+    change(each);
+    const files = () => readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).map((path) => [path, readFileSync(path, "hex")]);
+    const before = [files(), Object.fromEntries(tasks), link.release];
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder), 1, name);
+    assert.match(lines.join("\n"), /^This restore stopped halfway, and .+ was changed since\. Nothing was changed now\.$/u, name);
+    assert.deepEqual([files(), Object.fromEntries(tasks), link.release], before, name);
+  }
+}));
+
+cases.push(suite.test("a restore whose files are back only switches the tasks on, also while Cairn runs again", async (context) => {
+  const each = smallHost(context, ["tracked-work"]), { live, tasks, off, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  const counted = stopping(each, Infinity, false);
+  assert.equal(await restoreHostState(counted.host, folder), 0);
+  writeFileSync(live("config"), "new config");
+  await assert.rejects(restoreHostState(stopping(each, counted.done(), false).host, folder), /stopped/u);
+  const running = new DatabaseSync(live("tracked-work"));
+  try {
+    running.exec("BEGIN IMMEDIATE; UPDATE refresh_counter SET next = 7; COMMIT");
+    writeFileSync(live("config"), "a person's config");
+    assert.equal(await restoreHostState(saved, folder), 0);
+  } finally { running.close(); }
+  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("tracked-work"), "SELECT next FROM refresh_counter"), tasks.get("cairn.sidecar"), [...off]], ["a person's config", [{ next: 7 }], "<Task>old</Task>", []]);
 }));
 
 cases.push(suite.test("the way back refuses before it touches anything when a person's or an agent's words arrived after the save", async (context) => {
@@ -409,61 +518,6 @@ cases.push(suite.test("a save refuses a store that another program still holds, 
   assert.equal(existsSync(folder), false);
 }));
 
-cases.push(suite.test("a restore that cannot swap one file puts every move back and succeeds when it runs again", async (context) => {
-  const { live, link, folder, host: saved } = host(context);
-  assert.equal(await saveHostState(saved, folder), 0);
-  writeFileSync(live("config"), "new config");
-  reshape(live("terminals"));
-  const { nodeRevocationStateFilesystem } = await import("@cairn/sidecar");
-  writeFileSync(live("command"), "new command");
-  let refuse = true;
-  const moved: string[] = [];
-  const renamer = { renameTemporaryDocument: (from: string, to: string) => {
-    moved.push(to);
-    if (refuse && to === live("config")) { refuse = false; return Promise.reject(new Error("held")); }
-    return nodeRevocationStateFilesystem.renameTemporaryDocument(from, to);
-  } };
-  await assert.rejects(restoreHostState({ ...saved, renamer }, folder), /held/u);
-  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("terminals"), "SELECT words FROM kept")], ["new config", [{ words: "new" }]]);
-  link.release = "cairn-new";
-  const system = { ...saved.system, switchRelease: (release: string) => { moved.push("link"); return saved.system.switchRelease(release); } };
-  assert.equal(await restoreHostState({ ...saved, system, renamer }, folder), 0);
-  assert.equal(moved.lastIndexOf("link") < moved.indexOf(live("command")), true, "the command goes back last, after the link");
-  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("terminals"), "SELECT words FROM kept")], ["old config.json", [{ words: "old" }]]);
-}));
-
-cases.push(suite.test("a restore killed between its renames goes on when it runs again", async (context) => {
-  const { root, live, folder, host: saved } = host(context);
-  assert.equal(await saveHostState(saved, folder), 0);
-  writeFileSync(live("config"), "new config");
-  writeFileSync(live("publisher-config"), "new publisher config");
-  const added = join(dirname(live("service-launchers")), "added.ps1");
-  writeFileSync(added, "");
-  reshape(live("terminals"));
-  const { nodeRevocationStateFilesystem } = await import("@cairn/sidecar");
-  for (const lastMove of [live("config"), live("publisher-config")]) {
-    let dead = false;
-    const killed = { renameTemporaryDocument: (from: string, to: string) => {
-      dead ||= to === lastMove;
-      return dead ? Promise.reject(new Error("killed")) : nodeRevocationStateFilesystem.renameTemporaryDocument(from, to);
-    } };
-    await assert.rejects(restoreHostState({ ...saved, renamer: killed }, folder), /killed|move each file back by hand/u);
-    assert.equal(existsSync(lastMove), false, "the kill leaves this file under its aside name");
-  }
-  const main = live("corpus-operations"), wal = `${main}-wal`;
-  renameSync(main, `${main}.original`);
-  writeFileSync(`${wal}.original`, "rows");
-  const stopped = { renameTemporaryDocument: (from: string, to: string) => to === wal ? Promise.reject(new Error("killed")) : nodeRevocationStateFilesystem.renameTemporaryDocument(from, to) };
-  await assert.rejects(settleStoppedSwap(main, stopped), /killed/u);
-  await settleStoppedSwap(main, nodeRevocationStateFilesystem);
-  assert.equal(readFileSync(wal, "utf8"), "rows", "a second kill loses no rows");
-  // A file that the update added has no saved one to find it by.
-  renameSync(added, `${added}.original`);
-  assert.equal(await restoreHostState(saved, folder), 0);
-  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("terminals"), "SELECT words FROM kept"), existsSync(added)], ["old config.json", [{ words: "old" }], false]);
-  assert.deepEqual(leftovers(root), []);
-}));
-
 cases.push(suite.test("the way back needs only the saved set, also when the failed update left an unreadable config", async (context) => {
   const { root, paths, live, lines, folder, host: saved } = host(context);
   const written = { ...paths, fleetStatePath: paths.fleetStatePath.replaceAll("\\", "/") };
@@ -584,6 +638,11 @@ cases.push(suite.test("the command follows the config's own places and the relea
   if (process.platform !== "win32") return;
   assert.deepEqual(Object.keys(set.tasks), [made]);
   assert.match(set.tasks[made]!, /<Task [\s\S]*saved by a test[\s\S]*cmd\.exe/u);
+  const missing = `cairn-test-${randomUUID()}`;
+  assert.equal(await putTaskXml({}, [missing], [made, missing]), undefined, "a stopped call runs again");
+  assert.match(JSON.stringify(await readTaskXml([made])), /<Settings>.*<Enabled>false<\/Enabled>.*<\/Settings>/u);
+  assert.equal(await putTaskXml({ [made]: set.tasks[made]! }, []), undefined);
+  assert.deepEqual(await readTaskXml([made]), { tasks: { [made]: set.tasks[made] } }, "switched on again, as it was saved");
   // An earlier link that was moved aside, and a first one that never got into place.
   for (const left of ["aside", "next"]) {
     renameSync(existsSync(link) ? link : `${link}.aside`, `${link}.${left}`);

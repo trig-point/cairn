@@ -186,18 +186,6 @@ export async function swapStagedIn(stores: readonly Readonly<{ livePath: string;
   return originals;
 }
 
-/** Finishes what a killed swap left: a file still under its aside name goes back, and one already replaced loses its original. */
-export async function settleStoppedSwap(livePath: string, renamer: Renamer): Promise<void> {
-  const replaced = existsSync(livePath);
-  // The side files go first: with the main file back, a second run would take them for leftovers.
-  for (const path of [...SIDE_SUFFIXES.map((suffix) => `${livePath}${suffix}`), livePath]) {
-    const original = `${path}${ORIGINAL_SUFFIX}`;
-    if (!existsSync(original)) continue;
-    if (replaced) rmSync(original);
-    else await renamer.renameTemporaryDocument(original, path);
-  }
-}
-
 function copyLiveDatabase(from: string, to: string): void {
   copyFileSync(from, to);
   for (const suffix of SIDE_SUFFIXES) {
@@ -280,7 +268,8 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   }
   const livePath = join(scratch, `${store.name}.live`);
   copyLiveDatabase(store.livePath, livePath);
-  const live = new DatabaseSync(livePath, { readOnly: true });
+  // Writable: a journal that a killed sidecar left is rolled back in this copy.
+  const live = new DatabaseSync(livePath);
   try {
     const liveVersion = checkedVersion(live, livePath);
     if (!backedUp) return tableDefinitions(live, "main").keys().next().value;

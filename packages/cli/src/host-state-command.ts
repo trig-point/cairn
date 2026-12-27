@@ -89,8 +89,8 @@ function windowsSystem({ environment, platform, repositoryRoot, warn }: Context,
       if ("step" in reading) throw new Error(`${reading.step}: ${reading.message}`);
       return reading.tasks;
     },
-    async putTasks(tasks, gone) {
-      const failure = await putTaskXml(tasks, gone);
+    async putTasks(tasks, gone, off) {
+      const failure = await putTaskXml(tasks, gone, off);
       if (failure !== undefined) throw new Error(`${failure.step}: ${failure.message}`);
     },
     variable: windowsUserEnvironment,
