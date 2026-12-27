@@ -1444,8 +1444,8 @@
     "reason": "safeUnlink: catch without a binding."
   },
   "packages/corpus-core/src/write.ts": {
-    "count": 3,
-    "reason": "safeAudit: catch without a binding; prepareDirectContent: caught error not rethrown, returned or recorded; applyDirectTopics: catch without a binding."
+    "count": 2,
+    "reason": "safeAudit: catch without a binding; prepareDirectContent: caught error not rethrown, returned or recorded."
   },
   "packages/critic-harness/src/approach-seat.ts": {
     "count": 4,

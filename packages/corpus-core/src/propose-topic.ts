@@ -133,7 +133,10 @@ export interface ProposedTopicResult extends StageResult {
 }
 
 async function isLiveDocument(root: string, docRel: string): Promise<boolean> {
-	return stat(join(root, docRel)).then((found) => found.isFile(), () => false);
+	return stat(join(root, docRel)).then((found) => found.isFile(), (error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+		throw error;
+	});
 }
 
 async function waitingProposalLine(root: string, slug: string): Promise<string | undefined> {

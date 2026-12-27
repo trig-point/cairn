@@ -355,14 +355,18 @@ export interface PublishedTopic {
 	contentSha256: string;
 }
 
+function topicScanFailure(error: unknown, slug: string): WriteError {
+	const failure = error instanceof PromoteSecretDetectedError
+		? new WriteError("SECRET_DETECTED", `Topic "${slug}" contains secret-like text, so it was not written.`)
+		: new WriteError("SECRET_SCAN_FAILED", `Topic "${slug}" could not be checked for secrets, so it was not written.`);
+	return Object.assign(failure, {cause: error});
+}
+
 function assertTopicClean(slug: string, content: string): void {
 	try {
 		assertPromotionCandidateClean(scanForSecrets, content, `${TOPICS_DIR}/${slug}.md`, true);
 	} catch (error) {
-		if (error instanceof PromoteSecretDetectedError) {
-			throw new WriteError("SECRET_DETECTED", `Topic "${slug}" contains secret-like text, so it was not written.`);
-		}
-		throw new WriteError("SECRET_SCAN_FAILED", `Topic "${slug}" could not be checked for secrets, so it was not written.`);
+		throw topicScanFailure(error, slug);
 	}
 }
 
@@ -375,9 +379,10 @@ export async function planTopicWrite(
 	isLive: (docRel: string) => Promise<boolean>,
 ): Promise<TopicWrite> {
 	const resource = `${TOPICS_DIR}/${slug}.md`;
-	const unreadable = new WriteError("IO_ERROR", `${resource} could not be read. Nothing was written to it.`);
+	const unreadable = (cause: unknown) =>
+		Object.assign(new WriteError("IO_ERROR", `${resource} could not be read. Nothing was written to it.`), {cause});
 	const manifestPath = await assertDestinationAuthorized(join(realRoot, TOPICS_DIR, `${slug}.md`));
-	const current = await readTextOrNull(manifestPath).catch(() => { throw unreadable; });
+	const current = await readTextOrNull(manifestPath).catch((error: unknown) => { throw unreadable(error); });
 	if (current === null) {
 		if (seed === undefined) throw new WriteError("NOT_FOUND", `Topic "${slug}" has no manifest.`);
 		const {content, liveDocs} = await liveTopicManifest({title: seed.title, docs: docPaths, tickets: [], body: seed.body}, isLive);
@@ -389,7 +394,7 @@ export async function planTopicWrite(
 		return {kind: "create", content};
 	}
 	const topic = parseTopic(resource, current, 0);
-	if (topic === null) throw unreadable;
+	if (topic === null) throw unreadable(undefined);
 	const updated = docPaths.reduce(addDocPath, topic);
 	if (updated === topic) return {kind: "unchanged", content: current};
 	const {title, docs, tickets, order, color, archived, body} = updated;
