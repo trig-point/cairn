@@ -1,5 +1,5 @@
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import { showsSwitch } from "../switchWords.ts";
+import { runsOnRow, showsSwitch } from "../switchWords.ts";
 import { SavedSwitch } from "./SwitchActions.tsx";
 import "./RailRowMenu.css";
 
@@ -9,7 +9,7 @@ export function SwitchNote({ row }: Readonly<{ row: AgentRow }>): React.JSX.Elem
   if (saved === undefined || !showsSwitch(row)) return null;
   return (
     <div className="fleet-rail__switch" role="group" aria-label={`Permission switch of ${row.name}`}>
-      <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} running />
+      <SavedSwitch key={saved.id} nodeId={row.machine} saved={saved} running={runsOnRow(row)} />
     </div>
   );
 }

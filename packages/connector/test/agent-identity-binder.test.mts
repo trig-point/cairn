@@ -731,7 +731,7 @@ void test("a list names each switch that is still open, its agent listed or away
     const { event } = stampFeedEvent({ event: "agent.list", agents: [] }, { kind: "ok", records }, "default");
     const read = parseRawFeedEvent(JSON.parse(JSON.stringify(event)));
     assert.ok(read.event === "agent.list");
-    assert.deepEqual(read.open_switches, named ? [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }] : undefined, state);
+    assert.deepEqual(read.open_switches, named ? [{ id: "switch-1", permissionMode: "bypass", state, pane_id: "w1:p9", terminal_id: "term-9", session_id: CLAUDE_SESSION }] : [], state);
   }
 });
 
@@ -750,7 +750,7 @@ void test("the names of open switches are still on the list after every reading 
     livePermissionMode: undefined, slashCommands: undefined, activeRuns: undefined,
   });
   assert.ok(event.event === "agent.list");
-  assert.deepEqual(event.open_switches, [{ id: "switch-1", pane_id: "w1:p9", terminal_id: "term-9" }]);
+  assert.deepEqual(event.open_switches, [{ id: "switch-1", permissionMode: "bypass", state: "waiting", pane_id: "w1:p9", terminal_id: "term-9", session_id: CLAUDE_SESSION }]);
 });
 
 void test("a switch's home follows the list while its agent is listed there, and then stays", () => {
