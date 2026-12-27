@@ -3,7 +3,7 @@ import type { GatewayCleanupPass, ModelBalancerId } from "@cairn/contract/fleet"
 import type { RevocableMachineRegistry } from "../connector-uplink/registry.ts";
 import { GatewayKeyCoordinator } from "./coordinator.ts";
 import type { GatewayPause } from "../gateway-pause.ts";
-import { admittedNodeIds, dispatchGatewayKeyAction, GATEWAY_KEY_ACTION_DEADLINE_MILLISECONDS, type CapabilitySource } from "./dispatch.ts";
+import { admittedNodeIds, dispatchGatewayKeyAction, GATEWAY_ACTION_DEADLINE_MILLISECONDS, type CapabilitySource } from "./dispatch.ts";
 
 export type GatewayKeyComposition = Readonly<{
   /** Absent when no model relay is configured, which turns gateway keys off. */
@@ -39,7 +39,7 @@ export function composeGatewayKeys(options: GatewayKeyComposition): GatewayKeyCo
       now: () => performance.now(),
     },
     onDiagnostic: options.onDiagnostic,
-    ...(options.pause === undefined ? {} : { pause: options.pause, actionMilliseconds: GATEWAY_KEY_ACTION_DEADLINE_MILLISECONDS }),
+    ...(options.pause === undefined ? {} : { pause: options.pause, actionMilliseconds: GATEWAY_ACTION_DEADLINE_MILLISECONDS }),
     ...(options.onPass === undefined ? {} : { onPass: options.onPass }),
   });
 }
