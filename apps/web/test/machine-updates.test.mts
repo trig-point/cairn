@@ -317,4 +317,5 @@ void test("a failed line goes once the host has no update for that machine", () 
       return offered;
     }) });
     await line(page).waitFor({ state: "detached" });
+    assert.equal(await page.getByText("Update failed (code 7)").count(), 0);
   }));
