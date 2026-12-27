@@ -1,6 +1,6 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
-import { aheadIn, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { aheadIn, canStillStartASide, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
@@ -58,24 +58,24 @@ async function ask<Value>({ machine }: RecordCopy, work: () => Promise<Value>): 
   try { return await work(); } catch (error) {
     const reason = `Waiting for ${machine}: ${text(error)}`;
     if (error instanceof MachineNotReached) throw new MachineNotReached(reason, { cause: error });
-    if (error instanceof RecordMisfit) throw new MachineAhead(reason, { machine, role: error.role, runsOn: error.runsOn }, { cause: error });
+    if (error instanceof RecordMisfit) throw new MachineAhead(reason, { machine, role: error.role, number: error.number, runsOn: error.runsOn }, { cause: error });
     throw new Error(reason, { cause: error });
   }
 }
 
 /**
- * Asks every copy whether it fits, before anything is written, copied or started. Only on the way back may the new
- * machine give no answer: its entry stays open, so it can't start. Returns the copies that answered.
+ * Asks every copy whether it fits, before anything is written, copied or started. Only `silent` may give no answer: the
+ * side that stays off, whose entry can't start it. The host decides, so it always answers. Returns the copies that did.
  */
-async function askAll({ copies, reference, report }: RoleMoveParts, target: Entries, direction: ProgramRun["direction"]): Promise<RecordCopy[]> {
+async function askAll({ copies, reference, report }: RoleMoveParts, target: Entries, silent?: RecordCopy): Promise<RecordCopy[]> {
   const answered: RecordCopy[] = [];
   for (const copy of once([copies.host, copies.old, copies.new])) {
     try {
       await ask(copy, async () => { followRecord(await copy.read(), target, reference); });
       answered.push(copy);
     } catch (error) {
-      if (direction === "forward" || !(error instanceof MachineNotReached) || copy.machine !== copies.new.machine || copy.machine === copies.host.machine) throw error;
-      report(`${copy.machine} not told that the move goes back: ${text(error)}`);
+      if (!(error instanceof MachineNotReached) || copy.machine !== silent?.machine || copy.machine === copies.host.machine) throw error;
+      report(`Going on without ${copy.machine}: ${text(error)}`);
     }
   }
   return answered;
@@ -106,14 +106,18 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     await copy.save(decided, reference);
   });
 
+  let isAnyAhead = false;
   const openEverywhere: ProgramStep = {
     ...repeatable("open", async () => {
       const open = await target("open");
-      for (const copy of await askAll(parts, open, "forward")) await follow(copy, open);
+      try { for (const copy of await askAll(parts, open)) await follow(copy, open); } catch (error) {
+        isAnyAhead = aheadIn(error) !== undefined;
+        throw error;
+      }
     }),
     async undo() {
       const back = await target("went-back");
-      for (const copy of await askAll(parts, back, "back")) await follow(copy, back);
+      for (const copy of await askAll(parts, back, isAnyAhead ? undefined : copies.new)) await follow(copy, back);
     },
   };
 
@@ -129,7 +133,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
         const own = findMove(await ask(host, host.read), reference);
         if (own?.outcome === "started" || own?.outcome === "done") return true;
         // Asked here and not in "run": an error here makes the move wait, one in "run" would turn it back.
-        await askAll(parts, await target("open"), "forward");
+        await askAll(parts, await target("open"));
         return false;
       },
       run: async () => { await follow(host, await target("started")); },
@@ -163,31 +167,46 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
   const reading = await readProgramRun(ROLE_MOVE_RUN, options.environment);
   if (reading.kind === "run" && reading.run.end === null) {
     const { run } = reading;
-    try { await checkJournal(run, parts); } catch (error) {
+    let wereAsked: boolean;
+    try { wereAsked = await checkJournal(run, parts); } catch (error) {
       const reason = text(error);
       parts.report(`${run.id} waits: ${reason}`);
       const { step } = programRunProgress(run);
-      await saveProgramRun({ ...run, steps: run.steps.map((one) => one.name === step ? { ...one, reason, ahead: aheadIn(error) } : one) }, options.environment, options.operations);
+      // A machine that is ahead stays so while it, or another one, gives no answer.
+      await saveProgramRun({ ...run, steps: run.steps.map((one) => one.name === step ? { ...one, reason, ahead: aheadIn(error) ?? one.ahead } : one) }, options.environment, options.operations);
       return "again";
+    }
+    if (wereAsked && run.steps.some(({ ahead }) => ahead !== undefined)) {
+      await saveProgramRun({ ...run, steps: run.steps.map((one) => ({ ...one, ahead: undefined })) }, options.environment, options.operations);
     }
   }
   return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts), report: parts.report });
 }
 
-/** A disk that was put back, or a person, can leave a journal older than the records. Going on or back could start two sides. */
-async function checkJournal(run: ProgramRun, parts: RoleMoveParts): Promise<void> {
-  const { copies: { host }, reference } = parts;
+/**
+ * A disk that was put back, or a person, can leave a journal older than the records. So every machine is asked at each
+ * start while a side can still be started. Returns whether that was so.
+ */
+async function checkJournal(run: ProgramRun, parts: RoleMoveParts): Promise<boolean> {
+  const { copies, reference } = parts;
+  const { host } = copies;
   const stateOf = (step: string) => run.steps.find(({ name }) => name === step)?.state;
   const entries = await ask(host, host.read);
   const newest = entries.findLast(({ role }) => role === reference.role);
   if (newest !== undefined && newest.number > reference.number) throw new Error(`The host's record has a newer ${reference.role} entry (number ${String(newest.number)}).`);
   const own = findMove(entries, reference);
+  const isPastStarted = own?.outcome === "started" || own?.outcome === "done";
   if (own === undefined) {
     if (stateOf("open") === "finished") throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
-    return;
+  } else {
+    const reason = `The host's record says ${own.outcome}, but this journal hasn't come that far.`;
+    if (isPastStarted && stateOf("started") === "waiting") throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
+    if (own.outcome === "went-back" ? run.direction === "forward" : stateOf(own.outcome) === "waiting") throw new Error(reason);
   }
-  const reason = `The host's record says ${own.outcome}, but this journal hasn't come that far.`;
-  if ((own.outcome === "started" || own.outcome === "done") && stateOf("started") === "waiting") throw new MachineAhead(reason, { machine: host.machine, role: own.role, runsOn: own.machine });
-  if (own.outcome === "went-back" ? run.direction === "forward" : stateOf(own.outcome) === "waiting") throw new Error(reason);
-  if (stateOf("open") === "finished" && stateOf("started") === "waiting") await askAll(parts, entries, run.direction);
+  if (!canStillStartASide(run)) return false;
+  const staysOff = run.direction === "back" ? copies.new : isPastStarted ? copies.old : undefined;
+  // One that is known to be ahead may run by now, so its silence is no yes.
+  const isKnownAhead = run.steps.some(({ ahead }) => ahead !== undefined && ahead.machine === staysOff?.machine);
+  await askAll(parts, entries, isKnownAhead ? undefined : staysOff);
+  return true;
 }

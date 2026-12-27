@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { removeHostMove, removeMoveYes } from "@cairn/contract/host-move";
 import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, type HostRecordEntry } from "@cairn/contract/host-record";
-import { PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import { canStillStartASide, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { emitCommandRun } from "./command-telemetry.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -53,7 +53,6 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
 
 type Entries = readonly HostRecordEntry[];
 const ownEntry = ({ id }: ProgramRun, entries: Entries) => entries.find(({ role, number }) => `${role}-${String(number)}` === id);
-const stateOf = (run: ProgramRun, step: string) => run.steps.find(({ name }) => name === step)?.state;
 /** A newer entry of the role is a person's word or a later move, so nothing of this one counts any more. */
 const isReplaced = ({ id }: ProgramRun, entries: Entries) => entries.some(({ role, number }) => id.startsWith(`${role}-`) && number > Number(id.slice(role.length + 1)));
 
@@ -62,9 +61,11 @@ const isStuck = (run: ProgramRun) => run.end === null && run.steps.some(({ name,
 
 /** A machine's record is further than this host's: whoever ends or gives up the move here could start a second side. */
 function whoIsAhead(run: ProgramRun, entries: Entries): string[] | undefined {
-  const ahead = run.end !== null || isReplaced(run, entries) ? undefined : run.steps.find((step) => step.ahead !== undefined)?.ahead;
-  if (ahead === undefined) return undefined;
-  const { machine, role, runsOn } = ahead;
+  const ahead = run.steps.find((step) => step.ahead !== undefined)?.ahead;
+  if (ahead === undefined || run.end !== null) return undefined;
+  const { machine, role, number, runsOn } = ahead;
+  // The guide's entry: with it a person has said who runs the role, whichever role this run moves.
+  if (entries.some((entry) => entry.role === role && entry.outcome === "done" && entry.number > number)) return undefined;
   return [...runsOn === null ? [] : [`${machine} says ${runsOn} ${role === "host" ? "is host" : "runs the gateways"}.`], `To correct the record: ${recordGuide(role)}`];
 }
 
@@ -83,9 +84,9 @@ type Halfway = "goes back" | "finishes" | "waits";
 function findHalfway(run: ProgramRun, entries: Entries): Halfway | undefined {
   const outcome = ownEntry(run, entries)?.outcome;
   if (outcome === undefined || run.end !== null || isReplaced(run, entries)) return undefined;
-  if (run.direction === "back") return (outcome === "open" || outcome === "went-back") && stateOf(run, "start-old-again") !== "undone" ? "goes back" : undefined;
-  if (outcome === "open" && isStuck(run)) return "waits";
-  return outcome === "done" && stateOf(run, "done") !== undefined && stateOf(run, "done") !== "waiting" ? "finishes" : undefined;
+  if (run.direction === "back") return (outcome === "open" || outcome === "went-back") && canStillStartASide(run) ? "goes back" : undefined;
+  if (outcome === "open") return "waits";
+  return outcome === "done" && !canStillStartASide(run) ? "finishes" : undefined;
 }
 
 /** What the end of a move that wasn't over leaves behind: which machine, what its record says and what to do. */
@@ -100,10 +101,10 @@ function leftBehind(run: ProgramRun, entries: Entries): string[] {
   const here = own?.role === "host" ? old : entries.findLast(({ role, outcome }) => role === "host" && outcome === "done")?.machine;
   const mayStillSay = (machine: string, effect: string, word: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
   const cannotStart = "It can't start then.";
-  if (own?.outcome === "done") return stateOf(run, "done") === "finished" ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open")];
+  if (own?.outcome === "done") return run.steps.some(({ name, state }) => name === "done" && state === "finished") ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open")];
   const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back. `;
   return [
-    ...stateOf(run, "start-old-again") === "undone" ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],
+    ...run.direction === "back" && !canStillStartASide(run) ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],
     ...mayStillSay(next, cannotStart, "open"),
   ];
 }

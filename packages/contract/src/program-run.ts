@@ -11,8 +11,8 @@ import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.
  * of run; it says nothing about what a step does.
  */
 const nameSchema = z.string().regex(/^[a-z][a-z0-9-]*$/u);
-/** The machine whose record is further than this run, and who runs the role by its word. */
-const aheadSchema = z.strictObject({ machine: z.string().min(1), role: machineRoleSchema, runsOn: z.string().min(1).nullable() });
+/** The machine whose record is further than this run, up to which number, and who runs the role by its word. */
+const aheadSchema = z.strictObject({ machine: z.string().min(1), role: machineRoleSchema, number: z.number().int().positive(), runsOn: z.string().min(1).nullable() });
 const stepSchema = z.strictObject({
   name: nameSchema,
   state: z.enum(["waiting", "begun", "finished", "undoing", "undone"]),
@@ -20,7 +20,7 @@ const stepSchema = z.strictObject({
   at: z.iso.datetime().nullable(),
   /** Why the step's last try failed; null once it worked. */
   reason: z.string().min(1).nullable(),
-  /** Set if the last try failed because a machine is ahead. */
+  /** Set once a machine is ahead, until it answered again and fits. */
   ahead: aheadSchema.optional(),
 });
 const runSchema = z.strictObject({
@@ -58,6 +58,14 @@ export const PROGRAM_RUN_SILENT_AFTER_MILLISECONDS = 3 * PROGRAM_RUN_SEEN_EVERY_
 
 /** The run that moves the host or the gateways to another machine. */
 export const ROLE_MOVE_RUN = "role-move";
+
+/** Whether going on with a role move can still start the old or the new side. */
+export function canStillStartASide({ direction, steps }: Pick<ProgramRun, "direction" | "steps">): boolean {
+  const stateOf = (step: string) => steps.find(({ name }) => name === step)?.state;
+  if (direction === "forward") return (stateOf("done") ?? "waiting") === "waiting";
+  // On the way back a step that never began is passed over.
+  return stateOf("start-old-again") !== "undone" && stateOf("start-old-again") !== "waiting";
+}
 
 export function resolveProgramRunPath(run: string, environment: ConfigEnvironment = process.env): string {
   return join(dirname(resolveFleetStatePath(undefined, environment)), "program-runs", `${nameSchema.parse(run)}.json`);

@@ -283,11 +283,13 @@ export const isSameMove = (one: Omit<HostRecordEntry, "outcome">, other: Omit<Ho
 /** A copy says something that the host's record doesn't, so it is never written over. */
 export class RecordMisfit extends Error {
   public readonly role: RoleNumber["role"];
+  public readonly number: number;
   /** The machine that runs the role by that copy's word. */
   public readonly runsOn: string | null;
   public constructor({ role, number, machine, outcome }: HostRecordEntry, entries: readonly HostRecordEntry[]) {
     super(`its record says ${role} ${number} to ${machine} is ${outcome}, which doesn't fit the host's.`);
     this.role = role;
+    this.number = number;
     this.runsOn = entries.findLast((entry) => entry.role === role && (entry.outcome === "started" || entry.outcome === "done"))?.machine ?? null;
   }
 }
@@ -300,10 +302,11 @@ export class RecordMisfit extends Error {
 export function followRecord(entries: readonly HostRecordEntry[], target: readonly HostRecordEntry[], move: MoveReference): HostRecordEntry[] {
   const fits = (entry: HostRecordEntry) => target.some((decided) => decided.role === entry.role && (isSameMove(decided, entry) ? mayBecome(entry.outcome, decided.outcome)
     : decided.outcome === "done" && decided.number > entry.number && (decided.role !== move.role || decided.number !== move.number)));
-  const misfit = entries.find((entry) => !fits(entry));
+  // The highest number: the guide has a person record one above the number they are told.
+  const misfit = entries.findLast((entry) => !fits(entry));
   if (misfit !== undefined) throw new RecordMisfit(misfit, entries);
-  // A copy without the other role stays without it: a move of the gateways tells a member nothing new about the host.
-  return target.filter(({ role }) => role === move.role || entries.some((entry) => entry.role === role));
+  // A move of the gateways tells a copy without a host entry nothing about the host. The next host needs both roles.
+  return target.filter(({ role }) => role === move.role || move.role === "host" || entries.some((entry) => entry.role === role));
 }
 
 /** Makes this machine's record follow the host's in one write, so that it never has an old word without the newer entry. */

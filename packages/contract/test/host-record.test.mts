@@ -318,8 +318,10 @@ void test("a copy takes the host's entries in one write, and one that says anyth
   const setup = entry(1, "this", { how: "setup" });
   const host = [setup, gateways(5, "done", { machine: "old", previousMachine: null })];
   const seven = (outcome: HostRecordEntry["outcome"]) => [...host, gateways(7, outcome)];
-  const rows: ReadonlyArray<Readonly<{ name: string; copy: HostRecordEntry[]; target: HostRecordEntry[]; written?: HostRecordEntry[]; refused?: string }>> = [
+  const rows: ReadonlyArray<Readonly<{ name: string; copy: HostRecordEntry[]; target: HostRecordEntry[]; role?: "host"; written?: HostRecordEntry[]; refused?: string }>> = [
     { name: "an empty copy gets the moved role only", copy: [], target: seven("open"), written: seven("open").slice(1) },
+    { name: "the next host gets both roles", copy: [], target: [...host, entry(2, "new", { outcome: "open" })], role: "host", written: [...host, entry(2, "new", { outcome: "open" })] },
+    { name: "the highest number that doesn't fit is named", copy: [gateways(6, "done"), gateways(9, "started", { machine: "third" })], target: seven("open"), refused: "gateways 9 to third is started" },
     { name: "a copy that knows a host gets both roles", copy: [setup], target: seven("open"), written: seven("open") },
     ...([["open", "went-back"], ["open", "started"], ["open", "done"], ["started", "done"], ["done", "done"]] as const).map(([said, decided]) =>
       ({ name: `${said} becomes ${decided}`, copy: seven(said), target: seven(decided), written: seven(decided) })),
@@ -337,10 +339,10 @@ void test("a copy takes the host's entries in one write, and one that says anyth
     { name: "an unknown entry above the done one", copy: [gateways(6, "done")], target: seven("open"), refused: "gateways 6 to new is done" },
     { name: "a done entry of the other role", copy: [gateways(6, "done")], target: [entry(8, "this"), gateways(7, "open")], refused: "gateways 6 to new is done" },
   ];
-  for (const { name, copy, target, written, refused } of rows) {
+  for (const { name, copy, target, role = "gateways", written, refused } of rows) {
     const { environment, recordPath, save } = await machine(context);
     if (copy.length > 0) await save(recordPath, { version: 1, entries: copy });
-    const move = { role: "gateways", number: target.at(-1)!.number } as const;
+    const move = { role, number: target.at(-1)!.number } as const;
     if (refused === undefined) await saveRecordCopy(target, move, environment);
     else await assert.rejects(saveRecordCopy(target, move, environment), { message: `its record says ${refused}, which doesn't fit the host's.` }, name);
     assert.deepEqual(await entriesIn(recordPath), written ?? copy, name);

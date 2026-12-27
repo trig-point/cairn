@@ -76,8 +76,9 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     await saveProgramRun(next, environment, operations);
     journal = next;
   }
+  // The machine ahead stays named until the step works: a later failure may only mean that nobody answered.
   const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => ({
-    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: aheadIn(error), at: step.state === state ? step.at : new Date().toISOString() } : step),
+    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: state === "finished" || state === "undone" ? undefined : aheadIn(error) ?? step.ahead, at: step.state === state ? step.at : new Date().toISOString() } : step),
   });
   const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error), error));
   const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
@@ -107,7 +108,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
       await recordFailure(index, "begun", failure);
       return "again";
     }
-    await save({ ...mark(index, "begun", text(failure)), direction: "back", reason: text(failure) });
+    await save({ ...mark(index, "begun", text(failure), failure), direction: "back", reason: text(failure) });
     return "back";
   }
 
