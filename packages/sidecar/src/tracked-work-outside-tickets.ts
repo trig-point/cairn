@@ -4,8 +4,20 @@ import type { ReadCost } from "./tracked-work-drivers.ts";
 /** How long an answer about a ticket that no tracked project holds is kept before it is asked again. */
 export const OUTSIDE_TICKET_MS = 30 * 60_000;
 
+/** A blocking issue on an outside ticket, keyed by Linear's issue ID so renames still match. */
+export type OutsideBlocker = Readonly<{ issueId: string; identifier: string; category: WorkflowCategory }>;
 /** The ticket as Linear holds it now. A ticket that moved to another team has a new `key`; the plan still names the old one. */
-export type OutsideTicket = Readonly<{ issueId: string; key: string; url: string; statusName: string; category: WorkflowCategory }>;
+export type OutsideTicket = Readonly<{
+  issueId: string;
+  key: string;
+  url: string;
+  statusName: string;
+  category: WorkflowCategory;
+  /** Absent on entries stored before blockers were read; empty means read with none. */
+  blockedBy?: readonly OutsideBlocker[];
+  /** Absent on entries stored before description waits were read; null means read with none. */
+  descriptionWait?: string | null;
+}>;
 /** `ticket` is null when Linear has no ticket with this key, or has it only in the trash. */
 type OutsideAnswer = Readonly<{ readAt: string; ticket: OutsideTicket | null }>;
 /** What is known about one asked key. A failure is kept beside the last answer and never replaces it. */
@@ -32,6 +44,16 @@ export function outsideMemberOf(entries: OutsideEntries, connectionId: string, k
 export const tooOld = (readAt: string, now: number, staleAfterMs: number | null): boolean =>
   staleAfterMs !== null && now - Date.parse(readAt) > OUTSIDE_TICKET_MS + staleAfterMs;
 
+/** One page or board pass asks for a connection's entries many times; the store is read for the first only. */
+export function readOncePerConnection(read: (connectionId: string) => OutsideEntries): (connectionId: string) => OutsideEntries {
+  const known = new Map<string, OutsideEntries>();
+  return (connectionId) => {
+    const entries = known.get(connectionId) ?? read(connectionId);
+    known.set(connectionId, entries);
+    return entries;
+  };
+}
+
 /**
  * Each answered key's category at `now`. A finished ticket stays finished, while an open or started one expires
  * once it is older than `OUTSIDE_TICKET_MS` plus the stale limit; with a null limit it never does.
@@ -54,7 +76,9 @@ export function dueOutsideKeys(outside: ReadonlySet<string>, entries: OutsideEnt
     if (entry === undefined) return 1;
     if (entry.failure !== null) return 0;
     if (entry.answer === null) return 1;
-    return !aged(entry.answer.readAt) ? null : entry.answer.ticket === null ? 3 : 2;
+    const { ticket } = entry.answer;
+    if (ticket !== null && (ticket.blockedBy === undefined || ticket.descriptionWait === undefined)) return 1;
+    return !aged(entry.answer.readAt) ? null : ticket === null ? 3 : 2;
   };
   return [...outside].flatMap((key) => { const order = rank(key); return order === null ? [] : [{ key, order }]; })
     .sort((left, right) => left.order - right.order).map(({ key }) => key);
@@ -81,8 +105,20 @@ export function decodeOutsideEntries(json: string): OutsideEntries {
 
 function decodeAnswer({ readAt, ticket }: Record<string, unknown>): OutsideAnswer {
   if (ticket === null) return { readAt: time(readAt), ticket };
-  const { issueId, key, url, statusName, category } = record(ticket);
-  return { readAt: time(readAt), ticket: { issueId: text(issueId), key: text(key), url: text(url), statusName: text(statusName), category: workflowCategorySchema.parse(category) } };
+  const { issueId, key, url, statusName, category, blockedBy, descriptionWait } = record(ticket);
+  return { readAt: time(readAt), ticket: {
+    issueId: text(issueId), key: text(key), url: text(url), statusName: text(statusName), category: workflowCategorySchema.parse(category),
+    ...(blockedBy === undefined ? {} : { blockedBy: decodeBlockers(blockedBy) }),
+    ...(descriptionWait === undefined ? {} : { descriptionWait: descriptionWait === null ? null : text(descriptionWait) }),
+  } };
+}
+
+function decodeBlockers(value: unknown): readonly OutsideBlocker[] {
+  if (!Array.isArray(value)) return unreadable();
+  return value.map((entry) => {
+    const { issueId, identifier, category } = record(entry);
+    return { issueId: text(issueId), identifier: text(identifier), category: workflowCategorySchema.parse(category) };
+  });
 }
 
 const decodeFailure = ({ at, reason }: Record<string, unknown>) => ({ at: time(at), reason: text(reason) });

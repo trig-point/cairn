@@ -1,7 +1,9 @@
 // Who publishes workflow builds and when a build may reach the page; Node built-ins only, so a checkout
 // with no node_modules can select a build.
+import { BUILD_UPLOADER } from "../packages/contract/src/config-values.ts";
+
 /** Only files this workflow uploads count: it publishes with the workflow's GITHUB_TOKEN. */
-export const WORKFLOW_AUTHOR = "github-actions[bot]";
+export const WORKFLOW_AUTHOR = BUILD_UPLOADER;
 
 export const COMPARISONS = ["ahead", "behind", "identical", "diverged"] as const;
 export type Comparison = typeof COMPARISONS[number];

@@ -50,6 +50,8 @@ import { repointStaleMcpRegistrations } from "./setup-mcp.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
 import { KEEL_USAGE, runKeelCommand } from "./keel-command.ts";
 import { ARCHITECTURE_USAGE, runArchitectureCommand } from "./architecture-command.ts";
+import { HOST_STATE_USAGE, runHostStateCommand } from "./host-state-command.ts";
+import { ROLE_MOVE_USAGE, runRoleMoveCommand } from "./role-move-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
 
 const USAGE = [
@@ -91,6 +93,8 @@ const USAGE = [
   ARCHITECTURE_USAGE,
   KEEL_USAGE,
   TRACKED_WORK_USAGE,
+  HOST_STATE_USAGE,
+  ROLE_MOVE_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
   "  cairn model-gateway login [gemini]",
@@ -356,6 +360,17 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "host-state": return runHostStateCommand(argumentList.slice(1), {
+      progress: bindInstallProgress(),
+      environment: process.env, platform: process.platform, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "role-move": return runRoleMoveCommand(argumentList.slice(1), {
+      environment: process.env,
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "tracked-work": return runTrackedWorkCommand(argumentList.slice(1), {
       progress: bindInstallProgress(), environment: process.env,
       print: line => { process.stdout.write(`${line}\n`); },
@@ -440,6 +455,7 @@ async function runCli(): Promise<number> {
   });
   if (argumentList[0] === "uninstall") return runUninstallCommand(argumentList.slice(1), {
     environment: process.env, platform: process.platform, git: gitGlobalConfig(process.env), userPath: windowsUserPath, userEnvironment: windowsUserEnvironment, docker: createLoggedDockerAdapter(commandContext),
+    gatewayDocker: (endpoint) => createLoggedDockerAdapter(commandContext, undefined, () => endpoint),
     discoverLaunchdLabels: (prefix) => discoverLaunchdLabels(prefix, runLaunchdListing), print: (line) => { process.stdout.write(`${line}\n`); },
     sourceCheckout: fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/u, ""),
     github: signedInGithub(process.env), agentMcp: runAgentMcp, removeAfterExit: startAfterExit(process.env), signingTools: createLoggedMacToolRunner(commandContext),

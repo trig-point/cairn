@@ -276,6 +276,14 @@
       "arguments": "launch",
       "reason": "runRestartCorpus: a parameter reaches a PowerShell launch"
     },
+    "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "restartGatewayRoleServices: a parameter reaches restartServices"
+    },
     "packages/cli/src/host-install-config.ts#verifyLegacyHostPlan": {
       "value": [
         ""
@@ -300,6 +308,46 @@
       "arguments": "launch",
       "reason": "runKeyTool: a parameter reaches captureLoggedToolProcess"
     },
+    "packages/cli/src/host-state-command.ts#runHostStateCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runHostStateCommand: a parameter reaches saveHostState"
+    },
+    "packages/cli/src/host-state.ts#saveHostState": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "saveHostState: a parameter reaches a PowerShell launch"
+    },
+    "packages/cli/src/install-host.ts#confirmSidecarRestart": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "confirmSidecarRestart: a parameter reaches inspectOwnedSidecar"
+    },
+    "packages/cli/src/install-host.ts#hostServiceManager": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "hostServiceManager: a parameter reaches createWindowsTaskServiceManager"
+    },
+    "packages/cli/src/install-host.ts#installAdmissionOptions": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "installAdmissionOptions: a parameter reaches hostAdmissionOptions"
+    },
     "packages/cli/src/install-host.ts#runHostInstall": {
       "value": [
         ""
@@ -307,6 +355,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runHostInstall: a parameter reaches hostServiceManager; stores a PowerShell value callers can reach"
+    },
+    "packages/cli/src/install-host.ts#waitForHostServices": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "waitForHostServices: a parameter reaches a PowerShell launch"
     },
     "packages/cli/src/install-member.ts#resolveMemberContext": {
       "value": [
@@ -548,7 +604,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "openSeatLogins: a parameter reaches openReviewClaudeRoute"
+      "reason": "openSeatLogins: a parameter reaches openGeminiSeatRoute"
     },
     "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
       "value": [
@@ -1398,6 +1454,14 @@
       "arguments": "launch",
       "reason": "PublicationJobReader: hands out a PowerShell value; a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/corpus/windows-publish-privacy.ts#windowsPublishPrivacy": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "windowsPublishPrivacy: a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/github-lane-command.ts#runGitHubCli": {
       "value": [
         ""
@@ -1549,6 +1613,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "openReviewCodexRoute: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewGeminiKey: a parameter reaches a PowerShell launch"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
       "value": [
@@ -2003,6 +2075,14 @@
       ],
       "arguments": "launch",
       "reason": "prepares a file-backed PowerShell invocation and returns its owned cleanup"
+    },
+    "packages/host-service/src/windows-powershell.ts#readTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "reads the exported definitions of named scheduled tasks through a PowerShell script"
     },
     "packages/host-service/src/windows-powershell.ts#runInSharedPowerShell": {
       "value": [
@@ -2524,6 +2604,14 @@
       "arguments": "launch",
       "reason": "herdrReader: a parameter reaches an expression the rule cannot follow"
     },
+    "scripts/host-deploy-runner.mts#makePrivate": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "makePrivate: a parameter reaches powershell"
+    },
     "scripts/host-deploy-runner.mts#rollBack": {
       "value": [
         ""
@@ -2629,6 +2717,15 @@
     "packages/cli/src/bot-round-sweep/command.ts#runBotRoundSweepCommand": {
       "reason": "runBotRoundSweepCommand starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/gateway-role-files.ts#applyGatewayRoleFiles": {
+      "reason": "applyGatewayRoleFiles starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/gateway-role-files.ts#undoGatewayRoleFiles": {
+      "reason": "undoGatewayRoleFiles starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/install-host.ts#hostWriteOperations": {
+      "reason": "hostWriteOperations starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/outside-command.ts#runOutsideCommand": {
       "reason": "runOutsideCommand starts PowerShell inside and hands callers data only"
     },
@@ -2673,6 +2770,9 @@
     },
     "packages/connector/src/actions/terminal-run.ts#terminalRunShellOf": {
       "reason": "terminalRunShellOf starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/corpus/publish-approval.ts#CanonicalCorpusApproval": {
+      "reason": "CanonicalCorpusApproval starts PowerShell inside and hands callers data only"
     },
     "packages/connector/src/gemini-acp-folder.ts#prepareGeminiAcpFolder": {
       "reason": "prepareGeminiAcpFolder starts PowerShell inside and hands callers data only"
@@ -2765,6 +2865,7 @@
     "packages/connector/src/index.ts#manageCodexProfile": "packages/connector/src/codex-profile.ts#manageCodexProfile",
     "packages/connector/src/index.ts#openReviewClaudeRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute",
     "packages/connector/src/index.ts#openReviewCodexRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute",
+    "packages/connector/src/index.ts#openReviewGeminiKey": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
@@ -2793,6 +2894,7 @@
     "packages/host-service/src/index.ts#readConsoleMode": "packages/host-service/src/windows-console-mode.ts#readConsoleMode",
     "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
     "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
+    "packages/host-service/src/index.ts#readTaskXml": "packages/host-service/src/windows-powershell.ts#readTaskXml",
     "packages/host-service/src/index.ts#readWindowsFileDescriptor": "packages/host-service/src/windows-key-acl.ts#readWindowsFileDescriptor",
     "packages/host-service/src/index.ts#runJobScriptInvocation": "packages/host-service/src/windows-run-job.ts#runJobScriptInvocation",
     "packages/host-service/src/index.ts#runLauncherInvocation": "packages/host-service/src/windows-run-job.ts#runLauncherInvocation",
@@ -2884,8 +2986,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 38,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 39,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCorpusCommand in runCli; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2919,6 +3021,14 @@
       "count": 1,
       "reason": "readInstalledCorpus in runRestartCorpus"
     },
+    "packages/cli/src/gateway-role-files.ts": {
+      "count": 2,
+      "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
+    },
+    "packages/cli/src/gateway-role-restart.ts": {
+      "count": 17,
+      "reason": "confirmSidecarRestart in restartServices; createWindowsAgentCliResolver in restartServices; createWindowsAgentCliResolver in roleServices (5); createWindowsAgentCliResolver in unreadyReason; hostServiceManager in roleServices; installAdmissionOptions in roleServices; resolveMemberContext in restartServices; resolveMemberContext in roleServices (3); restartServices in restartGatewayRoleServices; unreadyReason in restartServices; waitForHostServices in unreadyReason"
+    },
     "packages/cli/src/host-install-config.ts": {
       "count": 1,
       "reason": "preflightLegacyCorpus in verifyLegacyHostPlan"
@@ -2931,9 +3041,17 @@
       "count": 1,
       "reason": "captureLoggedToolProcess in runKeyTool"
     },
+    "packages/cli/src/host-state-command.ts": {
+      "count": 5,
+      "reason": "readTaskXml in readTasks; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (2); windowsUserEnvironment in windowsSystem"
+    },
+    "packages/cli/src/host-state.ts": {
+      "count": 1,
+      "reason": "securePrivateDirectory in saveHostState"
+    },
     "packages/cli/src/install-host.ts": {
-      "count": 114,
-      "reason": "admissionFrontDoor in timedHostAdmission; applyHostServices in installUnderLock; applyThenClearTunnelStrays in installUnderLock; checkedHostDirectories in directoriesAtStage; checkedHostServicePlans in planHostApplication; completeAdmission in completeHostAdmission; completeHostAdmission in installWithLock; confirmSidecarRestart in applyHostServices; createWindowsAgentCliResolver in applyHostServices (2); createWindowsAgentCliResolver in checkedHostServicePlans (2); createWindowsAgentCliResolver in completeHostAdmission; createWindowsAgentCliResolver in confirmSidecarRestart; createWindowsAgentCliResolver in finishHostReadiness (2); createWindowsAgentCliResolver in hostHerdrRestore; createWindowsAgentCliResolver in hostRestoreGuard; createWindowsAgentCliResolver in hostServiceManager (2); createWindowsAgentCliResolver in installGatewayAfterHostReadiness; createWindowsAgentCliResolver in installUnderLock (9); createWindowsAgentCliResolver in installWithLock (2); createWindowsAgentCliResolver in keptHostPrograms; createWindowsAgentCliResolver in legacyHostInstallRefusal; createWindowsAgentCliResolver in lookUpHostPrograms; createWindowsAgentCliResolver in planHostApplication (8); createWindowsAgentCliResolver in planOrInstallHost (4); createWindowsAgentCliResolver in preflightHost; createWindowsAgentCliResolver in publishWindowsHostConfigs (3); createWindowsAgentCliResolver in recordLauncherPin; createWindowsAgentCliResolver in resolveHostProgram; createWindowsAgentCliResolver in runHostInstall (3); createWindowsAgentCliResolver in saveHostConfigs (4); createWindowsAgentCliResolver in selectHostGatewayKinds; createWindowsAgentCliResolver in sweep; createWindowsAgentCliResolver in sweepWindowsHostStages; createWindowsAgentCliResolver in timedHostAdmission; createWindowsAgentCliResolver in windowsBeforeLock (2); createWindowsConfigWriteOperations in hostWriteOperations; createWindowsTaskServiceManager in hostServiceManager; directoriesAtStage in installUnderLock; directoriesAtStage in planHostApplication; finishHostReadiness in installUnderLock; hostAdmissionOptions in installAdmissionOptions; hostHerdrRestore in planHostApplication; hostRestoreGuard in installUnderLock; hostServiceManager in runHostInstall; inspectOwnedSidecar in confirmSidecarRestart; installAdmissionOptions in runHostInstall; installGatewayAfterHostReadiness in installUnderLock; installModelGateway in installGatewayAfterHostReadiness; installUnderLock in installWithLock; installWithLock in planOrInstallHost; keptHostPrograms in planHostApplication; keptHostPrograms in windowsBeforeLock; legacyHostInstallRefusal in installWithLock; legacyHostInstallRefusal in runHostInstall; legacyHostInstallRefusal in windowsBeforeLock; loadSpawnRelayKey in finishHostReadiness; lookUpHostPrograms in preflightHost; memberHerdrRestore in hostHerdrRestore; oldestLiveStart in oldestStart; pathHerdr in keptHostPrograms; planOrInstallHost in runHostInstall; preflightHost in planOrInstallHost; preflightLegacyCorpus in legacyHostInstallRefusal; publishWindowsHostConfigs in saveHostConfigs; readTaskJobProcesses in oldestLiveStart; recordedHerdr in keptHostPrograms; recordLauncherPin in installWithLock; recordLauncherPin in runHostInstall; resolveHostProgram in lookUpHostPrograms; resolveHostProgram in pathHerdr; retireHostCorpusSync in installUnderLock; saveHostConfigs in installUnderLock; secureWindowsPrivateDirectories in checkedHostDirectories; secureWindowsPrivateDirectories in windowsBeforeLock; selectHostGatewayKinds in planOrInstallHost; sweepTunnelStrays in sweep; sweepWindowsHostStages in installWithLock; sweepWindowsPublicationTemps in sweepWindowsHostStages; timedHostAdmission in installWithLock; timedHostAdmission in planOrInstallHost; verifyLegacyHostPlan in planHostApplication; verifyLegacyHostPlan in saveHostConfigs; windowsBeforeLock in planOrInstallHost"
+      "count": 115,
+      "reason": "admissionFrontDoor in timedHostAdmission; applyHostServices in installUnderLock; applyThenClearTunnelStrays in installUnderLock; checkedHostDirectories in directoriesAtStage; checkedHostServicePlans in planHostApplication; completeAdmission in completeHostAdmission; completeHostAdmission in installWithLock; confirmSidecarRestart in applyHostServices; createWindowsAgentCliResolver in applyHostServices (2); createWindowsAgentCliResolver in checkedHostServicePlans (2); createWindowsAgentCliResolver in completeHostAdmission; createWindowsAgentCliResolver in confirmSidecarRestart; createWindowsAgentCliResolver in hostHerdrRestore; createWindowsAgentCliResolver in hostRestoreGuard; createWindowsAgentCliResolver in hostServiceManager (2); createWindowsAgentCliResolver in installGatewayAfterHostReadiness; createWindowsAgentCliResolver in installUnderLock (9); createWindowsAgentCliResolver in installWithLock (2); createWindowsAgentCliResolver in keptHostPrograms; createWindowsAgentCliResolver in legacyHostInstallRefusal; createWindowsAgentCliResolver in lookUpHostPrograms; createWindowsAgentCliResolver in planHostApplication (8); createWindowsAgentCliResolver in planOrInstallHost (4); createWindowsAgentCliResolver in preflightHost; createWindowsAgentCliResolver in publishWindowsHostConfigs (3); createWindowsAgentCliResolver in recordLauncherPin; createWindowsAgentCliResolver in resolveHostProgram; createWindowsAgentCliResolver in runHostInstall (3); createWindowsAgentCliResolver in saveHostConfigs (4); createWindowsAgentCliResolver in selectHostGatewayKinds; createWindowsAgentCliResolver in sweep; createWindowsAgentCliResolver in sweepWindowsHostStages; createWindowsAgentCliResolver in timedHostAdmission; createWindowsAgentCliResolver in waitForHostServices (2); createWindowsAgentCliResolver in windowsBeforeLock (2); createWindowsConfigWriteOperations in hostWriteOperations; createWindowsTaskServiceManager in hostServiceManager; directoriesAtStage in installUnderLock; directoriesAtStage in planHostApplication; finishHostReadiness in installUnderLock; hostAdmissionOptions in installAdmissionOptions; hostHerdrRestore in planHostApplication; hostRestoreGuard in installUnderLock; hostServiceManager in runHostInstall; inspectOwnedSidecar in confirmSidecarRestart; installAdmissionOptions in runHostInstall; installGatewayAfterHostReadiness in installUnderLock; installModelGateway in installGatewayAfterHostReadiness; installUnderLock in installWithLock; installWithLock in planOrInstallHost; keptHostPrograms in planHostApplication; keptHostPrograms in windowsBeforeLock; legacyHostInstallRefusal in installWithLock; legacyHostInstallRefusal in runHostInstall; legacyHostInstallRefusal in windowsBeforeLock; loadSpawnRelayKey in waitForHostServices; lookUpHostPrograms in preflightHost; memberHerdrRestore in hostHerdrRestore; oldestLiveStart in oldestStart; pathHerdr in keptHostPrograms; planOrInstallHost in runHostInstall; preflightHost in planOrInstallHost; preflightLegacyCorpus in legacyHostInstallRefusal; publishWindowsHostConfigs in saveHostConfigs; readTaskJobProcesses in oldestLiveStart; recordedHerdr in keptHostPrograms; recordLauncherPin in installWithLock; recordLauncherPin in runHostInstall; resolveHostProgram in lookUpHostPrograms; resolveHostProgram in pathHerdr; retireHostCorpusSync in installUnderLock; saveHostConfigs in installUnderLock; secureWindowsPrivateDirectories in checkedHostDirectories; secureWindowsPrivateDirectories in windowsBeforeLock; selectHostGatewayKinds in planOrInstallHost; sweepTunnelStrays in sweep; sweepWindowsHostStages in installWithLock; sweepWindowsPublicationTemps in sweepWindowsHostStages; timedHostAdmission in installWithLock; timedHostAdmission in planOrInstallHost; verifyLegacyHostPlan in planHostApplication; verifyLegacyHostPlan in saveHostConfigs; waitForHostServices in finishHostReadiness; windowsBeforeLock in planOrInstallHost"
     },
     "packages/cli/src/install-member.ts": {
       "count": 95,
@@ -3024,8 +3142,8 @@
       "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
-      "count": 2,
-      "reason": "openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins"
+      "count": 4,
+      "reason": "openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3291,6 +3409,14 @@
       "count": 5,
       "reason": "inspectNativeFile in #readPrivateFileOnce; inspectNativeFile in #requireNativeIdentity; inspectNativeFile in #requirePrivateDirectory; inspectNativeFile in #verifyFilePath; inspectNativeFile in constructor"
     },
+    "packages/connector/src/corpus/publish-approval.ts": {
+      "count": 1,
+      "reason": "createWindowsConfigWriteOperations in #windowsWrites"
+    },
+    "packages/connector/src/corpus/windows-publish-privacy.ts": {
+      "count": 1,
+      "reason": "inspectNativeFiles in assertApprovalOff"
+    },
     "packages/connector/src/gemini-acp-folder.ts": {
       "count": 1,
       "reason": "powershellPrivacy in prepareGeminiAcpFolder"
@@ -3340,8 +3466,8 @@
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
     },
     "packages/connector/src/model-gateway/launch-route.ts": {
-      "count": 2,
-      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute"
+      "count": 3,
+      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute; powershellPrivacy in openReviewGeminiKey"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 5,
@@ -3476,8 +3602,8 @@
       "reason": "readReviewReport in registerDirectorTools; requestLocalReviewHistory in readReviewReport"
     },
     "packages/mcp/src/server.ts": {
-      "count": 1,
-      "reason": "registerDirectorTools in module scope"
+      "count": 2,
+      "reason": "registerDirectorTools in module scope; windowsPublishPrivacy in admitDirectPublish"
     },
     "packages/model-relay/src/bin.ts": {
       "count": 1,
@@ -3568,8 +3694,8 @@
       "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 103,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (3); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (5); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 105,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in makePrivate; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (3); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (5); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
       "count": 53,

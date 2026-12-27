@@ -585,7 +585,7 @@ function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; stat
 type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[] };
 const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`,
   title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
-  blockedBy: [] as never[], sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
+  blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
 function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
@@ -621,7 +621,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
     const reads: OutsideReads["reads"] = new Map(keys.map((key) => {
       const found = outside.tickets.get(key) ?? null;
       return [key, typeof found === "object" && found !== null ? { kind: "failed", ...found } : { kind: "answered",
-        ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found } }] as const;
+        ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found, blockedBy: [], descriptionWait: null } }] as const;
     }));
     return { reads, cost: { requests: 1, points: 1 } };
   };
@@ -713,11 +713,14 @@ const planStates = (run: ReturnType<typeof mergeSetup>) => {
 };
 const cairnPr = (number: number) => `trig-point/cairn#${number}`;
 
+/** A commit's rollup with one status in the given state. */
+const rollupOf = (state: string) => ({ state, contexts: { totalCount: 1, nodes: [{ __typename: "StatusContext", context: "ci", state }] } });
+
 function statusReply(rollup: string, draft = false, headOid = "a".repeat(40), state = "OPEN"): Response {
   return Response.json({ data: {
     rateLimit: { cost: 1, limit: 100, remaining: 50, resetAt: "2026-12-05T13:00:00Z" },
     pr0: { nameWithOwner: "trig-point/cairn", pullRequest: { number: 1, state, isDraft: draft, headRefOid: headOid,
-      commits: { nodes: [{ commit: { oid: headOid, statusCheckRollup: { state: rollup } } }] } } },
+      commits: { nodes: [{ commit: { oid: headOid, statusCheckRollup: rollupOf(rollup) } }] } } },
   } });
 }
 
@@ -1278,7 +1281,7 @@ function statusGithub(answer: (asked: readonly string[], sends: number) => Respo
     if (answered instanceof Response) return answered;
     const entries = asked.map((externalId, index) => [`pr${aliases[index]}`, answered.get(externalId) === "unreadable" ? null : { nameWithOwner: externalId.split("#")[0],
       pullRequest: { number: Number(externalId.split("#")[1]), state: answered.get(externalId) ?? "OPEN", isDraft: false, headRefOid: "a".repeat(40),
-        commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: { state: "SUCCESS" } } }] } } }] as const);
+        commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: rollupOf("SUCCESS") } }] } } }] as const);
     return Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-05T13:00:00Z" }, ...Object.fromEntries(entries) } });
   };
   return { sent, status };
@@ -2667,6 +2670,72 @@ void test("a started ticket's new pull request link shows after a signal that na
   assert.deepEqual([run.linksAsked.at(-1), spent(), waiting()], [["active"], before, []]);
   await run.poll(15);
   assert.deepEqual(spent(), [before[0]! + 1, before[1]!, before[2]! + 1], "a poll asks the plan file and the closed pull request again");
+  await run.refresher.stop();
+});
+
+void test("CAI-7389: a signalled read reads the plan too only when it would leave it more than the limit behind the tickets", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, intervalMs: 60 * MINUTE, status: () => Promise.resolve(statusReply("PENDING", false, "a".repeat(40), "CLOSED")) });
+  const { signals, signal, waiting } = signalStore(() => NOW);
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const planReads = run.keel.asked.length;
+  const signalledAt = async (minute: number) => {
+    signal("project-1", ["active"]);
+    run.fireDue(minute - 1);
+    await run.refresher.idle();
+    run.refresher.readSignals(signals);
+    run.fireDue(minute);
+    await run.refresher.idle();
+    assert.deepEqual(waiting(), [], `the signal at minute ${minute} was served`);
+    return run.keel.asked.length - planReads;
+  };
+  assert.equal(await signalledAt(15), 0, "the plan is young enough");
+  assert.equal(await signalledAt(16), 1, "the plan would be too far behind");
+  await run.refresher.stop();
+});
+
+void test("CAI-7389: a slow plan read after a signal does not hold up the next one", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, intervalMs: 60 * MINUTE, status: () => Promise.resolve(statusReply("PENDING", false, "a".repeat(40), "CLOSED")) });
+  const { signals, signal, waiting } = signalStore(() => NOW);
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const planReads = run.keel.asked.length;
+  const held = Promise.withResolvers<Response>();
+  run.keel.reply = () => held.promise as unknown as Response;
+  /** True once the signal is settled; the held plan read keeps the refresher from ever being idle. */
+  const served = async (minute: number) => {
+    signal("project-1", ["active"]);
+    run.fireDue(minute - 1);
+    run.refresher.readSignals(signals);
+    // A timer armed while another one runs is due at once, so each turn fires again.
+    for (let turn = 0; turn < 200 && waiting().length > 0; turn += 1) {
+      run.fireDue(minute);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return waiting().length === 0;
+  };
+  assert.equal(await served(16), true, "the first signal");
+  assert.equal(await served(20), true, "the next signal, while the plan is still being read");
+  held.resolve(Response.json(keelReply(blob())));
+  run.keel.reply = () => Response.json(keelReply(blob()));
+  await run.refresher.idle();
+  assert.equal(run.keel.asked.length - planReads, 1, "one plan read at a time");
+  await run.refresher.stop();
+});
+
+void test("CAI-7389: a follow-up that reads the tickets again reads a plan they left behind", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, intervalMs: 16 * MINUTE });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.membership.fail = true;
+  run.keel.reply = () => new Response(null, { status: 503 });
+  await run.poll(16);
+  run.membership.fail = false;
+  run.keel.reply = () => Response.json(keelReply(blob()));
+  const planReads = run.keel.asked.length;
+  run.fireDue(18);
+  await run.refresher.idle();
+  assert.equal(run.keel.asked.length - planReads, 1);
   await run.refresher.stop();
 });
 

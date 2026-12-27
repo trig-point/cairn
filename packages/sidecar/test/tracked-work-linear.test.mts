@@ -7,6 +7,7 @@ import test, { after } from "node:test";
 import { classifyTransition, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { GITHUB_HOST, LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { DESCRIPTION_WAIT_EMPTY, parseDescriptionWait } from "../src/tracked-work-readiness.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
@@ -67,10 +68,17 @@ void test("the captured Tracked work board read stores all 21 members once with 
   // The capture predates the project query requesting the project's id and links, which Linear returns when asked.
   // It also predates the issues' label IDs and the class label query, which the fake answers.
   const withLabels = (issues: { nodes: object[] }) => ({ ...issues, nodes: issues.nodes.map((node) => ({ ...node, labelIds: [] })) });
-  const withProjectId = (body: { data?: { project?: { issues: { nodes: object[] } } } }) => body.data?.project === undefined ? body
-    : { ...body, data: { ...body.data, project: { ...body.data.project, id: PROJECT_UUID, externalLinks: { nodes: [] }, issues: withLabels(body.data.project.issues) } } };
+  const withProjectId = (body: { data?: Record<string, unknown> }) => {
+    if (body.data === undefined) return body;
+    if ("project" in body.data) {
+      const project = body.data.project as { issues: { nodes: object[] } };
+      return { ...body, data: { ...body.data, project: { ...project, id: PROJECT_UUID, externalLinks: { nodes: [] }, issues: withLabels(project.issues) } } };
+    }
+    return { ...body, data: Object.fromEntries(Object.entries(body.data).map(([alias, entry]) =>
+      [alias, typeof entry === "object" && entry !== null ? { description: null, ...entry } : entry])) };
+  };
   const replies = (call: { name: string }, count: number) => call.name === "ClassLabels" ? undefined
-    : withProjectId((captured[`${call.name}${count}`] as { body: { data?: { project?: { issues: { nodes: object[] } } } } }).body);
+    : withProjectId((captured[`${call.name}${count}`] as { body: { data?: Record<string, unknown> } }).body);
   const { read } = linear({ issues: [], respond: replies });
   const result = await read();
   const stored = members(result);
@@ -621,14 +629,25 @@ void test("CAI-5729: a project reply with no or null links keeps the project rea
   }
 });
 
+void test("CAI-7358: an initiative read asks for archived and child initiatives' projects, and a completed, canceled, archived or trashed one reads as finished", async () => {
+  const projects = [
+    { slugId: "a", status: { type: "planned" } }, { slugId: "b", status: { type: "completed" } }, { slugId: "c", status: { type: "canceled" } },
+    { slugId: "d", archivedAt: "2026-12-01T00:00:00.000Z" }, { slugId: "e", trashed: true },
+  ];
+  const { initiative, calls } = linear({ issues: [], initiative: { name: "Launch 1.0", projects } });
+  const read = await initiative();
+  assert.deepEqual(read.outcome === "read" && read.projects.map(({ slugId, id, finished }) => [slugId, id, finished]), [["a", "uuid-a", false], ["b", "uuid-b", true], ["c", "uuid-c", true], ["d", "uuid-d", true], ["e", "uuid-e", true]]);
+  assert.match(calls[0]!.query, /includeArchived: true, includeSubInitiatives: true\)/u);
+});
+
 void test("CAI-5732: an initiative read pages through every project and gives the name and sorted slug IDs, a missing initiative is absent and never an empty list, and a failed read is not a short one", async () => {
   const projects = ["eeeeeeeeeeee", "aaaaaaaaaaaa", "dddddddddddd", "bbbbbbbbbbbb", "cccccccccccc", "aaaaaaaaaaaa"];
-  const { initiative, calls } = linear({ issues: [], nestedPage: 2, initiative: { name: "Tare 1.0", projects } });
+  const { initiative, calls } = linear({ issues: [], nestedPage: 2, initiative: { name: "Launch 1.0", projects } });
   const read = await initiative();
-  assert.deepEqual(read.outcome === "read" && [read.name, read.projectIds], ["Tare 1.0", ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd", "eeeeeeeeeeee"]]);
+  assert.deepEqual(read.outcome === "read" && [read.name, read.projects.map((project) => project.slugId)], ["Launch 1.0", ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd", "eeeeeeeeeeee"]]);
   assert.equal(calls.filter((call) => call.name === "InitiativeProjects").length, 3, "one request per page of two");
-  assert.deepEqual([(await linear({ issues: [], initiative: "missing" }).initiative()).outcome, (await linear({ issues: [], initiative: { name: "Tare 1.0", projects: [] } }).initiative()).outcome], ["absent", "read"]);
-  const broken = await linear({ issues: [], nestedPage: 2, initiative: { name: "Tare 1.0", projects }, respond: (call, count) => (call.name === "InitiativeProjects" && count === 2 ? { errors: [{ message: "boom" }], data: null } : undefined) }).initiative();
+  assert.deepEqual([(await linear({ issues: [], initiative: "missing" }).initiative()).outcome, (await linear({ issues: [], initiative: { name: "Launch 1.0", projects: [] } }).initiative()).outcome], ["absent", "read"]);
+  const broken = await linear({ issues: [], nestedPage: 2, initiative: { name: "Launch 1.0", projects }, respond: (call, count) => (call.name === "InitiativeProjects" && count === 2 ? { errors: [{ message: "boom" }], data: null } : undefined) }).initiative();
   assert.deepEqual([broken.outcome, broken.outcome === "failed" && broken.failure, broken.cost.requests], ["failed", "source-error", 2]);
 });
 
@@ -668,7 +687,7 @@ void test("CAI-5462: a class swap reads from, to and when from history, and who 
   ]);
   assert.deepEqual(present(result, "plain").classLabels, ["judgment"]);
   assert.deepEqual(commentReads(calls), ["matched", "bare", "broken", "other"]);
-  assert.ok(calls.every((call) => !/description/u.test(call.query)), "no query reads an issue description");
+  assert.ok(calls.filter((call) => call.name !== "IssueDetails").every((call) => !/description/u.test(call.query)), "only the detail query reads an issue description");
 });
 
 void test("CAI-5462: only a one-to-one swap is a change; a first class, a removal, clerical and the same class on both sides are not, and two classes on a side is unreadable", async () => {
@@ -890,7 +909,7 @@ const planTickets = (rows: Readonly<Record<string, object>>) => (call: Call) => 
   const gone = asked.find(([, row]) => row === undefined);
   return gone === undefined ? { data: Object.fromEntries(asked) } : { errors: [notFound(gone[0])], data: null };
 };
-const planTicket = (key: string, type = "completed", extra: object = {}) => ({ id: `uuid-${key}`, identifier: key, url: `https://localhost/issue/${key}`, trashed: null, state: { name: type, type }, ...extra });
+const planTicket = (key: string, type = "completed", extra: object = {}) => ({ id: `uuid-${key}`, identifier: key, url: `https://localhost/issue/${key}`, trashed: null, description: null, state: { name: type, type }, inverseRelations: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } }, ...extra });
 
 void test("plan tickets are asked twenty-five to a request, archived ones answer, and a missing, trashed or unreadable one leaves the others", async () => {
   const keys = Array.from({ length: 27 }, (_, index) => `PER-${index + 1}`);
@@ -898,7 +917,7 @@ void test("plan tickets are asked twenty-five to a request, archived ones answer
   const whole = linear({ issues: [], respond: planTickets(all) });
   const complete = await whole.tickets(keys);
   assert.deepEqual([whole.calls.length, complete.cost.requests, complete.reads.size], [2, 2, 27]);
-  assert.deepEqual(complete.reads.get("PER-27"), { kind: "answered", ticket: { issueId: "uuid-PER-27", key: "PER-27", url: "https://localhost/issue/PER-27", statusName: "completed", category: "completed" } });
+  assert.deepEqual(complete.reads.get("PER-27"), { kind: "answered", ticket: { issueId: "uuid-PER-27", key: "PER-27", url: "https://localhost/issue/PER-27", statusName: "completed", category: "completed", blockedBy: [], descriptionWait: null } });
   const { "PER-1": missing, ...rest } = all;
   void missing;
   const mixed = linear({ issues: [], respond: planTickets({ ...rest, "PER-2": planTicket("PER-2", "started", { trashed: true }), "PER-3": planTicket("PER-3", "unheard-of"), "PER-4": planTicket("OPS-4", "started") }) });
@@ -1050,4 +1069,50 @@ void test("a review state added after a round first read the states is read agai
   assert.equal(failure(await read()), "read");
   close2();
   assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 3);
+});
+
+void test("detail, blocker and outside batches parse leading Waits for and Trigger descriptions, reuse replaces descriptionWait, and outside batches paginate blockers", async () => {
+  const longText = "x".repeat(250);
+  const parsed: readonly (readonly [string | null, string | null])[] = [
+    ["Waits for: PR #12", "PR #12"],
+    ["**Waits for:** PR #12", "PR #12"],
+    ["- Waits for: PR #12", "PR #12"],
+    ["1. Waits for: PR #12", "PR #12"],
+    ["## Waits for: PR #12", "PR #12"],
+    ["> Waits for: PR #12", "PR #12"],
+    ["> **Trigger:**\n> - Web V1 ships", "Web V1 ships"],
+    ["**Trigger**:\n- Web V1 ships", "Web V1 ships"],
+    ["\n**Waits for:**\n   ", DESCRIPTION_WAIT_EMPTY],
+    [`Waits for: ${longText}`, "x".repeat(200)],
+    ["Waits for: not-read", "not-read"],
+    ["Normal start.\nWaits for: later", null],
+    [null, null],
+  ];
+  for (const [raw, want] of parsed) assert.equal(parseDescriptionWait(raw), want, String(raw));
+  const firstRead = await linear({ issues: [issue("a", "backlog")], details: { a: { description: "**Waits for:** PR #9" } } }).read();
+  assert.equal(present(firstRead, "a").descriptionWait, "PR #9");
+  const baseline = baselineOf(firstRead);
+  const cleared = linear({ issues: [issue("a", "backlog")], details: { a: { description: "Ready now" } }, teamStates: { [String((issue("a").team as { id: string }).id)]: ["state-backlog"] } });
+  const reused = await cleared.read(baseline);
+  assert.equal(present(reused, "a").descriptionWait, null);
+  assert.deepEqual(askedIds(cleared.calls, "IssueDetails"), [], "unchanged open member refreshes descriptionWait via blocker batch");
+  const rel = (id: string, key: string) => ({ type: "blocks", issue: { id, identifier: key, state: { type: "started", name: "In Progress" } } });
+  const outsideDriver = linear({
+    issues: [],
+    details: { "uuid-PER-1": { relations: [rel("b1", "CAI-1"), rel("b2", "CAI-2")] } },
+    nestedPage: 1,
+    respond: (call) => call.name !== "IssueTickets" ? undefined : {
+      data: { issue0: planTicket("PER-1", "unstarted", {
+        ...(call.query.includes("description") ? { description: "**Trigger:**\nAfter deploy" } : {}),
+        ...(call.query.includes("inverseRelations(") ? { inverseRelations: { nodes: [rel("b1", "CAI-1")], pageInfo: { hasNextPage: true, endCursor: "1" } } } : {}),
+      }) },
+    },
+  });
+  const outsideRead = await outsideDriver.tickets(["PER-1"]);
+  const answer = outsideRead.reads.get("PER-1");
+  assert.ok(answer?.kind === "answered" && answer.ticket !== null);
+  assert.deepEqual([answer.ticket.descriptionWait, answer.ticket.blockedBy], ["After deploy", [
+    { issueId: "b1", identifier: "CAI-1", category: "started" },
+    { issueId: "b2", identifier: "CAI-2", category: "started" },
+  ]]);
 });

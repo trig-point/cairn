@@ -16,6 +16,7 @@ import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import {readDirectPublishAdmission, registerCorpusTools, searchHealthcheck, SERVER_VERSION} from "@cairn/corpus-core";
+import {windowsPublishPrivacy} from "@cairn/connector/windows-publish-privacy";
 import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
 
 import {armBundleStalenessWarning, createBundleStalenessCheck} from "./bundle-staleness.ts";
@@ -73,7 +74,7 @@ registerCorpusTools(server, {
 	buildTime: BUILD_TIME,
 	forwardWrite: createForwardWrite(undefined, checkBundleStaleness),
 	admitDirectPublish: async () => process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined || process.env.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
-		? readDirectPublishAdmission() : undefined,
+		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined) : undefined,
 	forwardRead: createForwardRead(),
 	readPublication: createPublicationReader(),
 	resolveReadRoot: () => resolveReadRoot(),

@@ -2,6 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { fetchJoinDetails, type JoinDetailsFetch } from "@cairn/contract/fleet";
 import { hostStandingProblem, readHostStanding, writeHostFault } from "@cairn/contract/host-record";
+import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 
 /** The longest a start waits for the public address. */
 const HOST_QUESTION_TIMEOUT_MILLISECONDS = 3_000;
@@ -30,7 +31,7 @@ export type HostStart = Readonly<{
   untilAnswered: () => Promise<NotHostError | undefined>;
 }>;
 
-type Answer = Readonly<{ nobody: string }> | "start" | NotHostError;
+type Answer = Readonly<{ nobody: string }> | Readonly<{ resting: string }> | "start" | NotHostError;
 
 async function askAddress(options: HostStartOptions, uplinkHostname: string, number: number): Promise<Answer> {
   const clock = options.clock ?? systemRetryClock;
@@ -55,27 +56,40 @@ async function askAddress(options: HostStartOptions, uplinkHostname: string, num
   return new NotHostError(hostStandingProblem(await writeHostFault(machine, details.number, options.environment)));
 }
 
+/** Why the question rests, or undefined. During a move the address may still lead to the other machine. */
+async function restingReason(environment: ConfigEnvironment): Promise<string | undefined> {
+  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (reading.kind === "unreadable") return `can't read ${reading.path}: ${reading.cause}; not asking who is host`;
+  return reading.kind === "run" && reading.run.end === null ? `move ${reading.run.id} is running; not asking who is host` : undefined;
+}
+
 /** Throws NotHostError unless the record names this machine and its public address does not name another. */
 export async function requireHostStart(options: HostStartOptions): Promise<HostStart> {
   const standing = await readHostStanding(options.environment, options.nodeId);
   if (standing.kind !== "host") throw new NotHostError(hostStandingProblem(standing));
   const { number } = standing;
   const { uplinkHostname } = options;
-  // A move's open journal belongs in this condition: no question while it is open.
   if (uplinkHostname === undefined) return { number, untilAnswered: () => Promise.resolve(undefined) };
-  let answer = await askAddress(options, uplinkHostname, number);
+  let reported: string | undefined;
+  const ask = async (): Promise<Answer> => {
+    const resting = await restingReason(options.environment);
+    if (resting === undefined) return askAddress(options, uplinkHostname, number);
+    if (resting !== reported) options.report(resting);
+    reported = resting;
+    return { resting };
+  };
+  let answer = await ask();
   if (answer instanceof NotHostError) throw answer;
   const clock = options.clock ?? systemRetryClock;
   return {
     number,
     untilAnswered: async () => {
-      let reported: string | undefined;
       for (let delay = FIRST_REPEAT_MILLISECONDS; ; delay = Math.min(delay * 2, LONGEST_REPEAT_MILLISECONDS)) {
         if (answer === "start") return undefined;
         if (answer instanceof NotHostError) return answer;
         await clock.wait(delay, options.signal);
         if (options.signal.aborted) return undefined;
-        answer = await askAddress(options, uplinkHostname, number);
+        answer = await ask();
         // The first question goes unanswered on every normal start, since our own page is not up yet.
         if (typeof answer !== "object" || !("nobody" in answer) || answer.nobody === reported || options.signal.aborted) continue;
         reported = answer.nobody;

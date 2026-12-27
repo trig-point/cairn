@@ -129,7 +129,8 @@ void test("a read that failed after a good one leaves no clear answer standing",
   run.outside("CAI-8", "completed", true);
   const row = run.store.listObservations("links", issue("CAI-3"))[0]!;
   run.fail(issue("CAI-3"), row.scope);
-  assert.deepEqual([nameOf(run.facts()), nameOf(run.facts("CAI-3")), run.facts("CAI-8").ticket], ["waits-for-blocker", "merge-not-read", { doubt: "failed" }]);
+  // A blocker's last confirmed answer still counts by its read time after a failed refresh, while CAI-8 itself is failed.
+  assert.deepEqual([nameOf(run.facts()), nameOf(run.facts("CAI-3")), run.facts("CAI-8").ticket], ["start-build", "merge-not-read", { doubt: "failed" }]);
 });
 
 void test("whether the ticket holds the requirements of its approach check comes from the stored read", (context) => {
@@ -417,4 +418,53 @@ void test("the facts of a project read each stored row once", (context) => {
   assert.deepEqual([...reads].filter(([, count]) => count > 1), []);
   // 60 link rows, 30 pull requests, and one each of project, membership, keel, reviews, ready waits, outside tickets, requirements and items.
   assert.equal(reads.size, 98);
+});
+
+void test("an outside ticket with unread blockers or a pre-change member without descriptionWait reads as tickets-not-read, while a read outside ticket reports its blockers and description wait", (context) => {
+  const run = host(context, { "CAI-1": "unstarted" }, ["CAI-1", "PER-8"]);
+  run.links("CAI-1");
+  run.descriptionWait = undefined;
+  run.poll();
+  const missingDesc = boardStep(run.facts("CAI-1"), SETTINGS);
+  assert.ok(missingDesc.kind === "stop");
+  assert.deepEqual([missingDesc.type, missingDesc.facts], ["tickets-not-read", { doubt: "description-not-read" }], "pre-change member without descriptionWait is not ready and names description-not-read");
+  run.descriptionWait = null;
+  run.poll();
+  run.outside("PER-8", "unstarted", false, { blockedBy: undefined, descriptionWait: undefined });
+  const missingOutsideDesc = boardStep(run.facts("PER-8"), SETTINGS);
+  assert.ok(missingOutsideDesc.kind === "stop");
+  assert.deepEqual([missingOutsideDesc.type, missingOutsideDesc.facts], ["tickets-not-read", { doubt: "description-not-read" }], "pre-change outside entry is not taken as no blockers");
+  run.outside("PER-8", "unstarted", false, { blockedBy: undefined, descriptionWait: null });
+  const missingOutsideBlockers = boardStep(run.facts("PER-8"), SETTINGS);
+  assert.ok(missingOutsideBlockers.kind === "stop");
+  assert.deepEqual([missingOutsideBlockers.type, missingOutsideBlockers.facts], ["tickets-not-read", { doubt: "blockers-not-read" }], "outside entry with unread blockers names blockers-not-read");
+  run.outside("PER-8", "unstarted", false, { blockedBy: [{ issueId: "id-CAI-9", identifier: "CAI-9", category: "started" }], descriptionWait: null });
+  const blocked = boardStep(run.facts("PER-8"), SETTINGS);
+  assert.ok(blocked.kind === "stop");
+  assert.deepEqual([blocked.type, blocked.facts], ["waits-for-blocker", { blockers: ["CAI-9"] }]);
+  run.outside("PER-8", "unstarted", false, { blockedBy: [], descriptionWait: "after deploy" });
+  const described = boardStep(run.facts("PER-8"), SETTINGS);
+  assert.ok(described.kind === "stop");
+  assert.deepEqual([described.type, described.facts, described.action], ["waits-for-description", { wait: "after deploy" }, "take-wait-out-of-ticket"]);
+  run.outside("PER-8", "unstarted", false, { blockedBy: [], descriptionWait: null });
+  run.links("PER-8");
+  assert.equal(nameOf(run.facts("PER-8")), "class-not-read", "read outside entry with no blockers or description wait passes readiness");
+});
+
+void test("a blocker reopened after the ticket read restores waits-for-blocker by issue ID and names the blocker's current key", (context) => {
+  const run = host(context, { "CAI-1": "unstarted" }, ["CAI-1"]);
+  run.blocker = "CAI-8";
+  run.blockerCategory = "completed";
+  run.poll();
+  run.links("CAI-1");
+  assert.equal(nameOf(run.facts("CAI-1")), "start-build");
+  run.now += MINUTE;
+  run.outside("CAI-8", "started", false, { issueId: "id-CAI-8", key: "OPS-8" });
+  const reopened = boardStep(run.facts("CAI-1"), SETTINGS);
+  assert.ok(reopened.kind === "stop");
+  assert.deepEqual([reopened.type, reopened.facts], ["waits-for-blocker", { blockers: ["OPS-8"] }]);
+  run.outside("CAI-8", "started", true, { issueId: "id-CAI-8", key: "OPS-8" });
+  const retainedAfterFailure = boardStep(run.facts("CAI-1"), SETTINGS);
+  assert.ok(retainedAfterFailure.kind === "stop");
+  assert.deepEqual([retainedAfterFailure.type, retainedAfterFailure.facts], ["waits-for-blocker", { blockers: ["OPS-8"] }], "retained blocker answer still holds after a later failed refresh");
 });

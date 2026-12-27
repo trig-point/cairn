@@ -1420,8 +1420,8 @@
     "reason": "parsePublicationReport: catch without a binding; readCanonicalPublication: caught error not rethrown, returned or recorded (x2)."
   },
   "packages/corpus-core/src/publish-policy.ts": {
-    "count": 3,
-    "reason": "hasInterruptedInstallLink: silent rejection handler; readBoundPublishPolicy: catch without a binding; readDirectPublishAdmission: catch without a binding."
+    "count": 2,
+    "reason": "hasInterruptedInstallLink: silent rejection handler; readDirectPublishAdmission: catch without a binding."
   },
   "packages/corpus-core/src/read-provenance.ts": {
     "count": 1,
@@ -1649,7 +1649,7 @@
   },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,
-    "reason": "volumeCommand: silent rejection handler; verifyConfig: catch without a binding; verifyConfig: silent rejection handler."
+    "reason": "volumeCommand: silent rejection handler; configOfKey: catch without a binding; configOfKey: silent rejection handler."
   },
   "packages/host-service/src/cliproxy-management.ts": {
     "count": 3,
@@ -1825,7 +1825,7 @@
   },
   "packages/review-store/src/query-review.ts": {
     "count": 1,
-    "reason": "prMatch: catch without a binding."
+    "reason": "roundKeyPrNumbers: catch without a binding."
   },
   "packages/review-store/src/review-tools.ts": {
     "count": 1,

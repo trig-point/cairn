@@ -71,7 +71,7 @@ To change a saved choice, omit this flag.
 
 ## Bootstrap commit selector
 
-To install another public build, give both the base and `--ref`:
+To install another public build, give `--ref`; `--downloads` is optional:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url> --ref <full-commit-SHA>
@@ -118,7 +118,7 @@ and the gateway member repeats `--model-gateway`.
 | `--model-gateway` | member | The gateway machine's member install takes this, and no other member does. A host doesn't need it; naming the host in `--model-gateway-machine` does the same. |
 | `--scheduled-review-repository <owner/repo>` | member | The GitHub repository the scheduled review fetch reads. Leave it out and the machine saves none. A rerun keeps the saved one; changing it needs `--overwrite`. |
 | `--review-data-host <node>` | member | Use the review database on another fleet node. A member cannot name itself. |
-| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. |
+| `--launch-daemon` | both | Start the macOS connector and herdr at boot. Run `sudo -v` first, then install as the Cairn user. Later updates need no password. If one says `Run sudo -v in this terminal, then run the update again.`, do that once. If herdr was installed by an older version, its own next restart with `--restart-herdr` needs `sudo -v` once too. |
 | `--register-claude-corpus` | host | Register the corpus MCP server in Claude Code on an Apple Silicon Mac host. With this flag, use `--claude-executable <absolute path>` if Claude is outside PATH. |
 | `--allow-bypass` or `--no-allow-bypass` | both | Whether agents on this machine may start in bypass. See [Bypass](#bypass). |
 | `--session <name>` | both | Use a different herdr session. Windows accepts only `default`. |
@@ -253,8 +253,9 @@ Once the gateway machine is connected, rerun the same member install.
 Each member keeps its route in `fleet-mode.json` in its connector's state directory, and the
 connector reads that file before every spawn. On a member's first install, spawns wait until
 admission tells it the fleet's choice. If a member's install stops in a gateway fleet, the member
-keeps refusing spawns until a rerun writes the route. Only an install changes that file; nothing
-the host says while the fleet is running does.
+keeps refusing spawns until a rerun writes the route. After that, a member changes the file by
+itself in one case: the host announces that the gateways have moved to another machine. The member
+then switches to that machine without a rerun.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
@@ -632,6 +633,10 @@ release still opens that store, but a read of any project that kept such history
 `Could not read tracked work` until you restore the backup. Other projects still read. Take the backup above
 before upgrading.
 
+A release that lets a tracked initiative take in projects already on the board moves the store to version 17,
+and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. What you
+tracked or changed on the board after the backup is lost.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.
@@ -671,6 +676,8 @@ before the upgrade.
 A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
 version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
 backup is then gone.
+
+A release that reads leading "Waits for:" and "Trigger:" lines from ticket descriptions stores them on each tracked member and outside ticket on its next reads, with no store migration. An older release then fails every project's page and summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
 ## Uninstall details
 

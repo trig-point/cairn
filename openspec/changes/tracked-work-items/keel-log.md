@@ -66,3 +66,5 @@
 - 2026-12-25 | 9.38 | added | other | The operator reported that a click takes three seconds; the host's own answer was measured at about 1.3 seconds.
 - 2026-12-26 | 6.57 | added | other | The operator decided it on Dec 26: small plan changes cost no pull request any more.
 - 2026-12-26 | 9.30 | stalled | review | Work on a verdict for each step stopped: the stored facts cannot prove that a step was followed. The list shows both sides instead.
+- 2026-12-26 | 6.58 | added | bug | Planned tickets with open Linear blockers or leading description waits were named as ready.
+- 2026-12-27 | 6.59 | added | bug | The plan's rows and their ready count still called a held or unjudged ticket Ready.

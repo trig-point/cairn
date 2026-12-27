@@ -29,7 +29,7 @@ import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, managedStar
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
-import { GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
+import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
@@ -335,6 +335,10 @@ export type ActionExecutorOptions = Readonly<{
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
+  /** connector.githubForAgentsWithoutRepository, read at each start. */
+  readGithubWithoutRepository?: (() => Promise<string | undefined>) | undefined;
+  /** The refusal for a gh or git that the lane command install did not find. */
+  githubCommandMissing?: string | undefined;
   verifySpawnProfile?: (source: ProfileLaunchSource, cwd: string, signal: AbortSignal) => Promise<CodexProfileLaunch | undefined>;
   observesProfileEpoch?: (link: ActionControlLink, identity: AgentProfileIdentity) => boolean;
   refreshProfileEpoch?: (link: ActionControlLink, signal: AbortSignal) => Promise<boolean>;
@@ -583,6 +587,8 @@ type PendingAction = {
   fallbackBusy?: FallbackStartWrite | undefined;
   /** Cairn typed into the pane, and its shell has not been seen alone in front since. */
   shellTyped?: boolean;
+  /** This start has no repository and uses the machine's own login, so a broken relay doesn't stop it. */
+  githubLaneNotNeeded?: boolean;
   finishAfterFallbackCleanup?: (() => void) | undefined;
   madeStart?: { id: string; bound: boolean; release(): void };
   cancelled: boolean;
@@ -963,6 +969,8 @@ type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
 type LocalResumeAttempt = {
   target: PlacedResume;
   priorLaunch?: AgentIdentityRecord;
+  /** A finished switch set this conversation to default. */
+  choseDefault?: boolean;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
   reply: (result: ConnectorActionReplyFrame) => void;
@@ -1056,6 +1064,8 @@ export class ActionExecutor {
   private readonly workspaceEnvironment: typeof prepareWindowsLaneEnvironment;
   private readonly githubLaneCommands: ActionExecutorOptions["githubLaneCommands"];
   private readonly githubLaneReady: ActionExecutorOptions["githubLaneReady"];
+  private readonly readGithubWithoutRepository: ActionExecutorOptions["readGithubWithoutRepository"];
+  private readonly githubCommandMissing: string | undefined;
   private readonly verifySpawnProfile: ActionExecutorOptions["verifySpawnProfile"];
   private readonly observesProfileEpoch: ActionExecutorOptions["observesProfileEpoch"];
   private readonly refreshProfileEpoch: ActionExecutorOptions["refreshProfileEpoch"];
@@ -1156,6 +1166,8 @@ export class ActionExecutor {
     this.workspaceEnvironment = options.workspaceEnvironment ?? prepareWindowsLaneEnvironment;
     this.githubLaneCommands = options.githubLaneCommands;
     this.githubLaneReady = options.githubLaneReady;
+    this.readGithubWithoutRepository = options.readGithubWithoutRepository;
+    this.githubCommandMissing = options.githubCommandMissing;
     this.verifySpawnProfile = options.verifySpawnProfile;
     this.observesProfileEpoch = options.observesProfileEpoch;
     this.refreshProfileEpoch = options.refreshProfileEpoch;
@@ -4250,9 +4262,10 @@ export class ActionExecutor {
     if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
     if (others.some((row) => row.agent_session?.agent === "claude" && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
     await this.checkSwitchRoute(entry, saved, cwd);
-    await this.switchCheck("github", async () => {
+    // Outside the check below, so a refusal keeps its own reason before the session ends.
+    if (owner.githubRepo === undefined) await this.githubWorktreeStep(() => this.withoutRepository());
+    else await this.switchCheck("github", async () => {
       this.requireGitHubLaneReady();
-      if (owner.githubRepo === undefined) return;
       if (this.githubLaneCommands === undefined) throw switchRefusal("github");
       await probeGitHubWorktree(cwd, this.githubLaneCommands, entry.abort.signal, owner.githubRepo, this.environment, true);
     });
@@ -4270,7 +4283,7 @@ export class ActionExecutor {
     const account = this.switchPaidAccount(saved);
     const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
-    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameManagedRoute(route?.managed, expectedRoute)) {
+    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
     }
     if (expectedRoute === undefined && this.ownSignIn?.() !== true) throw switchRefusal("signIn");
@@ -4467,6 +4480,7 @@ export class ActionExecutor {
     const tree = captureProcessTree({ processInfo, rows: table.rows, agentKind: "unknown", platform: "windows",
       capturedAtMs, startResolutionMs: START_TIME_RESOLUTION_MS.windows, maxProcesses: DEFAULT_KILL_MAX_CAPTURED_PROCESSES });
     if (tree.status !== "observed") throw switchRefusal("tree");
+    if (!tree.processes.some((member) => member.pid === target.pid)) throw switchRefusal("processChanged");
     const branch = switchWindowsBranch(tree, target.pid);
     if (branch === "outside") throw switchRefusal("outsideChild");
     if (branch === undefined) throw switchRefusal("tree");
@@ -4589,8 +4603,11 @@ export class ActionExecutor {
     if (request.action !== "workspace.create") {
       throw new ActionRefusalError("internal", "workspace.create received the wrong action");
     }
-    this.requireGitHubLaneReady();
     const { attemptId, claudeResume } = request.payload;
+    if (this.githubLaneReady?.() === false) {
+      await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, claudeResume?.sessionId ?? request.payload.resumeSessionId,
+        claudeResume === undefined ? "codex" : "claude");
+    }
     const resumeIdentity = claudeResume === undefined ? undefined : await this.verifyClaudeWorkspace(entry, request);
     const profile = await this.workspaceProfileLaunch(entry, request);
     const profileEnvironment = profile?.launch.environment;
@@ -4845,7 +4862,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
-    this.requireGitHubLaneReady();
+    await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
@@ -4876,6 +4893,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
+    requireSavedOwnLogin(local, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, gemini)
@@ -4888,6 +4906,7 @@ export class ActionExecutor {
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
+    this.noteMachineLogin(entry, github);
     hiddenSkills = await this.resolveHiddenSkills(entry, request.payload.kind, resume, github);
     if (held !== undefined) {
       this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -4908,7 +4927,8 @@ export class ActionExecutor {
       if (needsGateway && route.managedRoute === undefined) {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
-      assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
+      assertManagedRoute(route.managedRoute, request.payload.expectedRoute, local?.expectedRoute !== undefined);
+      refuseManagedOwnLogin(local, account, route.managedRoute);
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
@@ -5192,7 +5212,7 @@ export class ActionExecutor {
 
   private async githubLaneDecision(entry: PendingAction, cwd: string | undefined, resume: ResumeTarget | undefined): Promise<GitHubLaneDecision> {
     const directory = this.githubLaneCommands;
-    if (directory === undefined) return { kind: "none" };
+    if (directory === undefined) return await this.githubWorktreeStep(() => this.withoutRepository());
     const stored = resume === undefined ? undefined : await this.identities?.read();
     const unreadable = stored?.kind === "unreadable" && resume !== undefined;
     if (unreadable) this.onDiagnostic(`GitHub lane repository unreadable for ${resume.kind} session ${resume.sessionId}.`);
@@ -5200,14 +5220,71 @@ export class ActionExecutor {
       : stored.records.find(({ tuple }) => tuple.agent === herdrAgentKindFor(resume.kind)
         && tuple.source === herdrSessionSourceFor(resume.kind)
         && tuple.kind === "id" && tuple.value === resume.sessionId)?.githubRepo;
-    if (resume !== undefined && !unreadable && repo === undefined) return { kind: "none" };
+    if (resume !== undefined && !unreadable && repo === undefined) return await this.githubWorktreeStep(() => this.withoutRepository());
     const worktree = await this.githubWorktreeStep(async () => {
       if (cwd !== undefined) return await probeGitHubWorktree(cwd, directory, entry.abort.signal, repo);
       if (repo !== undefined) throw new GitHubWorktreeRefusal(`Git checkout does not match recorded GitHub repo ${repo}.`);
       return undefined;
     });
     if (unreadable) return { kind: "unreadable", worktree };
-    return worktree === undefined ? { kind: "none" } : { kind: "recorded", repo: repo ?? worktree.repo, worktree };
+    return worktree === undefined ? await this.githubWorktreeStep(() => this.withoutRepository())
+      : { kind: "recorded", repo: repo ?? worktree.repo, worktree };
+  }
+
+  /** What a start without a repository gets. "cairn" needs lane commands that work, or the start is refused. */
+  private async withoutRepository(): Promise<Extract<GitHubLaneDecision, { kind: "none" | "cairn" }>> {
+    if (await githubWithoutRepository(this.readGithubWithoutRepository) === "machine") return { kind: "none" };
+    const directory = this.githubLaneCommands;
+    if (directory === undefined) throw new GitHubWorktreeRefusal(EXPECTED_REPOSITORY_REFUSALS.noLaneSetup);
+    this.requireGitHubLaneReady();
+    if (this.githubCommandMissing !== undefined) throw new GitHubWorktreeRefusal(this.githubCommandMissing);
+    const laneBin = this.platform === "win32" ? win32.dirname(directory) : directory;
+    const route = await readGitRelayRoute(join(laneBin, "gitconfig")).catch((cause: unknown) => {
+      throw new GitHubWorktreeRefusal(GITHUB_GIT_RELAY_UNAVAILABLE, { cause });
+    });
+    if (typeof route !== "number") throw new GitHubWorktreeRefusal(GITHUB_GIT_RELAY_UNAVAILABLE);
+    return { kind: "cairn" };
+  }
+
+  private async checkAgentStartLane(entry: PendingAction,
+    { workingDirectory, resumeSessionId, kind }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): Promise<void> {
+    if (this.githubLaneReady?.() === false) {
+      await this.requireGitHubLaneForStart(entry, workingDirectory, resumeSessionId, kind as ResumeTarget["kind"]);
+    }
+  }
+
+  /** The machine's own login needs no relay, so one that dies from here on doesn't stop this start. */
+  private noteMachineLogin(entry: PendingAction, github: Readonly<{ kind: string }>): void {
+    if (github.kind === "none" && this.githubLaneCommands !== undefined) entry.githubLaneNotNeeded = true;
+  }
+
+  /**
+   * A broken Windows relay stops every start but one without a repository on the machine's own login,
+   * which is the way back from "cairn".
+   */
+  private async requireGitHubLaneForStart(entry: PendingAction, cwd: string | undefined, sessionId: string | undefined,
+    kind: ResumeTarget["kind"]): Promise<void> {
+    const directory = this.githubLaneCommands;
+    if (directory === undefined || await this.githubWorktreeStep(() => githubWithoutRepository(this.readGithubWithoutRepository)) !== "machine") {
+      this.requireGitHubLaneReady();
+      return;
+    }
+    if (sessionId === undefined) {
+      // A GitHub checkout fails this probe or returns its repository, and both need the relay.
+      const found = cwd === undefined ? undefined : await probeGitHubWorktree(cwd, directory, entry.abort.signal, undefined, this.environment, true)
+        .catch((error: unknown) => {
+          this.onDiagnostic("Could not read whether the agent has a GitHub repository", error);
+          return "unknown" as const;
+        });
+      if (found !== undefined) this.requireGitHubLaneReady();
+    } else {
+      const stored = await this.identities?.read();
+      const recorded = stored?.kind !== "ok" || stored.records.some(({ tuple, githubRepo }) => githubRepo !== undefined
+        && tuple.kind === "id" && tuple.value === sessionId && tuple.agent === herdrAgentKindFor(kind)
+        && tuple.source === herdrSessionSourceFor(kind));
+      if (recorded) this.requireGitHubLaneReady();
+    }
+    entry.githubLaneNotNeeded = true;
   }
 
   private async githubWorktreeStep<TResult>(run: () => Promise<TResult>): Promise<TResult> {
@@ -5232,6 +5309,7 @@ export class ActionExecutor {
     if (record === undefined) return;
     // The launch writes only over the record its settings came from.
     local.priorLaunch = record;
+    local.choseDefault = record.defaultModeSession === local.target.sessionId;
     local.ranHere = ranInPane(record, stored, local.target.paneId, this.identities?.herdrSession);
     if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
@@ -5242,6 +5320,8 @@ export class ActionExecutor {
     const stored = await identities?.read();
     const matches = stored?.kind === "ok" && target.priorTerminalId !== undefined ? sessionRecords(stored.records, target) : [];
     const record = matches.length === 1 ? matches[0] : undefined;
+    // Kept even where the settings below come from the old daemon's own reading.
+    local.choseDefault = record !== undefined && record.defaultModeSession === target.sessionId;
     if (record?.launchSettings !== undefined && record.launchTerminalId !== undefined) {
       if (record.herdrSession === identities?.herdrSession && record.launchPaneId === target.paneId
         && record.launchTerminalId === target.priorTerminalId && record.launchId !== undefined) {
@@ -5513,7 +5593,8 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : [];
+    const defaultFlags = namesDefaultMode(this.localResumes.get(request.requestId)) ? ["--permission-mode", "default"] : [];
+    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
     }
@@ -5787,7 +5868,9 @@ export class ActionExecutor {
     if (pinned !== undefined && resume === undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
     const pinFlags = await this.codexPinFlags(entry, request, pinned, profileFlags);
     const identity = resume === undefined
-      ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo, hiddenSkills)
+    const identity = resume === undefined
+      // The identity store takes no empty repository: one would make the whole store unreadable.
+      ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined, hiddenSkills)
       : await this.prepareResumeIdentity(entry, resume, github, pinned?.resumeDigest, hiddenSkills);
     launch.recorded = identity.recordedId !== undefined;
     let trustSeeded: AgentStartActionResult["trustSeeded"];
@@ -5923,7 +6006,8 @@ export class ActionExecutor {
     const verify = versionProbe?.verify ?? (target.probe === undefined ? undefined
       : this.paneCliBinding(entry, paneId, terminalId, daemonIdentity, target.probe.reading.cwd));
     const directory = this.githubLaneCommands;
-    const githubSetup = pinned === undefined || directory === undefined || repo === undefined ? [] : [githubLaneLaunchSetup(directory, repo, kind === "claude", announce)];
+    const githubSetup = pinned === undefined || directory === undefined ? [] : repo === undefined ? [skipGitHubLaneSetup(directory)]
+      : [githubLaneLaunchSetup(directory, repo, kind === "claude", announce), `${githubLaneProof(directory)} || exit 1`];
     const launcher = await prepareManagedLauncher(kind, target.executable, paneId, launchArgs, (marker, environment) => [
       `export CAIRN_START_ATTEMPT=${shellArguments([environment])}`,
       posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)),
@@ -5972,7 +6056,9 @@ export class ActionExecutor {
     // Windows leaves this check to the one as the line is typed, where each check starts PowerShell.
     await verifyRoute();
     const directory = this.githubLaneCommands;
-    const setup = directory === undefined || repo === undefined ? [] : [githubLaneLaunchSetup(directory, repo, false, announce)];
+    // This script sets its own PATH, so it also proves it, or undoes what an earlier start left in the pane.
+    const setup = directory === undefined ? [] : repo === undefined ? [skipGitHubLaneSetup(directory)]
+      : [githubLaneLaunchSetup(directory, repo, false, announce), `${githubLaneProof(directory)} || exit 1`];
     const launcher = await prepareManagedLauncher("gemini", executable, paneId, args,
       (_marker, environment) => [`export CAIRN_START_ATTEMPT=${shellArguments([environment])}`,
         posixAgentStartEnvironment(this.startEnvironment(entry, request.payload)), ...setup].join("\n"),
@@ -6190,7 +6276,7 @@ export class ActionExecutor {
       const posixEnvironment = `${startFolderLine(this.localResumes.get(entry.request.requestId)?.target)}${environment === undefined ? "" : `${posixAgentStartEnvironment(environment)}; `}`;
       const text = shell !== undefined ? await prepareWindowsGitHubShell(commands, ready, shell.kind, repo, claude, announce, environment)
         : repo === undefined ? `${posixEnvironment}${skipGitHubLaneSetup(commands)}; ${check}`
-          : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; [ "$(command -v gh)" = ${shellArguments([commands])}/gh ] && ${check}`;
+          : `${posixEnvironment}${githubLaneLaunchSetup(commands, repo, claude, announce)}; ${githubLaneProof(commands)} && ${check}`;
       cause = LANE_SHELL_UNSENT;
       await this.sendGitHubLaneSetup(entry, paneId, terminalId, shell, text, deadline);
       cause = LANE_SHELL_UNCONFIRMED;
@@ -6232,7 +6318,7 @@ export class ActionExecutor {
     const local = this.localResumes.get(entry.request.requestId)?.target;
     const expectedTerminal = local?.terminalId ?? terminalId ?? (shell === undefined ? undefined : await this.readPaneTerminalId(entry, paneId));
     const verifyWindowsShell = shell === undefined || expectedTerminal === undefined ? undefined : async () => {
-      this.requireGitHubLaneReady();
+      if (entry.githubLaneNotNeeded !== true) this.requireGitHubLaneReady();
       await this.readBoundLaunchPane(entry, paneId, expectedTerminal);
       const { process_info } = await this.requestDaemon(entry, "pane.process_info", params, "pane_process_info", deadline, { readOnly: true });
       const current = windowsPaneShell(asOptionalRecord(process_info));
@@ -6246,7 +6332,7 @@ export class ActionExecutor {
     };
     if (local === undefined && shell === undefined && expectedTerminal !== undefined) await this.readBoundLaunchPane(entry, paneId, expectedTerminal);
     await this.requestDaemon(entry, "pane.send_input", { ...params, text, keys: ["Enter"] }, "ok", deadline, {
-      readOnly: true, ...(beforeWrite === undefined ? {} : { beforeWrite, requireGitHubLane: true }),
+      readOnly: true, ...(beforeWrite === undefined ? {} : { beforeWrite, requireGitHubLane: entry.githubLaneNotNeeded !== true }),
     });
   }
 
@@ -7771,7 +7857,7 @@ export class ActionExecutor {
             }
             if (hooks?.admitProfile?.() === false) return { kind: "profile-unverified" };
             if (entry.deadline.expired()) return { kind: "budget-expired" };
-            if ((hooks?.requireGitHubLane === true || startsAgentPane) && this.githubLaneReady?.() === false) {
+            if ((hooks?.requireGitHubLane === true || startsAgentPane) && entry.githubLaneNotNeeded !== true && this.githubLaneReady?.() === false) {
               return { kind: "daemon-refused" };
             }
             if (hooks?.consumeAttempt?.() === false) return { kind: "not-authorized" };
@@ -8524,6 +8610,7 @@ function failureDisposition(action: UplinkActionName, error: unknown): FailureDi
 
 // The daemon's own reply to the start request, naming a refusal it makes before starting anything.
 type GitHubLaneDecision = { kind: "none"; worktree?: never }
+  | { kind: "cairn"; worktree?: never }
   | { kind: "unreadable"; worktree: GitHubWorktree | undefined }
   | { kind: "recorded"; repo: string; worktree: GitHubWorktree };
 
@@ -8692,7 +8779,7 @@ function repositoryField(repo: string | undefined): Pick<AgentStartActionResult,
 
 function githubRepoForLaunch(decision: GitHubLaneDecision): string | undefined {
   if (decision.kind === "recorded") return decision.repo;
-  return decision.kind === "unreadable" ? "" : undefined;
+  return decision.kind === "unreadable" || decision.kind === "cairn" ? "" : undefined;
 }
 
 function isCanaryStart(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"], restoring: boolean,
@@ -8743,8 +8830,28 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
   return startRefusal(SWITCH_WORDS[words]);
 }
 
-function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
-  if (expected !== undefined && !sameManagedRoute(selected, expected)) {
+// Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
+function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+}
+
+// A paid key always runs through the gateway, whatever the switch was saved on.
+function refuseManagedOwnLogin(local: LocalResume | undefined, account: LaunchAccount, selected: ManagedRoute | undefined): void {
+  if (local?.ownLogin === true && account === null && selected !== undefined) throw switchRefusal("routeChanged");
+}
+
+// A revision is signed with a key each connector process makes anew, so a saved switch is held to the way in itself.
+function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boolean {
+  return selected?.label === saved.label && selected.native === saved.native;
+}
+
+// Without the argument, settings naming bypass override the default a person switched to.
+function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
+  return local?.target.sayDefaultMode === true || local?.choseDefault === true;
+}
+
+function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
+  if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
     if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }

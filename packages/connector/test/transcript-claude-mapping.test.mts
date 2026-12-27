@@ -969,3 +969,24 @@ void test("a reconnect that worked is one divider keyed by the command's entry, 
       [[itemIdFor("tools-reconnected:worked"), "divider", "tools-reconnected"]]);
   });
 });
+
+void test("a message Claude took back out of its queue is a canceled item; other queue records change nothing", async () => {
+  const records = await fixture("claude-queue-pop-all.jsonl");
+  const popped = records.filter((record) => record.operation === "popAll");
+  const other = [{ ...popped[0]!, content: "typed in the terminal" }, { ...popped[0]!, operation: "unheardOf" }];
+  await withSession({}, async ({ reader, write }) => {
+    await write([await prompt("Start."), ...records.filter((record) => record.operation === "enqueue"), ...other, ...popped]);
+    const items = await readAll(reader);
+    assert.deepEqual(items.map((item) => item.kind === "you" ? [item.text, item.canceled === true] : item.kind),
+      [["Start.", false], ...popped.map((record) => [record.content, true])]);
+  });
+});
+
+void test("a taken-back message does not split the reply it arrived inside", async () => {
+  const [popped] = (await fixture("claude-queue-pop-all.jsonl")).filter((record) => record.operation === "popAll");
+  await withSession({}, async ({ reader, write }) => {
+    await write([await prompt("Start."), await reply("First block.", "msg_one"), popped!, await reply("Second block.", "msg_one")]);
+    const items = await readAll(reader);
+    assert.deepEqual(items.map((item) => item.kind), ["you", "agent", "you"]);
+  });
+});

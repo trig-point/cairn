@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
 import fc from "fast-check";
-import { parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, parseConnectorFrame, parseSidecarFrame, type ConnectorActionReplyFrame, type TrustSeedOutcome } from "@cairn/contract/fleet";
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
@@ -21,6 +21,7 @@ import {
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
+  completeAgentSwitch,
 } from "../src/agent-identities.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
@@ -248,6 +249,10 @@ const stopAfter = (context: test.TestContext, gateway: GatewayLaunchRoute | unde
 const sessionRoutePort = (codexSessionRoute: ConstructorParameters<typeof ActionExecutor>[0]["codexSessionRoute"]) =>
   codexSessionRoute === undefined ? {} : { codexSessionRoute };
 
+function switchRouteOption(switchRoute: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"]) {
+  return switchRoute === undefined ? {} : { switchRoute };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -260,6 +265,8 @@ async function world(t: test.TestContext, options: Readonly<{
   admitted?: true;
   gatewayFailureDetail?: string;
   githubLane?: true;
+  githubLaneReady?: () => boolean;
+  readGithubWithoutRepository?: () => Promise<string | undefined>;
   causes?: true;
   paidCodex?: true;
   /** Where the paid port finds the balancer that lists the paid models. */
@@ -277,6 +284,7 @@ async function world(t: test.TestContext, options: Readonly<{
   seedTrust?: ConstructorParameters<typeof ActionExecutor>[0]["seedTrust"];
   claudeLister?: true;
   sessionSettings?: SessionSettingsReader;
+  switchRoute?: ConstructorParameters<typeof ActionExecutor>[0]["switchRoute"];
   budgetMs?: number;
   consumedBeforeStartMs?: number;
   windowsLane?: typeof windowsLaneOptions;
@@ -410,6 +418,8 @@ async function world(t: test.TestContext, options: Readonly<{
       }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    githubLaneReady: options.githubLaneReady,
+    readGithubWithoutRepository: options.readGithubWithoutRepository,
     ...options.windowsLane?.(laneBin),
     currentLaunchConnection: () => ({ link, generation: 0 }),
     agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present", gemini: "present" }),
@@ -447,6 +457,7 @@ async function world(t: test.TestContext, options: Readonly<{
     ...(options.lister === "absent" ? {} : { sessionLister }),
     ...(options.sessionSettings === undefined ? {} : { sessionSettings: options.sessionSettings }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...switchRouteOption(options.switchRoute),
   });
   const receive = (payload: Readonly<Record<string, unknown>>, requestId = "resume-1", action = "agent.start" as "agent.start" | "workspace.create") => {
     executor.receive({
@@ -543,8 +554,9 @@ async function sentRepository(path: string, sessionId: string): Promise<string |
 }
 const posixLane = { skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 
-async function githubWorld(context: test.TestContext, kind: "claude" | "muse" = "claude", globalConfig = "") {
-  const harness = await world(context, { githubLane: true, gatewayMember: "configured", trustWorkspace: true,
+async function githubWorld(context: test.TestContext, kind: "claude" | "muse" = "claude", globalConfig = "",
+  without: Readonly<{ readGithubWithoutRepository?: () => Promise<string | undefined>; githubLaneReady?: () => boolean }> = {}) {
+  const harness = await world(context, { githubLane: true, gatewayMember: "configured", trustWorkspace: true, ...without,
     ...(kind === "muse" ? { museOpen: () => Promise.resolve({ sessionId: SESSION, reap: () => Promise.resolve() }) } : {}) });
   await isolateProbeGit(context, harness.directory, globalConfig);
   const checkout = join(harness.directory, "checkout");
@@ -583,6 +595,87 @@ async function launchWithoutWorktreeIdentity(context: test.TestContext, unset: r
   for (const key of unset) assert.ok((await harness.git(harness.cwd, ["config", "--local", "--unset", key], context.signal)).ok);
   return { harness, result: await harness.start() };
 }
+
+void test("with the cairn setting a start or resume without a repository gets Cairn's GitHub setup and records none", posixLane, async context => {
+  const harness = await githubWorld(context, "claude", "", { readGithubWithoutRepository: () => Promise.resolve("cairn") });
+  const outside = await harness.start({ workingDirectory: harness.directory });
+  assert.equal(outside.outcome, "ok", JSON.stringify(outside));
+  assert.equal(outside.result?.repository, undefined);
+  const store = await readAgentIdentities(harness.path);
+  assert.ok(store.kind === "ok");
+  assert.deepEqual(store.records.map(record => record.githubRepo), [undefined]);
+  assert.equal((await harness.start({ name: "no-id", workingDirectory: harness.directory, cairnAgentId: undefined })).outcome, "ok");
+  // A resume that recorded no repository takes none from the folder, a GitHub checkout here.
+  const resumed = await harness.start({ name: "resumed", resumeSessionId: store.records[0]!.tuple.value });
+  assert.equal(resumed.outcome, "ok", JSON.stringify(resumed));
+  assert.equal(resumed.result?.repository, undefined);
+  const afterResume = await readAgentIdentities(harness.path);
+  assert.ok(afterResume.kind === "ok");
+  assert.ok(afterResume.records.every(record => record.githubRepo === undefined));
+  assert.equal(harness.daemon.shellInputs.length, 3);
+  for (const input of harness.daemon.shellInputs) {
+    assert.match(input, /export CAIRN_GITHUB_REPO=''/u);
+    assert.doesNotMatch(input, /relay on/u);
+  }
+});
+
+void test("an unknown or unreadable setting refuses a start without a repository and names the setting", posixLane, async context => {
+  let read = (): Promise<string | undefined> => Promise.resolve("carin");
+  const harness = await githubWorld(context, "claude", "", { readGithubWithoutRepository: async () => await read() });
+  const causes: unknown[] = [Reflect.get(Object((await harness.start({ workingDirectory: harness.directory })).reason), "cause")];
+  read = () => Promise.reject(new Error("fixture"));
+  causes.push(Reflect.get(Object((await harness.start({ workingDirectory: harness.directory })).reason), "cause"));
+  assert.deepEqual(causes, [
+    'connector.githubForAgentsWithoutRepository must be "machine" or "cairn".',
+    "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+  ]);
+  assert.equal(harness.daemon.shellSetups, 0);
+  assert.equal((await harness.start()).outcome, "ok", "an agent with a repository never reads the setting");
+});
+
+void test("with the cairn setting a start is refused when the GitHub relay route is retired", posixLane, async context => {
+  const harness = await githubWorld(context, "claude", "", { readGithubWithoutRepository: () => Promise.resolve("cairn") });
+  await writeGitRelayConfig(harness.laneBin, "retired");
+  const reply = await harness.start({ workingDirectory: harness.directory });
+  assert.equal(Reflect.get(Object(reply.reason), "cause"), "GitHub Git relay unavailable.");
+  assert.equal(harness.daemon.shellSetups, 0);
+});
+
+void test("a broken relay stops every start but one without a repository on the machine setting", posixLane, async context => {
+  let setting = "machine";
+  const harness = await githubWorld(context, "claude", "",
+    { readGithubWithoutRepository: () => Promise.resolve(setting), githubLaneReady: () => false });
+  const outcomes = [(await harness.start({ workingDirectory: harness.directory })).outcome, (await harness.start()).outcome];
+  setting = "cairn";
+  outcomes.push((await harness.start({ workingDirectory: harness.directory })).outcome);
+  assert.deepEqual(outcomes, ["ok", "refused", "refused"]);
+  assert.equal(harness.daemon.shellSetups, 1);
+});
+
+void test("a broken Windows relay still types a machine-login setup into the pane", async context => {
+  const harness = await world(context, { windowsLane: windowsLaneOptions, ownLogins: true, trustWorkspace: true, githubLaneReady: () => false });
+  harness.daemon.shellName = "powershell.exe";
+  harness.daemon.runShellSetup = async text => {
+    await writeFile(/WriteAllText\('([^']+ready)'/u.exec(text)?.[1] ?? assert.fail("No setup marker"), "");
+  };
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()) + harness.diagnostics.join("\n"));
+  assert.match(harness.daemon.shellInputs[0] ?? "", /\$env:CAIRN_GITHUB_REPO = \$null/u);
+});
+
+void test("a relay that dies during a machine-login start doesn't stop it", async context => {
+  let reads = 0;
+  const harness = await world(context, { windowsLane: windowsLaneOptions, ownLogins: true, trustWorkspace: true,
+    githubLaneReady: () => reads++ === 0 });
+  harness.daemon.shellName = "powershell.exe";
+  harness.daemon.runShellSetup = async text => {
+    await writeFile(/WriteAllText\('([^']+ready)'/u.exec(text)?.[1] ?? assert.fail("No setup marker"), "");
+  };
+  harness.receive(startPayload("claude", { workingDirectory: harness.directory }));
+  await harness.replied();
+  assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()) + harness.diagnostics.join("\n"));
+});
 
 void test("a restart into another folder types a one-time claude for that session alone", posixLane, async context => {
   const harness = await world(context, { gatewayMember: "configured", githubLane: true, trustWorkspace: true });
@@ -1043,6 +1136,77 @@ void test("a switch's start launches a conversation filed under another folder's
   const args = harness.daemon.starts[0]?.args;
   assert.ok(Array.isArray(args));
   assert.deepEqual(args.slice(-2), ["--resume", SESSION]);
+});
+
+void test("a switch saved on the own login does not start through a route configured since", async (context) => {
+  // Own logins, so no start gets a managed route: only the configured one says the sign-in changed.
+  const harness = await world(context, { ownLogins: true, claudeLister: true,
+    switchRoute: () => ({ managed: undefined, current: { route: "configured", label: "Gateway" } }) });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  await assert.rejects(harness.resume({ ...target, ownLogin: true }, 0), { refusalCause: AGENT_SWITCH_REFUSALS.routeChanged });
+  assert.deepEqual(harness.daemon.starts, []);
+  // Any other start without an expected route goes on as before.
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a switch saved on the own login is refused when its start gets a managed route, and a paid one still starts", async (context) => {
+  // The route read before the start showed none configured; the start's own route is managed.
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  await assert.rejects(harness.resume({ ...target, ownLogin: true }, 0), { refusalCause: AGENT_SWITCH_REFUSALS.routeChanged });
+  assert.deepEqual(harness.daemon.starts, []);
+  const paid = await paidWorld(context);
+  await recordLaunch(paid.path, "claude", "work");
+  await paid.resume({ ...claudeResumeTarget(paid.directory), ownLogin: true }, 0);
+  assert.deepEqual(await paid.launchedKeys(), ["work"]);
+});
+
+void test("a saved switch starts on its route under a new revision, and not on another route", async (context) => {
+  // A connector started again signs the same way in with a new key, so the saved revision no longer matches.
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  const saved = (label: string) => ({ ...target, expectedRoute: { label, revision: "e".repeat(64) } });
+  await assert.rejects(harness.resume(saved("Another route"), 0), { code: "invalid-payload" });
+  assert.deepEqual(harness.daemon.starts, []);
+  await harness.resume(saved("model gateway"), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("only a resume that asks for it names the default mode", async (context) => {
+  for (const asked of [{ sayDefaultMode: true as const }, {}]) {
+    const harness = await world(context, { gatewayMember: "configured" });
+    const target = restoreTarget(harness.directory);
+    harness.daemon.cwd = target.cwd;
+    await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
+  }
+});
+
+void test("every start Cairn makes of a conversation switched to default names the mode", async (context) => {
+  for (const [way, extra] of [["restart sweep", { unasked: true as const, name: "lane" }], ["upgrade", { duringUpgrade: true as const, priorTerminalId: "term-old" }],
+    ["cairn lane resume", {}], ["ordinary default record", {}]] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    const saved = way === "ordinary default record" ? {} : { switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
+      process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } };
+    await recordLaunch(harness.path, "claude", undefined, saved);
+    await completeAgentSwitch(harness.path, "switch-1");
+    harness.daemon.cwd = harness.directory;
+    await harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), way !== "ordinary default record", way);
+  }
 });
 
 void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {

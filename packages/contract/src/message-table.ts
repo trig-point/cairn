@@ -316,7 +316,11 @@ const promptAttachmentsField = {
 const operatorSendsField = { kind: "array", optional: true, items: nonEmptyStringField } as const;
 const agentRoleEntryField = {
   kind: "object",
-  fields: { ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField },
+  fields: {
+    ref: directorRefField, role: requiredAgentRoleField, updatedAt: nonEmptyStringField,
+    // Absent means the operator set it.
+    setByDirector: { kind: "object", optional: true, fields: { ref: directorRefField, name: { ...nonEmptyStringField, nullable: true } } },
+  },
 } as const;
 const agentKindField = { kind: "enum", values: SUPPORTED_AGENT_KINDS, optional: true } as const;
 const reportObservationSource = { kind: "enum", values: ["live", "at-start"] } as const;
@@ -950,7 +954,9 @@ const transcriptItemField = {
   kind: "union",
   discriminator: "kind",
   variants: {
-    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField },
+    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField,
+      // Claude took this message back out of its queue; a page only gets it with the sends it names.
+      canceled: { kind: "boolean", optional: true } },
     agent: transcriptMessageItemFields,
     tool: {
       ...transcriptItemBaseFields,
@@ -1265,6 +1271,34 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.roles.snapshot" },
       requestId: { ...requestIdField, optional: true },
       entries: { kind: "array", items: agentRoleEntryField },
+    },
+  },
+  "director.role.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    // No role field: the director gives Orchestrator only.
+    fields: {
+      type: { kind: "literal", value: "director.role.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          set: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+          clear: { nodeId: nodeIdField, occurrenceId: requiredIdentifier },
+        },
+      },
+    },
+  },
+  "director.role.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.role.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "director.inbox.request": {
@@ -1649,6 +1683,8 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       /** False when the item was already gone. */
       removed: { kind: "boolean" },
+      /** The items deleted; an initiative's projects that stay on the board are not among them. */
+      itemIds: { kind: "array", items: nonEmptyStringField },
     },
   },
   "tracked-work.orchestrator.set": {
@@ -1772,6 +1808,8 @@ export const wireMessageTable = {
         variants: {
           added: { itemId: nonEmptyStringField, linear: { kind: "literal", value: "not-read-yet" } },
           "already-tracked": { itemId: nonEmptyStringField },
+          "initiative-added": { initiativeId: nonEmptyStringField },
+          "initiative-already-tracked": { initiativeId: nonEmptyStringField },
           "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
@@ -2810,6 +2848,16 @@ export const wireMessageTable = {
       harness: harnessField,
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
+      // On the host's own status: the newest proven build newer than the one it runs.
+      hostUpdate: {
+        kind: "object", optional: true,
+        fields: {
+          build: nonEmptyStringField,
+          // Machines to update before the host, and machines that never said which protocol they speak.
+          updateFirst: { kind: "array", items: nonEmptyStringField, optional: true },
+          unchecked: { kind: "array", items: nonEmptyStringField, optional: true },
+        },
+      },
       fleetDefaultsSource: {
         kind: "object", optional: true,
         fields: {

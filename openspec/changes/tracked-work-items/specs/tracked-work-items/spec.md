@@ -10,7 +10,7 @@ Registration SHALL atomically enforce uniqueness on the project ref and return t
 
 The operator SHALL be able to add and remove a project. The director named on the Operator asks page SHALL be able to add a project by its full Linear address, set its orchestrator and change the board setting, and nothing else on the board. The sender gives its pane ID. Cairn SHALL accept the write only when the machine credential is current, that machine's roster has the pane exactly once, and the agent in it is the named director, and SHALL check this in the same synchronous step as the write. The check SHALL refuse a pane that holds any other agent. It does not prove which program sent the pane ID: any program on the director's machine that can use its credential and sends the director's pane ID counts as the director, whether or not the director's session started it. Removal SHALL stay with the operator.
 
-The director's add SHALL use the page's defaults, SHALL refuse a bare slug, an initiative address and a workspace that is not connected, and SHALL answer before Linear is read. When the project is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
+The director's add SHALL use the page's defaults, SHALL refuse a bare slug and a workspace that is not connected, and SHALL answer before Linear is read. An initiative address tracks the initiative, in the same tier a project gets. When the project or initiative is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
 
 Cairn SHALL record who added each project: the operator, the director by ref and name, or the initiative it came with. The project's detail SHALL show it, with "not recorded" for a project added before Cairn kept this.
 
@@ -41,7 +41,7 @@ Cairn SHALL record who added each project: the operator, the director by ref and
 
 ### Requirement: Registered sources supply stored observations
 
-Cairn SHALL select a startup-registered tracker driver by connection without a wire enum of tracker vendors. Linear SHALL support full V1 tracker function. The driver SHALL collect project issues, their team IDs, workflow state IDs, categories, issue priority, workflow transition history, and blocked-by relations with each blocking issue's identifier and workflow category, using batched, paginated reads. PR links SHALL have their own read and stored outcome, separate from membership and issue state. GitHub merge observations SHALL be supplied by a server-side reader. Cairn SHALL preserve source change times, record fetch outcomes separately, and retain the last complete snapshot across restart and source failures.
+Cairn SHALL select a startup-registered tracker driver by connection without a wire enum of tracker vendors. Linear SHALL support full V1 tracker function. The driver SHALL collect project issues, their team IDs, workflow state IDs, categories, issue priority, workflow transition history, blocked-by relations with each blocking issue's identifier and workflow category, and any leading `Waits for:` or `Trigger:` wait text from the issue description (absent when not read, null when read with none), using batched, paginated reads. Outside plan tickets read by key SHALL also store their blocked-by relations and leading description wait, and pre-change outside entries lacking either field SHALL be due at once and read as not read until refreshed. PR links SHALL have their own read and stored outcome, separate from membership and issue state. GitHub merge observations SHALL be supplied by a server-side reader. Cairn SHALL preserve source change times, record fetch outcomes separately, and retain the last complete snapshot across restart and source failures.
 
 The host SHALL refresh on registration and on a recurring, configured interval. Failed and confirmed-absent reads SHALL retry on the next interval. Each source refresh SHALL read through its server-side reader.
 
@@ -369,7 +369,7 @@ The keel block MAY carry `next` beside `tasks`, a list of task numbers that go f
 
 ### Requirement: The board names the blocking links that a plan does not have
 
-A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The newest read that knows the blocker SHALL decide whether it is open: the project's own read of the ticket, the read that holds the link, or a later read that shows it finished. Tickets SHALL be matched by the plan's rows, even when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
+A plan SHALL be the one owner of the dependencies between its tasks. The page SHALL list a Linear blocking link between two tickets of the plan only when both tickets are open and the plan does not have that dependency, directly or through other tasks, and SHALL say whether the plan has no order between the two or the reverse one. A task without a ticket SHALL count as a step between two tasks. A dependency that only the plan has, and a link to a ticket outside the plan, SHALL give no line. The newest read that knows the blocker, matched by issue ID across tracked projects and outside tickets, SHALL decide whether it is open (for both closing and reopening) and SHALL give the blocker's current key. Tickets SHALL be matched by the plan's rows, even when another tracked project holds one of them, and links without a current read SHALL give no line. While the plan or the project's own membership has no current read, the page SHALL say the check was skipped and SHALL NOT show an empty list. Cairn SHALL NOT change the plan or the link: the crew that owns the project puts the dependency into the plan or removes the link.
 
 #### Scenario: Only Linear has the dependency
 
@@ -408,7 +408,9 @@ Everything that asks which orchestrator a project has SHALL use the stored name 
 
 A notice about the project SHALL go to the named orchestrator while it runs, wait while its state is unknown, and go to the director when it cannot be reached, naming it and the reason. It cannot be reached when it is not running or ambiguous, or when two rounds that could judge it found it without a session; a round that could not judge it counts for neither side, and a refused message proves nothing. The director SHALL also get one copy of a ticket a day after the project's orchestrator was told of it, if the ticket is still outside the plan, or still ready with nobody on it. When the orchestrator cannot be reached, the notice SHALL name only tickets no orchestrator was told of and those told a day ago or more. Only a project of a crew the director directs SHALL go there; any other project's notice waits for its orchestrator. A lane that another orchestrator leads SHALL be shown with that orchestrator's name and SHALL NOT change the stored name.
 
-The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project forgets its name; the project has none if it returns.
+The name SHALL stay until the operator or the named director clears it or the project is removed. An initiative sync that drops a project keeps a project with a name, so the name stays.
+
+A tracked initiative SHALL group each listed project that is already tracked and has no group, without changing its orchestrator, plan, tier, record of who added it or reads. It SHALL NOT newly track a project that Linear says is completed, canceled, archived or trashed; a tracked one stays. A project is the same by its slug ID, its Linear UUID or its stored canonical ID, and SHALL NOT stand on the board twice through a take-in or a registration. A project listed by two tracked initiatives SHALL stay with the one that has it, the first added one first; when that one lets go, the other SHALL take it at its next read, unless it is finished. When an initiative drops a project or is removed, a project that was tracked on its own, or has an orchestrator, a plan source, a changed input or a place in the board setting, SHALL only lose its group and counts as tracked on its own from then on; any other SHALL be removed. Cairn SHALL record who added each initiative.
 
 #### Scenario: A named orchestrator is not running
 
@@ -486,7 +488,7 @@ Each mirror write SHALL carry the derived result version. The driver SHALL seria
 
 ### Requirement: Operator and orchestrators share a tracked-work view
 
-The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI SHALL list and show the same projects and SHALL NOT change them, except that `cairn tracked-work restore` puts back a whole saved store while the sidecar is stopped. Only the operator, on the page, and the named director register a project or name its orchestrator; other orchestrators only read. The operator's repeated registration MAY set the project's keel source. No page, command or message changes the words, the tier, the done check or the abandonment of a tracked project yet. The store's update path SHALL accept them, with an explicit operator abandonment input, for a future caller. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
+The static web client SHALL show the tracked projects, operator wording, importance, state, owner, staleness, next step, blocked members with their blocking issues, evidence, and mirror status through the sidecar. Before a Linear mirror exists for an item, its mirror status SHALL read "Mirror: not set up". Interface messages SHALL use one short clause. The CLI SHALL list and show the same projects and SHALL NOT change them, except that `cairn tracked-work restore` puts back a whole saved store while the sidecar is stopped. Only the operator, on the page, and the named director register a project or name its orchestrator; other orchestrators only read. The operator's repeated registration keeps the project's group, marks it as tracked on its own, and MAY set its keel source; an unreadable keel source SHALL be refused before anything is written. No page, command or message changes the words, the tier, the done check or the abandonment of a tracked project yet. The store's update path SHALL accept them, with an explicit operator abandonment input, for a future caller. Updates SHALL validate the ref, tier, and done check before writing and refuse direct edits to derived fields.
 
 The project ref SHALL be immutable after registration. Cairn SHALL refuse an update that changes the ref before writing. Tracking a different project requires registering a new item.
 
@@ -859,6 +861,18 @@ A review result SHALL count only for the commit it judged. A result with an open
 
 When a machine that is not connected last had a lane of the ticket that was not seen to end, and no lane of the ticket is seen, the answer SHALL be a stop that names the machine, before any rule about pull requests, holds or builds; for a finished ticket, before cleaning up. Any other machine that is not connected SHALL stop nothing, and each step that starts or sends something SHALL name the silent machines as not judged.
 
+A planned ticket that is not started SHALL be judged by one pure readiness rule in this order: open earlier plan task, plan `waitsFor` event, leading `Waits for:` or `Trigger:` wait in the ticket description (plain or with Markdown marks stripped, taking the next non-empty line when the first ends at the colon, capped at 200 characters, with fixed words when none follows), open Linear blocker (decided by the newest read by issue ID for closing and reopening and shown under its current key), unread fact, then ready. An unread description wait or unread blockers SHALL never be taken as none or ready: the page SHALL report that it cannot tell (keeping any existing wait row), no ready notice SHALL name the ticket, and the board's next step SHALL stop with `tickets-not-read`. A leading description wait SHALL give its own board stop (`waits-for-description`) whose action tells the reader to change the ticket, not the plan.
+
+#### Scenario: A planned ticket has an open Linear blocker or a leading description wait
+
+- **WHEN** a not-started planned ticket has an open Linear blocker (including one reopened after the ticket's own read) or a description starting with `Waits for:` or `Trigger:`
+- **THEN** the ticket is not ready, any stored ready wait row is dropped, and the board's next step stops with `waits-for-blocker` or `waits-for-description`
+
+#### Scenario: Blockers or description wait were not read yet
+
+- **WHEN** a not-started planned member lacks a stored description wait, or an outside ticket lacks stored blockers or description wait
+- **THEN** the ticket is treated as not read (never ready), any stored ready wait row keeps its time, and the board's next step stops with `tickets-not-read`
+
 #### Scenario: Main was merged into a pull request after it shipped
 
 - **WHEN** the last round is SHIP with only a low finding open, and the head is another commit
@@ -950,8 +964,9 @@ A ticket that was read as finished, with its pull requests read and none open an
 
 #### Scenario: Nobody reads the blockers of a ticket
 
-- **WHEN** a ticket waited for a blocker and is in no tracked project any more
+- **WHEN** a ticket waited for a blocker and its current outside entry has no stored blockers yet
 - **THEN** the stop is not cleared, because its blockers were not read
+- **AND** once an outside read stores an empty blocker list, the stop is cleared
 
 ### Requirement: The board's next steps have a record that survives a restart
 
