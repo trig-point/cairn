@@ -1,5 +1,6 @@
 export { AgentDeparted } from "./components/AgentDeparted.tsx";
 export { AgentStuck } from "./components/AgentStuck.tsx";
+export { InputLineNotice } from "./components/InputLineNotice.tsx";
 export {
   AgentSurface,
 } from "./components/AgentSurface.tsx";
