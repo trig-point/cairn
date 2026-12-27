@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
-// Only node: imports, so the bootstrap can record its writes before any package is installed.
+import { accountDataFolder, windowsDataFolder } from "./cairn-folders.ts";
+
+// Only node: imports and files that keep to them, so the bootstrap can record its writes before any package is installed.
 
 export const INSTALL_RECEIPT_FILE_NAME = "install-receipt.jsonl";
 export const CLI_ONLY_RECEIPT_WRITER = "bootstrap-cli-only";
@@ -65,10 +67,10 @@ type ReceiptEnvironment = Readonly<{ HOME?: string; LOCALAPPDATA?: string; USERP
  * the profile (USERPROFILE, then HOME) when LOCALAPPDATA is unset. Undefined when it cannot be named.
  */
 export function bootstrapRoot(environment: ReceiptEnvironment, platform: NodeJS.Platform): string | undefined {
-  if (platform !== "win32") return absoluteFolder(environment.HOME) ? join(environment.HOME, ".local", "share", "cairn") : undefined;
-  if (absoluteFolder(environment.LOCALAPPDATA)) return join(environment.LOCALAPPDATA, "Cairn");
+  if (platform !== "win32") return absoluteFolder(environment.HOME) ? accountDataFolder(environment.HOME) : undefined;
+  if (absoluteFolder(environment.LOCALAPPDATA)) return windowsDataFolder(environment.LOCALAPPDATA);
   const profile = absoluteFolder(environment.USERPROFILE) ? environment.USERPROFILE : environment.HOME;
-  return absoluteFolder(profile) ? join(profile, "AppData", "Local", "Cairn") : undefined;
+  return absoluteFolder(profile) ? windowsDataFolder(join(profile, "AppData", "Local")) : undefined;
 }
 
 function absoluteFolder(value: string | undefined): value is string {
