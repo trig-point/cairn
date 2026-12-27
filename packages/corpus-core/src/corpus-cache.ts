@@ -21,7 +21,7 @@ async function fingerprint(root: string): Promise<string | null> {
 			if (isRoot && isKnowledgePath(entry.name)) continue;
 			if (entry.isSymbolicLink()) continue;
 			if (entry.isDirectory()) {
-				const topicTree = topics || (isRoot && entry.name === "_topics");
+				const topicTree = topics || (isRoot && entry.name.toLowerCase() === "_topics");
 				if (!entry.name.startsWith(".") && (topicTree || !SKIP_DIRECTORIES.has(entry.name))) {
 					await walk(join(path, entry.name), false, topicTree);
 				}
@@ -47,6 +47,7 @@ export class CorpusCache<Value extends {coverageFailures: readonly {operation: s
 	private changed = true;
 	private revision = 0;
 	private pending: Promise<Value> | undefined;
+	private next: Promise<Value> | undefined;
 
 	constructor(readonly root: string, private readonly build: () => Promise<Value>, readonly rootKey?: string) {}
 
@@ -59,8 +60,13 @@ export class CorpusCache<Value extends {coverageFailures: readonly {operation: s
 	/** `forceFresh` compares the files now; the value is built again only when they differ. */
 	read(now: number, forceFresh: boolean): Promise<Value> {
 		if (this.pending) {
+			if (!forceFresh) return this.pending;
 			// A comparison that began before this call may have passed the changed file already.
-			return forceFresh ? Promise.allSettled([this.pending]).then(() => this.read(now, true)) : this.pending;
+			this.next ??= Promise.allSettled([this.pending]).then(() => {
+				this.next = undefined;
+				return this.read(now, true);
+			});
+			return this.next;
 		}
 		if (!forceFresh && this.value && !this.changed && now - this.checkedAt < CORPUS_CHECK_INTERVAL_MS) return Promise.resolve(this.value);
 		this.pending = this.refresh(now).finally(() => { this.pending = undefined; });

@@ -158,6 +158,36 @@ describe("corpus change cache", () => {
 			expect((await forced).bodies.get(`${root}/cached.md`)).toBe("# External edit\n");
 		} finally { vi.mocked(lstat).mockImplementation(nativeFs.lstat); }
 	});
+	it("shares one comparison between forced reads that wait at once", async () => {
+		await readCached();
+		let resume!: () => void;
+		const released = new Promise<void>((resolve) => { resume = resolve; });
+		vi.mocked(lstat).mockClear().mockImplementation((async (path: string, options: never) => {
+			await released;
+			return nativeFs.lstat(path, options);
+		}) as never);
+		try {
+			clock = CORPUS_CHECK_INTERVAL_MS;
+			const older = readCached();
+			const forced = () => loadCorpus({aidbRoot: root, forceFresh: true, now: () => clock});
+			const waiting = [forced(), forced(), forced()];
+			resume();
+			await Promise.all([older, ...waiting]);
+			expect(vi.mocked(lstat).mock.calls.filter(([path]) => path === join(root, "cached.md"))).toHaveLength(2);
+		} finally { vi.mocked(lstat).mockImplementation(nativeFs.lstat); }
+	});
+	it.each(["the folder itself", "a link to the folder"])("keeps the reads' corpus when a caller without the identity names %s", async (named) => {
+		const folder = await nativeFs.realpath(root);
+		const info = await nativeFs.stat(folder, {bigint: true});
+		const reads = () => loadCorpus({aidbRoot: folder, rootIdentity: {dev: info.dev, ino: info.ino}, now: () => clock});
+		const link = `${folder}-link`;
+		await nativeFs.symlink(folder, link, "junction");
+		try {
+			const first = await reads();
+			await loadCorpus({aidbRoot: named === "the folder itself" ? folder : link, now: () => clock});
+			expect((await reads()).bodies).toBe(first.bodies);
+		} finally { await nativeFs.rm(link); }
+	});
 	it("retries and retains a forced parse when a file changes during its build", async () => {
 		vi.mocked(readFile).mockImplementationOnce(async () => {
 			await writeFixture("cached.md", "# Changed during parse\n");
