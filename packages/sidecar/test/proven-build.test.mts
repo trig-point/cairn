@@ -37,7 +37,7 @@ function world(context: TestContext) {
       .concat([`cairn-bootstrap-${commit}${EXTENSION}`, `cairn-bootstrap-${commit}${EXTENSION}.sha256`].map(name => file(name, BOOTSTRAP)));
     return count === undefined ? files : [...files, file(`cairn-${commit}.proof.json`, digest ?? createHash("sha256").update(text).digest("hex"), uploader)];
   });
-  const request = async (url: string, init: RequestInit) => {
+  const answer = (url: string, init: RequestInit) => {
     const headers = init.headers as Record<string, string>;
     requests.push({ url, headers });
     if (state.offline) throw new Error("offline");
@@ -49,6 +49,7 @@ function world(context: TestContext) {
     const build = state.builds.find(entry => url.endsWith(`cairn-${entry.commit}.proof.json`))!;
     return new Response(build.text ?? proofText(build));
   };
+  const request = (url: string, init: RequestInit) => Promise.resolve().then(() => answer(url, init));
   const open = () => new ProvenBuilds({ path: join(root, "proven.json"), bootstrapUrl: URL, commitCount: HOST_COUNT, request,
     onChange: () => undefined, onDiagnostic: line => diagnostics.push(line) });
   return { state, requests, diagnostics, open };
