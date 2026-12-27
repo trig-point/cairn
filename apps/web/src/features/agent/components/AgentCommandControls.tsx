@@ -25,6 +25,9 @@ export function AgentCommandControls({ actions, disabled, idle, asking, noticeTa
   const latest = useRef({ actions, off, idle, asking });
   latest.current = { actions: actions ?? latest.current.actions, off, idle, asking };
   const cancel = useRef<(() => void) | undefined>(undefined);
+  const row = useRef<HTMLDivElement>(null);
+  // The question ends with the actions it asked about, so their return does not reopen it.
+  if (confirming && actions === undefined) setConfirming(false);
   useEffect(() => () => cancel.current?.(), []);
   const compact = (): void => {
     const { follow } = latest.current.actions!;
@@ -54,7 +57,7 @@ export function AgentCommandControls({ actions, disabled, idle, asking, noticeTa
   if (actions === undefined && state === null) return null;
   const blocked = off || state?.running === true;
   return (
-    <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden">
+    <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden" ref={row} tabIndex={-1}>
       <Button data-touch-exempt="agent-header" disabled={blocked} onClick={compact} type="button" variant="outline">
         Compact
       </Button>
@@ -63,7 +66,7 @@ export function AgentCommandControls({ actions, disabled, idle, asking, noticeTa
       </Button>
       {!confirming ? null : (
         <AgentActionConfirmation title="Start a new conversation?" label="New conversation confirmation" modal confirmText="Start"
-          onCancel={() => setConfirming(false)} onConfirm={blocked ? undefined : newConversation}>
+          onCancel={() => setConfirming(false)} onConfirm={blocked ? undefined : newConversation} fallbackFocus={() => row.current}>
           <p className="m-0">This one stays in the resume list of its folder.</p>
         </AgentActionConfirmation>
       )}

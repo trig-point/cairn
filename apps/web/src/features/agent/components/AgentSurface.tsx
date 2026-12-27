@@ -463,6 +463,7 @@ interface KillConfirmProps {
   evidence: KillEvidence;
   onCancel?: (() => void) | undefined;
   onConfirm?: (() => void) | undefined;
+  readonly fallbackFocus: () => HTMLElement | null | undefined;
 }
 
 interface AgentSurfaceBaseProps {
@@ -1219,6 +1220,7 @@ function KillConfirm({
   evidence,
   onCancel,
   onConfirm,
+  fallbackFocus,
 }: KillConfirmProps): React.JSX.Element | null {
   if (feedState !== "live" || killState !== "confirming") {
     return null;
@@ -1233,6 +1235,7 @@ function KillConfirm({
       confirmText="Confirm"
       onCancel={onCancel}
       onConfirm={onConfirm}
+      fallbackFocus={fallbackFocus}
     >
       {folder === null ? null : (
         <dl className="m-0 flex flex-wrap gap-x-3 text-step--1" data-kill-folder="">
@@ -1599,7 +1602,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       </div>
       {props.killState === "confirming" ? (
         <KillConfirm agent={agent} feedState={agent.feed} killState={props.killState} evidence={props.killEvidence}
-          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm} />
+          onCancel={props.onKillCancel} onConfirm={props.onKillConfirm}
+          fallbackFocus={() => pageRef.current?.querySelector<HTMLElement>("[data-agent-controls]")} />
       ) : null}
     </div>
   );
@@ -1662,7 +1666,7 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }: {
+export function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
   canSend: boolean;

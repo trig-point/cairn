@@ -11,7 +11,7 @@ import {
   type KillEvidence,
   type RecentSend,
 } from "../src/features/agent/surfaceState.ts";
-import { commandSender, NEW_CONVERSATION_WAIT_MS, startNewConversation, type CommandReply } from "../src/features/agent/commandRun.ts";
+import { commandSender, startNewConversation, type CommandReply } from "../src/features/agent/commandRun.ts";
 import { NOTICE_VISIBLE_MS, noticeExpired } from "../src/features/agent/stopControl.ts";
 import type { AnswerRecord } from "../src/features/answer/state.ts";
 import type { LeaseState } from "../src/features/lease/state.ts";
@@ -283,7 +283,7 @@ void test("Compact is offered for Claude where the machine takes session command
 });
 
 void test("New conversation names every end and never claims the new session", async () => {
-  const run = async (reply: CommandReply, maySend = true) => {
+  const run = async (reply: CommandReply, maySend = true, cancelAtOnce = false) => {
     const notices: [string, boolean][] = [];
     const sent: string[] = [];
     const waits: { milliseconds: number; end: () => void }[] = [];
@@ -294,12 +294,15 @@ void test("New conversation names every end and never claims the new session", a
       onNotice: (notice, running) => notices.push([notice, running]),
       after: (milliseconds, end) => { waits.push({ milliseconds, end }); return () => { cancelled += 1; }; },
     });
+    if (cancelAtOnce) cancel();
     await Promise.resolve();
     return { notices, sent, waits, cancel, cancelled: () => cancelled };
   };
   const delivered = await run({ outcome: "delivered" });
   assert.deepEqual([delivered.sent, delivered.notices], [["/clear"], [["Starting", true]]]);
-  assert.deepEqual(delivered.waits.map((wait) => wait.milliseconds), [NEW_CONVERSATION_WAIT_MS]);
+  assert.deepEqual(delivered.waits.map((wait) => wait.milliseconds), [10_000]);
+  const early = await run({ outcome: "delivered" }, true, true);
+  assert.deepEqual([early.notices, early.waits], [[["Starting", true]], []], "cancelled before the reply");
   delivered.waits[0]?.end();
   assert.deepEqual(delivered.notices.at(-1), ["New conversation not confirmed", false]);
   // The new session remounts the buttons, which cancels the run and its wait.

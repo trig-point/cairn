@@ -523,11 +523,11 @@ function compaction(position: number): TranscriptItem {
 function compactLane(reply: CommandReply = { outcome: "delivered" }, harness = createHarness()) {
   const notices: [string, boolean][] = [];
   const agent = { idle: true, maySend: true, asking: false };
-  let sends = 0;
+  const commands: string[] = [];
   const cancel = startCompact({
     follow: () => harness.cache.follow(LANE),
     now: harness.clock.now,
-    send: () => { sends += 1; return Promise.resolve(reply); },
+    send: (command) => { commands.push(command); return Promise.resolve(reply); },
     maySend: () => agent.maySend,
     idle: () => agent.idle,
     asking: () => agent.asking,
@@ -543,7 +543,7 @@ function compactLane(reply: CommandReply = { outcome: "delivered" }, harness = c
     answerOpening(harness, LANE, [compaction(1)], "tail");
     await Promise.resolve();
   };
-  return { ...harness, agent, answer, open, cancel, sends: () => sends, last: () => notices.at(-1), reads: () => readsFor(harness, LANE).length };
+  return { ...harness, agent, answer, open, cancel, sends: () => commands.length, commands, last: () => notices.at(-1), reads: () => readsFor(harness, LANE).length };
 }
 
 /** Lets time pass, answering nothing more, and counts the reads that were sent. */
@@ -556,7 +556,7 @@ function readsAfter(run: ReturnType<typeof compactLane>): number {
 void test("Compact says Compacted only for a compaction later than the send, then stops reading", async () => {
   const run = compactLane();
   await run.open();
-  assert.equal(run.sends(), 1);
+  assert.deepEqual(run.commands, ["/compact"]);
   // An earlier compaction the thread has not held yet is still not this send's.
   await run.answer([compaction(0)]);
   assert.ok(run.cache.hold(LANE).controller.getState().items.some((item) => item.itemId === compaction(0).itemId));
