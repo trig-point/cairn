@@ -24,9 +24,9 @@ export interface AgentTopBarProps {
   readonly launch: string;
   /** The full launch values, for the hover text. */
   readonly launchTitle?: string | undefined;
-  /** The orchestrator line, such as "under atlas-orch". */
   /** Marked before the name. */
   readonly role: MarkedRole | undefined;
+  /** The orchestrator line, such as "under atlas-orch"; empty draws none. */
   readonly lineage: string;
   readonly leaseState: LeaseState["kind"];
   readonly commands: ReactNode;

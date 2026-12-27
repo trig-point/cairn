@@ -82,6 +82,15 @@ void test("the Fleet page's cards put a role's symbol before the name, and read 
   } finally {
     await closeDashboardPage(page);
   }
+  const snapshot = storyFleet((rows) => rows.map((row) => row.name === "claude-cairn-orch" ? { ...row, role: "lane" as const } : row));
+  const asLane = await openDashboardPage(browser, { width: 412, height: 915 }, { snapshot });
+  try {
+    const head = asLane.locator('[data-dashboard-head][data-agent-name="claude-cairn-orch"]');
+    await head.waitFor();
+    assert.equal(await head.locator(".role-symbol").count(), 0, "a head with lanes whose role is lane");
+  } finally {
+    await closeDashboardPage(asLane);
+  }
 });
 
 void test("Set role stores the chosen role, keeps it on a refusal, and Use name clears every stored ref", async () => {

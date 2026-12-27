@@ -30,7 +30,7 @@ import "../components/FleetRail.css";
 import "../components/RailRowMenu.css";
 import "./FleetDashboard.css";
 import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
-import type { MarkedRole } from "../../../shared/fleet/roleMarks.ts";
+import { markedRole, type MarkedRole } from "../../../shared/fleet/roleMarks.ts";
 
 export interface FleetDashboardProps {
   /** The fleet rows with machine feeds already applied, as the rail receives them. */
@@ -232,7 +232,7 @@ function HeadRow({
   const content = (
     <>
       <StatusLine card={head} name={groupHeaderName(row)} lanes={lanes.map((lane) => lane.row)}
-        role={row.isParentStub === true ? undefined : row.role === "director" ? "director" : "orchestrator"} />
+        role={row.isParentStub === true ? undefined : markedRole(row.role)} />
       <SummaryLine card={head} context={context} />
       <StuckLine card={head} />
       <LaunchLine card={head} context={context} />
