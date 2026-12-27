@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,8 @@ import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support
 const FIRST = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
 const SECOND = "01a2b7ac-9104-7b20-8901-1bdac5ecd239";
 const posix = { skip: process.platform === "win32", timeout: timeoutMs };
+/** The guard runs on macOS only; a Linux runner has the same lsof in another folder. */
+const lsofPath = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
 
 /** A Muse data folder whose registry files this process can hold open, standing for the Muse in the pane. */
 async function registry(context: test.TestContext) {
@@ -27,7 +30,7 @@ async function registry(context: test.TestContext) {
     context.after(async () => { await handle.close(); });
     return handle;
   };
-  return { options: { dataHome, timeoutMs }, save, hold };
+  return { options: { dataHome, timeoutMs, lsofPath }, save, hold };
 }
 
 const museBin = (pid: number) => ({ pid, argv: ["/opt/muse/bin/muse-bin-1.5.5-R11585.1", "resume", FIRST] });
