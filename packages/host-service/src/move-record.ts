@@ -2,6 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { readRunningInstall } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
@@ -18,11 +19,14 @@ export type RecordCopy = Readonly<{
   read(): Promise<Entries>;
   /** Follows the host's entries (`followRecord`) in one write, and returns only once that machine confirmed it. */
   save(target: Entries, move: MoveReference): Promise<void>;
+  /** What installs or updates Cairn there now, in words, or undefined. A throw means "can't tell". */
+  installing(): Promise<string | undefined>;
 }>;
 
 /** The copy on the machine the program runs on. */
 export const localRecordCopy = (machine: string, environment: ConfigEnvironment): RecordCopy =>
-  ({ machine, read: () => readRecordEntries(environment), save: (target, move) => saveRecordCopy(target, move, environment) });
+  ({ machine, read: () => readRecordEntries(environment), save: (target, move) => saveRecordCopy(target, move, environment),
+    installing: () => readRunningInstall(environment) });
 
 /** `host` keeps the record that decides; in a move of the host it is the old machine. */
 export type RecordCopies = Readonly<{ host: RecordCopy; old: RecordCopy; new: RecordCopy }>;
@@ -34,7 +38,9 @@ export type RoleMoveParts = Readonly<{
   entry(): Promise<MoveEntry>;
   /** Everything up to the yes, the wait for it included. Nothing stops here. */
   prepare: readonly ProgramStep[];
-  /** Lets the old side start again. Called on the way back only, after every record says "went back". */
+  /** Whether all of the old side runs. A throw means "can't tell", and the way back then waits. */
+  isOldRunning(): Promise<boolean>;
+  /** Lets the old side start again. Called on the way back only, after every record says "went back", and only if it doesn't run. */
   startOldAgain(): Promise<void>;
   /** From the first stop to the last check before the new machine may start. */
   move: readonly ProgramStep[];
@@ -83,7 +89,7 @@ async function askAll({ copies, reference, report }: RoleMoveParts, target: Entr
 
 /** The steps of one move in the order the record needs; the parts say what is moved. */
 export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
-  const { copies, reference, entry, isOldGivenUp, prepare, startOldAgain, move, start, forgetPlan } = parts;
+  const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
   const { host } = copies;
 
   /** The host's entries of both roles, with this move's own word as it is to be. */
@@ -121,11 +127,24 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     },
   };
 
+  /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
+  const nothingInstalls = (name: string): ProgramStep => repeatable(name, async () => {
+    for (const copy of once([host, copies.old, copies.new])) {
+      let running: string | undefined;
+      try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
+      if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
+    }
+  });
+
   return [
+    nothingInstalls("check-installs"),
     ...prepare,
     // Before "open", so that on the way back its undo comes after every record says "went back".
-    { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo, undo: startOldAgain },
+    { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo,
+      // The way back can begin before anything stopped, and a restart would stop a side that runs.
+      undo: async () => { if (!await ask(copies.old, isOldRunning)) await startOldAgain(); } },
     openEverywhere,
+    nothingInstalls("check-installs-again"),
     ...move,
     {
       name: "started",

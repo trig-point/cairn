@@ -39,7 +39,7 @@ const outcomeOf = async (copy: RecordCopy, { role, number }: MoveReference) => (
 async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; role?: "host"; number?: number }> = {}) {
   const log: string[] = [];
   const entry = { ...ENTRY, role: options.role ?? ENTRY.role, number: options.number ?? ENTRY.number };
-  const state = { offline: options.offline, failing: options.failing, lostAfterAnswer: undefined as string | undefined, isOldGivenUp: false, cutAt: undefined as string | undefined, cut: () => undefined as void, during: {} as Record<string, () => Promise<void>> };
+  const state = { offline: options.offline, failing: options.failing, lostAfterAnswer: undefined as string | undefined, isOldRunning: true, installing: undefined as string | undefined, installsAfterOpen: undefined as string | undefined, isOldGivenUp: false, cutAt: undefined as string | undefined, cut: () => undefined as void, during: {} as Record<string, () => Promise<void>> };
   const cutHere = async (place: string) => { if (state.cutAt === place) { state.cut(); await new Promise<never>(() => undefined); } };
   const copy = (machine: string): RecordCopy => {
     const real = localRecordCopy(machine, home(machine));
@@ -55,16 +55,19 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
           if (before.find((one) => one.role === role && one.number === number)?.outcome === outcome) continue;
           log.push(`${machine}: ${outcome}${role !== entry.role ? ` (${role} ${String(number)})` : number === entry.number ? "" : ` (${String(number)})`}`);
         }
-      } };
+        if (machine === names.new) state.installing ??= state.installsAfterOpen;
+      },
+      installing: () => state.installing === `${machine}?` ? Promise.reject(new Error("no answer")) : Promise.resolve(state.installing === machine ? "cairn install" : undefined) };
   };
   const step = (name: string): ProgramStep => {
     let isDone = false;
     return { name, isDone: () => Promise.resolve(isDone), undo: async () => { await cutHere(`undo ${name}`); log.push(`undo ${name}`); if (options.newIsLostAt === name) state.offline = "new"; },
-      run: async () => { await cutHere(name); log.push(name); await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
+      run: async () => { await cutHere(name); log.push(name); if (name === "stop") state.isOldRunning = false; await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
   };
   const say = (line: string) => async () => { await cutHere(line); log.push(line); };
-  const parts: RoleMoveParts = { copies: { host: copy(names.host), old: copy(names.old), new: copy(names.new) }, reference: entry, entry: () => Promise.resolve(entry),
-    prepare: [step("prepare")], startOldAgain: say("start old again"), move: [step("stop"), step("copy")], start: [step("start-new")],
+  const parts: { -readonly [Key in keyof RoleMoveParts]: RoleMoveParts[Key] } = { copies: { host: copy(names.host), old: copy(names.old), new: copy(names.new) }, reference: entry, entry: () => Promise.resolve(entry),
+    prepare: [step("prepare")], isOldRunning: () => Promise.resolve(state.isOldRunning),
+    startOldAgain: async () => { await say("start old again")(); state.isOldRunning = true; }, move: [step("stop"), step("copy")], start: [step("start-new")],
     isOldGivenUp: () => Promise.resolve(state.isOldGivenUp), forgetPlan: say("forget plan"), report: (line) => log.push(line) };
   const environment = home("program");
   await openProgramRun({ run: "role-move", id: `${entry.role}-${String(entry.number)}`, steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
@@ -78,7 +81,7 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
     await cut;
     state.cutAt = undefined;
   };
-  return { log, state, home, environment, waitsFor, ahead, cutAt, start: () => continueRoleMove(parts, { environment, clock: quietClock }) };
+  return { log, state, parts, home, environment, waitsFor, ahead, cutAt, start: () => continueRoleMove(parts, { environment, clock: quietClock }) };
 }
 
 void test("a move writes open on host, old and new before anything stops, and started on the host before the new machine", async (context) => {
@@ -99,7 +102,7 @@ void test("a move that fails writes went back on host, old and new, and only the
 });
 
 void test("a machine that is away before open leaves nothing open and nothing stopped, and only a new machine that isn't the host may stay away", async (context) => {
-  const back = ["start old again", "undo prepare"];
+  const back = ["undo prepare"];
   for (const { machines: names, offline, first } of [
     { machines: { host: "host", old: "old", new: "new" }, offline: "new", first: "went-back" }, { machines: { host: "host", old: "old", new: "new" }, offline: "old", first: "again" },
     { machines: { host: "new", old: "old", new: "new" }, offline: "new", first: "again" }] as const) {
@@ -371,6 +374,32 @@ void test("after a move of the host the new host has the gateways' entries too, 
   assert.equal(await ofHost.start(), "completed");
   const later = await move(home, { host: "new", old: "old", new: "third" }, { number: 4 });
   assert.equal(await later.start(), "completed");
+});
+
+void test("a move goes back before anything stops while Cairn is being installed on one of its machines, or when nobody can tell", async (context) => {
+  for (const [installing, reason] of [["host", "cairn install is running on host."], ["old", "cairn install is running on old."], ["new", "cairn install is running on new."],
+    ["new?", "Can't tell whether Cairn is being installed on new: no answer"]] as const) {
+    for (const [when, log] of [["installing", []], ["installsAfterOpen", ["prepare", "host: open", "old: open", "new: open", "host: went-back", "old: went-back", "new: went-back", "undo prepare"]]] as const) {
+      const beside = await move(await machines(context), THREE);
+      beside.state[when] = installing;
+      assert.equal(await beside.start(), "went-back", installing);
+      assert.deepEqual(beside.log, log, installing);
+      const reading = await readProgramRun("role-move", beside.environment);
+      assert.equal(reading.kind === "run" ? reading.run.reason : undefined, reason);
+    }
+  }
+});
+
+void test("the way back starts the old side only if it doesn't run, and waits while nobody can tell", async (context) => {
+  const lost = await move(await machines(context), THREE, { failing: "copy" });
+  const { isOldRunning } = lost.parts;
+  lost.parts.isOldRunning = () => Promise.reject(new MachineNotReached("old not reached"));
+  assert.equal(await lost.start(), "again");
+  assert.partialDeepStrictEqual(await lost.waitsFor(), { step: "start-old-again", reason: "Waiting for old: old not reached" });
+  assert.equal(lost.log.includes("start old again"), false);
+  lost.parts.isOldRunning = isOldRunning;
+  assert.equal(await lost.start(), "went-back");
+  assert.deepEqual(lost.log.slice(-2), ["start old again", "undo prepare"]);
 });
 
 void test("another move that still runs in the host's record opens nothing", async (context) => {
