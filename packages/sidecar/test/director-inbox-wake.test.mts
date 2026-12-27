@@ -72,6 +72,7 @@ async function fixture(context: TestContext) {
 
   const registry = new LeaseRegistry({ ttlMs: timeout });
   let claims = 0;
+  let wakeReads = 0;
   const port = { send: written, screen: "", connected: true };
   const typed: { at: number; text: string; options: Port[6] }[] = [];
   const input = new SessionInputHandler({
@@ -95,7 +96,9 @@ async function fixture(context: TestContext) {
     const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
     const wake = directorInboxWake({
-      inbox, asks, feed, director: () => directorNoticeTarget(feed, asks.readDirectorDesignation()),
+      inbox: { ...inbox, openEntries: ref => { wakeReads += 1; return inbox.openEntries(ref); } },
+      asks: { onDirectorChange: asks.onDirectorChange, readDirectorDesignation: () => { wakeReads += 1; return asks.readDirectorDesignation(); } },
+      feed, director: () => directorNoticeTarget(feed, asks.readDirectorDesignation()),
       authority: { holderOf: () => undefined, onFenceAcknowledged: () => () => undefined,
         controlReadiness: () => ({ leg: undefined, acknowledgedFence: 1, daemonGeneration: 1 }) },
       isConnected: () => port.connected, holdsOperatorView: () => false,
@@ -135,7 +138,7 @@ async function fixture(context: TestContext) {
     finally { database.close(); }
   };
   return { advance, status, port, typed, post, read, request, stored, failures, inboxPath,
-    claims: () => claims, restart: () => { host.close(); host = open(); } };
+    claims: () => claims, wakeReads: () => wakeReads, restart: () => { host.close(); host = open(); } };
 }
 
 const times = (typed: readonly { at: number }[]) => typed.map(prompt => prompt.at);
@@ -196,6 +199,26 @@ void test("an escalated entry never wakes", { timeout }, async context => {
   assert.equal(typed.length, 0);
 });
 
+void test("a frame reads nothing while no prompt is due", { timeout }, async context => {
+  const { advance, status, post, typed, wakeReads } = await fixture(context);
+  const unmoved = async () => {
+    await advance(0);
+    const before = wakeReads();
+    status("working");
+    status("idle");
+    await advance(0);
+    assert.equal(wakeReads(), before);
+  };
+  await unmoved();
+  await post();
+  await unmoved();
+  status("working");
+  await advance(GATHER_MS);
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 1);
+});
+
 void test("a read entry wakes only after 60 minutes", { timeout }, async context => {
   const { advance, post, read, typed } = await fixture(context);
   await post();
@@ -217,7 +240,7 @@ void test("a refused prompt is tried again after 60 seconds and shows on the ent
   assert.equal(tries, 1);
   await advance(1);
   assert.equal(tries, 2);
-  assert.match(String(failures.at(-1)), /holds a draft/);
+  assert.equal(failures.filter(failure => /holds a draft/.test(String(failure))).length, 1);
   assert.match((await read()).entries[0]!.wakeProblem!, /holds a draft/);
   assert.equal(stored()[0]!.wakeProblem, undefined);
   assert.equal(typed.length, 0);

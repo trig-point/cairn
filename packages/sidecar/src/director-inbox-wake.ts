@@ -57,8 +57,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     return () => clearTimeout(handle);
   });
   // Memory only: a host restart can bring one prompt early.
-  let last: { key: string; promptedAt: number; unread: number; marked: boolean; retryAt: number } | undefined;
+  let last: { key: string; promptedAt: number; unread: number; marked: boolean; retryAt: number; problem?: string | undefined } | undefined;
   let reads = 0;
+  // The director's machine while a due prompt cannot be typed: the only time a feed frame matters.
+  let blockedOn: string | undefined;
   let closed = false;
   let sending = false;
   let pending = false;
@@ -102,12 +104,14 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   function setProblem(entries: readonly DirectorInboxEntry[], problem: string | undefined): void {
     try { options.inbox.setWakeProblem(entries.map(entry => entry.id), problem); }
     catch (error: unknown) { options.diagnostics(new Error("Director wake problem not saved", { cause: error })); }
-    if (problem !== undefined) options.diagnostics(new Error(`Director not woken: ${problem}`));
+    if (problem !== undefined && problem !== last!.problem) options.diagnostics(new Error(`Director not woken: ${problem}`));
+    last!.problem = problem;
   }
 
   function look(): void {
     if (closed || sending) return;
     cancel();
+    blockedOn = undefined;
     const found = waiting();
     if (found === undefined) return;
     const at = now();
@@ -117,9 +121,12 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       setProblem(found.entries, NOT_READ);
     }
     const due = sendAt(found.entries);
-    if (at >= due && idleDirector() !== undefined) {
-      void send();
-      return;
+    if (at >= due) {
+      if (idleDirector() !== undefined) {
+        void send();
+        return;
+      }
+      blockedOn = designated()?.ref.node;
     }
     const next = Math.min(...[due, notReadAt].filter(time => time > at));
     if (Number.isFinite(next)) cancel = timer(request, next - at);
@@ -222,7 +229,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     request();
   }
 
-  const onNode = (nodeId: string) => { if (designated()?.ref.node === nodeId) request(); };
+  const onNode = (nodeId: string) => { if (nodeId === blockedOn) request(); };
   const stops = [
     options.inbox.onChange(change => {
       if (change === "read") {
