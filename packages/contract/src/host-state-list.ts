@@ -115,7 +115,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("It names what other programs hold.", { state: ["mcp-registration.json"], launcher: ["git-credential-helpers.json", "bootstrap-installs.json", "install-receipt.jsonl"] }),
   ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
-  ...leftAlone("Review runs go on during an update.", { state: ["review-runs"], account: ["review-runs", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
+  ...leftAlone("Review runs go on during an update.", { state: ["review-runs"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
   ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
   ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
   ...leftAlone("Agents' own commands write it.", { state: ["ask-receipts"], connector: ["lane-starts.sqlite*"] }),
