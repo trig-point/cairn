@@ -24,11 +24,11 @@ import { harnessRoot } from "../support/driver-entry.mts";
 import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
 import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachineCheck, macHostInstallStages, runBrowserCases, writeRunEvidence } from "../support/install-macos.mts";
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
-import { createNightlyRepository, deleteNightlyRepository, githubKeys, previousAnswers, previousCommit, previousKeysRemoved, previousReceipt, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, requirePreviousArchive, savePreviousReceipt } from "../support/install-previous-release.mts";
+import { choosePreviousInstall, previousReceipt, previousReleaseMode, savePreviousReceipt, selectPreviousRelease, uninstallEntry } from "../support/install-previous-release.mts";
 import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, windowsAccountEvidenceSecrets, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
-import { BACKUP_GITHUB_SSH_HOST, resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
+import { resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
-import { resolveHostInstallPaths, SNAPSHOT_PRODUCER_LABEL } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { bootstrapKeys, publicKeys } from "../../../scripts/archive-names.mts";
 import { installedProductResults, memberResults, recordMacPairOutcome, recordPairFixture, recordProductBrowser, recordProductStep, requireProductDispatch, writeMacProductReceiptBundle, writeMemberResults } from "../../../ci/installed-product.mts";
 import { decryptInstallScreen, encryptInstallScreen } from "../../../ci/install-screens.mts";
@@ -747,73 +747,96 @@ void test("pre-build host entry points load in both modes without workspace pack
   }
 });
 
-void test("previous-release mode pins the published archive and requires both legacy tasks", () => {
+const releaseCommit = (index: number) => index.toString(16).repeat(40);
+const CANDIDATE = "c".repeat(40), DOWNLOADS = "https://localhost/downloads", DIGEST = "d".repeat(64);
+type Listed = { tag: string; commit: string; draft?: boolean; prerelease?: boolean; digest?: string; state?: string };
+
+/** GitHub's answers for a release list; `apart` names the commits that the candidate does not contain. */
+function releaseSource(listed: readonly Listed[], { apart = [] as readonly string[], compare = "diverged", list = "", checksum = DIGEST, served = DIGEST, status = 200 } = {}) {
+  const archive = (commit: string) => `cairn-${commit}.tar.gz`;
+  const request = (_program: string, args: string[]) => {
+    const call = args.join(" ");
+    if (call.endsWith("--slurp repos/trig-point/cairn/releases?per_page=100")) return list ? Promise.reject(new Error(list)) : Promise.resolve(JSON.stringify([listed.map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
+      tag_name: tag, target_commitish: commit, draft, prerelease, assets: [{ name: archive(commit), state, digest: `sha256:${digest}` }] }))]));
+    const compared = /compare\/([0-9a-f]{40})\.\.\.c{40}$/u.exec(call)?.[1];
+    if (compared) return Promise.resolve(apart.includes(compared) ? `${compare}\n` : "ahead\n");
+    const release = listed.find(({ tag, commit }) => call === `release download ${tag} --repo trig-point/cairn --pattern ${archive(commit)}.sha256 --output -`);
+    if (release) return Promise.resolve(`${checksum}  ${archive(release.commit)}\n`);
+    return Promise.reject(new Error(`Unexpected request: ${call}`));
+  };
+  const fetchFile: typeof fetch = (url) => {
+    const name = /^https:\/\/localhost\/downloads\/build-[0-9a-f]{40}\/(cairn-[0-9a-f]{40}\.tar\.gz)\.sha256$/u.exec(url as string)?.[1];
+    return Promise.resolve(new Response(`${served}  ${name}\n`, { status }));
+  };
+  return { select: () => selectPreviousRelease({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile), choose: () => choosePreviousInstall({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile) };
+}
+
+void test("the previous release is the highest public version below the candidate that the candidate contains", async () => {
+  const [low, middle, high] = [{ tag: "v0.9.9", commit: releaseCommit(1) }, { tag: "v0.26.2", commit: releaseCommit(2) }, { tag: "v0.26.10", commit: releaseCommit(3) }] as const;
+  const builds = { tag: "builds", commit: "main", prerelease: true }, own = (tag: string) => ({ tag, commit: CANDIDATE });
+  for (const [name, listed, apart, expected, passedOver] of [
+    ["by version, not by list order", [middle, low, high, builds], [], high, []],
+    ["a released candidate starts below its own version", [own("v0.26.11"), middle, high], [], high, ["v0.26.11 is the candidate"]],
+    ["a later patch of an older candidate is not older", [high, own("v0.26.3"), middle], [], middle, ["v0.26.10 is above the candidate's version", "v0.26.3 is the candidate"]],
+    ["a release the candidate does not contain", [high, middle, low], [high.commit], middle, ["v0.26.10 is not in the candidate's history"]],
+    ["drafts, pre-releases and build entries", [{ ...high, draft: true }, { ...middle, prerelease: true }, { tag: `build-${releaseCommit(4)}`, commit: releaseCommit(4) }, low], [], low, []],
+  ] as const) for (const compare of ["diverged", "behind", "identical"]) assert.deepEqual(await releaseSource(listed, { apart, compare }).select(), { ...expected, digest: DIGEST, passedOver }, name);
+  const none = `previous-release: no public release is older than ${CANDIDATE}`;
+  for (const listed of [[], [builds]]) await assert.rejects(releaseSource(listed).select(), { message: none });
+  await assert.rejects(releaseSource([own("v0.1.0"), low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is above the candidate's version; v0.1.0 is the candidate` });
+  await assert.rejects(releaseSource([low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is not in the candidate's history` });
+  for (const [name, listed, answers, message] of [
+    ["an unknown answer", [own("v0.26.11"), high], { apart: [high.commit], compare: "" }, "cannot verify v0.26.10: GitHub compare returned an unknown status: ; v0.26.11 is the candidate"],
+    ["a branch in place of the commit", [{ ...middle, commit: "main" }], {}, "cannot verify v0.26.2: it names no commit"],
+    ["an unreadable list", [middle], { list: "gh api failed" }, "cannot read the public releases: gh api failed"],
+  ] as const) await assert.rejects(releaseSource(listed, answers).select(), { message: `previous-release: ${message}` }, name);
+  await assert.rejects(releaseSource([own("v0.26.11"), middle], { status: 404 }).select(), /cannot verify v0\.26\.2: .*HTTP 404; v0\.26\.11 is the candidate$/u);
+});
+
+void test("a previous release whose files don't name one digest stops the run, also with an older one behind it", async () => {
+  const newest = { tag: "v0.26.2", commit: releaseCommit(2) }, older = { tag: "v0.26.1", commit: releaseCommit(1) }, other = "e".repeat(64);
+  for (const [name, listed, answers, reason] of [
+    ["archive digest", { ...newest, digest: other }, {}, /GitHub lists another digest/u],
+    ["unfinished upload", { ...newest, state: "starter" }, {}, /GitHub lists another digest/u],
+    ["checksum file", newest, { checksum: other }, /GitHub lists another digest/u],
+    ["malformed checksum file", newest, { checksum: "no digest" }, /checksum is malformed/u],
+    ["the installer's checksum", newest, { served: other }, /names another digest/u],
+    ["the installer's file is gone", newest, { status: 404 }, /HTTP 404/u],
+  ] as const) await assert.rejects(releaseSource([listed, older], answers).select(), (error: Error) => {
+    assert.match(error.message, /^previous-release: cannot verify v0\.26\.2: /u, name);
+    assert.match(error.message, reason, name);
+    return true;
+  });
+});
+
+void test("the stage says which release it installs, and the candidate uninstalls it", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-previous-entry-")), launcher = join(root, "cairn"), said: string[] = [];
+  context.after(() => rm(root, { recursive: true, force: true }));
+  context.mock.method(console, "log", (line: string) => { said.push(line); });
+  const commit = releaseCommit(2), previous = await releaseSource([{ tag: "v0.26.3", commit: CANDIDATE }, { tag: "v0.26.2", commit }]).choose();
+  assert.deepEqual(previous, { release: { tag: "v0.26.2", commit, digest: DIGEST, passedOver: ["v0.26.3 is the candidate"] }, head: CANDIDATE });
+  assert.deepEqual(said, [`Previous release: v0.26.2 (${commit}), the newest one older than ${CANDIDATE}; v0.26.3 is the candidate`]);
+  const candidate = { build: CANDIDATE, downloads: DOWNLOADS }, environment = { CAIRN_INSTALL_BUILD: CANDIDATE, CAIRN_INSTALL_DOWNLOADS: DOWNLOADS };
+  assert.deepEqual(uninstallEntry(undefined, launcher, environment), { candidate }, "no launcher");
+  await writeFile(launcher, "");
+  assert.deepEqual(uninstallEntry(previous, launcher, environment), { candidate });
+  assert.deepEqual(uninstallEntry(undefined, launcher, environment), { launcher });
+});
+
+void test("previous-release mode is explicit and its receipt names the release and both commits", async context => {
   assert.equal(previousReleaseMode({}), false);
   assert.equal(previousReleaseMode({ CAIRN_INSTALL_MODE: "previous-release" }), true);
   assert.throws(() => previousReleaseMode({ CAIRN_INSTALL_MODE: "typo" }), /Unknown install mode/u);
-  assert.throws(() => previousRepositoryOwner({ CAIRN_MACOS_TEST_REPOSITORY_PREFIX: "owner/corpus-" }), /prefix/u);
-  const commit = "0c9a276f4061347a9328e3af101a409932e71d92", digest = "7b765fb817e7d21557c15b582edacff9865765cf2df347fd1fa7cc6c4bb69fdc", archive = `cairn-${commit}.tar.gz`;
-  const release = { tag_name: `build-${commit}`, assets: [{ name: archive, state: "uploaded", digest: `sha256:${digest}` }, { name: `${archive}.sha256`, state: "uploaded" }] };
-  assert.equal(previousCommit(), commit);
-  requirePreviousArchive(release, `${digest}  ${archive}\n`);
-  for (const broken of [{ ...release, tag_name: "build-other" }, { ...release, assets: [] }, { ...release, assets: [{ ...release.assets[0]!, digest: "sha256:wrong" }, release.assets[1]!] }]) assert.throws(() => requirePreviousArchive(broken, `${digest}  ${archive}\n`), /previous-release-archive/u);
-  assert.throws(() => requirePreviousArchive(release, `wrong  ${archive}\n`), /previous-release-archive/u);
-  for (const [platform, tasks] of [["macos-guest", ["cairn.corpus-sync.fixture", SNAPSHOT_PRODUCER_LABEL]], ["windows", ["\\cairn-corpus-sync-fixture", `\\${SNAPSHOT_PRODUCER_LABEL}`]]] as const) {
-    requireLegacyTasks([...tasks], platform);
-    for (const missing of [[], [tasks[0]], [tasks[1]]]) assert.throws(() => requireLegacyTasks(missing, platform), /previous-release-tasks/u);
-  }
-});
-
-void test("previous-release answers and receipt retain both heads and cleanup deletes only this run's private repository", async context => {
-  const root = await mkdtemp(join(tmpdir(), "cairn-previous-")), source = join(root, "source.json"), summary = join(root, "summary.md"), calls: string[][] = [];
+  const root = await mkdtemp(join(tmpdir(), "cairn-previous-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const request = (_program: string, args: string[]) => {
-    calls.push(args);
-    if (args.includes("user")) return Promise.resolve(JSON.stringify({ login: "fixture" }));
-    if (args.includes("--slurp")) return Promise.resolve("[[]]");
-    return Promise.resolve(JSON.stringify({ id: 42, full_name: "fixture/setup-test-nightly-123-windows", private: true, size: 0 }));
-  };
-  const installed = { repository: await createNightlyRepository("fixture", "123", "windows", request), head: "b".repeat(40) };
-  await writeFile(source, JSON.stringify({ answers: { destination: {} } }));
-  const answers = await previousAnswers(source, root, join(root, "answers.json"), installed);
-  const prepared = JSON.parse(await readFile(answers, "utf8")) as { answers: { destination: { corpusRepository: string } } };
-  assert.equal(prepared.answers.destination.corpusRepository, `git@${BACKUP_GITHUB_SSH_HOST}:fixture/setup-test-nightly-123-windows.git`);
   const outcomes: Record<string, string> = { "nothing-running": "success" };
   assert.equal(skipPreviousWindowsStep("journey", outcomes, {}), false);
   assert.equal(skipPreviousWindowsStep("uninstall", outcomes, { CAIRN_INSTALL_MODE: "previous-release" }), false);
   assert.equal(skipPreviousWindowsStep("journey", outcomes, { CAIRN_INSTALL_MODE: "previous-release" }), true);
-  await savePreviousReceipt(root, installed, outcomes);
-  const receipt = JSON.parse(await readFile(join(root, previousReceipt), "utf8")) as { installHead: string; uninstallHead: string; outcomes: Record<string, string> };
-  assert.equal(receipt.installHead, "0c9a276f4061347a9328e3af101a409932e71d92"); assert.equal(receipt.uninstallHead, "b".repeat(40));
-  assert.equal(receipt.outcomes["nothing-running"], "success");
-  assert.equal(receipt.outcomes.journey, "not run");
-  assert.match(windowsStepRows(receipt.outcomes), /\| journey \| not run \|/u);
-  await assert.rejects(deleteNightlyRepository({ ...installed.repository, id: 43 }, "fixture", "123", "windows", request, summary), /Delete run repository failed/u);
-  assert.equal(calls.some(args => args.includes("DELETE")), false);
-  await deleteNightlyRepository(installed.repository, "fixture", "123", "windows", request, summary);
-  assert.ok(calls.some(args => args.join(" ") === "api --method DELETE repos/fixture/setup-test-nightly-123-windows"));
-  assert.match(await readFile(summary, "utf8"), /Deleted run-created repository/u);
-});
-
-void test("previous-release deploy keys must be removed or individually named", async context => {
-  const prefix = process.env.CAIRN_MACOS_TEST_REPOSITORY_PREFIX;
-  context.after(() => { if (prefix === undefined) delete process.env.CAIRN_MACOS_TEST_REPOSITORY_PREFIX; else process.env.CAIRN_MACOS_TEST_REPOSITORY_PREFIX = prefix; });
-  process.env.CAIRN_MACOS_TEST_REPOSITORY_PREFIX = "fixture/setup-test-";
-  const repository = "fixture/setup-test-nightly-123-windows", key = { id: 42, title: "cairn-fixture", key: "ssh-ed25519 Zml4dHVyZQ==" };
-  let pages: unknown = [[key]];
-  const request = () => Promise.resolve(JSON.stringify(pages));
-  const keys = await githubKeys(repository, request, "fixture/setup-test-");
-  const installed = { repository: { repository, id: 1, runId: "123", platform: "windows" as const }, head: "b".repeat(40), keys };
-  assert.match((await previousKeysRemoved(installed, request, "")).join("\n"), /neither removed nor named/u);
-  for (const identity of ["(id 42)", key.key, keys[0]!.fingerprint]) assert.deepEqual(await previousKeysRemoved(installed, request, `${key.title} ${repository} ${identity}`), []);
-  assert.equal((await previousKeysRemoved(installed, request, `${key.title} ${repository}`)).length, 1);
-  pages = [[]];
-  assert.deepEqual(await previousKeysRemoved(installed, request, ""), []);
-  assert.match((await previousKeysRemoved({ ...installed, keys: [] }, request, "")).join("\n"), /no recorded deploy keys/u);
-  for (const malformed of [[], {}, [[{ ...key, id: "42" }]], [[{ ...key, key: "invalid" }]]]) {
-    pages = malformed;
-    await assert.rejects(githubKeys(repository, request, "fixture/setup-test-"), /inventory|material/u);
-  }
+  const release = { tag: "v0.26.2", commit: releaseCommit(2), digest: DIGEST, passedOver: ["v0.26.3 is the candidate"] };
+  await savePreviousReceipt(root, { release, head: CANDIDATE }, outcomes);
+  assert.deepEqual(JSON.parse(await readFile(join(root, previousReceipt), "utf8")), { installHead: release.commit, uninstallHead: CANDIDATE, release, head: CANDIDATE, outcomes: { "nothing-running": "success", journey: "not run" } });
+  assert.match(windowsStepRows(outcomes), /\| journey \| not run \|/u);
 });
 
 void test("run answers use a local corpus on both platforms without a repository or child process", async context => {

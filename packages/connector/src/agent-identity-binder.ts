@@ -478,7 +478,7 @@ function switchStamp(record: AgentIdentityRecord | undefined): Pick<RawAgentSnap
 
 function openSwitches(records: readonly AgentIdentityRecord[]) {
   return records.flatMap(({ switch: saved }) => saved === undefined || !switchOpen(saved) ? []
-    : [{ id: saved.id, pane_id: saved.home.paneId, terminal_id: saved.home.terminalId }]);
+    : [{ ...shownSwitch(saved), pane_id: saved.home.paneId, terminal_id: saved.home.terminalId, session_id: saved.sessionId }]);
 }
 
 /** Stamps every agent of a complete list; any other event passes through unchanged. */
@@ -537,7 +537,7 @@ export function stampFeedEvent(
   return {
     event: {
       ...event,
-      ...(open.length === 0 ? {} : { open_switches: open }),
+      open_switches: open,
       agents: event.agents.map((agent, index) => {
         const entry: AgentIdentityStamp = labels[index] ?? { cairnAgentId: null, status: "none" };
         const restoredName = entry.cairnAgentId === null || agent.name?.trim()
