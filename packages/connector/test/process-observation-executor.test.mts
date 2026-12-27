@@ -327,9 +327,15 @@ async function switchEndFixture(context: test.TestContext, options: {
 // The sweep's one start of a switch found gone is proved in restart-sweep.test.mts.
 void test("an end that did not finish after a key answers unknown, and the switch then follows the process", async (context) => {
   const nothingEnded = () => Promise.resolve({ ended: [], failures: ["11: Kill failed"] });
+  let alive = true;
+  // Settling asks the system itself whether the process is there.
+  context.mock.method(process, "kill", () => {
+    if (!alive) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    return true;
+  });
   for (const [failure, leaves] of [[{ lookTakesMs: 6_000 }, true], [{ lookTakesMs: 6_000 }, false],
     [{ after: "read fails" }, true], [{ answer: nothingEnded }, false]] as const) {
-    let alive = true;
+    alive = true;
     const made = await switchEndFixture(context, { ...failure, stepped: true, alive: () => alive });
     assert.equal((await made.end()).outcome, "unknown");
     assert.equal(made.keys.length, 2);
@@ -487,6 +493,7 @@ void test("a POSIX end reads the screen last and sends one SIGTERM to Claude", a
 });
 
 void test("a Windows end whose helper ended nothing keeps the saved reservation until a list after its time", async (context) => {
+  context.mock.method(process, "kill", () => true);
   // Test contract corrected because: CAI-7280 a process that got a key may still leave, so the end is not refused.
   const { executor, clock, end, cancel, calls } = await switchEndFixture(context,
     { answer: () => Promise.resolve({ ended: [], failures: ["11: Kill failed"] }) });
@@ -500,6 +507,7 @@ void test("a Windows end whose helper ended nothing keeps the saved reservation 
 });
 
 void test("a Windows end that starts after the screen deadline keeps Cancel off until a list after its time", async (context) => {
+  context.mock.method(process, "kill", () => true);
   let deadline: number | undefined;
   const { executor, end, cancel, clock, reads } = await switchEndFixture(context, { answer: (_targets, bounds) => {
     deadline = bounds?.deadlineAtMs;
