@@ -12,15 +12,19 @@ export const RELEASE_JOB = "release";
 export const PUBLISH_JOB = "publish";
 
 type Publisher = { repository: string; apiUrl: string; token: string; downloads: string };
+type ListingPublisher = Omit<Publisher, "token"> & { token?: string };
 type ScheduledBuild = Omit<Publisher, "downloads"> & { revision: string; wait?: (signal: AbortSignal) => Promise<void> };
 
-export async function publisherState(build: string, schedule: Publisher, signal: AbortSignal, request: typeof fetch,
+export function publisherState(build: string, schedule: Publisher, signal: AbortSignal, request: typeof fetch): Promise<"verified" | "pending" | "unavailable">;
+export function publisherState(build: string, schedule: ListingPublisher, signal: AbortSignal, request: typeof fetch,
+  readListing: (endpoint: URL | string) => Promise<unknown>): Promise<"verified" | "pending" | "unavailable">;
+export async function publisherState(build: string, schedule: ListingPublisher, signal: AbortSignal, request: typeof fetch,
   readListing?: (endpoint: URL | string) => Promise<unknown>): Promise<"verified" | "pending" | "unavailable"> {
   const actions = `${schedule.apiUrl}/repos/${schedule.repository}/actions`;
   const url = new URL(`${actions}/workflows/build-archive.yml/runs`);
   url.search = new URLSearchParams({ event: "push", branch: "main", head_sha: build }).toString();
   const read = readListing ?? (async (endpoint: URL | string): Promise<unknown> => {
-    const response = await request(endpoint, { headers: { Authorization: `Bearer ${schedule.token}` }, redirect: "error", signal });
+    const response = await request(endpoint, { headers: { Authorization: `Bearer ${schedule.token ?? ""}` }, redirect: "error", signal });
     if (response.ok) return response.json();
     await response.body?.cancel();
     throw new Error(`Cannot check archive publisher for ${build} (HTTP ${response.status})`);
