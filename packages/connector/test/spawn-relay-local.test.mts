@@ -7,6 +7,7 @@ import { createServer, connect, type Socket } from "node:net";
 import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
 import { HerdrDaemonClientError } from "@cairn/herdr-client";
+import { resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { startAttemptsPath, StartAttempts } from "../src/actions/start-attempts.ts";
 import { authenticateLocalClient, deriveLaneStartKey, readLocalLine } from "../src/local-socket.ts";
 import { startSpawnRelayListener, requestSpawnRelay } from "../src/spawn-relay.ts";
@@ -325,5 +326,28 @@ void test("an installer can tell an answer, still waiting and no answer apart", 
       agentRestarts: () => Promise.reject(new Error("store unread")) });
     try { assert.match(JSON.stringify(await askAgentRestarts(path, key, signal)), /not-back list unread.*store unread/u); }
     finally { await unread.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+void privateFixtureTest("a program outside the connector gets moving, not moving and no answer apart", options, async () => {
+  const { askGatewaysMoving } = await import("../src/gateway-move.ts");
+  const root = await makePrivateFixtureDirectory("c7407-");
+  const credentialPath = join(root, "credential.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "machine", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credentialPath, "file", true);
+  const connector = { uplink: { credentialPath }, paths: { stateRoot: root } } as unknown as Parameters<typeof askGatewaysMoving>[0];
+  let moving = true;
+  const failures: unknown[] = [];
+  const ask = () => askGatewaysMoving(connector, undefined, (error) => failures.push(error));
+  try {
+    assert.equal(await ask(), "no answer", "no connector running");
+    const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(root), key: deriveLaneStartKey(secret),
+      relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => moving });
+    try {
+      assert.equal(await ask(), "moving");
+      moving = false;
+      assert.equal(await ask(), "not moving");
+    } finally { await listener.close(); }
+    assert.equal(failures.length, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -261,6 +261,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   saveMachineReport?: (nodeId: string, generation: number, report: MachineReport) => void;
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
+  /** Read at every acknowledgement; true only while a gateways move is open. */
+  gatewaysMoving?: () => boolean;
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
   canonicalCorpusNodeId?: string | undefined;
   reviewDataHostNodeId?: string | undefined;
@@ -406,6 +408,7 @@ type AdmittedLeg = {
   report?: MachineReport;
   /** From the hello; passed on once the machine's report is saved. */
   roles?: readonly RoleReport[] | undefined;
+  gatewaysMovingHeard?: boolean;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
@@ -878,6 +881,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
+  private readonly gatewaysMoving: ConnectorUplinkServerOptions["gatewaysMoving"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -953,6 +957,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
+    this.gatewaysMoving = options.gatewaysMoving;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -1718,13 +1723,27 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       .catch(error => this.onDiagnostic(`Cannot save machine name for ${leg.nodeId}.`, error));
   }
 
+  private tellMove(leg: AdmittedLeg): { gatewaysMoving?: true } {
+    const moving = this.gatewaysMoving?.() === true;
+    // Heard is about this move: an answer without the flag forgets it.
+    if (!moving) leg.gatewaysMovingHeard = false;
+    return moving ? { gatewaysMoving: true } : {};
+  }
+
+  /** The connected machines that have not said they heard the move. A dropped one leaves, and is told at its next hello. */
+  public machinesNotHeard(): string[] {
+    return [...this.connections].filter(([, { leg }]) => leg !== undefined && leg.gatewaysMovingHeard !== true).map(([nodeId]) => nodeId);
+  }
+
   private sendHelloAck(leg: AdmittedLeg): void {
     const modelGateway = this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
+    const moving = this.tellMove(leg);
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
+      ...moving,
       startRefusalCause: true,
       museRelay: true,
       geminiRelay: true,
@@ -2516,6 +2535,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const helperChanged = this.takeCorpusHelper(nodeId, leg, frame.corpusHelper);
     if (currentControl) {
       this.takeGatewayHealth(leg, frame.gatewayHealth);
+      leg.gatewaysMovingHeard = frame.gatewaysMovingHeard === true;
       this.takeLaneCredentials(leg, frame.laneCredentials);
       leg.reviewCredentials = frame.reviewCredentials === undefined ? undefined : {
         readings: frame.reviewCredentials, receivedAt: performance.now(),
@@ -2609,6 +2629,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const sendHeartbeat = (providerUsage?: ProviderUsageEcho) => this.sendOn(leg, {
       type: "connector.heartbeat.ack",
       nonce: frame.nonce,
+      ...this.tellMove(leg),
       ...this.signInPairFields(leg, frame.signInPairRequest),
       ...(currentControl ? { laneCalibrationSupported: true } : {}),
       ...(laneCalibrationReceipt === undefined ? {} : { laneCalibrationReceipt }),

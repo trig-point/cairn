@@ -1,4 +1,5 @@
 import { PAID_KEY_PREFIX, type ProviderAccountsResult } from "@cairn/contract";
+import type { GatewayPause } from "./gateway-pause.ts";
 import { GATEWAY_ROUTE_LABEL, type LaunchRoutes, type UsageProvider } from "@cairn/contract/fleet";
 
 const names: Record<UsageProvider, string> = { claude: "Claude", codex: "Codex" };
@@ -23,6 +24,27 @@ export function createGatewayAccountRefusal({ launchRoutesFor, hasNoAccount }: R
     return hasNoAccount(kind) ? noAccountMessage(kind) : undefined;
   };
 }
+
+/**
+ * Asked before a start makes or stops anything: refuses one through the gateways while they move, and holds each one
+ * it lets through for the whole time a start may take. A paid key runs through a gateway whatever the route says.
+ */
+export function createGatewayStartRefusal({ launchRoutesFor, moving, pause, startMilliseconds }: Readonly<{
+  launchRoutesFor: (nodeId: string) => LaunchRoutes | undefined;
+  moving: () => boolean;
+  pause: Pick<GatewayPause, "holdStart">;
+  startMilliseconds: number;
+}>): (nodeId: string, kind: string, paid: boolean) => string | undefined {
+  return (nodeId, kind, paid) => {
+    const route = kind === "claude" || kind === "codex" || kind === "gemini" ? launchRoutesFor(nodeId)?.[kind] : undefined;
+    if (!paid && (route?.route !== "configured" || route.label !== GATEWAY_ROUTE_LABEL)) return undefined;
+    if (moving()) return GATEWAYS_MOVING;
+    pause.holdStart(startMilliseconds);
+    return undefined;
+  };
+}
+
+export const GATEWAYS_MOVING = "Gateways are moving";
 
 /** The one paid refusal that is about the machine asked, not about the key. */
 export const NO_PAID_GATEWAY = "This machine has no gateway for a paid key.";

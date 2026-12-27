@@ -1,3 +1,4 @@
+import { GATEWAYS_MOVING } from "../fleet-gateway-follower.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
@@ -8828,6 +8829,8 @@ async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void>
 }
 
 function launchRouteRefusal(route: Extract<LaunchRouteOutcome, { accepted: false }>, restoring: boolean): ActionRefusalError {
+  // Kept as the cause on every path: a saved switch doesn't count this refusal.
+  if (route.reason === GATEWAYS_MOVING && route.code !== undefined) return new ActionRefusalError(route.code, GATEWAYS_MOVING, GATEWAYS_MOVING);
   if (restoring && route.code === "gateway-unreachable" && !route.geminiGateway) {
     const cause = route.gatewayFailure === "configuration" ? GATEWAY_CONFIGURATION_CAUSE : GATEWAY_UNAVAILABLE_CAUSE;
     return new ActionRefusalError(route.code, cause, cause);

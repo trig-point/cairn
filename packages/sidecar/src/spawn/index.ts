@@ -486,6 +486,8 @@ export type SpawnHandlerOptions = Readonly<{
   /** The launch route that machine last reported for a CLI; undefined when it reported none. */
   launchRouteFor?: (nodeId: string, kind: string) => LaunchRoute | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
+  /** Why a start through the gateways is refused while they move. */
+  gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
   /** Why a start on that paid key is refused; without it, every paid start is. */
   paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
   /** The machine's answer about a paid Codex key, with the route a start on it must take. */
@@ -720,6 +722,7 @@ export class SpawnHandler {
   readonly #supportsQualifiedGrouping: ((nodeId: string) => boolean) | undefined;
   readonly #launchRouteFor: SpawnHandlerOptions["launchRouteFor"];
   readonly #accountRefusalFor: SpawnHandlerOptions["accountRefusalFor"];
+  readonly #gatewayStartRefusal: SpawnHandlerOptions["gatewayStartRefusal"];
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
   readonly #readPaidModel: SpawnHandlerOptions["readPaidModel"];
   /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
@@ -771,6 +774,7 @@ export class SpawnHandler {
     this.#supportsQualifiedGrouping = options.supportsQualifiedGrouping;
     this.#launchRouteFor = options.launchRouteFor;
     this.#accountRefusalFor = options.accountRefusalFor;
+    this.#gatewayStartRefusal = options.gatewayStartRefusal;
     this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
     this.#readPaidModel = options.readPaidModel;
     this.#bypassFor = options.bypassFor;
@@ -1605,7 +1609,8 @@ export class SpawnHandler {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    const checked: LaunchCheck = ownRouteRefusal(message, route, requester) ?? (message.paidKey === undefined
+    const checked: LaunchCheck = ownRouteRefusal(message, route, requester)
+      ?? this.#gatewayStartRefusal?.(message.nodeId, message.kind, message.paidKey !== undefined) ?? (message.paidKey === undefined
       ? this.routeRefusal(message, route) : await this.paidLaunch(message, message.paidKey, requester, placed));
     if (typeof checked === "string") {
       const thisMachine = checked === NO_PAID_GATEWAY || checked === PAID_MODELS_UNREAD;

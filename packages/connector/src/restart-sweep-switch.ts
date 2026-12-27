@@ -1,3 +1,4 @@
+import { GATEWAYS_MOVING } from "./fleet-gateway-follower.ts";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -242,8 +243,9 @@ export class SwitchStarts {
       }
       // Anything that may have reached the pane is looked for, never typed again.
       if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
-      progress.failures = (progress.failures ?? 0) + 1;
-      if (!this.sweep.passes(error) || progress.failures >= REFUSALS_BEFORE_STOPPING) {
+      // A move only delays: it never counts towards giving up.
+      if (error.refusalCause !== GATEWAYS_MOVING) progress.failures = (progress.failures ?? 0) + 1;
+      if (!this.sweep.passes(error) || (progress.failures ?? 0) >= REFUSALS_BEFORE_STOPPING) {
         return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? this.sweep.refusalWords(error));
       }
       this.pause(progress);

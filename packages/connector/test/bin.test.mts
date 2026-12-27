@@ -1372,6 +1372,49 @@ void test("a configured canonical connector opens its durable store and recovers
   }
 });
 
+void test("the host's move flag reaches the connector, which says it heard on its next heartbeat", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-moving-gateways-")));
+  const nodeId = "moving-member";
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "moving-member-test-secret" }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  const port = await listenWebSocketServer(server);
+  const greeted = Promise.withResolvers<void>();
+  const heartbeats: Readonly<Record<string, unknown>>[] = [];
+  let greet = (_moving: object) => {}, answered = () => Promise.resolve([] as unknown[]);
+  server.on("connection", (socket) => socket.on("message", (data) => {
+    const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
+    greet = (moving) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, ...moving })); };
+    answered = () => { socket.ping(); return once(socket, "pong"); };
+    if (frame.type === "connector.hello") greeted.resolve();
+    if (frame.type === "connector.heartbeat") heartbeats.push(frame);
+  }));
+  const input = connectorConfigInput(port, credentialPath, 22, undefined, join(root, "connector"));
+  const config = configSchema.parse({ ...input, daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl } });
+  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal);
+  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, environment, undefined, undefined, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await closeWebSocketServer(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  connector.start();
+  await uplink.waitFor(greeted.promise);
+  const heard = async (moving: object) => {
+    greet(moving);
+    await uplink.waitFor(answered());
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    return [connector.gatewaysMoving(), heartbeats.at(-1)!.gatewaysMovingHeard];
+  };
+  assert.deepEqual(await heard({ gatewaysMoving: true }), [true, true]);
+  assert.deepEqual(await heard({}), [false, undefined]);
+});
+
 void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";

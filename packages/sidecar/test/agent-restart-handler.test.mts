@@ -298,6 +298,7 @@ function world(options: Readonly<{
   bypass?: "allowed" | "not-allowed" | undefined;
   resume?: boolean;
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
+  gatewayStartRefusal?: RestartHandlerOptions["gatewayStartRefusal"];
   paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
@@ -330,6 +331,7 @@ function world(options: Readonly<{
     resumeFor: () => options.resume ?? true,
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
+    ...(options.gatewayStartRefusal === undefined ? {} : { gatewayStartRefusal: options.gatewayStartRefusal }),
     ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.holdManagedRestart === undefined ? {} : { holdManagedRestart: options.holdManagedRestart }),
@@ -1954,4 +1956,13 @@ void test("a failed settings read relaunches with the recorded values as a fallb
   target.port.screen = BYPASS_BOX;
   target.feed.apply(agent({ permission_mode: "bypass", state_change_seq: 14 }), "occurrence-2");
   await pending;
+});
+
+void test("a restart the move refuses leaves the running agent alone", async () => {
+  const target = world({ snapshot: agent({ agent_status: "working", permission_mode: "default" }), gatewayStartRefusal: () => "Gateways are moving" });
+  let answer: ServerMessage | undefined;
+  void target.handler.handle(restartMessage({ permissionMode: "bypass" }), OPERATOR, "operator", operatorCurrent).then(reply => { answer = reply; });
+  await until(() => answer !== undefined || target.port.calls.length > 0, "the refusal or a first write");
+  assert.deepEqual(target.port.calls, []);
+  assert.equal(errorOf(answer!).message, "Gateways are moving");
 });

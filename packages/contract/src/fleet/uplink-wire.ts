@@ -594,6 +594,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "This Codex session ran on a paid key that has no record.", "The Codex session file could not be read.",
   ...Object.values(GEMINI_GATEWAY_REFUSALS),
   "Managed launch terminal changed",
+  "Gateways are moving",
   "Managed launch runtime unverified",
   "Managed launch process clock unavailable",
   ...UPLINK_REFUSAL_CODES,
@@ -2086,6 +2087,8 @@ export type ConnectorHelloAckFrame = Readonly<{
   laneAttemptsRead?: true;
   startOnlyRelay?: true;
   type: "connector.hello.ack";
+  /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
+  gatewaysMoving?: true;
   geminiKind?: true;
   directorRole?: true;
   startLaunchProof?: true;
@@ -2139,6 +2142,8 @@ const GATEWAY_CA_MAX_BYTES = 16_384;
  */
 type ConnectorHeartbeatFrame = Readonly<{
   type: "connector.heartbeat";
+  /** The machine has the host's flag and runs no gateway start of its own. */
+  gatewaysMovingHeard?: true;
   nonce: string;
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
@@ -2181,6 +2186,8 @@ export type HeartbeatCorpusPublication =
 
 type ConnectorHeartbeatAckFrame = Readonly<{
   type: "connector.heartbeat.ack";
+  /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
+  gatewaysMoving?: true;
   nonce: string;
   fleetDefaults?: FleetDefaults;
   laneCalibrationSupported?: true;
@@ -4183,6 +4190,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
+    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -6044,6 +6052,7 @@ function parseHeartbeatFrame(
     ...(record.slashCommands === undefined ? {} : { slashCommands: agentFeedStatusSchema.shape.slashCommands.unwrap().unwrap().parse(record.slashCommands) }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
+    ...(record.gatewaysMovingHeard === true ? { gatewaysMovingHeard: true as const } : {}),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;
@@ -6204,6 +6213,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   return {
     type: "connector.heartbeat.ack",
     nonce,
+    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
     ...(record.laneCalibrationSupported === true ? { laneCalibrationSupported: true } : {}),
     ...heartbeatSignInPairReply(record),

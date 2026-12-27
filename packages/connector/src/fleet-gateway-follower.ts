@@ -39,7 +39,11 @@ export type FleetGatewayFollowerOptions = Readonly<{
   inspectCa?: (path: string, nowMilliseconds: number) => GatewayCaFileReading;
   readText?: (path: string) => string;
   writeCa?: (path: string, stored: StoredGatewayCa) => DurableWrite;
+  /** This machine's own record says the gateways move; absent where it reads none. */
+  recordedMove?: () => boolean;
 }>;
+
+export const GATEWAYS_MOVING = "Gateways are moving";
 
 const NO_ROUTE = "no gateway route on this machine; rerun its install";
 const ROUTE_MISMATCH = "this machine's route does not match its fleet mode; rerun its install";
@@ -64,15 +68,44 @@ function refusal(problem: string, reason = `model gateway unreachable: ${problem
   };
 }
 
+/** Passing, never "configuration": a restore that meets it tries again. */
+function movingRefusal(): LaunchRouteOutcome {
+  return { accepted: false, code: "gateway-unreachable", reason: GATEWAYS_MOVING, gatewayFailure: "unavailable", startCause: GATEWAYS_MOVING };
+}
+
 export class FleetGatewayFollower {
   readonly #options: FleetGatewayFollowerOptions;
   readonly #logged = new Set<string>();
   #acknowledgedGateway: FleetModelGateway | undefined;
   #refused: RoleReport["refused"];
   #following: Promise<void> = Promise.resolve();
+  /** The host's word, from its last answer. Never saved: a restart hears it again. */
+  #hostMove = false;
+  #starting = 0;
 
   public constructor(options: FleetGatewayFollowerOptions) {
     this.#options = options;
+  }
+
+  public hostMove(moving: boolean): void {
+    this.#hostMove = moving;
+  }
+
+  /** No start that needs a gateway while this is true. */
+  public gatewaysMoving(): boolean {
+    return this.#hostMove || this.#options.recordedMove?.() === true;
+  }
+
+  /** The host's flag has arrived and no start of this machine's own is still running. */
+  public moveHeard(): boolean {
+    return this.#hostMove && this.#starting === 0;
+  }
+
+  /** A start this connector makes by itself, which the host can't count. */
+  public async starting<Result>(start: () => Promise<Result>): Promise<Result> {
+    this.#starting += 1;
+    try { return await start(); }
+    finally { this.#starting -= 1; }
   }
 
   /** The one answer for a new Gemini start: the start itself and what the page is told both take it. */
@@ -136,6 +169,7 @@ export class FleetGatewayFollower {
     return (account, kind, paneId, waitMs, workingDirectory, managed, requireGateway) => {
       const model = kind === "claude" || kind === "codex";
       if (kind === "gemini" && requireGateway === true) {
+        if (this.gatewaysMoving()) return movingRefusal();
         const reason = this.#geminiRefusalReason();
         if (reason === undefined) return inner(account, kind, paneId, waitMs, workingDirectory, managed, requireGateway);
         this.#options.onDiagnostic(`Gemini gateway start refused: ${reason}`);
@@ -144,6 +178,8 @@ export class FleetGatewayFollower {
       // A paid Codex key needs the Gemini balancer and nothing of Codex's own route.
       const paidCodex = account !== null && kind === "codex";
       if (model && this.#gatewayRouteMissing(requireGateway === true || paidCodex)) return refusal(NO_ROUTE, gatewayRouteRequired(kind));
+      const throughGateway = requireGateway === true || (model && (account !== null || !this.usesOwnSignIn()));
+      if (throughGateway && this.gatewaysMoving()) return movingRefusal();
       const problem = paidCodex ? this.#paidCodexProblem() : this.#spawnProblem(kind, requireGateway === true);
       return problem === undefined
         ? inner(account, kind, paneId, waitMs, workingDirectory, model && this.#options.route !== undefined ? true : managed, requireGateway)

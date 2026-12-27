@@ -9,7 +9,9 @@ import { delimiter, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
-import type { CairnConfig } from "@cairn/contract/config";
+import { resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
+import { deriveLaneStartKey, startSpawnRelayListener } from "@cairn/connector";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
@@ -2612,4 +2614,22 @@ void test("a record failure through the seat gate keeps its words after the refu
   assert.equal(round.reason(panel.signal), "Launch refused for seat gemini-4-neon: outcome record failed");
   assert.deepEqual(exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal),
     { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
+});
+
+void test("no seat opens a gateway route while this machine's connector says the gateways move", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  await geminiGateway(context, scratch, () => assert.fail("No model request is made"));
+  const good = (JSON.parse(readFileSync(join(scratch, "cairn", "config.json"), "utf8")) as CairnConfig).connector!;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "c7407-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const credentialPath = join(root, "credential.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "machine", secret: "made-up-machine-secret" }), { mode: 0o600 });
+  const connector = { ...good, uplink: { ...good.uplink, credentialPath }, paths: { ...good.paths, stateRoot: root } };
+  const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(root), key: deriveLaneStartKey("made-up-machine-secret"),
+    relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => true });
+  context.after(() => listener.close());
+  const seats = [{ kind: "gemini" }, { kind: "claude" }];
+  const logins = openSeatLogins({ kind: "pool", connector, gemini: connector }, seats, context.signal);
+  for (const seat of seats) assert.deepEqual(await logins.for(seat), { refusal: "Gateways are moving" });
+  await logins.release();
 });

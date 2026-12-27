@@ -673,3 +673,42 @@ void test("a paid Codex start needs the Gemini balancer and nothing of Codex's o
   assert.equal(await start(undefined, served), false);
   assert.equal(await start(undefined, { mode: "own-logins" }), false);
 }));
+
+void test("while the gateways move every start through them is refused with the reason, and all start after", () => scratch(async (directory) => {
+  let recorded = false;
+  const follower = follow(directory, clientRoute(join(directory, "ca.pem")), { recordedMove: () => recorded });
+  const calls: string[] = [];
+  const launch = follower.launchRoute((_account, kind) => { calls.push(kind); return accepted; });
+  const starts = () => Promise.all(([["codex", "work"], ["claude", "work"]] as const).map(async ([kind, account]) =>
+    refusalOf(await launch(account, kind, "pane-1", 1_000))));
+  const moving = { code: "gateway-unreachable", reason: "Gateways are moving" };
+  follower.hostMove(true);
+  assert.deepEqual(await starts(), [moving, moving]);
+  follower.hostMove(false);
+  recorded = true;
+  assert.deepEqual(await starts(), [moving, moving], "the machine's own record");
+  assert.deepEqual(calls, []);
+  recorded = false;
+  assert.equal((await starts()).some((refusal) => refusal?.reason === moving.reason), false);
+}));
+
+void test("a machine says it heard the move only once no start of its own is running", () => scratch(async (directory) => {
+  const follower = follow(directory, undefined);
+  const held = Promise.withResolvers<void>();
+  const running = follower.starting(() => held.promise);
+  follower.hostMove(true);
+  assert.equal(follower.moveHeard(), false);
+  held.resolve();
+  await running;
+  assert.equal(follower.moveHeard(), true);
+  follower.hostMove(false);
+  assert.equal(follower.moveHeard(), false);
+}));
+
+void test("an agent on its own sign-in starts while the gateways move", () => scratch(async (directory) => {
+  await writeRecord(fleetModeRecordPath(directory), { mode: "own-logins" });
+  const follower = follow(directory, undefined);
+  follower.hostMove(true);
+  const { launch } = launcher(follower);
+  assert.deepEqual(await launch(), accepted);
+}));

@@ -27,7 +27,7 @@ import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame,
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
-import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
+import { gatewayHealthBinding, type FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import {
   isReviewHistoryPart, reviewHistoryDeliveryFailure, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
   type ReviewHistoryResult,
@@ -442,6 +442,8 @@ export type FleetConnectorOptions = Readonly<{
   gatewayCa?: () => string | undefined;
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
+  /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
+  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "moveHeard" | "starting">;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -1239,6 +1241,10 @@ export class FleetConnector {
     return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
+  public gatewaysMoving(): boolean {
+    return this.options.gatewayMove?.gatewaysMoving() === true;
+  }
+
   public resumeReady(): boolean {
     return !this.stopped && this.actionExecutor !== undefined && this.receiptAdmittedLink !== undefined
       && this.receiptAdmittedLink === this.controlLink && this.fence.readyFence !== undefined;
@@ -1270,6 +1276,11 @@ export class FleetConnector {
   }
 
   public async resumeInPane(target: LocalResume): Promise<void | LocalResumeNotice> {
+    const resume = async () => await this.startResume(target);
+    return await (this.options.gatewayMove?.starting(resume) ?? resume());
+  }
+
+  private async startResume(target: LocalResume): Promise<void | LocalResumeNotice> {
     const fence = target.duringUpgrade === true ? this.fence.readyFence : this.fence.highestAcknowledgedFence;
     if (fence === undefined) {
       if (target.duringUpgrade === true) throw new UnwrittenResumeFenceError();
@@ -1669,6 +1680,7 @@ export class FleetConnector {
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
           ...this.rolesField(true),
+          ...(currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true as const } : {}),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
@@ -2742,6 +2754,7 @@ export class FleetConnector {
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
+      this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
@@ -2777,6 +2790,7 @@ export class FleetConnector {
     }
     switch (frame.type) {
       case "connector.heartbeat.ack":
+        if (originatingLink === this.controlLink) this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
         this.reconcileAgentProfile(originatingLink);
         return;
       case "connector.agent.spawn.reply":

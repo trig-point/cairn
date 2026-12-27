@@ -17,9 +17,11 @@ export class GatewayPause {
   readonly #transit: number;
   readonly #startedAt: number;
   readonly #held = new Set<{ name: string; until: number }>();
+  readonly #unheard: () => readonly string[];
 
-  public constructor({ paused, now = () => performance.now(), transitMilliseconds = DEFAULT_UPLINK_MAXIMUM_TRANSIT_ALLOWANCE_MS }:
-    Readonly<{ paused: () => Promise<GatewaysPaused>; now?: () => number; transitMilliseconds?: number }>) {
+  public constructor({ paused, now = () => performance.now(), transitMilliseconds = DEFAULT_UPLINK_MAXIMUM_TRANSIT_ALLOWANCE_MS, unheard = () => [] }:
+    Readonly<{ paused: () => Promise<GatewaysPaused>; now?: () => number; transitMilliseconds?: number; unheard?: () => readonly string[] }>) {
+    this.#unheard = unheard;
     this.#paused = paused;
     this.#now = now;
     this.#transit = transitMilliseconds;
@@ -53,6 +55,12 @@ export class GatewayPause {
     };
   }
 
+  /** A start the host lets through: nothing says when it has ended, so it is held for all the time it may take. */
+  public holdStart(startMilliseconds: number): void {
+    this.#dropEnded();
+    this.#held.add({ name: "start", until: this.#now() + startMilliseconds + this.#transit });
+  }
+
   #dropEnded(): void {
     const now = this.#now();
     for (const held of this.#held) if (now >= held.until) this.#held.delete(held);
@@ -64,6 +72,8 @@ export class GatewayPause {
     this.#dropEnded();
     const waiting = new Set([...this.#held].map(({ name }) => name));
     if (paused === "unread") waiting.add("unread");
+    // A connected machine that has not said it heard may still start something by itself.
+    else for (const machine of this.#unheard()) waiting.add(`machine:${machine}`);
     // A write sent before this sidecar started is in no memory here; only its deadline ends the doubt.
     if (this.#now() - this.#startedAt < DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS + this.#transit) waiting.add("restart");
     return { state: waiting.size === 0 ? "reached" : "waiting", waitingOn: [...waiting] };
