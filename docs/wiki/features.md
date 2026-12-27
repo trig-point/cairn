@@ -361,8 +361,11 @@ that start to an approved ticket:
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. `--managed` takes tickets from the
-  Cairn team only; `--ticket` without `--managed` takes a ticket from any Linear team.
+- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. Both take a ticket from any Linear
+  team, such as `ABC-123`.
+- With `--managed`, a team that none of your connected Linear workspaces has is refused before anything starts:
+  `No connected Linear workspace has the team ABC`. Connect the workspace that has it, or check the key. If Cairn has
+  not been able to read your teams, or no Linear workspace is connected, the lane starts.
 - The lane's name gains the ticket key in lower case, unless it already has it.
 - Cairn checks that the ticket is approved for a lane before it starts anything.
 - Leave out `--machine` and the host places the lane; give `--cwd` relative to the workspace.

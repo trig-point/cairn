@@ -25,3 +25,31 @@ void test("a team key read that answers after its connection is forgotten adds n
   await Promise.all([reading, forgotten]);
   assert.deepEqual(keys.list(["work"]), { teams: [], unread: true });
 });
+
+const reads = (...teamKeys: string[]) => ({ readTeamKeys: () => Promise.resolve({ kind: "read", workspace: "work", teamKeys } as const) });
+const fails = { readTeamKeys: () => Promise.resolve({ kind: "failed", reason: "refused" } as const) };
+const hangs = { readTeamKeys: () => new Promise<never>(() => undefined) };
+
+void test("a team is ruled out only when a second read of every connection, in time, still lacks it", async () => {
+  const shutdown = new AbortController().signal;
+  for (const [label, again, expected] of [["the second read finds it", reads("ABC", "OLD"), false], ["still not there", reads("OLD"), true],
+    ["the second read failed", fails, false], ["the second read was too slow", hangs, false]] as const) {
+    const keys = new LinearTeamKeys(() => {});
+    await keys.read("linear", reads("OLD"), shutdown);
+    const limit = new AbortController();
+    const answer = keys.lacks("ABC", [["linear", again]], shutdown, limit.signal);
+    if (again === hangs) limit.abort();
+    assert.equal(await answer, expected, label);
+  }
+});
+
+void test("a team is not ruled out, and Linear is not asked, when it is held, a connection was never read, or none is connected", async () => {
+  const shutdown = new AbortController().signal;
+  const keys = new LinearTeamKeys(() => {});
+  await keys.read("linear", reads("OLD"), shutdown);
+  const asked = { readTeamKeys: () => assert.fail("read again") };
+  const limit = new AbortController().signal;
+  assert.deepEqual([await keys.lacks("OLD", [["linear", asked]], shutdown, limit),
+    await keys.lacks("ABC", [["linear", asked], ["new", asked]], shutdown, limit),
+    await keys.lacks("ABC", [], shutdown, limit)], [false, false, false]);
+});

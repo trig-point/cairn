@@ -48,6 +48,8 @@ type Options = Readonly<{
   parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
   senders?: BriefSenders | undefined;
   director?: DirectorStarts | undefined;
+  /** Whether no connected Linear workspace has the team. */
+  lacksTeam: (teamKey: string) => Promise<boolean>;
 }>;
 const STARTUP_READ_BUDGET_MS = 4_000;
 const STARTUP_GATE_POLL_MS = 2_000;
@@ -285,6 +287,13 @@ export class SpawnRelay {
     const orchestratorRole = this.#options.director?.record(spawned, director, request.orchestrator === true);
     return orchestratorRole === undefined ? {} : { orchestratorRole };
   }
+  /** A new managed start for a team nobody has is refused here, before anything is created. */
+  private async teamRefusal(request: PromptRelayFrame, host: HostStart | undefined): Promise<SpawnRelayReply | undefined> {
+    if (host !== undefined || !("placement" in request) || request.ticket === undefined || request.resumeSessionId !== undefined) return undefined;
+    const team = request.ticket.slice(0, request.ticket.lastIndexOf("-"));
+    if (!await this.#options.lacksTeam(team)) return undefined;
+    return relayRefusal("lane-team-not-connected", `No connected Linear workspace has the team ${team}`, NOT_DISPATCHED);
+  }
   private async startAndBrief(source: string, named: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
     // Taken out first: a retry from another pane is still the same start, and no managed machine is told the pane.
     const { senderPane, ...request } = named;
@@ -293,6 +302,8 @@ export class SpawnRelay {
     const director = host !== undefined || senderPane === undefined ? undefined : this.#options.director?.check(source, senderPane);
     const refusal = orchestratorRefusal(request, director);
     if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
+    const noTeam = await this.teamRefusal(request, host);
+    if (noTeam !== undefined) return noTeam;
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);

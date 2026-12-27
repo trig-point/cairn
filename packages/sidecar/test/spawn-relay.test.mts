@@ -34,6 +34,7 @@ function harness(refusal?: string, sessionId: string | null = "session", spawnRe
     spawn: { handleClientMessage: (message, requester) => { calls.push({ message, ownerId: requester!.ownerId }); requesters.push(requester!); return Promise.resolve(refusal === undefined ? spawnReply : { type: "error", requestId: "request", code: refusal as ErrorMessage["code"], message: "refused" }); } },
     feed: { getRoster: () => [], availability: () => new Map(), absenceProvenFor: nodeId => options.feed.availability().get(nodeId) === true, subscribe(listener) { listeners.add(listener); emit("old", "waiting"); emit("new", "waiting"); return () => { listeners.delete(listener); }; } },
     leases,
+    lacksTeam: () => Promise.resolve(false),
     input: {
       deliverOccurrenceKeys: (message, ownerId, _late, _signal, _delivered, _origin, _takeover, onWrite) => {
         onWrite?.();
@@ -835,6 +836,28 @@ void test("a retry from another pane is the same start, and no machine is told t
   const managed = { ...launch, placement: { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } } as const;
   for (const named of [managed, { ...managed, senderPane: "w1:p1" }]) await new SpawnRelay(options).relay("source", named, signal);
   assert.equal(seen[1], seen[0]);
+});
+
+void test("a new managed start for a team no workspace has is refused by name before anything is created", async () => {
+  const { options, calls } = harness();
+  const asked: string[] = [];
+  let started = 0;
+  options.spawn.handleManagedMessage = (message) => { started++; return Promise.resolve({ ...spawned, requestId: message.requestId }); };
+  const relay = new SpawnRelay({ ...options, lacksTeam: team => { asked.push(team); return Promise.resolve(team === "ABC"); } });
+  const signal = new AbortController().signal;
+  const { nodeId, ...launch } = frame;
+  const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
+  const managed = { ...launch, placement, ticket: "ABC-123" };
+  assert.deepEqual(await relay.relay("source", managed, signal),
+    { relay: 1, outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
+  assert.deepEqual([started, calls.length], [0, 0]);
+  await relay.relay("source", { ...managed, ticket: "WAR-1" }, signal);
+  assert.deepEqual([started, asked], [1, ["ABC", "WAR"]]);
+  // A resume, a start without --managed and the host's own start are not checked.
+  await relay.relay("source", { ...managed, resumeSessionId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" }, signal);
+  await relay.relay("source", { ...frame, ticket: "ABC-123" }, signal);
+  await relay.relayForHost("source", managed, {} as never, signal);
+  assert.deepEqual(asked, ["ABC", "WAR"]);
 });
 
 void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {
