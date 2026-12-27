@@ -151,8 +151,8 @@ async function fixture(context: TestContext) {
     await settle();
     return reply.result as Extract<Result, { kind: Kind }>;
   }
-  const post = async (evidence = "#1") => (await request({ action: "post", id: randomUUID(),
-    body: { kind: "decision", ticket: "CAI-7345", need: "Select a release", evidence, options: ["Ship"] } }, "entry", "orch")).entry;
+  const post = async (need = "Select a release") => (await request({ action: "post", id: randomUUID(),
+    body: { kind: "decision", ticket: "CAI-7345", need, evidence: "#1", options: ["Ship"] } }, "entry", "orch")).entry;
   const read = () => request({ action: "read" }, "unread");
   const stored = () => {
     const database = new DatabaseSync(inboxPath);
@@ -379,8 +379,8 @@ void test("a full page stays within its limits once stamped", { timeout }, async
   const probe = await post("x");
   await request({ action: "ack", id: probe.id }, "entry");
   // Sixteen of 500 bytes fit a page as saved, and only fifteen once each carries its read time.
-  const evidence = "x".repeat(501 - JSON.stringify(probe).length);
-  for (let index = 0; index < 16; index += 1) assert.equal(JSON.stringify(await post(evidence)).length, 500);
+  const need = "x".repeat(501 - JSON.stringify(probe).length);
+  for (let index = 0; index < 16; index += 1) assert.equal(JSON.stringify(await post(need)).length, 500);
   const page = await read();
   assert.ok(page.hasMore);
   assert.equal(page.entries.length, 15);
