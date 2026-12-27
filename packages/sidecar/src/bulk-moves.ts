@@ -19,7 +19,7 @@ type InitialRequest = Readonly<{
 
 type Move = Readonly<{ operationId: string; sourceNodeId: string }>;
 type BeginResult = (Move & { kind: "accepted" | "source-busy" })
-  | Readonly<{ kind: "request-conflict" | "source-unavailable" | "restart-unsettled" }>;
+  | Readonly<{ kind: "request-conflict" | "source-unavailable" | "restart-unsettled" | "switch-open" }>;
 
 type CheckResult = BulkMoveHoldResult["inventory"]
   | Readonly<{ kind: "unknown"; reason: "source-unavailable" | "stale-check" }>;
@@ -80,6 +80,12 @@ export class BulkMoveStore {
     } finally {
       if (database.isTransaction) database.exec("ROLLBACK");
     }
+  }
+
+  /** For a move the source definitely refused: no claim on it stays behind. */
+  public withdraw(operationId: string): void {
+    this.database.prepare("DELETE FROM bulk_move_sources WHERE operation_id = ?").run(operationId);
+    this.database.prepare("DELETE FROM bulk_move_operations WHERE id = ?").run(operationId);
   }
 
   public active(sourceNodeId: string): string | undefined {
@@ -196,7 +202,9 @@ export class BulkMoves {
   public async begin(request: InitialRequest): Promise<BeginResult> {
     const result = this.store.begin(request, () => this.connectorHold(request.sourceNodeId) === null);
     if (result.kind === "accepted" && !this.store.hasHoldReceipt(result.operationId, result.sourceNodeId)) {
-      await this.checkInventory(result.operationId, true);
+      const inventory = await this.checkInventory(result.operationId, true);
+      if (inventory.reason === "switch-open") return { kind: "switch-open" };
+      if (this.store.active(request.sourceNodeId) !== result.operationId) return { kind: "source-unavailable" };
     }
     return result;
   }
@@ -217,12 +225,19 @@ export class BulkMoves {
     }, "bulk-move.hold", { operationId }, { deadline: Deadline.after(this.deadlineMs, () => performance.now()), mutation: true });
     if (outcome.kind === "refused") return { kind: "unknown", reason: "source-unavailable" };
     const { settlement } = await outcome.settled;
+    // A refusal of the first hold means the source holds nothing, so neither does the host.
+    if (settlement.outcome === "refused" && initial) this.store.withdraw(operationId);
     if (settlement.outcome !== "ok") return { kind: "unknown", reason: "source-unavailable" };
     if (settlement.result.operationId !== operationId || this.store.active(source) !== operationId
       || !this.authority.ownsMutation(source, leg, acknowledgedFence, remoteGeneration)) {
       return { kind: "unknown", reason: "stale-check" };
     }
     const inventory = settlement.result.inventory;
+    if (inventory.reason === "switch-open") {
+      // A later check of a move already held keeps its claim: the source still holds that one.
+      if (initial) this.store.withdraw(operationId);
+      return inventory;
+    }
     this.store.recordHold(operationId, source);
     if (!initial) {
       this.store.recordInventory(operationId, source, checkId, remoteGeneration, acknowledgedFence, inventory.reason);

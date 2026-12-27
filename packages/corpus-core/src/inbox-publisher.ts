@@ -9,12 +9,16 @@
  * `assertDestinationAuthorized`, so an `_inbox` alias or a live path that resolves into a snapshot
  * refuses even under an authorized root.
  */
-import {randomBytes} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 import {mkdir, open, readdir, readFile, rename, stat, unlink} from "node:fs/promises";
 import nodePath from "node:path";
 import {dirname, join, relative} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
+import {liveTopicManifest} from "./inbox/inbox-actions.ts";
+import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
+import {assertTimeLeft, lockWaitWithin, publishToLive, type WriteDeadline} from "./stage-live.ts";
+import type {DirectPublishAdmission} from "./publish-policy.ts";
 import {
 	addDocPath,
 	canonicalCorpusResource,
@@ -335,38 +339,116 @@ async function liveTopicSlugs(realRoot: string): Promise<ReadonlySet<string> | n
 	}
 }
 
-/** The desktop's add-doc-to-topic, as a read, add and atomic rewrite of the manifest under its write lock. */
-async function addDocToTopicManifest(
+export interface TopicSeed {
+	title: string;
+	body: string;
+}
+
+interface TopicWrite {
+	kind: "create" | "add" | "unchanged";
+	content: string;
+}
+
+export interface PublishedTopic {
+	kind: TopicWrite["kind"];
+	absolutePath: string;
+	bytesWritten: number;
+	contentSha256: string;
+}
+
+function topicScanFailure(error: unknown, slug: string): WriteError {
+	const failure = error instanceof PromoteSecretDetectedError
+		? new WriteError("SECRET_DETECTED", `Topic "${slug}" contains secret-like text, so it was not written.`)
+		: new WriteError("SECRET_SCAN_FAILED", `Topic "${slug}" could not be checked for secrets, so it was not written.`);
+	return Object.assign(failure, {cause: error});
+}
+
+function assertTopicClean(slug: string, content: string): void {
+	try {
+		assertPromotionCandidateClean(scanForSecrets, content, `${TOPICS_DIR}/${slug}.md`, true);
+	} catch (error) {
+		throw topicScanFailure(error, slug);
+	}
+}
+
+/** What a topic file would become, scanned whole. Writes nothing. A seed allows a new topic. */
+export async function planTopicWrite(
 	realRoot: string,
 	slug: string,
-	docPath: string,
-	reportReleaseFailure: (detail: string) => void,
-): Promise<void> {
+	docPaths: readonly string[],
+	seed: TopicSeed | undefined,
+	isLive: (docRel: string) => Promise<boolean>,
+): Promise<TopicWrite> {
 	const resource = `${TOPICS_DIR}/${slug}.md`;
-	await withCorpusWriteLock(
-		new NodeCorpusWriteLock(),
+	const unreadable = (cause: unknown) =>
+		Object.assign(new WriteError("IO_ERROR", `${resource} could not be read. Nothing was written to it.`), {cause});
+	const manifestPath = await assertDestinationAuthorized(join(realRoot, TOPICS_DIR, `${slug}.md`));
+	const current = await readTextOrNull(manifestPath).catch((error: unknown) => { throw unreadable(error); });
+	if (current === null) {
+		if (seed === undefined) throw new WriteError("NOT_FOUND", `Topic "${slug}" has no manifest.`);
+		const {content, liveDocs} = await liveTopicManifest({title: seed.title, docs: docPaths, tickets: [], body: seed.body}, isLive);
+		if (liveDocs.length === 0) throw new WriteError("NOT_FOUND", `Topic "${slug}" would be empty.`);
+		if (parseTopic(resource, content, 0)?.title !== seed.title) {
+			throw new WriteError("INVALID_FRONTMATTER", "proposed topic manifest failed to round-trip through the parser.");
+		}
+		assertTopicClean(slug, content);
+		return {kind: "create", content};
+	}
+	const topic = parseTopic(resource, current, 0);
+	if (topic === null) throw unreadable(undefined);
+	const updated = docPaths.reduce(addDocPath, topic);
+	if (updated === topic) return {kind: "unchanged", content: current};
+	const {title, docs, tickets, order, color, archived, body} = updated;
+	const content = serializeTopicFile({
+		title,
+		docs,
+		tickets,
+		...(order === undefined ? {} : {order}),
+		...(color === undefined ? {} : {color}),
+		...(archived === undefined ? {} : {archived}),
+	}, body);
+	assertTopicClean(slug, content);
+	return {kind: "add", content};
+}
+
+/** The one write of a live topic: create it, or add documents to it, under the topic's lock. */
+export async function publishTopic(
+	realRoot: string,
+	slug: string,
+	docPaths: readonly string[],
+	options: {
+		seed?: TopicSeed;
+		admission?: DirectPublishAdmission;
+		deadline?: WriteDeadline | undefined;
+		reportReleaseFailure: (detail: string) => void;
+	},
+): Promise<PublishedTopic> {
+	const resource = `${TOPICS_DIR}/${slug}.md`;
+	const {seed, admission, deadline} = options;
+	const lockWaitMs = lockWaitWithin(deadline);
+	return withCorpusWriteLock(
+		new NodeCorpusWriteLock(lockWaitMs === undefined ? {} : {busyTimeoutMs: lockWaitMs}),
 		resource,
 		async () => {
+			const isLive = async (docRel: string) => await readTextOrNull(join(realRoot, docRel)) !== null;
 			const manifestPath = await assertDestinationAuthorized(join(realRoot, TOPICS_DIR, `${slug}.md`));
-			const current = await readTextOrNull(manifestPath);
-			if (current === null) throw new Error(`topic ${slug} has no manifest`);
-			const topic = parseTopic(resource, current, 0);
-			if (topic === null) throw new Error(`topic ${slug} has a malformed manifest`);
-			const updated = addDocPath(topic, docPath);
-			if (updated === topic) return;
-			const {title, docs, tickets, order, color, archived, body} = updated;
-			const manifest = {
-				title,
-				docs,
-				tickets,
-				...(order === undefined ? {} : {order}),
-				...(color === undefined ? {} : {color}),
-				...(archived === undefined ? {} : {archived}),
-			};
-			await writeReplacing(realRoot, manifestPath, serializeTopicFile(manifest, body));
+			const {kind, content} = await planTopicWrite(realRoot, slug, docPaths, seed, isLive);
+			if (kind === "create") {
+				const {absolutePath, bytesWritten, contentSha256} =
+					await publishToLive(resource, content, realRoot, {deadline, ...(admission === undefined ? {} : {admission})});
+				return {kind, absolutePath, bytesWritten, contentSha256};
+			}
+			if (kind === "add") {
+				assertTimeLeft(deadline, `replacing ${resource}`);
+				await writeReplacing(realRoot, manifestPath, content);
+			}
+			return {kind, absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: createHash("sha256").update(content, "utf8").digest("hex")};
 		},
-		(error) => reportReleaseFailure(error instanceof Error ? error.message : String(error)),
-	);
+		(error) => options.reportReleaseFailure(error instanceof Error ? error.message : String(error)),
+	).catch((error: unknown) => {
+		if (lockWaitMs === undefined || !(error instanceof CorpusWriteLockError) || error.code !== "BUSY") throw error;
+		throw new WriteError("DEADLINE_EXCEEDED", `the write deadline passed while waiting for the lock of ${resource}.`, {cause: error});
+	});
 }
 
 export async function applyTopicMemberships(
@@ -384,7 +466,7 @@ export async function applyTopicMemberships(
 	const failed: string[] = [];
 	const outcome = await applyProposedTopics(proposed, live, async (slug) => {
 		try {
-			await addDocToTopicManifest(realRoot, slug, entry.promotesTo, reportReleaseFailure);
+			await publishTopic(realRoot, slug, [entry.promotesTo], {reportReleaseFailure});
 		} catch (error) {
 			failed.push(slug);
 			reportFailure(slug, error instanceof Error ? error.message : String(error));
