@@ -275,7 +275,7 @@ if Docker uses WSL.
 ## This machine stopped as host
 
 Each machine records the host you chose in `host-record.json` in Cairn's state folder
-(`~/.local/state/cairn` unless you set `XDG_STATE_HOME`). The newest entry decides. A machine starts as host
+(the `cairn` folder in `.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set). The newest entry decides. A machine starts as host
 only if that entry names it.
 
 If the sidecar log says `Stopped: <machine> answers as host`, your public address reached another machine

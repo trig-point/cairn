@@ -4,7 +4,7 @@ import { fetchJoinDetails, type JoinDetailsFetch } from "@cairn/contract/fleet";
 import { hostStandingProblem, readHostStanding, writeHostFault } from "@cairn/contract/host-record";
 
 /** The longest a start waits for the public address. */
-export const HOST_QUESTION_TIMEOUT_MILLISECONDS = 3_000;
+const HOST_QUESTION_TIMEOUT_MILLISECONDS = 3_000;
 const FIRST_REPEAT_MILLISECONDS = 5_000;
 const LONGEST_REPEAT_MILLISECONDS = 5 * 60_000;
 

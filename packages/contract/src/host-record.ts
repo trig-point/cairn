@@ -3,13 +3,14 @@ import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
 export const HOST_FAULT_FILE_NAME = "host-fault.json";
-const STOPPED_HOST_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host";
+const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
 
 const machineSchema = z.string().min(1);
 const numberSchema = z.int().positive();
