@@ -115,6 +115,7 @@ import {
   type AgentProfileResult,
   type ConnectorCorpusWriteFrame,
   type ConnectorHelloAckFrame,
+  type RoleReport,
   type ConnectorHelloFrame,
   type ConnectorToSidecarFrame,
   type CorpusReadResult,
@@ -247,6 +248,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   maxCorpusRelaysPerLeg?: number;
   /** The TeamClaude public CA a machine reported on its hello; only the gateway machine's is kept. */
   onGatewayCa?: (nodeId: string, bundle: string) => void;
+  /** Hears what a machine knows about who holds each role, from its hello and its heartbeats. */
+  onRoleReports?: (nodeId: string, reports: readonly RoleReport[]) => void;
   saveMachineName?: (nodeId: string, generation: number, name: string, isDefault: boolean) => Promise<void>;
   /** Hears the system and build of each new control leg, and of a refused connector while no control leg is live. Must not throw. */
   saveMachineReport?: (nodeId: string, generation: number, report: MachineReport) => void;
@@ -862,6 +865,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly onGatewayKeyState: ConnectorUplinkServerOptions["onGatewayKeyState"];
   private readonly onGatewayKeyReport: ConnectorUplinkServerOptions["onGatewayKeyReport"];
   private readonly onGatewayCa: ConnectorUplinkServerOptions["onGatewayCa"];
+  private readonly onRoleReports: ConnectorUplinkServerOptions["onRoleReports"];
   private readonly saveMachineName: ConnectorUplinkServerOptions["saveMachineName"];
   private readonly saveMachineReport: ConnectorUplinkServerOptions["saveMachineReport"];
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
@@ -936,6 +940,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onGatewayKeyState = options.onGatewayKeyState;
     this.onGatewayKeyReport = options.onGatewayKeyReport;
     this.onGatewayCa = options.onGatewayCa;
+    this.onRoleReports = options.onRoleReports;
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = options.modelGatewayFor;
@@ -1623,7 +1628,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
-    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, ...passwordNeed(frame) };
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion, ...passwordNeed(frame) };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -1677,6 +1682,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.slashCommands = agentKindReportForPeer(frame.slashCommands, leg.geminiKind === true);
     acceptHello();
     this.onGatewayKeyState?.(leg.nodeId, frame.gatewayKey);
+    if (frame.roles !== undefined) this.onRoleReports?.(leg.nodeId, frame.roles);
     const gatewayChanged = this.storeGatewayCa(leg.nodeId, frame.gatewayCa);
     this.sendHelloAck(leg);
     this.recordMachineName(leg, frame.machineName, frame.machineNameIsDefault === true);
@@ -2267,7 +2273,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
-    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, ...passwordNeed(connector) });
+    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion, ...passwordNeed(connector) });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });
@@ -2528,6 +2534,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
     // Every leg of a machine reads the same key file, so any of them may report it, as with launch routes.
     if (frame.gatewayKey !== undefined) this.onGatewayKeyReport?.(nodeId, frame.gatewayKey);
+    if (frame.roles !== undefined) this.onRoleReports?.(nodeId, frame.roles);
     this.acknowledgeHeartbeat(leg, frame, currentControl);
     if (currentControl && (modelsChanged || !isDeepStrictEqual(presenceBefore, leg.agentCliPresence)
       || slashRevisionBefore !== leg.slashCommands?.revision || launchStatusChanged(launchStatusBefore, leg)

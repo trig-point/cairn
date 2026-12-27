@@ -5,7 +5,7 @@ import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConf
 import { writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
-import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
+import { fleetGatewayCaPath, fleetGatewayChangePath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { gatewayClientPorts, memberGatewayBlock } from "./fleet-model-gateway.ts";
 import { digest, readInstallRecord } from "./host-install-record.ts";
@@ -246,6 +246,8 @@ async function planFleetMode(planning: Planning): Promise<void> {
   if (current.kind !== "record" || current.record.mode !== "gateway") return;
   const after = `${JSON.stringify({ ...current.record, gatewayNodeId: planning.request.move.to })}\n`;
   need(readFleetModeRecord(path, () => after).kind === "record", "The new fleet mode record is not valid.");
+  // First, so that a stop in between can't let the connector's next start finish that change over this move.
+  await add(planning, fleetGatewayChangePath(path), null);
   await add(planning, path, after);
 }
 

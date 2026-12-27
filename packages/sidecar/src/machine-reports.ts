@@ -3,7 +3,7 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { reportedOs, type MachineOs } from "@cairn/contract/fleet";
 
 /** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
-export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; updateNeedsPassword?: true | undefined }>;
+export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; connectorProtocol?: number | undefined; updateNeedsPassword?: true | undefined }>;
 export type MachineReportsOptions = Readonly<{
   path: string;
   /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
@@ -14,9 +14,10 @@ export type MachineReportsOptions = Readonly<{
 type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number }>;
 
 function rowOf(value: unknown): Row {
-  const { nodeId, credentialGeneration, os, build, updateNeedsPassword } = value as Record<string, unknown>;
+  const { nodeId, credentialGeneration, os, build, connectorProtocol, updateNeedsPassword } = value as Record<string, unknown>;
   if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string") throw new Error("unknown format");
-  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(updateNeedsPassword === true ? { updateNeedsPassword } : {}) };
+  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(typeof connectorProtocol === "number" ? { connectorProtocol } : {}),
+    ...(updateNeedsPassword === true ? { updateNeedsPassword } : {}) };
 }
 
 /**
@@ -46,20 +47,25 @@ export class MachineReports {
   public read(nodeId: string): MachineReport | undefined {
     const row = this.#rows.get(nodeId);
     if (row === undefined || row.credentialGeneration !== this.#options.admittedGeneration(nodeId)) return undefined;
-    const { os, build, updateNeedsPassword } = row;
-    return { ...(os === undefined ? {} : { os }), build, ...(updateNeedsPassword === undefined ? {} : { updateNeedsPassword }) };
+    const { os, build, connectorProtocol, updateNeedsPassword } = row;
+    return { ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }),
+      ...(updateNeedsPassword === undefined ? {} : { updateNeedsPassword }) };
   }
 
   /** A report without a system keeps the known one, which cannot change; the build always follows the newest hello. */
-  public record(nodeId: string, credentialGeneration: number, report: MachineReport): void {
-    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return;
+  public record(nodeId: string, credentialGeneration: number, report: MachineReport): boolean {
+    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return false;
     const known = this.read(nodeId);
     const os = report.os ?? known?.os;
     const { build, updateNeedsPassword } = report;
-    if (!this.#unsaved && known !== undefined && known.os === os && known.build === build && known.updateNeedsPassword === updateNeedsPassword) return;
+    const connectorProtocol = report.connectorProtocol ?? known?.connectorProtocol;
+    const changed = known === undefined || known.os !== os || known.build !== build || known.connectorProtocol !== connectorProtocol
+      || known.updateNeedsPassword !== updateNeedsPassword;
+    if (!changed && !this.#unsaved) return false;
     this.#rows.set(nodeId, { nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build,
-      ...(updateNeedsPassword === undefined ? {} : { updateNeedsPassword }) });
+      ...(connectorProtocol === undefined ? {} : { connectorProtocol }), ...(updateNeedsPassword === undefined ? {} : { updateNeedsPassword }) });
     this.#save();
+    return changed;
   }
 
   /** Deletes what a removed or rejoined machine reported under its earlier credential. */

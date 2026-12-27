@@ -128,6 +128,22 @@ and reports **Not delivered**.
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
 
+### The director gives an agent the role Orchestrator
+
+The director can make an agent an orchestrator without you, so a new crew's orchestrator reaches the
+director inbox at once. It can give only **Orchestrator**, never to itself.
+
+- On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
+  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
+  still succeeds and says `started, role not set`.
+- On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
+  it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
+  command to run instead. The agent's rights change at once, and its MCP tools only after a new start.
+
+Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
+**Use name** removes your choice, so the director may set the role again. A role the director set says
+so under the agent's row and in **Set role**, with the time, and you change it there.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
@@ -405,8 +421,12 @@ with the `agents_not_back_read` tool and drops an entry with `agents_not_back_di
 **Corpus** (`/corpus`) browses the documents in the host's corpus folder. Its **inbox** link opens
 `/corpus/inbox`, which lists documents agents have staged, with `N staged · review then promote or
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
-**Require my approval before agent docs are published** is on in Settings, new agent documents wait
-here. The inbox is open only to an operator signed in through Cloudflare Access.
+**Require my approval before agent docs are published** is on in Settings, new agent documents and
+agents' changes to live documents wait here. When it is off, both are live as soon as the agent's
+write answers, from any machine. A change that proposes a new topic still waits. An agent's change is refused if the document changed since the agent
+read it, or if it would remove more than half of a longer document without saying so. An older copy
+that was already waiting stays in the inbox and can no longer be promoted. The inbox is open only to
+an operator signed in through Cloudflare Access.
 
 A link to a document opens its text. One that is still waiting is marked `Waiting for approval`.
 If there is nothing to show, the page reads `Not found: <name>` or `Couldn't open <name>`.

@@ -32,6 +32,7 @@ export interface FleetSettingsFeedInput {
   readonly updateCommand?: MachineFeed["updateCommand"];
   readonly updateBuild?: MachineFeed["updateBuild"];
   readonly updateBlocked?: MachineFeed["updateBlocked"];
+  readonly hostUpdate?: MachineFeed["hostUpdate"];
 }
 
 interface FleetSettingDefault {

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { joinDetailsBody, type JoinDetailsFetch } from "@cairn/contract/fleet";
 import { recordFirstHost, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { NotHostError, requireHostStart } from "../src/host-start.ts";
 
 const UPLINK = ["uplink", "example", "test"].join(".");
@@ -33,8 +34,11 @@ class SteppedClock implements RetryClock {
       this.#changed();
     });
   }
-  async step(milliseconds: number): Promise<void> {
+  async waiting(milliseconds: number): Promise<void> {
     while (!this.#open.has(milliseconds)) await new Promise<void>((resolve) => { this.#changed = resolve; });
+  }
+  async step(milliseconds: number): Promise<void> {
+    await this.waiting(milliseconds);
     this.#open.get(milliseconds)!();
   }
 }
@@ -50,7 +54,7 @@ async function host(context: TestContext, answers: JoinDetailsFetch[]) {
   let asked = 0;
   const fetch: JoinDetailsFetch = (url, init) => (answers[asked++] ?? assert.fail("asked after the last answer"))(url, init);
   const start = () => requireHostStart({ nodeId: "this", uplinkHostname: UPLINK, environment, signal: shutdown.signal, report: (line) => lines.push(line), fetch, clock });
-  return { start, clock, shutdown, lines, asked: () => asked, ...resolveHostRecordPaths(environment) };
+  return { start, clock, shutdown, lines, environment, asked: () => asked, ...resolveHostRecordPaths(environment) };
 }
 
 void test("the first answer decides the start: itself or an older record starts, an equal or newer one is a fault", async (context) => {
@@ -125,4 +129,38 @@ void test("shutdown ends the asking at once, in a wait and in a question", async
   questioned.shutdown.abort();
   assert.equal(await inQuestion, undefined);
   assert.equal(questioned.asked(), 2);
+});
+
+void test("the question rests while a move is open or its journal is unreadable, is loud on every start, and is asked once the move ended", async (context) => {
+  for (const damaged of [false, true]) {
+    const { start, clock, lines, asked, faultPath, environment } = await host(context, [page("this", 1)]);
+    const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-7", steps: ["copy"] }, environment);
+    const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+    if (damaged) await writeFile(path, "{");
+    await start();
+    const started = await start();
+    assert.equal(lines.length, 2);
+    for (const line of lines) assert.match(line, damaged ? /^can't read .*role-move\.json: .*; not asking who is host$/u : /^move gateways-7 is running; not asking who is host$/u);
+    const answered = started.untilAnswered();
+    await clock.step(5_000);
+    await clock.step(10_000);
+    // The next wait shows that the loop has read the open journal.
+    await clock.waiting(20_000);
+    assert.equal(asked(), 0);
+    assert.equal(lines.length, 2);
+    await saveProgramRun({ ...run, end: "completed" }, environment);
+    await clock.step(20_000);
+    assert.equal(await answered, undefined);
+    assert.equal(asked(), 1);
+    assert.equal(existsSync(faultPath), false);
+  }
+});
+
+void test("an unreadable journal does not start a host that the record refuses", async (context) => {
+  const { start, environment, recordPath } = await host(context, []);
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-2", steps: ["copy"] }, environment);
+  await writeFile(resolveProgramRunPath(ROLE_MOVE_RUN, environment), "{");
+  const record = JSON.parse(await readFile(recordPath, "utf8")) as { entries: object[] };
+  await writeFile(recordPath, JSON.stringify({ ...record, entries: [...record.entries, { ...record.entries[0], number: 2, machine: "other", how: "button", outcome: "open" }] }));
+  await assert.rejects(start(), { name: "NotHostError", message: "Moving host to other (number 2)." });
 });

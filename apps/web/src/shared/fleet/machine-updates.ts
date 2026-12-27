@@ -29,7 +29,7 @@ export function useMachineUpdateView(): MachineUpdateView {
 }
 
 export type UpdatableMachine = Readonly<{
-  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand" | "updateBuild" | "updateBlocked"]?: MachineFeed[Key] | undefined;
+  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"]?: MachineFeed[Key] | undefined;
 }>;
 
 /** What one machine offers now. The host alone decides, and names why there is no Update. */

@@ -50,6 +50,13 @@ function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }
   );
 }
 
+/** The host has no update button yet, so its row only says what stands. */
+function HostUpdate({ update }: Readonly<{ update: NonNullable<UpdatableMachine["hostUpdate"]> }>): React.JSX.Element {
+  const { build, updateFirst, unchecked } = update;
+  const text = updateFirst === undefined ? `Update available ${build.slice(0, 7)}` : `Update ${updateFirst.join(", ")} first`;
+  return <span className="text-step--1 text-ink-2">{unchecked === undefined ? text : `${text}, ${unchecked.join(", ")} not checked`}</span>;
+}
+
 /** Storybook and static renders have no router, so the link falls back to a plain anchor. */
 function UpdateTerminalLink({ terminalId }: Readonly<{ terminalId: string }>): React.JSX.Element {
   const router = useRouter({ warn: false }) as unknown;
@@ -94,6 +101,8 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   useEffect(() => {
     if (goingRunId !== undefined && machine.machine !== undefined) see(machine.machine, goingRunId);
   }, [goingRunId, machine.machine, see]);
+  // Only the host has this, and the host has no command, so it never meets a member's block.
+  if (machine.hostUpdate !== undefined) return <HostUpdate update={machine.hostUpdate} />;
   // A refused machine sends no report, so its waiting run gives way to the command.
   const updating = machine.updateBlocked === "updating" || outcome === "unfinished"
     || (outcome === "waiting" && machine.unavailable !== "version-mismatch");

@@ -91,9 +91,13 @@
         "src/web-content-policy.ts", // The sidecar imports it by this subpath.
         "src/config-schema.ts",
         "src/config-writer.ts",
+        "src/host-state-list.ts",
         "src/install-config.ts",
         "src/install-receipt.ts",
         "src/host-record.ts",
+        "src/host-move.ts",
+        "src/host-move-view.ts", // The web app imports it by this subpath.
+        "src/program-run.ts",
         "src/notification-event.ts",
         "src/operator-ruling.ts",
         "src/review-panel.ts",
@@ -251,7 +255,7 @@
       "ignoreBinaries": ["yo"]
     },
     "packages/review-store": {
-      "entry": ["src/index.ts", "src/types.ts", "src/round/index.ts", "src/judge-round.ts", "src/validity-judge-fence.ts", "src/parity.mts", "test/**/*.test.mts"],
+      "entry": ["src/index.ts", "src/types.ts", "src/round/index.ts", "src/judge-round.ts", "src/validity-judge-fence.ts", "src/risk/index.ts", "src/parity.mts", "test/**/*.test.mts"],
       "project": ["src/**/*.{ts,mts}", "test/**/*.mts"]
     },
     "packages/agent-environment": {

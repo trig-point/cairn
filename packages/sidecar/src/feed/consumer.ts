@@ -105,6 +105,7 @@ export type FeedConsumerOptions = Readonly<{
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
   updateFor?: (nodeId: string) => MachineUpdate | undefined;
   updateBlockedFor?: (nodeId: string) => UpdateBlock | undefined;
+  hostUpdateFor?: (nodeId: string) => ContractAgentFeedStatusMessage["hostUpdate"];
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
   onAvailabilityChange?: (nodeId: string) => void;
   fleetDefaultsSourceFor?: (nodeId: string) => ContractAgentFeedStatusMessage["fleetDefaultsSource"];
@@ -2282,12 +2283,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked"> {
+  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
     const harness = this.options.harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
     const update = this.options.updateFor?.(machine.source.nodeId);
     const blocked = update === undefined ? undefined : this.options.updateBlockedFor?.(machine.source.nodeId);
+    const hostUpdate = this.options.hostUpdateFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
       ...(fleetSettings === undefined ? {} : { fleetSettings: {
@@ -2298,6 +2300,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(slashCommands === undefined ? {} : { slashCommands }),
       ...(update === undefined ? {} : { updateCommand: update.command, updateBuild: update.build }),
       ...(blocked === undefined ? {} : { updateBlocked: blocked }),
+      ...(hostUpdate === undefined ? {} : { hostUpdate }),
     };
   }
 

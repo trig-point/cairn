@@ -500,7 +500,7 @@ export class TrackedWorkRefresher {
         this.#diagnostics(`Tracked initiative ${initiative.initiativeId} ${read.outcome === "failed" ? `read failed: ${read.failure}` : "was not found"} (${describeCost(read.cost)}); its projects stay.`);
         continue;
       }
-      const synced = this.#store.syncInitiative(initiative.initiativeId, { name: read.name, projectIds: read.projectIds });
+      const synced = this.#store.syncInitiative(initiative.initiativeId, { name: read.name, projects: read.projects });
       if (synced.kind !== "synced") {
         this.#diagnostics(`Tracked initiative ${initiative.initiativeId} was not updated: ${synced.kind}.`);
         continue;

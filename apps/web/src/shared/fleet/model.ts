@@ -189,7 +189,7 @@ export interface AgentRow {
   /** The Cairn agent ID the feed bound to this agent's session; absent until bound (CAI-2034). */
   cairnAgentId?: string;
   cairnAgentIdStatus?: AgentStateMessage["cairnAgentIdStatus"];
-  /** Launch-time fallback for restart controls; livePermissionMode supplies the rail label and restart direction. */
+  /** The mode of the start. The rail label and the restart direction use the live mode, and until there is one, this. */
   permissionMode?: "bypass";
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
   /** A permission switch saved on the agent's machine: open, or closed with its reason. */
@@ -278,6 +278,8 @@ export interface MachineFeed {
   updateCommand?: string;
   updateBuild?: string;
   updateBlocked?: AgentFeedStatusMessage["updateBlocked"];
+  /** On the host only: a proven build it can move to. */
+  hostUpdate?: import("@cairn/contract").AgentFeedStatusMessage["hostUpdate"];
   /** Whether the machine's config allows a bypass spawn; absent when its connector cannot start one. */
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */
