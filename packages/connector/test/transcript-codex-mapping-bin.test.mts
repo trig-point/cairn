@@ -8,6 +8,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
 import { CONNECTOR_PROTOCOL_VERSION, serializeFrame } from "@cairn/contract/fleet";
+import { unlistedHostState } from "@cairn/contract/host-state-list";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 
 import { buildConnector } from "../src/bin.ts";
@@ -302,6 +303,9 @@ void test("a connector built from config serves transcript.read at the configure
           socket.destroy();
         }
         await new Promise<void>((resolve) => daemon.server.close(() => resolve()));
+      },
+      () => {
+        assert.deepEqual(unlistedHostState({ connector: join(fixtureRoot, "state") }), [], "add these to packages/contract/src/host-state-list.ts");
       },
       () => rm(fixtureRoot, { force: true, recursive: true }),
     ], testFailure);
