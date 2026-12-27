@@ -20,7 +20,7 @@ type WaitDoubt = "readiness-not-confirmed" | LaneDoubt | PullRequestDoubt;
 
 /** `waits` is longest first. `planKey` is the key the plan last named the ticket by. `switchedOff` names the machines whose lanes nobody can see now. */
 export type ReadyWaitsAnswer = Readonly<{
-  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string; unplanned?: true }>[];
+  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: WaitDoubt }>[];
   switchedOff: readonly string[];
   /** A reason when a ticket may wait that is in neither list. */
@@ -59,7 +59,7 @@ function readyWaits(input: ReadyWaitsInput): ReadyWaitsAnswer {
   // Neither list holds a ticket without a stored row, nor one whose new wait the next pass stores.
   const unlisted = uncovered.find(({ row, doubt }) => row === undefined || (doubt === null && row.since === null));
   return {
-    waits: open.flatMap(({ issueRef, planKey, row, doubt, unplanned }) => doubt === null && row!.since !== null ? [{ issueRef, planKey, since: row!.since, ...unplanned && { unplanned } }] : [])
+    waits: open.flatMap(({ issueRef, planKey, row, doubt }) => doubt === null && row!.since !== null ? [{ issueRef, planKey, since: row!.since }] : [])
       .sort((left, right) => Date.parse(left.since) - Date.parse(right.since)),
     cannotTell: open.flatMap(({ issueRef, planKey, doubt }) => doubt === null ? [] : [{ issueRef, planKey, reason: doubt }]),
     switchedOff: notConnected(input.fleet).sort(),
@@ -192,9 +192,12 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     return [{ issueRef: member.issueRef, planKey: unplannedKey(member.identifier), ready: verdict.kind === "ready" ? true : verdict.kind === "held" ? false : null, unplanned: true as const }];
   });
   const unplannedRefs = new Set(unplannedRows.map(({ issueRef }) => refKey(issueRef)));
-  /** A stored row with no judgement of its own: over only when a current ticket read and every plan's names say so. */
+  /**
+   * A stored row with no judgement of its own: over when a current ticket read and every plan's names say so. So is one of a
+   * ticket without a row that a plan now names, or it would keep that plan's project from being told of the ticket.
+   */
   const leftOver = (row: ReadyWaitRow, namedNow: boolean): Readiness => ({ issueRef: row.issueRef, planKey: row.planKey,
-    ready: ticketsOfOwn && !namedNow && !unplanned.mayBeNamed ? false : null });
+    ready: (namedNow ? row.planKey === unplannedKey(row.planKey) : ticketsOfOwn && !unplanned.mayBeNamed) ? false : null });
   const unjudged = (planVerdict: PlanReadiness["plan"]): PlanReadiness => ({ plan: planVerdict, readiness: [...unplannedRows,
     ...rows.filter(({ issueRef }) => !unplannedRefs.has(refKey(issueRef))).map((row) => leftOver(row, unplanned.isNamed(row.issueRef, row.planKey)))] });
   if (keel === undefined) {

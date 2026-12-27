@@ -468,3 +468,9 @@ void test("a blocker reopened after the ticket read restores waits-for-blocker b
   assert.ok(retainedAfterFailure.kind === "stop");
   assert.deepEqual([retainedAfterFailure.type, retainedAfterFailure.facts], ["waits-for-blocker", { blockers: ["OPS-8"] }], "retained blocker answer still holds after a later failed refresh");
 });
+
+void test("a failed read of the project's own plan puts only the tickets it names in doubt", (context) => {
+  const run = host(context, { "CAI-1": "unstarted", "CAI-2": "unstarted" }, ["CAI-2"]);
+  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  assert.deepEqual(run.load().inputs.map(({ key, plan }) => [key, "doubt" in plan]).sort(), [["CAI-1", false], ["CAI-2", true]]);
+});

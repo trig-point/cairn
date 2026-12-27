@@ -501,6 +501,19 @@ void test("a ticket without a plan row is judged from its own read: ready, block
     run.links("CAI-3");
     assert.deepEqual(seen(run, itemId), [["id-CAI-1"], [], "readiness-not-confirmed"]);
   });
+  await context.test("a plan that now names it takes over its wait", (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board", false);
+    run.register("planned");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.membership("planned", {});
+    run.keel("planned", []);
+    run.links("CAI-1");
+    seen(run, itemId);
+    run.keel("planned", [{ ticket: "CAI-1" }]);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(itemId), []);
+  });
   await context.test("a plan whose newest read failed still names its ticket", (inner) => {
     const run = host(inner);
     const itemId = run.register("board");

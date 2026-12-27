@@ -6,7 +6,7 @@ import { refKey } from "./tracked-work-state.ts";
 
 /** What `ReadyWaits.answer` gives, written here because importing that module would close an import cycle; the compiler compares the two where they meet. */
 export type ReadyWaitsAnswer = Readonly<{
-  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string; unplanned?: true }>[];
+  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: ReadyDoubt }>[];
   switchedOff: readonly string[];
   judged: "yes" | "no-plan" | ReadyDoubt;
