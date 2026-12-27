@@ -608,15 +608,6 @@ stop the sidecar, run `cairn tracked-work restore <that folder>`, then start the
 The backup holds no pictures, and restoring an older backup permanently removes pictures from later answers.
 Both commands refuse with `The stores are held by <command> (pid <number>). Stop it first.` while the sidecar runs.
 
-On a host, `cairn host-state save <new absolute folder>` saves everything an update can change, and
-`cairn host-state restore <that folder>` undoes the update, release and tasks included. Run both while Cairn's tasks
-are stopped. The folder holds keys: delete it when you no longer need it.
-
-What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
-pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The restore
-refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox, lane starts
-or the machine list changed after the save. It also refuses a set from another machine and a damaged one.
-
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
 `sidecar.fleet.statePath` if you set that), then start the older release. It creates an empty

@@ -56,10 +56,8 @@ export {
   type StartSidecarOptions,
 } from "./sidecar.ts";
 export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError, UNNAMED_STATE_HOLDER } from "./connector-uplink/revocation-store.ts";
-export { openInbox } from "./director-inbox.ts";
 export { openAsks, operatorAskDisposition } from "./operator-asks.ts";
 export { reconcileAskImages } from "./sent-images.ts";
 export { existingDatabaseUri } from "./sqlite-uri.ts";
 export { openOperatorRulings } from "./operator-rulings.ts";
-export { upgradeLaneAttempts } from "./spawn/reservations.ts";
 export { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "./tracked-work-store.ts";

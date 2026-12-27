@@ -49,7 +49,7 @@ const directorRefusals: Readonly<Record<DirectorRefusal, Refusal>> = {
 };
 const inKeys = "director IN (SELECT value FROM json_each(?))";
 
-export function openInbox(path: string): DatabaseSync {
+function openInbox(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const descriptor = openSync(path, "a", 0o600);
   try {

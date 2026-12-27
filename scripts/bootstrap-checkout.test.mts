@@ -21,7 +21,6 @@ import { GITHUB_HOST } from "../packages/contract/src/config.ts";
 import { bootstrapRoot, readReceipt, receiptPath } from "../packages/contract/src/install-receipt.ts";
 import { runUninstallCommand } from "../packages/cli/test/support/isolated-install-commands.mts";
 import { ABSENT_DOCKER } from "../packages/cli/test/support/fake-docker.mts";
-import { restoreHostState, saveHostState } from "../packages/cli/src/host-state.ts";
 import { refreshWindowsHostLauncher } from "../packages/cli/src/windows-host-launcher.ts";
 
 import { SCRIPT_TEST_HANG_CEILING_MILLISECONDS } from "./test-hang-ceiling.mts";
@@ -176,30 +175,6 @@ void test("archive install records its tree, skips pnpm, tolerates source change
   assert.match((await run(runtime.node, [join(dirname(launcher), "cairn-connector.mjs"), "restart"])).output, /^cairn-connector: Installed binary changed/u);
   const receipt = await readReceipt(receiptPath(runtime.environment, runtime.platform)!);
   assert.ok(receipt?.entries.some(entry => entry.kind === "folder" && entry.path === record.checkout));
-});
-
-void test("after a failed host update went back, the next release installs its commands again", async (context) => {
-  const ownerPath = "packages/critic-harness/dist/credential-owner.mjs";
-  const { runtime } = artifactFixture(context, checkout => {
-    mkdirSync(dirname(join(checkout, ownerPath)), { recursive: true });
-    writeFileSync(join(checkout, ownerPath), "console.log('credential owner');\n");
-  });
-  const commands = runtime.platform === "win32" ? join(dirname(runtime.tools), "bin") : join(runtime.home, ".local", "bin");
-  assert.equal(await prepareCheckout(runtime, { setupArguments: [] }), 0);
-  const published = () => Object.fromEntries([...fs.readdirSync(commands).map(name => join(commands, name)), join(runtime.tools, "launcher.json"), join(runtime.tools, "checkout.json")].map(path => [path, readFileSync(path, "utf8")]));
-  const before = published(), lines: string[] = [], set = join(runtime.home, "saved set");
-  const output = { print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
-  const host = { system: undefined, output, machine: { nodeId: "host-a", computer: "computer-a" },
-    paths: { fleetStatePath: join(runtime.home, "state", "fleet-revocation.json"), roots: { launcher: dirname(runtime.tools), commands } } };
-  mkdirSync(join(runtime.home, "state"));
-  assert.equal(await saveHostState(host, set), 0, lines.join("\n"));
-  git(runtime.checkout, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "the next release");
-  writeFileSync(join(runtime.checkout, "SOURCE_SHA.txt"), `${git(runtime.checkout, "rev-parse", "HEAD")}\n`);
-  assert.equal(await prepareCheckout(runtime, { setupArguments: [] }), 0);
-  assert.notDeepEqual(published(), before);
-  assert.equal(await restoreHostState(host, set), 0, lines.join("\n"));
-  assert.deepEqual(published(), before);
-  assert.equal(await prepareCheckout(runtime, { setupArguments: [] }), 0, "the next release finds only commands it owns");
 });
 
 void test("Windows bootstrap starts setup with the release read capacity", async (context) => {

@@ -1688,8 +1688,3 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     cairnAgentIdReason: result.identityReason,
   }).data;
 }
-
-/** Opens the store once, which brings its tables to this build's shape. */
-export function upgradeLaneAttempts(path: string): void {
-  LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); }).close();
-}

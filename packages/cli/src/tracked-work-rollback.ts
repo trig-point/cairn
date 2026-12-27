@@ -3,25 +3,25 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER, upgradeLaneAttempts } from "@cairn/sidecar";
+import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 
 export type Output = Readonly<{ print: (line: string) => void; warn: (line: string) => void }>;
-type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings" | "director-inbox" | "lane-attempts"; livePath: string }>;
+type Store = Readonly<{ name: "tracked-work" | "operator-asks" | "operator-rulings"; livePath: string }>;
 type Seen = Readonly<{ version: number; sha256: string }>;
 type RestoreCopy = Readonly<{ backup: Seen; liveVersion?: number }>;
 /** The sidecar's rename, which retries on Windows when a scanner briefly holds a file. */
-export type Renamer = Readonly<{ renameTemporaryDocument: (from: string, to: string) => Promise<void> }>;
-type Hold = Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy"; holder: string }> | Readonly<{ kind: "failed"; message: string }>;
+type Renamer = Readonly<{ renameTemporaryDocument: (from: string, to: string) => Promise<void> }>;
+type Hold =Readonly<{ kind: "held"; release: () => Promise<void> | void }> | Readonly<{ kind: "busy"; holder: string }> | Readonly<{ kind: "failed"; message: string }>;
 
 /** The sidecar opens its asks database at this path (compose.ts); the database carries no schema version. */
 const operatorAsksPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-asks`;
 const operatorRulingsPath = (fleetStatePath: string): string => `${fleetStatePath}.operator-rulings`;
 /** SQLite's side files; a leftover one would be replayed onto a restored file on its next open. */
-export const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
-export const stagedPath = (store: Readonly<{ livePath: string }>): string => `${store.livePath}.restore`;
-export const ORIGINAL_SUFFIX = ".original";
-export const RESTORE_CHANGED_EXIT_CODE = 2;
+const SIDE_SUFFIXES = ["-journal", "-wal", "-shm"] as const;
+const stagedPath = (store: Store): string => `${store.livePath}.restore`;
+const ORIGINAL_SUFFIX = ".original";
+const RESTORE_CHANGED_EXIT_CODE = 2;
 
 export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   board_commits: "The same write keeps each new last commit of an open pull request. A restore puts back the backup's commits, and the next pass adds those that show again.",
@@ -40,20 +40,6 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
 const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   transport_reports: "The sidecar records browser transport-drop reports by itself (transport-reports.ts). A restore puts back the backup's rows.",
 });
-
-const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  aliases: "Reading the inbox records which names belong to one director. The next read records them again.",
-});
-
-const LANE_ATTEMPTS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  "lane_attempts.state": "Each start writes the new connection into every running lane's row. A new lane is a new row, which is compared. A lane that ended meanwhile is found again by the next list of agents (reservations.ts, observe); only its closing time is lost.",
-  launches: "Each start marks the launches it finds, and the update's own check adds one. A new lane also has a row in lane_attempts.",
-});
-
-const EXCLUSIONS: Readonly<Partial<Record<Store["name"], Readonly<Record<string, string>>>>> = {
-  "tracked-work": TRACKED_WORK_REFRESH_EXCLUSIONS, "operator-asks": OPERATOR_ASKS_EXCLUSIONS,
-  "director-inbox": DIRECTOR_INBOX_EXCLUSIONS, "lane-attempts": LANE_ATTEMPTS_EXCLUSIONS,
-};
 
 function storesFor(fleetStatePath: string, includesRulings: boolean): readonly Store[] {
   return [
@@ -145,12 +131,12 @@ export async function backupStores(fleetStatePath: string, folder: string, outpu
   });
 }
 
-export function removeLeftover(path: string, output: Output): void {
+function removeLeftover(path: string, output: Output): void {
   try { rmSync(path, { force: true }); } catch (error) { output.warn(`Could not remove ${path}: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
-/** Moves each live file aside, then the staged copy in unless the file goes; any failure puts every move back. Returns the originals to delete. */
-export async function swapStagedIn(stores: readonly Readonly<{ livePath: string; goes?: boolean }>[], renamer: Renamer): Promise<readonly string[]> {
+/** Moves each live file aside, then the staged copy in; any failure puts every move back. Returns the originals to delete. */
+async function swapStagedIn(stores: readonly Store[], renamer: Renamer): Promise<readonly string[]> {
   const moves: { from: string; to: string }[] = [];
   const originals: string[] = [];
   const move = async (from: string, to: string): Promise<void> => { await renamer.renameTemporaryDocument(from, to); moves.push({ from, to }); };
@@ -161,7 +147,7 @@ export async function swapStagedIn(stores: readonly Readonly<{ livePath: string;
         await move(path, `${path}${ORIGINAL_SUFFIX}`);
         originals.push(`${path}${ORIGINAL_SUFFIX}`);
       }
-      if (store.goes !== true) await move(stagedPath(store), store.livePath);
+      await move(stagedPath(store), store.livePath);
     }
   } catch (error) {
     const stuck: string[] = [];
@@ -174,18 +160,6 @@ export async function swapStagedIn(stores: readonly Readonly<{ livePath: string;
   return originals;
 }
 
-/** Finishes what a killed swap left: a file still under its aside name goes back, and one already replaced loses its original. */
-export async function settleStoppedSwap(livePath: string, renamer: Renamer): Promise<void> {
-  const replaced = existsSync(livePath);
-  // The side files go first: with the main file back, a second run would take them for leftovers.
-  for (const path of [...SIDE_SUFFIXES.map((suffix) => `${livePath}${suffix}`), livePath]) {
-    const original = `${path}${ORIGINAL_SUFFIX}`;
-    if (!existsSync(original)) continue;
-    if (replaced) rmSync(original);
-    else await renamer.renameTemporaryDocument(original, path);
-  }
-}
-
 function copyLiveDatabase(from: string, to: string): void {
   copyFileSync(from, to);
   for (const suffix of SIDE_SUFFIXES) {
@@ -194,7 +168,7 @@ function copyLiveDatabase(from: string, to: string): void {
   }
 }
 
-export function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
+function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
   const rows = database.prepare(`SELECT name, sql FROM ${schema}.sqlite_schema WHERE type = 'table' ORDER BY name`).all();
   return new Map(rows.map(({ name, sql }) => [String(name), String(sql)]));
 }
@@ -226,8 +200,6 @@ function migrateBackup(store: Store, savedPath: string, scratchState: string, ba
   switch (store.name) {
     case "operator-asks": openAsks(savedPath).close(); return;
     case "operator-rulings": openOperatorRulings(scratchState).close(); return;
-    case "director-inbox": openInbox(savedPath).close(); return;
-    case "lane-attempts": upgradeLaneAttempts(savedPath); return;
     case "tracked-work": {
       if (backupVersion >= liveVersion) return;
       const migrated = TrackedWorkStore.open(savedPath);
@@ -268,9 +240,7 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   const live = new DatabaseSync(livePath, { readOnly: true });
   try {
     const liveVersion = checkedVersion(live, livePath);
-    // Reading an inbox creates it, so only rows count.
-    if (!backedUp) return [...tableDefinitions(live, "main").keys()].find((table) => !Object.hasOwn(EXCLUSIONS[store.name] ?? {}, table)
-      && live.prepare(`SELECT 1 FROM "${table.replaceAll('"', '""')}" LIMIT 1`).get() !== undefined);
+    if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
     const scratchState = join(scratch, "saved");
     const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
     // Compare the standalone backup file that the restore will install.
@@ -280,15 +250,17 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     // The sidecar may have stopped before opening its unversioned operator stores.
     if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion) === undefined) return undefined;
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
-    return compareSaved(live, savedPath, liveVersion, EXCLUSIONS[store.name]);
+    const exclusions = store.name === "tracked-work" ? TRACKED_WORK_REFRESH_EXCLUSIONS
+      : store.name === "operator-asks" ? OPERATOR_ASKS_EXCLUSIONS : undefined;
+    return compareSaved(live, savedPath, liveVersion, exclusions);
   } finally { live.close(); }
 }
 
-export function checkUnchanged(stores: readonly Store[], folder: string, output: Output, copies = new Map<string, RestoreCopy>()): number {
+function checkUnchanged(stores: readonly Store[], folder: string, includesRulings: boolean, output: Output, copies: Map<string, RestoreCopy>): number {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-restore-"));
   try {
     for (const store of stores) {
-      const backedUp = existsSync(join(folder, store.name));
+      const backedUp = store.name !== "operator-rulings" || includesRulings;
       let table: string | undefined;
       try { table = compareStore(store, folder, scratch, copies, backedUp); }
       catch (error) {
@@ -322,7 +294,7 @@ export async function restoreStores(
   if (!ifUnchanged) for (const store of stores) saved.set(store.name, { backup: seen(join(folder, store.name)) });
   return whileSidecarStopped(fleetStatePath, output, async () => {
     if (ifUnchanged) {
-      const checked = checkUnchanged(storesFor(fleetStatePath, true), folder, output, saved);
+      const checked = checkUnchanged(storesFor(fleetStatePath, true), folder, includesRulings, output, saved);
       if (checked !== 0) return checked;
     }
     const receipts: string[] = [];
