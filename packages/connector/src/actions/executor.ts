@@ -4796,7 +4796,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    // Only for such a switch does a missing route mean the own login, never a route configured since its save.
+    // Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
     if (local?.ownLogin === true && this.switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;

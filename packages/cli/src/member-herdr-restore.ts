@@ -339,7 +339,7 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         for (const agent of pending) {
           const entry = entryFor(agent);
           // Herdr's list can be left from before the restart, so the connector must also have dropped the agent.
-          // An open switch's row also stands for an agent that runs.
+          // A running agent with an open switch has a row too.
           if (result?.state === "listed" && (entry === undefined || entry.reason === "switch open") && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
           else if (entry !== undefined && !STILL_GOING.has(entry.reason)) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
           else still.push(agent);
