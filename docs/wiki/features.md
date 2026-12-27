@@ -483,7 +483,8 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 ## Usage and Fleet Health
 
 - **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets. Under an account's name it says **Needs sign-in**, **Access
+  much is used, and when each resets. With no shared account set up, the page reads
+  **No shared accounts in use**. Under an account's name it says **Needs sign-in**, **Access
   refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
   the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
   is working until its next refused request.
@@ -498,7 +499,7 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   manage keys**, **Key left:** with a removed machine's name, or **No key:** with a machine that has
   no working key; select the line to read why. **Keys not checked** means that the host has not
   checked them.
-- Under **Members**, each machine lists its seats. A **Claude Code lane** or **Codex lane** seat
+- The host machine stands under **Host**, any other under **Members**. Each lists its seats. A **Claude Code lane** or **Codex lane** seat
   shows the CLI version, launch policy, auth mode and local sign-in. A review seat
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
   review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a
