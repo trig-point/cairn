@@ -3,8 +3,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
-import { hostStandingProblem, readAnnouncedRole, readHostRefusal, readHostStanding, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
+import { hostStandingProblem, readAnnouncedRole, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
 const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> = {}): HostRecordEntry =>
@@ -117,7 +118,7 @@ void test("a home folder behind a link is read, and a linked state folder is not
   const linkedHome = `${environment.HOME}-link`;
   await symlink(environment.HOME, linkedHome, "junction");
   context.after(() => rm(linkedHome, { force: true }));
-  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1 });
+  assert.deepEqual(await readHostStanding({ HOME: linkedHome }, "this"), { kind: "host", number: 1, at: AT });
   const folder = join(environment.HOME, ".local", "state", "cairn");
   await rename(folder, `${folder}-moved`);
   await symlink(`${folder}-moved`, folder, "junction");
@@ -198,6 +199,98 @@ void test("a second move is refused by the running one's name while either role 
     const move = recordOpenMove({ ...MOVE, ...number === undefined ? {} : { number } }, environment);
     await (refused === undefined ? move : assert.rejects(move, { message: refused }));
     assert.equal((await entriesIn(recordPath)).length, refused === undefined ? 3 : 2, `${running.role} ${running.outcome}`);
+  }
+});
+
+void test("no move of a role starts while an admitted machine knows a newer yes than this host's record", async (context) => {
+  const gateways = (number: number, name: string, rest: Partial<HostRecordEntry> = {}) => entry(number, name, { role: "gateways", ...rest });
+  const known = (nodeId: string, number: number, name: string) => ({ nodeId, credentialGeneration: 1, build: "build", roles: [{ role: "gateways", number, machine: name }] });
+  const own = [entry(1, "this"), gateways(3, "gw-a")];
+  const rows: ReadonlyArray<Readonly<{ name: string; entries?: HostRecordEntry[]; machines?: object[]; refusal?: string }>> = [
+    { name: "nothing on either side" },
+    { name: "a machine that knows no number", entries: own, machines: [{ nodeId: "one", credentialGeneration: 1, build: "build" }] },
+    { name: "lower", entries: own, machines: [known("one", 2, "gw-b")] },
+    { name: "equal", entries: own, machines: [known("one", 3, "gw-a")] },
+    { name: "higher, and the highest is named", entries: own, machines: [known("one", 4, "gw-b"), known("two", 5, "gw-c"), known("three", 3, "gw-a")],
+      refusal: "two knows gw-c for gateways (number 5); this host's record has gw-a (number 3)." },
+    { name: "equal for another machine", entries: own, machines: [known("one", 3, "gw-b")],
+      refusal: "one knows gw-b for gateways (number 3); this host's record has gw-a (number 3)." },
+    { name: "an open yes is not this host's number yet", entries: [...own, gateways(4, "gw-b", { outcome: "open" })], machines: [known("one", 4, "gw-b")],
+      refusal: "one knows gw-b for gateways (number 4); this host's record has gw-a (number 3)." },
+    { name: "a record without the role", entries: [entry(1, "this")], machines: [known("one", 1, "gw-a")],
+      refusal: "one knows gw-a for gateways (number 1); this host's record has no entry." },
+    { name: "the operator's entry from the guide, one number higher, for the machine that runs the gateways", entries: [...own, gateways(6, "gw-a", { how: "terminal" })],
+      machines: [known("one", 5, "gw-b"), known("two", 4, "gw-c")] },
+    { name: "the record has caught up", entries: [...own, gateways(5, "gw-c")], machines: [known("one", 5, "gw-c")] },
+  ];
+  for (const row of rows) {
+    const { environment, recordPath, save } = await machine(context);
+    const statePath = resolveFleetStatePath(undefined, environment);
+    if (row.entries !== undefined) await save(recordPath, { version: 1, entries: row.entries });
+    if (row.machines !== undefined) await save(resolveMachineReportsPath(statePath), { machines: row.machines });
+    assert.equal(await readMoveRefusal("gateways", statePath, environment), row.refusal, row.name);
+    assert.equal(await readMoveRefusal("host", statePath, environment), undefined, `${row.name}: the other role`);
+  }
+});
+
+/** What the guide has a person do in host-record.json (troubleshooting.md, "No move can start" and "This machine stopped as host"). */
+function followGuide(entries: readonly HostRecordEntry[], role: HostRecordEntry["role"], said: Readonly<{ number: number; previousMachine: string | null }>, machineNow: string): HostRecordEntry[] {
+  const last = entries.findLast((one) => one.role === role);
+  const settled = entries.map((one) => one === last && (one.outcome === "open" || one.outcome === "started") ? { ...one, outcome: "went-back" as const } : one);
+  const number = Math.max(said.number, ...entries.filter((one) => one.role === role).map((one) => one.number)) + 1;
+  return [...settled, entry(number, machineNow, { role, previousMachine: said.previousMachine, how: "terminal" })];
+}
+const RECORD_ENDS: ReadonlyArray<Readonly<{ end: string; last: readonly (readonly [number, string, HostRecordEntry["outcome"]])[]; number: number }>> = [
+  { end: "none", last: [], number: 6 },
+  { end: "done", last: [[3, "studio", "done"]], number: 6 },
+  { end: "open", last: [[3, "studio", "done"], [4, "mini", "open"]], number: 6 },
+  { end: "open, with a higher number than the message", last: [[3, "studio", "done"], [7, "mini", "open"]], number: 8 },
+  { end: "started", last: [[3, "studio", "done"], [4, "mini", "started"]], number: 6 },
+];
+
+void test("the guide's steps end the refusal of a gateways move, whatever the old copy of the record ends with", async (context) => {
+  for (const { end, last, number } of RECORD_ENDS) for (const machineNow of ["mini", "studio"]) {
+    const { environment, recordPath, save } = await machine(context);
+    const statePath = resolveFleetStatePath(undefined, environment);
+    const entries = [entry(1, "this"), ...last.map(([count, name, outcome]) => entry(count, name, { role: "gateways", outcome }))];
+    if (last.length > 0) await save(recordPath, { version: 1, entries });
+    else await recordFirstHost("this", environment);
+    await save(resolveMachineReportsPath(statePath), { machines: [{ nodeId: "laptop", credentialGeneration: 1, build: "build", roles: [{ role: "gateways", number: 5, machine: "mini" }] }] });
+    const message = await readMoveRefusal("gateways", statePath, environment);
+    const [, said, previousMachine = null] = /^laptop knows mini for gateways \(number (\d+)\); this host's record has (?:no entry|(\w+) \(number \d+\))\.$/u.exec(message ?? "") ?? [];
+    assert.ok(said, `${end}: ${message}`);
+
+    await save(recordPath, { version: 1, entries: followGuide(entries, "gateways", { number: Number(said), previousMachine }, machineNow) });
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number: 1, at: AT }, end);
+    assert.equal(await readMoveRefusal("gateways", statePath, environment), undefined, end);
+    assert.deepEqual(await readAnnouncedRole("gateways", environment), { role: "gateways", number, machine: machineNow }, end);
+    const next = await recordOpenMove({ ...MOVE, role: "gateways", machine: "next", previousMachine: machineNow }, environment);
+    assert.equal(next.number, number + 1, end);
+  }
+});
+
+void test("the guide's steps let a stopped host start again, whatever its record ends with", async (context) => {
+  for (const { end, last, number } of RECORD_ENDS) {
+    const { environment, recordPath, faultPath, save } = await machine(context);
+    const entries = last.map(([count, name, outcome]) => entry(count, name, { outcome }));
+    await save(faultPath, { version: 1, machine: "other", number: 5, at: AT });
+    if (last.length > 0) await save(recordPath, { version: 1, entries });
+    assert.notEqual((await readHostStanding(environment, "this")).kind, "host", end);
+    await save(recordPath, { version: 1, entries: followGuide(entries, "host", { number: 5, previousMachine: "other" }, "this") });
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number, at: AT }, end);
+    assert.equal((await recordOpenMove(MOVE, environment)).number, number + 1, end);
+  }
+});
+
+void test("a move is refused with the path while the record or the machine reports can't be read", async (context) => {
+  for (const damaged of ["record", "reports"] as const) for (const text of ["{", JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", credentialGeneration: 1, build: "build", roles: [{}] }] }),
+    JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", credentialGeneration: 1, roles: [{ role: "gateways", number: 1, machine: "gw-a" }] }] }),
+    JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", build: "build", roles: [{ role: "gateways", number: 1, machine: "gw-a" }] }] })]) {
+    const { environment, recordPath, save } = await machine(context);
+    const statePath = resolveFleetStatePath(undefined, environment);
+    const path = damaged === "record" ? recordPath : resolveMachineReportsPath(statePath);
+    await save(path, text);
+    assert.ok((await readMoveRefusal("gateways", statePath, environment))?.startsWith(`Can't read ${path}: `), `${damaged} ${text}`);
   }
 });
 

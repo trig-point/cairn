@@ -27,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -318,7 +318,7 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
 	for (const [reply, text, isError] of [
 		[startups({kind: "open", asks: [ask]}), JSON.stringify([ask]), false],
-		[startups({kind: "open", asks: []}), "No start-up ask is open.", false],
+		[startups({kind: "open", asks: []}), "No start-up, stopped-host or gateway ask is open.", false],
 		[startups({kind: "error", code: "not-the-director"}), "[not-the-director] This session is not the named director.", true],
 		[startups({kind: "error", code: "unavailable"}), "[asks-unavailable] The host could not read its asks.", true],
 		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, "[host-too-old] Update Cairn on the host to use this tool.", true],
@@ -723,4 +723,28 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director role set lane-one` instead.", isError: true});
 	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("director_crew_set sends the caller's pane and the crew's name, and a Mac host's shared process names the CLI command", async context => {
+	const sidecar = await host(context, commandPlane({type: ["director", "crew", "result"].join("."), outcome: "done"}, []));
+	const request = {name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}};
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(request), {text: "Crew added.", isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
+		{type: "director.crew.request", paneId: PANE, operation: {action: "add", crew: "crew-orch"}});
+	const connected = sidecar.connections.length;
+	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director crew add crew-orch` instead.", isError: true});
+	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("director_crew_set reports a refusal as an error with its reason, and names an add that changed nothing", async context => {
+	for (const [outcome, reason, text] of [
+		["refused", "the operator took this crew off the list", "refused: the operator took this crew off the list"],
+		["done", "already on the list", "already on the list"],
+	] as const) {
+		const sidecar = await host(context, commandPlane({type: ["director", "crew", "result"].join("."), outcome, reason}, []));
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
+	}
 });

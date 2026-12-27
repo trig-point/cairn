@@ -6,6 +6,7 @@ export {SERVER_VERSION} from "./write.ts";
 export {isKnowledgePath} from "./inbox/knowledge-path.ts";
 export type {CorpusWriteToolName, ForwardOutcome, ForwardWrite, ForwardedWrite} from "./write-forwarding.ts";
 export { createBootstrapTemplate, assertBootstrapFiles, type BootstrapFile, type BootstrapTemplate } from "./bootstrap-template.ts";
+export { SNAPSHOT_MARKER_FILENAME } from "./corpus-freshness.ts";
 export { assertCorpusHost, assertCorpusRootIdentity } from "./corpus-write-guard.ts";
 export { chunkForSearch, renderChunkHeader, SEARCH_CHUNKER_VERSION, type CharRange, type SearchChunk, type SearchChunkInput, type SearchChunkResult, type TokenCounter } from "./search-chunks.ts";
 export { hashRenderedChunk, openSearchStoreReader, openSearchStoreWriter, searchIndexIdentityDigest, GenerationBuild, SEARCH_STORE_SCHEMA_VERSION, SearchStoreError, SearchStoreReader, SearchStoreWriter, type CleanupResult, type GenerationInfo, type KeywordRow, type PublishedState, type PublishResult, type PutVectorsResult, type SearchDocumentFields, type SearchDocumentInput, type SearchIndexIdentity, type SearchStoreErrorCode, type SearchVectorAdapter, type VectorCoverage, type VectorEntry } from "./search-store.ts";
