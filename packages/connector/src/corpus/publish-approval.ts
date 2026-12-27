@@ -319,7 +319,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
           // The writer will not touch a file others can change. Removing it is safe: no policy means "approval required".
           assertCurrent();
           rmSync(destination);
-          current = { kind: "missing" };
+          current = { kind: "missing", approvalRequired: true };
           return undefined;
         });
       assertCurrent();
