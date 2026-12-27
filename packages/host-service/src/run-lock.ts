@@ -126,9 +126,10 @@ export async function readRunLockHolder(lockPath: string): Promise<InstallLockHo
   return nameOf(readHolder(await import("node:sqlite"), installLockDiagnosticPaths(lockPath), true));
 }
 
-/** The present holder's `acquisitionId`. Undefined when nobody holds the lock, including when a dead holder left its file. */
-export async function readRunLockAcquisition(lockPath: string): Promise<string | undefined> {
-  return readHolder(await import("node:sqlite"), installLockDiagnosticPaths(lockPath), true)?.acquisitionId;
+/** The present holder's `acquisitionId` if it took the lock for `command`. Undefined for a dead holder that left its file. */
+export async function readRunLockAcquisition(lockPath: string, command: string): Promise<string | undefined> {
+  const held = readHolder(await import("node:sqlite"), installLockDiagnosticPaths(lockPath), true);
+  return held?.command === command ? held.acquisitionId : undefined;
 }
 
 const nameOf = (held: HeldBy | undefined): InstallLockHolder | undefined => held && { pid: held.pid, command: held.command, acquiredAt: held.acquiredAt };

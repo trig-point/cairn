@@ -20,7 +20,8 @@
   --fleet-rail-needs-tint: color-mix(in srgb, var(--color-needs-human) 9%, var(--color-surface));
 }
 
-.fleet-rail .name {
+/* .fleet-rail-scope gives a group head drawn outside the fleet rail the same text and sizes. */
+:is(.fleet-rail, .fleet-rail-scope) .name {
   font-weight: 600;
 }
 
@@ -96,12 +97,13 @@
   color: var(--color-caution);
 }
 
-.fleet-rail .sel .name {
+:is(.fleet-rail, .fleet-rail-scope) .sel .name {
   color: var(--color-accent);
 }
 
 /* The gap before a name holds the dot and the role's symbol; the arrow's button gives up the room. */
-.fleet-rail {
+.fleet-rail,
+.fleet-rail-scope {
   --fleet-rail-dot-size: var(--spacing-2);
   --fleet-rail-mark-space: 1px;
   --fleet-rail-selection-bar: 2px;
@@ -111,7 +113,8 @@
 }
 
 @media (pointer: coarse) {
-  .fleet-rail {
+  .fleet-rail,
+  .fleet-rail-scope {
     --fleet-rail-toggle-size: var(--fleet-rail-control-size);
   }
 }

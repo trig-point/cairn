@@ -24,6 +24,9 @@ void test("a hello without a system keeps the saved one, and the build follows t
   reports.record(NODE, 1, { build: "build-1" });
   assert.deepEqual(reports.read(NODE), { build: "build-1" }, "a machine that reports no system has none");
   reports.record(NODE, 1, { os: "linux", build: "build-1" });
+  reports.record(NODE, 1, { build: "build-1", updateNeedsPassword: true });
+  await reports.written();
+  assert.deepEqual(open().read(NODE), { os: "linux", build: "build-1", updateNeedsPassword: true });
   reports.record(NODE, 1, { build: "not-reported" });
   await reports.written();
   assert.deepEqual(open().read(NODE), { os: "linux", build: "not-reported" });
@@ -184,13 +187,13 @@ void test("a machine's first roles since a start are saved once with that start,
   };
   const first = open("start-1");
   first.record(NODE, 1, { build: "build-1" });
-  assert.equal(await stored(first), undefined, "a hello without roles counted as a report");
+  assert.equal(await stored(first), undefined, "a hello without roles is no report");
   assert.equal(first.recordRoles(NODE, []), false, "no number is not a higher one");
-  assert.equal(await stored(first), "start-1", "a machine that knows no number did not count");
+  assert.equal(await stored(first), "start-1", "a machine that knows no number counts");
   rmSync(path);
   for (let beat = 0; beat < 3; beat += 1) first.recordRoles(NODE, []);
   await first.written();
-  assert.equal(existsSync(path), false, "a heartbeat with nothing new was saved");
+  assert.equal(existsSync(path), false, "a heartbeat with nothing new writes nothing");
   first.recordRoles(NODE, roles);
   assert.equal(await stored(first), "start-1");
 
@@ -201,16 +204,18 @@ void test("a machine's first roles since a start are saved once with that start,
   await second.written();
   rmSync(state);
   renameSync(join(root, "aside"), state);
-  assert.equal(await stored(second), "start-1", "the save did not fail");
-  second.recordRoles(NODE, roles);
-  assert.equal(await stored(second), "start-2", "the next heartbeat did not repeat the failed save");
+  assert.equal(await stored(second), "start-1", "the blocked save leaves the earlier start");
+  assert.equal(second.recordRoles(NODE, []), false);
+  assert.equal(await stored(second), "start-2", "the next heartbeat repeats the failed save");
+  const { machines } = JSON.parse(readFileSync(path, "utf8")) as { machines: { roles?: unknown }[] };
+  assert.deepEqual(machines[0]?.roles, roles, "an empty list keeps the known number");
   admitted.set(NODE, 2);
   second.record(NODE, 2, { build: "build-1" });
-  assert.equal(await stored(second), undefined, "a rejoined machine kept its report");
+  assert.equal(await stored(second), undefined, "a rejoined machine has not reported");
 
   const unnamed = open();
   unnamed.recordRoles(NODE, roles);
-  assert.equal(await stored(unnamed), undefined, "a report without a saved start counted");
+  assert.equal(await stored(unnamed), undefined, "without a saved start no report counts");
 });
 
 void test("the connector protocol a machine reported stays through a restart and a report without it", async (context) => {

@@ -3,7 +3,7 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { compareRoleNumber, recordedRolesOf, reportedOs, type MachineOs, type RecordedRole, type RoleReport } from "@cairn/contract/fleet";
 
 /** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
-export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; connectorProtocol?: number | undefined }>;
+export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; connectorProtocol?: number | undefined; updateNeedsPassword?: true | undefined }>;
 export type MachineReportsOptions = Readonly<{
   path: string;
   /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
@@ -20,12 +20,12 @@ type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: numb
   reportedStart?: string }>;
 
 function rowOf(value: unknown): Row {
-  const { nodeId, credentialGeneration, os, build, connectorProtocol, roles, reportedStart } = value as Record<string, unknown>;
+  const { nodeId, credentialGeneration, os, build, connectorProtocol, updateNeedsPassword, roles, reportedStart } = value as Record<string, unknown>;
   const known = recordedRolesOf(roles);
   if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string" || (roles !== undefined && known === undefined)
     || (reportedStart !== undefined && typeof reportedStart !== "string")) throw new Error("unknown format");
-  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(typeof connectorProtocol === "number" ? { connectorProtocol } : {}), ...(known === undefined ? {} : { roles: known }),
-    ...(reportedStart === undefined ? {} : { reportedStart }) };
+  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(typeof connectorProtocol === "number" ? { connectorProtocol } : {}),
+    ...(updateNeedsPassword === true ? { updateNeedsPassword } : {}), ...(known === undefined ? {} : { roles: known }), ...(reportedStart === undefined ? {} : { reportedStart }) };
 }
 
 /** The higher number for each role, with its machine. The newest report of an equal number names the machine. */
@@ -63,8 +63,9 @@ export class MachineReports {
   public read(nodeId: string): MachineReport | undefined {
     const row = this.#admitted(nodeId);
     if (row === undefined) return undefined;
-    const { os, build, connectorProtocol } = row;
-    return { ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }) };
+    const { os, build, connectorProtocol, updateNeedsPassword } = row;
+    return { ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }),
+      ...(updateNeedsPassword === undefined ? {} : { updateNeedsPassword }) };
   }
 
   #admitted(nodeId: string): Row | undefined {
@@ -77,11 +78,14 @@ export class MachineReports {
     if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return false;
     const known = this.#admitted(nodeId);
     const os = report.os ?? known?.os;
-    const { build } = report;
+    const { build, updateNeedsPassword } = report;
     const connectorProtocol = report.connectorProtocol ?? known?.connectorProtocol;
-    const changed = known === undefined || known.os !== os || known.build !== build || known.connectorProtocol !== connectorProtocol;
+    const changed = known === undefined || known.os !== os || known.build !== build || known.connectorProtocol !== connectorProtocol
+      || known.updateNeedsPassword !== updateNeedsPassword;
     if (!changed && !this.#unsaved) return false;
-    this.#rows.set(nodeId, { ...known, nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }) });
+    // The password note is set even when it is gone, so an earlier one doesn't stay.
+    this.#rows.set(nodeId, { ...known, nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build,
+      ...(connectorProtocol === undefined ? {} : { connectorProtocol }), updateNeedsPassword });
     this.#save();
     return changed;
   }

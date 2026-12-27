@@ -527,7 +527,7 @@ void test("after a restart of the host nobody has reported until a machine conne
     try {
       assert.equal(said.filter((line) => line.startsWith(`This start could not be saved in ${holderPath}`)).length, 1);
       const reading = await reported();
-      assert.ok(typeof reading === "string" && reading.startsWith(`Can't read ${holderPath}: `));
+      assert.ok(typeof reading === "string" && reading.startsWith(`Can't read ${resolveFleetStateLockPaths(statePath).runLockPath}: `));
     } finally { await third.close(); }
   }));
 

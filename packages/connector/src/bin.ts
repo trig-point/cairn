@@ -22,6 +22,7 @@ import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.ts";
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import { CorpusReader } from "./corpus/reader.ts";
+import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
@@ -127,6 +128,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { updateNeedsPassword } from "./system-service.ts";
 import {
   clearDispatchRosterParent,
   forgetDispatchRosterAgent,
@@ -650,6 +652,7 @@ export async function buildConnector(
       (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
+    updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
     slashCommands,
     stopReviewGateway,
@@ -1237,6 +1240,12 @@ async function runConnector(
       await reviewGateway?.start(localStarting.signal);
       if (stopAnnounced) return;
       connector.start();
+      const { uplinkHostname } = config.tunnel;
+      // Only a host's config names its own public address.
+      if (uplinkHostname !== undefined) {
+        void reportHostFaults({ environment: process.env, nodeId: credential.nodeId, send: roleFaultSender(`wss://${uplinkHostname}`, credential),
+          signal: localStarting.signal, log: writeDiagnostic });
+      }
       if (config.reviewHistory?.dataHostNodeId !== undefined) {
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
@@ -1253,6 +1262,7 @@ async function runConnector(
     writeLine(process.stdout, "dialling the sidecar");
     await stopped;
   } finally {
+    localStarting.abort();
     await shutdown.run();
     stopPipe?.close();
     process.off("SIGINT", interrupt);
