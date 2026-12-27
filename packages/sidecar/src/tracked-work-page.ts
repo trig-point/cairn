@@ -762,18 +762,21 @@ type RowReads = Readonly<{ entries: OutsideEntries; now: number; staleAfterMs: n
 const rowReads = (input: PlanInput, connectionId: string, blockerState: BlockerState): RowReads => ({
   entries: input.outsideTickets?.(connectionId) ?? new Map(), now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId).staleAfterMs, blockerState });
 
-/** The verdict a ticket's row shows, asked with its task when the plan has one. `current` is false when the plan or tickets are not up to date. */
+/** The verdict a ticket's row shows, asked with its task when the plan has one, and why a row that could not be judged was not. */
 function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: StoredSnapshot<"keel"> | null, present: readonly PresentMember[] | null,
   placed: PlacedTickets, answers: OutsideAnswers, from: RowReads | undefined) {
-  const notCurrent = { verdictOf: (): ReadinessVerdict => ({ kind: "not-read", missing: "description" }), whyUnread: (): KeelNotReadReason => "too-old" };
+  const notCurrent = (why: KeelNotReadReason) => ({ verdictOf: (): ReadinessVerdict => ({ kind: "not-read", missing: "description" }), whyUnread: (): KeelNotReadReason => why });
   // A list slice shows no plan row, so it brings nothing to judge one from.
-  if (from === undefined) return notCurrent;
+  if (from === undefined) return notCurrent("never-read");
   const { entries, now, staleAfterMs, blockerState } = from;
   const observation = keelObservation(item, evidence);
   const reads = observation === undefined ? undefined : currentKeelReads({ keel: observation, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
-  if (snapshot === null || present === null || reads?.kind !== "current") {
-    return notCurrent;
+  if (reads?.kind === "unavailable") {
+    // A failed read says more than a second one that is only old.
+    const note = reads.notes.find(({ reason }) => reason === "failed") ?? reads.notes[0]!;
+    return notCurrent(unreadReason(note.reason === "failed" ? note.failure ?? "" : null, note.reason !== "unread"));
   }
+  if (snapshot === null || present === null || reads === undefined) return notCurrent("never-read");
   const { planned } = planTaskStates(snapshot, present, placed, answers.categories);
   const holderIsCurrent = (holder: TrackedItem): boolean => [...placed.tracked.values()]
     .some((held) => held.item.itemId === holder.itemId && isCurrentRead(held.membership, now, staleAfterMs));

@@ -1151,6 +1151,21 @@ void test("CAI-7389: a ticket without a plan task is judged by its own blockers 
   assert.deepEqual(["CAI-1", "CAI-2", "PER-7"].map((ticket) => verdictOf(ticket).kind), ["ready", "held", "not-read"]);
 });
 
+void test("CAI-7389: a failed or limited read of the plan or the tickets is the reason its ready row gives", () => {
+  const plan = planOf(["1.1", "CAI-1"]);
+  const rows = evidence([member("CAI-1", "todo")]);
+  const failed = <Role extends "keel" | "membership">(read: StoredObservation<Role>, failure: string): StoredObservation<Role> =>
+    ({ ...read, latest: { ...read.latest, outcome: "failed", failure } });
+  const cases = [
+    ["the plan's read failed", { ...rows, keel: [failed(plan[0]!, "offline")] }, "failed"],
+    ["the tickets' read hit Linear's hour", { ...rows, keel: plan, membership: [failed(rows.membership[0]!, "hourly-request-budget")] }, "hourly-limit"],
+  ] as const;
+  for (const [name, reads, reason] of cases) {
+    const [shown] = detail(buildTrackedWorkPage(crossInput([{ item: keeled, evidence: reads }]))).keel!.tasks;
+    assert.deepEqual([shown?.state, shown?.notRead], ["not-read", reason], name);
+  }
+});
+
 void test("CAI-7389: a row with more blockers than its line holds is cut after a whole key", () => {
   const keys = Array.from({ length: 30 }, (_slot, index) => `CAI-${100 + index}`);
   const members = [member("CAI-1", "todo", keys.map(blockedByLink)), ...keys.map((key) => member(key, "todo"))];

@@ -2691,6 +2691,52 @@ void test("CAI-7389: a signalled read reads the plan too only when it would leav
   await run.refresher.stop();
 });
 
+void test("CAI-7389: a slow plan read after a signal does not hold up the next one", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, intervalMs: 60 * MINUTE, status: () => Promise.resolve(statusReply("PENDING", false, "a".repeat(40), "CLOSED")) });
+  const { signals, signal, waiting } = signalStore(() => NOW);
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const planReads = run.keel.asked.length;
+  let answer = (_reply: Response): void => assert.fail("no plan read is waiting");
+  const held = new Promise<Response>((resolve) => { answer = resolve; });
+  run.keel.reply = () => held as unknown as Response;
+  /** True once the signal is settled; the held plan read keeps the refresher from ever being idle. */
+  const served = async (minute: number) => {
+    signal("project-1", ["active"]);
+    run.fireDue(minute - 1);
+    run.refresher.readSignals(signals);
+    // A timer armed while another one runs is due at once, so each turn fires again.
+    for (let turn = 0; turn < 200 && waiting().length > 0; turn += 1) {
+      run.fireDue(minute);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return waiting().length === 0;
+  };
+  assert.equal(await served(16), true, "the first signal");
+  assert.equal(await served(20), true, "the next signal, while the plan is still being read");
+  answer(Response.json(keelReply(blob())));
+  run.keel.reply = () => Response.json(keelReply(blob()));
+  await run.refresher.idle();
+  assert.equal(run.keel.asked.length - planReads, 1, "one plan read at a time");
+  await run.refresher.stop();
+});
+
+void test("CAI-7389: a follow-up that reads the tickets again reads a plan they left behind", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE, intervalMs: 16 * MINUTE });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  run.membership.fail = true;
+  run.keel.reply = () => new Response(null, { status: 503 });
+  await run.poll(16);
+  run.membership.fail = false;
+  run.keel.reply = () => Response.json(keelReply(blob()));
+  const planReads = run.keel.asked.length;
+  run.fireDue(18);
+  await run.refresher.idle();
+  assert.equal(run.keel.asked.length - planReads, 1);
+  await run.refresher.stop();
+});
+
 void test("a named ticket's links refused for budget keep the signal, and links Linear answered with an error do not", async () => {
   for (const [reason, left] of [["rate-limited", ["project-1"]], ["unreachable", []]] as const) {
     const run = mergeSetup({ status: () => Promise.resolve(statusReply("PENDING")) });

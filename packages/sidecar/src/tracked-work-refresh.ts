@@ -182,6 +182,8 @@ export class TrackedWorkRefresher {
   readonly #mergeFailures = new Map<string, number>();
   readonly #notices: KeelNotices | undefined;
   readonly #waits: ReadyWaits | undefined;
+  /** The items whose plan is being read after a read of their tickets alone. */
+  readonly #catchingUp = new Set<string>();
   /** The last pass started by a list of lanes; the next one runs after it. */
   #lanePass: Promise<void> = Promise.resolve();
   #lanePassQueued = false;
@@ -687,6 +689,7 @@ export class TrackedWorkRefresher {
         const read = await this.#readMembership(item, signal, this.#quota?.headroom() ?? undefined);
         if (read !== undefined) this.#log(item.projectRef, read.outcome, read.cost);
         if (read?.stored && driver !== undefined && this.#merges !== undefined) await this.#readOpenLinks(item, driver, signal);
+        if (read?.stored) this.#catchUpPlan(item);
       });
       // One batch is one budgeted read; only its keys are charged, so members past one batch wait for the next follow-up.
       const batch = this.#linksBlocked(item) ? [] : named("links").slice(0, LIGHT_BATCH);
@@ -742,8 +745,6 @@ export class TrackedWorkRefresher {
           if (driver !== undefined && stored) {
             cost = addCost(cost, await this.#readLinks(ref, driver, item.itemId, signal, { ids: named, refusal: undefined }));
             if (this.#merges !== undefined) cost = addCost(cost, await this.#readOpenLinks(item, driver, signal, false, named));
-            // Tickets read this much after the plan make the whole plan unusable until the next poll.
-            if (this.#keelBehind(item)) await this.#readKeel(item, signal);
           }
           this.#log(ref, membership.outcome, cost, ", started by a webhook signal");
         }
@@ -751,6 +752,7 @@ export class TrackedWorkRefresher {
       } finally {
         this.#signalAfter = this.#now().getTime() + cost.requests * SIGNAL_REQUEST_PACE_MS;
       }
+      this.#catchUpPlan(item);
       this.#evaluate(item.itemId);
     });
   }
@@ -919,6 +921,17 @@ export class TrackedWorkRefresher {
       }
     }
     return spent;
+  }
+
+  /**
+   * Tickets read long after the plan make the whole plan unusable until the next poll, so a read of the tickets alone
+   * asks for the plan too. It runs beside the item's reads, so GitHub's queue holds up no signal.
+   */
+  #catchUpPlan(item: TrackedItem): void {
+    const { itemId } = item;
+    if (this.#catchingUp.has(itemId) || !this.#keelBehind(item)) return;
+    this.#catchingUp.add(itemId);
+    this.#spawn(this.#readKeel(item, this.#shutdown.signal).then(() => this.#evaluate(itemId)).finally(() => this.#catchingUp.delete(itemId)));
   }
 
   /** Whether the last accepted plan is now too far behind the tickets for `currentKeelReads`. */
