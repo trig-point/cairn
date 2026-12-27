@@ -1236,7 +1236,7 @@ void test("readiness failure retains timestamped desktop and pane samples", asyn
 });
 
 type GuestCall = { command: string[]; input: unknown; timeoutMs: number | undefined };
-const GUEST_AGENTS = { codex: "/opt/agents/bin/codex", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
+const GUEST_AGENTS = { agent: "codex" as const, codex: "/opt/agents/bin/codex", provision: [["/usr/bin/brew", "install", "jq"], ["npm", "install", "old-codex"]] };
 const CODEX_INSTALL = ["npm", "install", "--global", "--ignore-scripts", "--prefix", "/opt/agents", `@openai/codex@${MANAGED_CODEX_VERSION}`];
 
 /** Each command takes a minute; the one whose name holds `failing` ends as `ended` says. */
@@ -1261,6 +1261,22 @@ void test("a guest gets Cairn's Codex over the one it was provisioned with, then
   assert.deepEqual(calls.map(({ input }) => input), [undefined, undefined, undefined, `${STAND_IN_TOKEN}\n`, undefined]);
   assert.deepEqual(calls.map(({ timeoutMs }) => timeoutMs), [14, 13, 12, 11, 10].map(minutes => minutes * 60_000));
   assert.match(calls[4]!.command.join(" "), /^\/bin\/zsh -lc .*command -v codex.*codex --version/u);
+});
+
+void test("a guest that uses Claude gets the Claude Code a new person gets, over the one it was provisioned with, and its log names the version", async context => {
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  for (const agent of ["both", "claude", "codex"] as const) {
+    const { calls, run, left } = guestCommands();
+    await prepareGuestAgents({ home, ...GUEST_AGENTS, agent }, 1, left, run);
+    const commands = calls.map(({ command }) => command.join(" "));
+    const codex = commands.indexOf(CODEX_INSTALL.join(" "));
+    assert.deepEqual(commands.slice(0, 2), GUEST_AGENTS.provision.map(command => command.join(" ")));
+    assert.equal(codex, agent === "codex" ? 2 : 4);
+    if (agent === "codex") continue;
+    assert.match(commands[2]!, /^\/bin\/bash -c set -o pipefail; curl -fsSL \S+\/install\.sh \| bash$/u);
+    assert.match(commands[3]!, /^\/bin\/zsh -lc .*Claude Code in the login shell.*claude --version/u);
+  }
 });
 
 void test("a guest step that fails, runs out of time or cannot start is named, and nothing runs after it", async context => {
