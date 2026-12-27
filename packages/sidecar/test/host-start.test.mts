@@ -34,8 +34,11 @@ class SteppedClock implements RetryClock {
       this.#changed();
     });
   }
-  async step(milliseconds: number): Promise<void> {
+  async waiting(milliseconds: number): Promise<void> {
     while (!this.#open.has(milliseconds)) await new Promise<void>((resolve) => { this.#changed = resolve; });
+  }
+  async step(milliseconds: number): Promise<void> {
+    await this.waiting(milliseconds);
     this.#open.get(milliseconds)!();
   }
 }
@@ -141,6 +144,8 @@ void test("the question rests while a move is open or its journal is unreadable,
     const answered = started.untilAnswered();
     await clock.step(5_000);
     await clock.step(10_000);
+    // The next wait shows that the loop has read the open journal.
+    await clock.waiting(20_000);
     assert.equal(asked(), 0);
     assert.equal(lines.length, 2);
     await saveProgramRun({ ...run, end: "completed" }, environment);

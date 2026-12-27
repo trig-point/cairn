@@ -55,7 +55,7 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
 }
 
 export async function saveProgramRun(run: ProgramRun, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
-  await writeConfigFileAtomically(resolveProgramRunPath(run.run, environment), `${JSON.stringify(runSchema.parse(run), null, 2)}\n`, { replaceExisting: true }, operations);
+  await writeConfigFileAtomically(resolveProgramRunPath(run.run, environment), `${JSON.stringify(runSchema.parse(run), null, 2)}\n`, { replaceExisting: true, flushFolder: true }, operations);
 }
 
 /** Writes the journal of a new run with every step waiting. An open or unreadable run of the same kind refuses it. */
