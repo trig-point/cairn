@@ -304,7 +304,8 @@ void test("the paid model question passes on its machine's answer, and is unread
 void test("a switch's end goes out as the operator's own act, and its wrap-up prompt reports what became of it", async () => {
   const rig = world();
   const at = { paneId: PANE, terminalId: "terminal", sessionId: "session" };
-  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up");
+  const leg = rig.port.connection(NODE_ID)!;
+  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", leg);
   const prompt = await rig.firstFrame;
   // What the machine must find, so that it refuses to type over anything else.
   assert.partialDeepStrictEqual(prompt.payload,
@@ -312,13 +313,17 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   rig.reply(prompt, { outcome: "ok", result: { accepted: true, submission: "held" } });
   assert.deepEqual(await prompted, { kind: "done", submission: "held" });
   const saved = { id: "switch", permissionMode: "bypass", state: "waiting" } as const;
-  const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" });
+  const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" }, leg);
   assert.equal(rig.sentFrames.length, 2, "the end was sent");
   rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
   assert.deepEqual(await ended, { kind: "done", switch: saved });
-  const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at);
+  const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at, leg);
   const keys = await nextFrame(rig, 3);
   assert.partialDeepStrictEqual(keys, { action: "pane.keys", payload: { expectedTerminalId: "terminal" } });
   rig.reply(keys, { outcome: "refused", reason: { code: "not-found" } });
   assert.deepEqual(await escaped, { kind: "refused", code: "not-found" });
+  // A write meant for another connection is not sent over the current one.
+  assert.deepEqual(await rig.port.switchStep(NODE_ID, CALLER, { step: "cancel", switchId: "switch" }, {}),
+    { kind: "refused", code: "stale-daemon-generation" });
+  assert.equal(rig.sentFrames.length, 3);
 });

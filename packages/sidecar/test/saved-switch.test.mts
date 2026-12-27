@@ -17,7 +17,7 @@ type Refusal = Readonly<{ kind: "refused"; code: string }>;
 
 function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   submission?: "confirmed" | "held" | "unconfirmed"; keyRefusal?: string;
-  saves?: readonly (Answer | AgentSwitch["state"])[]; end?: Answer; operatorGone?: true;
+  saves?: readonly (Answer | AgentSwitch["state"])[]; end?: Answer; cancel?: "refused";
 }> = {}) {
   let agent = {
     terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace", agent: "claude", name: "lane", agent_status: "idle", ...initial,
@@ -37,6 +37,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     refuse: undefined as Refusal | undefined,
     /** What happens while the screen is being read. */
     duringRead: () => {},
+    diagnostics: [] as string[],
   };
   const answer = (id: string): SwitchStep => ({ kind: "done", switch: { id, permissionMode: "bypass", state: seen.state! } });
   const write = <Done,>(name: string, done: Done) => {
@@ -59,7 +60,10 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
         return Promise.resolve(answer(payload.switchId));
       }
       seen.writes.push(payload.step);
-      if (payload.step === "cancel") seen.state = "closed";
+      if (payload.step === "cancel") {
+        if (options.cancel === "refused") return Promise.resolve({ kind: "refused", code: "busy" });
+        seen.state = "closed";
+      }
       if (payload.step === "end") {
         seen.readsAtEnd = seen.reads;
         if (options.end === "refused") return Promise.resolve({ kind: "refused", code: "daemon-refused" });
@@ -89,15 +93,15 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
       observeRawRecords: (_node, listener) => {
         watchers.push(listener as never);
         listener({ record: agent } as never);
-        return () => {};
+        return () => { watchers.splice(watchers.indexOf(listener as never), 1); };
       },
       onAuthoritativeList: (listener) => {
         listed = listener;
-        return () => {};
+        return () => { listed = undefined; };
       },
     },
     paidKeyRefusalFor: () => Promise.resolve(seen.keyRefusal),
-    onDiagnostic: () => {},
+    onDiagnostic: (message) => { seen.diagnostics.push(message); },
     inAgentOrder: async (_node, _session, _occurrence, operation) => await operation(),
     schedule: (callback) => {
       expire = callback;
@@ -105,8 +109,8 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     },
     wrapUpWaitMs: 1,
   });
-  const list = (row: Readonly<{ away?: true; unnamed?: true }> = {}) => listed?.({
-    nodeId: NODE, receivedAt: "2026-12-26T00:00:00.000Z", listed: new Set(), complete: true,
+  const list = (row: Readonly<{ away?: true; unnamed?: true; partial?: true }> = {}) => listed?.({
+    nodeId: NODE, receivedAt: "2026-12-26T00:00:00.000Z", listed: new Set(), complete: row.partial !== true,
     openSwitches: new Set(row.unnamed === true || seen.state === "closed" ? [] : ["switch"]),
     turns: row.away === true ? [] : [{
       terminalId: "terminal", status: agent.agent_status, sessionStatus: agent.claude_session_status,
@@ -117,6 +121,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     seen,
     outcome,
     list,
+    listening: () => watchers.length + (listed === undefined ? 0 : 1),
     expire: () => expire(),
     signOut: () => { operator = false; },
     leave: () => {
@@ -184,17 +189,45 @@ void test("a message still in the box holds the end back, however many lists say
   assert.deepEqual([rig.seen.writes, rig.seen.readsAtEnd], [["prompt", "end"], 5]);
 });
 
-void test("an agent with nothing to say goes only on a list that names a session status other than shell", async () => {
+void test("only two resting lists in a row that read idle end an agent without a message", async () => {
   const quiet = await started(world(QUIET));
+  await next(quiet);
+  assert.deepEqual(quiet.seen.writes, []);
+  await next(quiet, { partial: true });
   assert.deepEqual(quiet.seen.writes, []);
   await next(quiet);
   assert.deepEqual([(await quiet.outcome).kind, quiet.seen.writes], ["end-requested", ["end"]]);
-  for (const unproven of [{ agent_status: "idle" }, SHELL] as const) {
-    const rig = await prompted(unproven);
+  for (const claude_session_status of [undefined, "shell", "unread", "busy"] as const) {
+    const rig = await started(world({ agent_status: "idle", ...(claude_session_status === undefined ? {} : { claude_session_status }) }));
     await next(rig);
-    await next(rig);
-    assert.deepEqual(rig.seen.writes, ["prompt"]);
+    assert.deepEqual(rig.seen.writes, ["prompt"], String(claude_session_status));
   }
+  const once = await started(world(QUIET));
+  await next(once);
+  once.become({ claude_session_status: "busy" });
+  await next(once);
+  assert.deepEqual(once.seen.writes, ["prompt"]);
+});
+
+void test("a turn that ended before the message was written does not count as the message taken", async () => {
+  const rig = await started(world({ agent_status: "working" }));
+  rig.seen.duringRead = () => {
+    rig.seen.duringRead = () => {};
+    rig.become({ agent_status: "idle" });
+  };
+  await next(rig);
+  assert.deepEqual(rig.seen.writes, ["prompt"]);
+  await next(rig);
+  await next(rig);
+  rig.expire();
+  assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("wrap-up-timeout"), ["prompt", "cancel"]]);
+});
+
+void test("a cancel the machine refuses is logged and changes nothing, and a finished run listens to nothing", async () => {
+  const rig = await prompted({ agent_status: "working" }, { cancel: "refused" });
+  rig.expire();
+  assert.deepEqual(await rig.outcome, stoppedBy("wrap-up-timeout"));
+  assert.deepEqual([rig.seen.diagnostics, rig.listening()], [["Could not cancel switch switch: busy"], 0]);
 });
 
 void test("a background command is not ended until the message shows as taken, by its report or by a turn seen between two lists", async () => {
@@ -278,6 +311,7 @@ void test("each question gets one Escape, and text already in the box stops the 
   asked.become({ agent_status: "blocked" });
   await next(asked);
   assert.deepEqual(asked.seen.writes, ["Escape", "Escape"]);
+  assert.deepEqual(asked.seen.diagnostics, Array(2).fill("Sent Escape to decline a question for switch switch"));
   const typing = await started(world({ agent_status: "working" }));
   typing.seen.box = TYPED_BOX;
   await next(typing);
@@ -296,25 +330,18 @@ void test("a switch cancelled in the row stops the run, from the first list that
   assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("switch-closed"), ["prompt"]]);
   const late = await started(world(QUIET));
   late.seen.state = "switched";
+  await next(late);
   late.list();
   assert.deepEqual([await late.outcome, late.seen.writes], [stoppedBy("switch-closed"), ["end"]]);
 });
 
-void test("a refused end is cancelled only when a later list still has the launch", async () => {
-  const alive = await started(world(QUIET, { end: "refused" }));
-  await next(alive);
-  assert.deepEqual(alive.seen.writes, ["end"]);
-  await next(alive);
-  assert.deepEqual([await alive.outcome, alive.seen.writes], [stoppedBy("end-refused", "daemon-refused"), ["end", "cancel"]]);
-  const left = await started(world(QUIET, { end: "refused" }));
-  await next(left);
-  await next(left, { away: true });
-  assert.deepEqual([await left.outcome, left.seen.writes], [stoppedBy("gone"), ["end"]]);
-  const silent = await started(world(QUIET, { end: "refused" }));
-  await next(silent);
-  silent.expire();
-  assert.deepEqual([await silent.outcome, silent.seen.writes], [stoppedBy("end-unconfirmed", "daemon-refused"), ["end"]]);
+void test("a refused end cancels at once, and an end that got no answer leaves the switch saved", async () => {
+  const refused = await started(world(QUIET, { end: "refused" }));
+  await next(refused);
+  await next(refused);
+  assert.deepEqual([await refused.outcome, refused.seen.writes], [stoppedBy("end-refused", "daemon-refused"), ["end", "cancel"]]);
   const unanswered = await started(world(QUIET, { end: "unknown" }));
+  await next(unanswered);
   await next(unanswered);
   assert.deepEqual([await unanswered.outcome, unanswered.seen.writes], [stoppedBy("end-unconfirmed"), ["end"]]);
 });

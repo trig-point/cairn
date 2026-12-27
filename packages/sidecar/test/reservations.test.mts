@@ -1044,8 +1044,7 @@ async function openCloseRig(context: test.TestContext, initialNow: string, seedR
       return { phase: parsed.phase, workingDirectory: parsed.workingDirectory, endedAt: parsed.endedAt };
     } finally { verify.close(); }
   };
-  const reconnect = () => { lifecycle?.open(2); lifecycle?.inventorySession("feed-2"); };
-  return { path, pool, consumer, diagnostics, events, startLane, readFields, reconnect, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
+  return { path, pool, consumer, diagnostics, events, startLane, readFields, setNow: (next: string) => { now = next; }, emit: (event: Parameters<FeedEventListener>[0]) => emit?.(event) };
 }
 
 void test("launch saves folder, agent.gone stamps endedAt, and pre-existing rows without them stay readable", async (context) => {
@@ -1836,21 +1835,11 @@ void test("a damaged saved ticket stops the store from opening", async (context)
   }
 });
 
-void test("an open permission switch keeps its lane's one place while the agent is away, with and without a reconnect", async (context) => {
-  for (const reconnects of [true, false]) {
-    const rig = await openCloseRig(context, "2026-12-26T13:00:00.000Z");
-    const named: string[][] = [];
-    rig.consumer.onAuthoritativeList((list) => named.push([...list.openSwitches ?? []]));
-    rig.startLane("req-switch", "/work/project");
-    if (reconnects) rig.reconnect();
-    rig.emit({ event: "agent.list", agents: [], open_switches: [{ id: "switch", pane_id: binding.paneId, terminal_id: binding.terminalId }] });
-    assert.deepEqual([rig.readFields("req-switch").phase, rig.readFields("req-switch").endedAt], ["live", undefined], String(reconnects));
-    assert.equal(rig.events.filter((message) => message.type === "agent.gone").length, 0);
-    assert.equal(rig.pool.charge(nodeId), 1);
-    assert.deepEqual(rig.pool.listStuckStarts(nodeId), []);
-    assert.deepEqual(named.at(-1), ["switch"]);
-    rig.emit({ event: "agent.list", agents: [] });
-    assert.equal(rig.readFields("req-switch").phase, "done");
-    assert.equal(rig.pool.charge(nodeId), 0);
-  }
+void test("a complete list carries the ids of the open permission switches", async (context) => {
+  const rig = await openCloseRig(context, "2026-12-26T13:00:00.000Z");
+  const named: string[][] = [];
+  rig.consumer.onAuthoritativeList((list) => named.push([...list.openSwitches ?? []]));
+  rig.emit({ event: "agent.list", agents: [], open_switches: [{ id: "switch", pane_id: binding.paneId, terminal_id: binding.terminalId }] });
+  rig.emit({ event: "agent.list", agents: [] });
+  assert.deepEqual(named, [["switch"], []]);
 });

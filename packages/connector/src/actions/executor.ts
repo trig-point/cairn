@@ -4379,18 +4379,12 @@ export class ActionExecutor {
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
     if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
     const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
-    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) {
-      entry.sent = false;
-      return lookedAtMs === undefined ? false : "endLate";
-    }
+    // From the first key on, a Claude that stays now may still leave: never a refusal, and the mark stays.
+    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) throw switchRefusal("endUnconfirmed");
     const outcome = await this.endCapturedProcesses(targets, { deadlineAtMs: hardDeadlineAtMs, connectorPid: process.pid });
     // It may have left by itself meanwhile.
     if (!outcome.ended.includes(target.pid) && !this.processAlive(target.pid)) {
       return this.endLeftBySwitchClaude(entry, targets.filter(({ pid }) => !outcome.ended.includes(pid)), target.pid);
-    }
-    if (outcome.ended.length === 0) {
-      entry.sent = false;
-      return outcome.late === true ? "endLate" : false;
     }
     if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
     const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);

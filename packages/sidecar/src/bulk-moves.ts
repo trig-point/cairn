@@ -204,6 +204,7 @@ export class BulkMoves {
     if (result.kind === "accepted" && !this.store.hasHoldReceipt(result.operationId, result.sourceNodeId)) {
       const inventory = await this.checkInventory(result.operationId, true);
       if (inventory.reason === "switch-open") return { kind: "switch-open" };
+      if (this.store.active(request.sourceNodeId) !== result.operationId) return { kind: "source-unavailable" };
     }
     return result;
   }
@@ -224,6 +225,8 @@ export class BulkMoves {
     }, "bulk-move.hold", { operationId }, { deadline: Deadline.after(this.deadlineMs, () => performance.now()), mutation: true });
     if (outcome.kind === "refused") return { kind: "unknown", reason: "source-unavailable" };
     const { settlement } = await outcome.settled;
+    // A refusal of the first hold means the source holds nothing, so neither does the host.
+    if (settlement.outcome === "refused" && initial) this.store.withdraw(operationId);
     if (settlement.outcome !== "ok") return { kind: "unknown", reason: "source-unavailable" };
     if (settlement.result.operationId !== operationId || this.store.active(source) !== operationId
       || !this.authority.ownsMutation(source, leg, acknowledgedFence, remoteGeneration)) {

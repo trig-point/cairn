@@ -224,26 +224,26 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     return this.#options.authority.controlReadiness(nodeId).leg;
   }
 
-  public async switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload): Promise<SwitchStep> {
+  public async switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload, link: object): Promise<SwitchStep> {
     // The end waits for the process to leave, so it gets what a start gets.
     const budgetMs = payload.step === "end" ? this.#options.startDeadlineMs : this.#options.callDeadlineMs;
-    const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, undefined);
+    const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, undefined, undefined, undefined, 0, link);
     if (step.kind !== "done") return step;
     return step.switch === undefined ? { kind: "unknown" } : { kind: "done", switch: step.switch };
   }
 
   public async promptWrapUp(nodeId: string, caller: RestartCaller, { paneId, sessionId, terminalId }: SwitchTarget,
-    text: string): Promise<SwitchPromptStep> {
+    text: string, link: object): Promise<SwitchPromptStep> {
     const step = await this.#write(nodeId, caller, "agent.prompt",
       { paneId, text, verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId, terminalId } },
-      this.#options.callDeadlineMs, undefined);
+      this.#options.callDeadlineMs, undefined, undefined, undefined, 0, link);
     // No reading of the box is no proof that the message was taken.
     return step.kind === "done" ? { kind: "done", submission: step.submission ?? "unconfirmed" } : step;
   }
 
-  public async escapeQuestion(nodeId: string, caller: RestartCaller, { paneId, terminalId }: SwitchTarget): Promise<RestartStep> {
+  public async escapeQuestion(nodeId: string, caller: RestartCaller, { paneId, terminalId }: SwitchTarget, link: object): Promise<RestartStep> {
     return await this.#write(nodeId, caller, "pane.keys", { paneId, keys: ["Escape"], expectedTerminalId: terminalId },
-      this.#options.callDeadlineMs, undefined);
+      this.#options.callDeadlineMs, undefined, undefined, undefined, 0, link);
   }
 
   public herdrRun(nodeId: string): number | undefined {
@@ -268,6 +268,7 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     beforeDispatch?: () => void,
     onSent?: () => void,
     minimumMs = 0,
+    expectedLeg?: object,
   ): Promise<RestartStep> {
     const startedAt = this.#clock();
     const deadline = Deadline.after(budgetMs, this.#clock);
@@ -286,6 +287,7 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
           ...switchGrant(action, caller),
+          ...(expectedLeg === undefined ? {} : { expectedLeg }),
         }),
       onTimedOut: () => action === "agent.start" ? FENCE_WAIT_EXPIRED : undefined,
       onWaitRejected: () => undefined,

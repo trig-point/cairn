@@ -78,10 +78,9 @@ void test("a move the source refuses for an open switch leaves no claim behind",
   authority.fenceAcknowledged(nodeId, leg, { type: "connector.fence.ack", fence: authority.inspect(nodeId).fence,
     legId: "leg", daemonGeneration: 1 });
   let reason = "switch-open";
-  authority.bindDispatcher({ dispatch: (_node: string, _action: string, payload: { operationId: string }) => Promise.resolve({
-    outcome: "ok", requestId: "request",
-    result: { operationId: payload.operationId, inventory: { kind: "unknown", reason } },
-  }) } as never);
+  authority.bindDispatcher({ dispatch: (_node: string, _action: string, payload: { operationId: string }) => Promise.resolve(reason === "refused"
+    ? { outcome: "refused", requestId: "request", reason: { code: "busy" } }
+    : { outcome: "ok", requestId: "request", result: { operationId: payload.operationId, inventory: { kind: "unknown", reason } } }) } as never);
   const store = new BulkMoveStore(database);
   const moves = new BulkMoves(store, authority, () => null, 1000);
   const request = { principal: "operator", requestId: "move", sourceNodeId: nodeId, destinations: [], assignments: {} };
@@ -94,6 +93,10 @@ void test("a move the source refuses for an open switch leaves no claim behind",
   reason = "switch-open";
   assert.deepEqual(await moves.checkInventory(held.operationId), { kind: "unknown", reason: "switch-open" });
   assert.equal(store.active(nodeId), held.operationId);
+  const other = new BulkMoves(new BulkMoveStore(new DatabaseSync(":memory:")), authority, () => null, 1000);
+  // A first hold the source refuses, as over a record it cannot read, holds nothing on either side.
+  reason = "refused";
+  assert.deepEqual(await other.begin(request), { kind: "source-unavailable" });
 });
 
 void test("a running switch sends each write once, and an ended switch's write stays refused", () => {
