@@ -2700,5 +2700,5 @@ void test("the approval switch is offered and built on every host system", async
   } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
   const options = await canonicalApprovalOptions(config, true, "node-a", {}, undefined, () => undefined);
   assert.ok(options.corpusApproval !== undefined && options.corpusApprovalVerifier !== undefined);
-  assert.deepEqual(corpusApprovalHello(true, options as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
+  assert.deepEqual(corpusApprovalHello(true, options as unknown as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
 });
