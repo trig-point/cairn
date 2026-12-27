@@ -67,10 +67,11 @@ export type SeatLogins = Readonly<{
 export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal,
   geminiHostRefusal: () => Promise<string | undefined> = () => Promise.resolve(undefined)): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
+  // Asked first: its Git blocks, which no open listener may wait on.
+  const hostRefusal = seats.some(usesGemini) ? geminiHostRefusal() : undefined;
   const claude = pool && seats.some(usesClaude) ? openReviewClaudeRoute(pool, { signal }) : undefined;
   const codex = pool && seats.some(usesCodex) ? openReviewCodexRoute(pool, { signal }) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
-  const hostRefusal = seats.some(usesGemini) ? geminiHostRefusal() : undefined;
   const gemini = geminiConnector && hostRefusal
     ? hostRefusal.then(reason => reason === undefined ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined) : undefined;
   return {

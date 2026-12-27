@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { captureNeonOutput, launchNeonReviewSeat } from "../src/seat-neon.ts";
+import { captureNeonOutput, launchNeonReviewSeat, neonHostRefusal } from "../src/seat-neon.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
 
 // Answers as agy's stream-json does. Its HOME is removed with the round, so the test steers and observes it in a folder of its own.
@@ -149,6 +149,29 @@ void test("a status a retry got past names nothing, and one still failing at the
   while (!existsSync(join(fixture.state, "failed"))) await checkpoint();
   limit.abort(new DOMException("fixture", "TimeoutError"));
   assert.deepEqual(await running, { outcome: { status: "unavailable", reason: "The Gemini gateway gave no usable answer" }, timedOut: true });
+});
+
+void test("only a missing remote or another owner means the seat can never run here", neonSkip, async context => {
+  const signal = new AbortController().signal;
+  const ask = (origin: string | undefined, broken = false) => {
+    const { repo } = neonFixture(context, origin);
+    if (broken) appendFileSync(join(repo, ".git", "config"), "[\n");
+    return neonHostRefusal(repo, signal);
+  };
+  assert.match(String(await ask(undefined)), /no readable remote/u);
+  assert.match(String(await ask(`${neonGithub}/other/repo.git`)), /remote\.origin\.url is not one/u);
+  // Git exits 128 on this config: the seat fails under its own name and keeps its weight.
+  assert.equal(await ask(`${neonGithub}/trig-point/cairn.git`, true), undefined);
+  assert.equal(await neonHostRefusal(join(tmpdir(), "cairn-neon-no-such-folder"), signal), undefined);
+});
+
+void test("a round that stops a seat still retrying names the gateway's status", neonSkip, async context => {
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
+  const round = new AbortController();
+  const running = fixture.launch("retrying", { signal: round.signal });
+  while (!existsSync(join(fixture.state, "failed"))) await checkpoint();
+  round.abort(new DOMException("fixture", "TimeoutError"));
+  assert.equal(((await running).outcome as { reason: string }).reason, "The Gemini gateway gave no usable answer");
 });
 
 void test("an empty or denied end is named as that, whatever status the log still holds", context => {

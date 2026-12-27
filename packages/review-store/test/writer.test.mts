@@ -993,6 +993,16 @@ void test("a correction keeps the Neon mark of the round it replaces, and takes 
   assert.equal(again.ok && again.status, "already_recorded");
 });
 
+void test("review_record stores the Neon mark its caller sends", (context) => {
+  const { sql, open } = fixture(context);
+  const reply = dispatchReviewHistoryTool({ name: "review_record", operationId: "neon-mark",
+    arguments: { ...input, correlationId: "neon-mark", neonVotes: true } as unknown as ReviewHistoryOperation["arguments"] }, open(), timestamp);
+  assert.equal(reply.outcome, "tool-result");
+  assert.equal(reply.result.isError, undefined, JSON.stringify(reply));
+  const payload = sql.prepare("SELECT payload_json FROM review_round").get()?.payload_json;
+  assert.equal((JSON.parse(payload as string) as { neonVotes?: boolean }).neonVotes, true);
+});
+
 function toolPayload(value: unknown, isError = false) {
   return { outcome: "tool-result", result: {
     ...(isError ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
