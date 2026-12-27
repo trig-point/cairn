@@ -185,7 +185,7 @@ const idle = (access: TrackedWorkAccess, store: TrackedWorkStore) => access.conn
  */
 const unavailable = (requestId: string, access: TrackedWorkAccess | undefined): Reply => access === undefined || (access.connections.length === 0 && access.connectionsUnread !== true)
   ? { type: "error", requestId, code: "not-configured", message: "Linear is not connected", configKey: LINEAR_CONFIG_KEY }
-  : refuse(requestId, "internal", access.connectionsUnread === true ? "Linear connections are not read" : "Tracked work store is unavailable");
+  : refuse(requestId, "internal", access.connectionsUnread === true && access.store() !== undefined ? "Linear connections are not read" : "Tracked work store is unavailable");
 
 type Refusal = Readonly<{ refused: string; message: string }>;
 const noConnection: Refusal = { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: no Linear connection has this name" };
