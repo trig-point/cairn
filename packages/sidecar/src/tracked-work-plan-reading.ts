@@ -1,7 +1,8 @@
 import type { ExternalRef, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
 import { isPlanMissing, keelObservation } from "./tracked-work-keel-notes.ts";
 import { isFinished, tooOld, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
-import { keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence, type ResolvedPlan, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
+export type { ResolvedPlan, ResolvedTask, ResolvePlan };
 
 /*
  * The one place for what the plans and the ticket reads of several projects say together. The page, the waits, the
@@ -36,7 +37,7 @@ export function planNames(item: TrackedItem, evidence: PlanEntry["evidence"]): R
 }
 
 /** What a ticket name stands for: an issue, no ticket at all (only Linear says so), or not known. */
-export type Named = Readonly<{ kind: "issue"; issueRef: ExternalRef }> | Readonly<{ kind: "no-ticket" }> | Readonly<{ kind: "not-known" }>;
+type Named = Readonly<{ kind: "issue"; issueRef: ExternalRef }> | Readonly<{ kind: "no-ticket" }> | Readonly<{ kind: "not-known" }>;
 
 /** Whether a team of the connection has the prefix today. False also while the team list is unread. */
 export type HasTeam = (connectionId: string, prefix: string) => boolean;
@@ -50,15 +51,6 @@ export type TicketNaming = Readonly<{
   /** Whether `name` may mean this issue, also where it may mean another one too. */
   isNameOf: (issueRef: ExternalRef, name: string) => boolean;
 }>;
-
-declare const resolved: unique symbol;
-/**
- * A task's ticket as the plan writes it (`name`, for texts and the outside answers filed under it), the issue it stands
- * for, and `key`, the only one of them to match with. A name without one issue has no key.
- */
-export type ResolvedTask = Omit<StoredSnapshot<"keel">["tasks"][number], "ticket"> & Readonly<{ name: string | null; issue: ExternalRef | null; key: string | null }>;
-/** Has no `ticket` field, so a reader that decides by the plan's own name does not compile. Only `resolvePlan` makes one. */
-export type ResolvedPlan = Omit<StoredSnapshot<"keel">, "tasks"> & Readonly<{ [resolved]: true; tasks: readonly ResolvedTask[]; unknown: readonly string[] }>;
 
 /** A ticket as a reader holds it: a plan's task, or a member standing without one. */
 export type TicketName = Readonly<{ name: string | null; key: string | null }>;
@@ -189,9 +181,6 @@ export function newestReads(entries: readonly TicketEntry[], asking?: string): R
 /** A project's members as the newest read of each has them. One that another project lists by now keeps its place here, with that read's state. */
 export const asNewestRead = (present: readonly Present[], newest: ReadonlyMap<string, NewestRead>): readonly Present[] =>
   present.map((member) => newest.get(refKey(member.issueRef))?.member ?? member);
-
-/** Resolves a plan against the member list its reader matches with. */
-export type ResolvePlan = (snapshot: StoredSnapshot<"keel">, listed: readonly Readonly<{ issueRef: ExternalRef; identifier: string }>[] | null) => ResolvedPlan;
 
 /**
  * The entrance for the readers of a plan outside the ready passes: one naming per connection, made of these items' lists
