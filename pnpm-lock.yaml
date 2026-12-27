@@ -267,6 +267,9 @@ importers:
       '@cairn/host-service':
         specifier: workspace:*
         version: link:../host-service
+      '@cairn/review-store':
+        specifier: workspace:*
+        version: link:../review-store
       '@cairn/sidecar':
         specifier: workspace:*
         version: link:../sidecar
