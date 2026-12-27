@@ -3,7 +3,7 @@ export const CHECK_VERDICTS = {
   SUCCESS: "passed",
   FAILURE: "failed", ERROR: "failed", TIMED_OUT: "failed", CANCELLED: "failed", ACTION_REQUIRED: "failed", STARTUP_FAILURE: "failed", STALE: "failed",
   NEUTRAL: "skipped", SKIPPED: "skipped",
-  PENDING: "running", EXPECTED: "running", QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", COMPLETED: "running",
+  PENDING: "running", EXPECTED: "running", QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", REQUESTED: "running", COMPLETED: "running",
 } as const;
 type Verdict = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
 

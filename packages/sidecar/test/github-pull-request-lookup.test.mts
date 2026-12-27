@@ -107,7 +107,7 @@ void test("the check table holds every check run and status value GitHub has", (
   assert.deepEqual({ ...CHECK_VERDICTS }, {
     SUCCESS: "passed", FAILURE: "failed", ERROR: "failed", TIMED_OUT: "failed", CANCELLED: "failed", ACTION_REQUIRED: "failed",
     STARTUP_FAILURE: "failed", STALE: "failed", NEUTRAL: "skipped", SKIPPED: "skipped", PENDING: "running", EXPECTED: "running",
-    QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", COMPLETED: "running",
+    QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", REQUESTED: "running", COMPLETED: "running",
   });
 });
 
