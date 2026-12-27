@@ -22,7 +22,7 @@ async function machines(context: TestContext) {
 }
 
 /** One move with made-up steps; `log` holds what happened, in order. */
-async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; cutAt?: string; number?: number }> = {}) {
+async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; newIsLostAfter?: string; cutAt?: string; number?: number }> = {}) {
   const log: string[] = [];
   const entry = { ...ENTRY, number: options.number ?? ENTRY.number };
   const state = { offline: options.offline, failing: options.failing, isOldGivenUp: false, cutAt: options.cutAt, cut: () => undefined as void };
@@ -34,7 +34,8 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
       reach();
       const before = await real.outcome(reference);
       await write();
-      if (before !== outcome) log.push(`${machine}: ${outcome}${reference.number === entry.number ? "" : ` (${String(reference.number)})`}`);
+      const after = await real.outcome(reference);
+      if (after !== before) log.push(`${machine}: ${String(after)}${reference.number === entry.number ? "" : ` (${String(reference.number)})`}`);
     };
     return { machine,
       open: async (opened) => { if (state.cutAt === machine) { state.cut(); await new Promise<never>(() => undefined); } await logged(opened, "open", () => real.open(opened)); },
@@ -46,7 +47,7 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
   const step = (name: string): ProgramStep => {
     let isDone = false;
     return { name, isDone: () => Promise.resolve(isDone), undo: () => { log.push(`undo ${name}`); if (options.newIsLostAt === name) state.offline = "new"; return Promise.resolve(); },
-      run: async () => { if (state.cutAt === name) { state.cut(); await new Promise<never>(() => undefined); } log.push(name); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
+      run: async () => { if (state.cutAt === name) { state.cut(); await new Promise<never>(() => undefined); } log.push(name); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; if (options.newIsLostAfter === name) state.offline = "new"; } };
   };
   const say = (line: string) => async () => { if (state.cutAt === line) { state.cut(); await new Promise<never>(() => undefined); } log.push(line); };
   const parts: RoleMoveParts = { copies: { host: copy(names.host), old: copy(names.old), new: copy(names.new) }, reference: entry, entry: () => Promise.resolve(entry),
@@ -105,6 +106,11 @@ void test("after started a machine that can't be reached keeps the move open, an
   assert.equal(await start(), "completed");
   assert.deepEqual(log.slice(-3), ["old: started", "old: done", "forget plan"]);
   assert.ok(!log.some((line) => line.includes("went-back") || line.startsWith("undo") || line === "start old again"));
+  const lost = await move(await machines(context), { host: "host", old: "old", new: "new" }, { newIsLostAfter: "copy" });
+  assert.equal(await lost.start(), "again");
+  assert.partialDeepStrictEqual(await lost.waitsFor(), { step: "started-new", reason: "Waiting for new: new not reached" });
+  lost.state.offline = undefined;
+  assert.equal(await lost.start(), "completed");
 });
 
 void test("a program cut between the host's open and the others asks the others at its next start, before anything stops", async (context) => {
@@ -129,6 +135,11 @@ void test("the operator can end the wait for an old machine that never comes bac
   assert.equal(await localRecordCopy("old", home("old")).outcome(ENTRY), "open");
   // The two roles count separately, so the same number of the other role is another move.
   assert.equal(await localRecordCopy("old", home("old")).outcome({ ...ENTRY, role: "host" }), undefined);
+  // In a move of the host the old machine keeps the record that decides, so it is still closed there.
+  const ofHost = await move(await machines(context), { host: "old", old: "old", new: "new" });
+  ofHost.state.isOldGivenUp = true;
+  assert.equal(await ofHost.start(), "completed");
+  assert.deepEqual(ofHost.log.slice(-3), ["old: done", "new: done", "forget plan"]);
 });
 
 void test("a machine left open by a move that went back takes part in a later one, but only if the host's record says it went back", async (context) => {
@@ -190,8 +201,8 @@ void test("while the host's record can't be read, the program touches no step an
   const home = await machines(context);
   const { log, start, waitsFor } = await move(home, { host: "host", old: "old", new: "new" });
   const { recordPath } = resolveHostRecordPaths(home("host"));
-  await mkdir(dirname(recordPath), { recursive: true });
-  await writeFile(recordPath, "{");
+  await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+  await writeFile(recordPath, "{", { mode: 0o600 });
   assert.equal(await start(), "again");
   assert.match(log.join("\n"), /^gateways-7 waits: Can't read .*host-record\.json: .+$/u);
   assert.match((await waitsFor())?.reason ?? "", /^Can't read .*host-record\.json: /u);

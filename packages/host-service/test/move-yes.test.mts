@@ -120,6 +120,9 @@ const REAL_PLAN: Omit<MovePlan, "madeAt" | "copyCheckedAt" | "notReported"> = {
   agents: [{ name: "lane", machine: "old", kind: "lane", ends: true, busy: false, unsavedFiles: 0 }],
 };
 
+/** What the registry knows about names: the operator's own name goes before the machine's. */
+const NAMES = new Map([["old", { machineName: "old-pc", operatorMachineName: "Old" }], ["third", { machineName: "third-pc" }]]);
+
 /** The step on the host's real files; `each` runs at every look and gets the changes the next plan shows. */
 async function realHost(context: TestContext, each: (seconds: number, change: { plan: Partial<MovePlan> }, environment: { HOME: string }) => Promise<void>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-yes-")));
@@ -127,14 +130,14 @@ async function realHost(context: TestContext, each: (seconds: number, change: { 
   const change: { plan: Partial<MovePlan> } = { plan: {} };
   let now = START;
   const statePath = resolveFleetStatePath(undefined, environment);
-  await mkdir(dirname(statePath), { recursive: true });
+  await mkdir(dirname(statePath), { recursive: true, mode: 0o700 });
   const server = await tryTakeRunLock(resolveFleetStateLockPaths(statePath).runLockPath, SERVER_LOCK_COMMAND);
   assert.ok(server.kind === "held");
   context.after(() => { server.lock.release(); return rm(root, { recursive: true, force: true }); });
   /** What the host's server keeps: who is admitted, and who has reported since its start, with the gateways' number it knows. */
   const saveMachines = async (machines: Readonly<Record<string, boolean | number>>) => {
     const rows = Object.entries(machines).map(([nodeId, reported], index) => ({ nodeId, credentialGeneration: 1, reported, secretHash: String(index).repeat(64) }));
-    await writeFile(statePath, JSON.stringify({ version: 1, generation: 1, revokedHashes: [], admitted: rows.map(({ nodeId, credentialGeneration, secretHash }) => ({ nodeId, credentialGeneration, secretHash })) }), { mode: 0o600 });
+    await writeFile(statePath, JSON.stringify({ version: 1, generation: 1, revokedHashes: [], admitted: rows.map(({ nodeId, credentialGeneration, secretHash }) => ({ nodeId, credentialGeneration, secretHash, ...NAMES.get(nodeId) })) }), { mode: 0o600 });
     await writeFile(resolveMachineReportsPath(statePath), JSON.stringify({ machines: rows.filter(({ reported }) => reported !== false).map(({ nodeId, credentialGeneration, reported }) => ({ nodeId, credentialGeneration, build: "build",
       reportedStart: server.lock.acquisitionId, ...typeof reported === "number" ? { roles: [{ role: "gateways", number: reported, machine: "third" }] } : {} })) }), { mode: 0o600 });
   };
@@ -210,13 +213,13 @@ void test("another machine that has not reported is named in the plan and blocks
   const named: (readonly string[])[] = [];
   const { step, environment, sayYes, saveMachines } = await realHost(context, async (seconds) => {
     const shown = (await readHostMove(environment))!;
-    if (seconds === 5) { await saveMachines({ old: false, new: true, third: true }); await sayYes(); }
+    if (seconds === 5) { await saveMachines({ old: false, new: true, third: true, fourth: true }); await sayYes(); }
     if (seconds === 6) assert.equal(shown.lastRefusal, "The plan changed.");
     if ([5, 6].includes(seconds)) named.push(shown.plan.notReported);
     if (seconds === 20) await sayYes();
   });
-  await saveMachines({ old: false, new: true, third: false });
+  await saveMachines({ old: false, new: true, third: false, fourth: false });
   await step.run();
-  assert.deepEqual(named, [["Old", "third"], ["Old"]]);
+  assert.deepEqual(named, [["Old", "fourth", "third-pc"], ["Old"]]);
   assert.equal((await agreedEntry(5, environment)).at, iso(START + 20_000));
 });

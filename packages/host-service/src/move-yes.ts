@@ -109,7 +109,7 @@ export function hostYesPort({ statePath, draft, environment }: Readonly<{ stateP
   return {
     async draft(madeAt) {
       const plan = await draft(madeAt);
-      const { role, from, to } = plan;
+      const { role, to } = plan;
       const reading = await readReportedMachines(statePath);
       if (reading.kind === "unreadable") throw new Error(reading.reason);
       const target = reading.machines.find(({ nodeId }) => nodeId === to.nodeId);
@@ -118,7 +118,7 @@ export function hostYesPort({ statePath, draft, environment }: Readonly<{ stateP
       // Asked last: a number that a machine reports in between must still count.
       const refusal = await readMoveRefusal(role, statePath, environment);
       if (refusal !== undefined) throw new Error(refusal);
-      return { ...plan, notReported: reading.machines.filter(({ hasReported }) => !hasReported).map(({ nodeId }) => nodeId === from.nodeId ? from.name : nodeId).sort() };
+      return { ...plan, notReported: reading.machines.filter(({ hasReported }) => !hasReported).map(({ nodeId, name = nodeId }) => name).sort() };
     },
     keep(shown, current) {
       const { madeAt, copyCheckedAt, away: { measuredAt } } = shown;

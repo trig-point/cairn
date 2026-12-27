@@ -105,9 +105,13 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
     undo: nothingToUndo,
   });
 
+  const recordStarted = started("started-new", copies.new);
+  const startedNew: ProgramStep = { ...recordStarted, isDone: () => waitFor(copies.new, recordStarted.isDone), run: () => waitFor(copies.new, recordStarted.run) };
+
   const stillAsked = async (): Promise<RecordCopy[]> => {
     const isGivenUp = await isOldGivenUp();
-    return once([host, copies.new, copies.old]).filter(({ machine }) => !isGivenUp || machine !== copies.old.machine);
+    // In a move of the host the old machine is the host, and its record is closed in any case.
+    return once([host, copies.new, copies.old]).filter(({ machine }) => !isGivenUp || machine !== copies.old.machine || machine === host.machine);
   };
 
   return [
@@ -118,7 +122,7 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
     ...move,
     // Written before anything lets the new machine start, on the machine the program runs on.
     { ...started("started", host), noWayBack: true },
-    { ...started("started-new", copies.new), run: () => waitFor(copies.new, () => copies.new.settle(reference, "started")) },
+    startedNew,
     ...start,
     {
       name: "done",
