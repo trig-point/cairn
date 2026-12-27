@@ -14,7 +14,8 @@ export const HOST_RECORD_FILE_NAME = "host-record.json";
 export const HOST_FAULT_FILE_NAME = "host-fault.json";
 /** The last fault of this machine that a host took a report of, and which host. */
 export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
-const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
+/** Where a person reads how to correct this record by hand. */
+export const recordGuide = (role: RoleNumber["role"]) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#${role === "host" ? "this-machine-stopped-as-host" : "no-move-can-start"}`;
 
 const machineSchema = z.string().min(1);
 const entrySchema = z.strictObject({
@@ -183,7 +184,7 @@ export function hostStandingProblem(standing: Exclude<HostStanding, { kind: "hos
     case "went-back": return "The move to this machine was undone.";
     case "moving": return `Moving host to ${standing.machine} (number ${standing.number}).`;
     case "other-machine": return `${standing.machine} is host (number ${standing.number}).`;
-    case "fault": return `Stopped: ${standing.machine} answers as host (number ${standing.number}). Fault file: ${standing.path}. See ${STOPPED_HOST_GUIDE}`;
+    case "fault": return `Stopped: ${standing.machine} answers as host (number ${standing.number}). Fault file: ${standing.path}. See ${recordGuide("host")}`;
     case "unreadable": return `Can't read ${standing.path}: ${standing.cause}`;
   }
 }
@@ -269,6 +270,50 @@ export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, 
   if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
   await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), { flushFolder: true }, operations);
+}
+
+type Outcome = HostRecordEntry["outcome"];
+export type MoveReference = Pick<HostRecordEntry, "role" | "number">;
+const mayBecome = (from: Outcome, to: Outcome): boolean => from === to || (to !== "open" && mayBecome(from, OUTCOME_BEFORE[to]));
+
+/** After a restore a number can be given twice, so a number alone doesn't name a move. */
+export const isSameMove = (one: Omit<HostRecordEntry, "outcome">, other: Omit<HostRecordEntry, "outcome">) =>
+  one.role === other.role && one.number === other.number && one.machine === other.machine && one.previousMachine === other.previousMachine && one.at === other.at;
+
+/** A copy says something that the host's record doesn't, so it is never written over. */
+export class RecordMisfit extends Error {
+  public readonly role: RoleNumber["role"];
+  /** The machine that runs the role by that copy's word. */
+  public readonly runsOn: string | null;
+  public constructor({ role, number, machine, outcome }: HostRecordEntry, entries: readonly HostRecordEntry[]) {
+    super(`its record says ${role} ${number} to ${machine} is ${outcome}, which doesn't fit the host's.`);
+    this.role = role;
+    this.runsOn = entries.findLast((entry) => entry.role === role && (entry.outcome === "started" || entry.outcome === "done"))?.machine ?? null;
+  }
+}
+
+/**
+ * A copy's entries once it follows `target`, the host's entries as they are to be; throws RecordMisfit if one doesn't fit.
+ * An entry fits if it can still become the host's, or if the host has a higher "done" one: the guide has a person write
+ * that after a restore. `move` is the running one, and its own entry never counts for that.
+ */
+export function followRecord(entries: readonly HostRecordEntry[], target: readonly HostRecordEntry[], move: MoveReference): HostRecordEntry[] {
+  const fits = (entry: HostRecordEntry) => target.some((decided) => decided.role === entry.role && (isSameMove(decided, entry) ? mayBecome(entry.outcome, decided.outcome)
+    : decided.outcome === "done" && decided.number > entry.number && (decided.role !== move.role || decided.number !== move.number)));
+  const misfit = entries.find((entry) => !fits(entry));
+  if (misfit !== undefined) throw new RecordMisfit(misfit, entries);
+  // A copy without the other role stays without it: a move of the gateways tells a member nothing new about the host.
+  return target.filter(({ role }) => role === move.role || entries.some((entry) => entry.role === role));
+}
+
+/** Makes this machine's record follow the host's in one write, so that it never has an old word without the newer entry. */
+export async function saveRecordCopy(target: readonly HostRecordEntry[], move: MoveReference, environment: ConfigEnvironment = process.env,
+  operations?: ConfigWriteOperations): Promise<void> {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  const entries = followRecord(record?.entries ?? [], target, move);
+  if (isDeepStrictEqual(entries, record?.entries ?? [])) return record === undefined ? undefined : confirmConfigFileSurvives(recordPath, operations);
+  await saveEntries(recordPath, record, entries, { flushFolder: true }, operations);
 }
 
 export async function writeHostFault(machine: string, number: number, environment: ConfigEnvironment = process.env): Promise<HostStanding & { kind: "fault" }> {

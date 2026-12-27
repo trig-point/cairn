@@ -6,8 +6,9 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, movePlanDigest, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
-import { readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { continueRoleMove, localRecordCopy, roleMoveSteps, type MoveEntry, type RoleMoveParts } from "@cairn/host-service";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 
 const NOW = Date.parse("2027-01-15T18:30:00.000Z");
@@ -15,6 +16,10 @@ const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1_000).toISOStrin
 const PLAN: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The gateways"], away: { minutes: 5, measuredAt: at(60) }, copyCheckedAt: at(60),
   modelCalls: "stop", agents: [], leftovers: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
 const MOVE = { role: "gateways", number: 7, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
+const LEFT_BACK = ["If host-record.json on old still says open, change it to went-back. Check that new doesn't run, then start old if it isn't running.",
+  "The record on new may still say open. It can't start then. The next move corrects that."];
+const LEFT_DONE = ["The record on new may still say started. It runs with that. The next move corrects that.",
+  "The record on old may still say open. It can't start then. The next move corrects that."];
 
 /** A machine with an open run and its files. */
 async function machine(context: TestContext) {
@@ -133,13 +138,11 @@ void test("role-move end changes nothing while the record has a running move, ca
 void test("role-move end refuses while a move still goes back or finishes, names who it waits for, and gives it up only by its name", async (context) => {
   const step = (name: string, state: ProgramRun["steps"][number]["state"], reason: string | null = null) => ({ name, state, at: at(60), reason });
   const waits = "Waiting for old: old not reached";
-  const toldNobody = "A machine that wasn't told still says open and can't start. The next move corrects that.";
-  const startIt = "The old side was not started again. Check that new doesn't run, then start it yourself.";
   for (const { name, does, outcomes, direction, steps, after, says } of [
-    { name: "went back on the host, old is away", does: "goes back", outcomes: ["went-back"], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: [startIt, toldNobody] },
-    { name: "still open, a record can't be read", does: "goes back", outcomes: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: [startIt, toldNobody] },
-    { name: "stuck before started, a record can't be read", does: "waits", outcomes: [], direction: "forward", steps: [step("open", "finished"), step("copy", "begun", waits), step("started", "waiting")], after: "went-back", says: [startIt, toldNobody] },
-    { name: "done on the host, old is away", does: "finishes", outcomes: ["started", "done"], direction: "forward", steps: [step("started", "finished"), step("done", "begun", waits)], after: "done", says: [toldNobody] },
+    { name: "went back on the host, old is away", does: "goes back", outcomes: ["went-back"], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: LEFT_BACK },
+    { name: "still open, a record can't be read", does: "goes back", outcomes: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: LEFT_BACK },
+    { name: "stuck before started, a record can't be read", does: "waits", outcomes: [], direction: "forward", steps: [step("open", "finished"), step("copy", "begun", waits), step("started", "waiting")], after: "went-back", says: LEFT_BACK },
+    { name: "done on the host, old is away", does: "finishes", outcomes: ["started", "done"], direction: "forward", steps: [step("started", "finished"), step("done", "begun", waits)], after: "done", says: LEFT_DONE },
   ] as const) {
     const { environment, run, lines, warnings, command, left, programSeen } = await machine(context);
     await recordOpenMove(MOVE, environment);
@@ -165,10 +168,74 @@ void test("role-move end refuses while a move still goes back or finishes, names
     assert.deepEqual(lines.slice(lines.indexOf("Ended.") + 1), says, name);
     assert.equal((await readRecordEntries(environment))[0]?.outcome, after, name);
   }
-  // Closed by hand while the journal still goes forward, as the guide says: nothing of the program is left to do.
-  const byHand = await machine(context);
-  await recordOpenMove(MOVE, byHand.environment);
-  await recordMoveOutcome(MOVE, "went-back", byHand.environment);
-  await byHand.programSeen(31);
-  assert.equal(await byHand.command("end"), 0);
+});
+
+void test("role-move end clears away a move that a person or a newer move closed in the record, and says what is left", async (context) => {
+  const step = (name: string, state: ProgramRun["steps"][number]["state"], rest: Partial<ProgramRun["steps"][number]> = {}) => ({ name, state, at: at(60), reason: null, ...rest });
+  const waits = step("copy", "begun", { reason: "The host's record has a newer gateways entry (number 8).", ahead: { machine: "new", role: "gateways", runsOn: "new" } });
+  const newer = { ...MOVE, number: 8, machine: "third", at: at(0), outcome: "done" } as const;
+  const own = { ...MOVE, at: at(60) };
+  for (const { name, entries, direction = "forward", steps, says } of [
+    { name: "closed before it opened anything", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "waiting")], says: [] },
+    { name: "went back by hand", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "finished"), waits], says: LEFT_BACK, isAhead: true },
+    { name: "done by hand", entries: [{ ...own, outcome: "done" }], steps: [step("open", "finished"), step("started", "finished"), step("done", "waiting")], says: LEFT_DONE },
+    { name: "no entry, and the old side may be stopped", entries: [], steps: [step("open", "finished"), step("copy", "begun")],
+      says: LEFT_BACK.map((line) => line.replaceAll(/\b(?:new|old)\b(?! says)/gu, (one) => `the ${one} machine`).replace("on old says", "on the old machine says").replace("old still", "the old machine still")) },
+    { name: "a machine was away before anything opened", entries: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", { reason: "Waiting for old: old not reached" })], says: [] },
+    { name: "a newer entry", entries: [{ ...own, outcome: "went-back" }, newer], steps: [step("open", "finished"), waits], says: [] },
+  ] as ReadonlyArray<{ name: string; entries: HostRecordEntry[]; direction?: "back"; steps: ProgramRun["steps"]; says: readonly string[]; isAhead?: true }>) {
+    const { environment, run, lines, command, left, programSeen } = await machine(context);
+    const { recordPath } = resolveHostRecordPaths(environment);
+    const record = JSON.stringify({ version: 1, entries });
+    await writeFile(recordPath, record, { mode: 0o600 });
+    await saveProgramRun({ ...run, direction, steps: steps.map((one) => name === "went back by hand" ? { ...one, ahead: undefined } : one) }, environment);
+    await programSeen(31);
+    assert.equal(await command("status"), 0, name);
+    if (steps.some(({ reason }) => reason !== null)) assert.equal(lines.at(-1), "To end it: cairn role-move end", name);
+    assert.equal(await command("end"), 0, name);
+    assert.deepEqual(lines.slice(lines.indexOf("Ended.") + 1), says, name);
+    assert.deepEqual(left(), [false, false, false], name);
+    assert.equal(await readFile(recordPath, "utf8"), record, name);
+  }
+});
+
+void test("a move that stopped because the new machine is ahead is neither ended nor given up, and the guide's steps clear the way for the next one", async (context) => {
+  const { environment: { HOME: root }, warnings, lines, command, left, programSeen, environment } = await machine(context);
+  const home = (name: string) => name === "host" ? environment : { HOME: join(root, "others", name) };
+  const save = async (name: string, entries: readonly HostRecordEntry[]) => {
+    const { recordPath } = resolveHostRecordPaths(home(name));
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    await writeFile(recordPath, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
+  };
+  const copies = { host: localRecordCopy("host", environment), old: localRecordCopy("old", home("old")), new: localRecordCopy("new", home("new")) };
+  const parts = (entry: MoveEntry): RoleMoveParts => ({ copies, reference: entry, entry: () => Promise.resolve(entry), prepare: [], startOldAgain: () => { throw new Error("The old side must not start."); }, move: [], start: [],
+    isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: () => undefined });
+  const first = { ...MOVE, at: at(600) }, done = { ...first, number: 3, machine: "old", previousMachine: "new", outcome: "done" } as const;
+  // The host's disk was put back to before number 7, which is done on the other machines.
+  await save("host", [done]);
+  for (const name of ["old", "new"]) await save(name, [done, { ...first, outcome: "done" }]);
+  const steps = (entry: MoveEntry) => roleMoveSteps(parts(entry)).map(({ name }) => name);
+  await rm(resolveProgramRunPath(ROLE_MOVE_RUN, environment));
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-7", steps: steps(first) }, environment);
+  assert.equal(await continueRoleMove(parts(first), { environment }), "again");
+  await programSeen(31);
+  const wayOut = ["old says new runs the gateways.", "To correct the record: https://github.com/trig-point/cairn/blob/main/docs/wiki/install/troubleshooting.md#no-move-can-start"];
+  for (const args of [["end"], ["end", "--give-up", "gateways-7"]]) {
+    assert.equal(await command(...args), 1);
+    assert.equal(warnings.at(-4), "Can't end it: a machine is ahead.");
+    assert.deepEqual(warnings.slice(-3), ["Reason: Waiting for old: its record says gateways 7 to new is done, which doesn't fit the host's.", ...wayOut]);
+  }
+  assert.equal(await command("status"), 0);
+  assert.deepEqual(lines.slice(-2), wayOut);
+  assert.deepEqual(left(), [true, true, true]);
+  // The guide, steps 4 and 5: one higher than the number in the message, for the machine that runs the gateways.
+  await save("host", [done, { ...first, number: 8, previousMachine: "old", how: "terminal", outcome: "done" }]);
+  assert.equal(await continueRoleMove(parts(first), { environment }), "again");
+  await programSeen(31);
+  assert.equal(await command("end"), 0);
+  assert.equal(lines.at(-1), "Ended.");
+  const next = { ...first, number: 9, machine: "old", previousMachine: "new", at: at(0) };
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-9", steps: steps(next) }, environment);
+  assert.equal(await continueRoleMove(parts(next), { environment }), "completed");
+  for (const name of ["host", "old", "new"]) assert.deepEqual((await readRecordEntries(home(name))).map(({ number, outcome }) => [number, outcome]), [[3, "done"], [8, "done"], [9, "done"]], name);
 });

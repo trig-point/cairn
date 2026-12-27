@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
+import { machineRoleSchema } from "./fleet/role-number.ts";
 import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.ts";
 
 /**
@@ -10,6 +11,8 @@ import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.
  * of run; it says nothing about what a step does.
  */
 const nameSchema = z.string().regex(/^[a-z][a-z0-9-]*$/u);
+/** The machine whose record is further than this run, and who runs the role by its word. */
+const aheadSchema = z.strictObject({ machine: z.string().min(1), role: machineRoleSchema, runsOn: z.string().min(1).nullable() });
 const stepSchema = z.strictObject({
   name: nameSchema,
   state: z.enum(["waiting", "begun", "finished", "undoing", "undone"]),
@@ -17,6 +20,8 @@ const stepSchema = z.strictObject({
   at: z.iso.datetime().nullable(),
   /** Why the step's last try failed; null once it worked. */
   reason: z.string().min(1).nullable(),
+  /** Set if the last try failed because a machine is ahead. */
+  ahead: aheadSchema.optional(),
 });
 const runSchema = z.strictObject({
   version: z.literal(1),
@@ -31,6 +36,16 @@ const runSchema = z.strictObject({
 }).refine(({ steps }) => new Set(steps.map(({ name }) => name)).size === steps.length, "each step has its own name");
 
 export type ProgramRun = z.infer<typeof runSchema>;
+/** An error that a step throws because a machine is ahead; the journal keeps which one. */
+export class MachineAhead extends Error {
+  public readonly ahead: z.infer<typeof aheadSchema>;
+  public constructor(message: string, ahead: z.infer<typeof aheadSchema>, options?: ErrorOptions) {
+    super(message, options);
+    this.ahead = ahead;
+  }
+}
+export const aheadIn = (error: unknown) => error instanceof MachineAhead ? error.ahead : undefined;
+
 export type ProgramRunReading =
   | Readonly<{ kind: "none" }>
   | Readonly<{ kind: "run"; run: ProgramRun }>
