@@ -10,7 +10,7 @@ The operator wants 1.0.0 to wait for it, and wants it "as small as 'really stops
 - The host knows which checks a branch requires and judges each one by name, on its newest run for the exact commit. It can read one pull request fresh when asked.
 - The host asks "may this ticket start?" at every start, from the command line or the web, and at first only records what it would have refused.
 - One answer to "may this merge?", for one commit. It stops for three things: a required check that isn't green or can't be read, code without the review it needs, and a serious finding nobody has answered.
-- Cairn's own GitHub app sets that answer as a check on the commit. The operator makes the check required, per repository, after a trial.
+- Cairn's own GitHub app sets that answer as a check on the commit of every open pull request. The operator makes the check required, per repository, after a trial. The merge script our agents use asks once more right before it merges.
 - Only the operator lifts a stop, for one pull request at one commit, with a reason. A setting can give one named agent that right for 1, 3, 7 or 14 days.
 - While the ledger can't be read, merges wait.
 
@@ -28,4 +28,4 @@ _none_ (the board's rule about a repaired review changes in `tracked-work-items`
 
 ## Impact
 
-Code: `packages/review-store`, `packages/contract`, `packages/cli` (review panel, tracked-work command), `packages/sidecar` (GitHub reader, board, starts, a new answer and its store), `packages/mcp`, `apps/web` (start form, stops, one setting), and agent-config (drydock scripts, lane check). Operations: one GitHub app and one changed rule per repository. It uses the review level from `move-pr-review-service` (CAI-5069) and needs the no-admin logins from `director-tier` (CAI-4804) before anything is stopped.
+Code: `packages/review-store`, `packages/contract`, `packages/cli` (review panel, tracked-work command), `packages/sidecar` (GitHub reader, board, starts, a new answer and its store), `packages/mcp`, `apps/web` (start form, stops, one setting), and agent-config (review scripts, merge script, lane check). Operations: one GitHub app and one changed rule per repository. It uses the review level from `move-pr-review-service` (CAI-5069) and needs the no-admin logins from `director-tier` (CAI-4804) before anything is stopped.

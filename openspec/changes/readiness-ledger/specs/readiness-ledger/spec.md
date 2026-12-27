@@ -2,7 +2,7 @@
 
 ### Requirement: The panel's own command stores each reviewer's answer
 
-When a pull request's review panel ends, `cairn review-panel` SHALL send the run to the host itself: run ID, repository, exact commit, base commit, target branch, the chosen reviewers, whether the run was complete, and for each reviewer the model, whether it votes, and the answer's text or a fixed reason for having none. The host SHALL read each verdict from the text and SHALL NOT take a verdict that was sent. A stored run SHALL never be replaced or deleted by a later one. A run without an exact commit SHALL NOT be stored, and the command SHALL say so.
+When a pull request's review panel ends, `cairn review-panel` SHALL send the run to the host itself: run ID, repository, exact commit, base commit, target branch, the chosen reviewers, the brief they got, whether they read the whole change or only what came after a named commit, whether the run was complete, and for each reviewer the model, whether it votes, and the answer's text or a fixed reason for having none. The host SHALL read each verdict from the text and SHALL NOT take a verdict that was sent. A stored run SHALL never be replaced or deleted by a later one. A run without an exact commit SHALL NOT be stored, and the command SHALL say so. Sending a run again SHALL need only its run ID and SHALL NOT look at the checkout. When a large change is reviewed on a prepared commit, the command SHALL refuse unless that commit has exactly the files of the pull request's commit, SHALL store the pull request's own commit and base, and SHALL work out by itself which changed files the reviewers were not shown.
 
 #### Scenario: A panel ends
 
@@ -17,11 +17,11 @@ When a pull request's review panel ends, `cairn review-panel` SHALL send the run
 #### Scenario: The host cannot be reached
 
 - **WHEN** a panel ends and the host does not answer
-- **THEN** the panel's result stays usable, one line says that the answers are not stored, and the same run ID sends them again later
+- **THEN** the panel's result and its exit code stay as they are, one line says that the answers are not stored, and the same run ID sends them again later, also when the branch or its base has moved on
 
 ### Requirement: The host counts a review's result
 
-The host SHALL count the result for one commit from the stored answers, by one rule with a version. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered".
+The host SHALL count the result for one commit from the stored answers, by one rule with a version. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The host SHALL decide from its own list of reviewers whether a run was a quick or a full review, or neither. A HOLD for a commit SHALL stay until it is answered, also when a later run on the same commit passes. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. A changed file that no stored run on the commit has read SHALL count as not reviewed, unless it is a text, plan or generated file. The board and the daily report SHALL read this count.
 
 #### Scenario: Every reviewer says HOLD
 
@@ -33,6 +33,21 @@ The host SHALL count the result for one commit from the stored answers, by one r
 - **WHEN** the orchestrator declines a reviewer's HOLD with a reason
 - **THEN** the answer shows the reviewers' own count, the result with that decision, and the reason
 
+#### Scenario: One chosen reviewer says SHIP
+
+- **WHEN** a run had a single reviewer and that reviewer says SHIP
+- **THEN** the run counts as neither a quick nor a full review
+
+#### Scenario: A large change was reviewed in two parts
+
+- **WHEN** two runs on one commit each left out files, and every left-out file was read by the other run
+- **THEN** the whole change counts as read
+
+#### Scenario: Nobody recorded the findings
+
+- **WHEN** two reviewers say SHIP, one says HOLD, and no findings are recorded for the run
+- **THEN** the answer says that the findings are not recorded, and never that there are none
+
 #### Scenario: No panel was stored for the commit
 
 - **WHEN** a commit has no stored run
@@ -40,7 +55,7 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 ### Requirement: An agent cannot write a verdict or a result
 
-Once every machine stores its panels' answers itself, `review_record` SHALL refuse a verdict or a result for a pull request's panel, with one line that says why. It SHALL still take an agent's judgment of each finding with its reason. A review by a bot SHALL be recorded as a bot's.
+Once every machine stores its panels' answers itself and the review scripts no longer send a result, `review_record` SHALL refuse a verdict or a result for a pull request's panel, with one line that says why. It SHALL still take an agent's judgment of each finding with its reason. A review by a bot SHALL be recorded as a bot's.
 
 #### Scenario: A script sends a typed result
 
@@ -49,7 +64,7 @@ Once every machine stores its panels' answers itself, `review_record` SHALL refu
 
 ### Requirement: The host knows which checks a branch requires
 
-The host SHALL read which checks a repository's target branch requires, from the branch's active rules and from the older branch protection, and SHALL store each check's name, the app it must come from, its source and the time of the read. "Nothing is required" and "not read" SHALL be different answers. A failed read SHALL keep the last list with its time. When a list changes, the earlier one SHALL stay readable.
+The host SHALL read which checks a repository's target branch requires, from the branch's active rules and from the summary in GitHub's answer about the branch, with a key that has no administrator rights, and SHALL store each check's name, the app it must come from, its source and the time of the read. "Nothing is required" and "not read" SHALL be different answers. A failed read SHALL keep the last list with its time. When a list changes, the earlier one SHALL stay readable.
 
 #### Scenario: The rules cannot be read
 
@@ -58,7 +73,7 @@ The host SHALL read which checks a repository's target branch requires, from the
 
 ### Requirement: Each required check is judged by name
 
-The host SHALL judge each required check on its newest run for the exact commit and from the required app: passed, failed, running, missing or not read. It SHALL leave out the ledger's own check, by name and app together. A skipped or neutral run, a conflict with the target branch and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed.
+The host SHALL judge each required check on its newest run for the exact commit and from the required app: passed, failed, running, missing or not read. It SHALL read both kinds GitHub has, check runs and commit statuses. It SHALL leave out the ledger's own check, by name and app together. A skipped or neutral run, a conflict with the target branch, a merge queue and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed.
 
 #### Scenario: A required check never started
 
@@ -86,12 +101,22 @@ When asked, the host SHALL read one pull request now, without waiting behind its
 
 ### Requirement: The host asks whether a ticket may start
 
-The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. Until the operator switches the stops on, it SHALL refuse nothing and the start SHALL NOT wait for the answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed. The web's start form SHALL be able to name a ticket and SHALL show the answer.
+The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait, and an open blocker in Linear. They SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops on, it SHALL refuse nothing and the start SHALL NOT wait for the answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed. The web's start form SHALL be able to name a ticket and SHALL show the answer.
 
 #### Scenario: A held ticket is started while the ledger only watches
 
 - **WHEN** a start names a ticket that waits for another one
 - **THEN** the agent starts, and the record says that the ledger would have refused
+
+#### Scenario: A ticket was set to In Progress before its first agent
+
+- **WHEN** a ticket with an open blocker is In Progress and no agent has worked on it
+- **THEN** the record says that the ledger would have refused
+
+#### Scenario: A repair starts on a ticket in work
+
+- **WHEN** an agent has worked on the ticket before and another start names it
+- **THEN** the ledger would not have refused
 
 #### Scenario: A held ticket is started with the stops on
 
@@ -100,12 +125,17 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 ### Requirement: One answer says whether a commit may merge
 
-For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs, or when a serious finding has no answer, and for nothing else. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back.
+For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs, or when a serious finding has no answer, and for nothing else. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, and when the host starts.
 
 #### Scenario: A fact cannot be read
 
 - **WHEN** any fact the answer needs cannot be read
 - **THEN** the answer is "waits" and names that fact
+
+#### Scenario: A read failed for a moment
+
+- **WHEN** GitHub did not answer once and answers again later
+- **THEN** the host asks again by itself, and the pull request does not stay stopped
 
 #### Scenario: Somebody objects after the yes
 
@@ -123,7 +153,12 @@ The ledger SHALL take the review level of the commit (none, quick, full) from th
 
 ### Requirement: Cairn's own app sets the answer as a check
 
-Cairn's own GitHub app SHALL set the answer as one check on the exact commit. "Waits" and "could not be read" SHALL be sent as a failure once the check is required, never as skipped or neutral. No app SHALL merge anything or lift a stop. While the ledger only watches, the check SHALL say what it would have stopped and SHALL NOT be required.
+Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. While the ledger only watches, the check SHALL have another name, SHALL say what it would have stopped and SHALL NOT be required. The board SHALL NOT count the ledger's check as one of the commit's own.
+
+#### Scenario: A pull request has no ticket
+
+- **WHEN** a pull request without a ticket is opened against a covered branch
+- **THEN** it gets the ledger's check like any other
 
 #### Scenario: A new commit is pushed
 
@@ -132,12 +167,17 @@ Cairn's own GitHub app SHALL set the answer as one check on the exact commit. "W
 
 ### Requirement: Merges wait while the ledger cannot be read
 
-When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. While the host runs, the page SHALL say so in one line.
+When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. The merge script SHALL ask the ledger right before it merges and SHALL NOT merge without an answer once the stops are on. While the host runs, the page SHALL say so in one line.
 
 #### Scenario: The host is down
 
 - **WHEN** a commit is pushed while the host is down
 - **THEN** its ledger check stays open on GitHub and the pull request cannot merge until the host has judged it
+
+#### Scenario: An agent merges a cleared commit while the host is down
+
+- **WHEN** a commit has a green ledger check, the host is down and an agent runs the merge script
+- **THEN** the script does not merge and says that the ledger can't be read
 
 #### Scenario: The ledger's store cannot be read
 
@@ -146,7 +186,7 @@ When the ledger cannot be read, a repository with the required check SHALL NOT g
 
 ### Requirement: Only the operator lifts a stop
 
-Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. A new commit SHALL end it. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
+Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end it. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
 
 #### Scenario: A director tries to lift a stop
 
@@ -172,18 +212,18 @@ A setting at the very bottom of Settings SHALL let the operator give exactly one
 - **WHEN** the setting names one agent and another agent tries to lift a stop
 - **THEN** the host refuses
 
-### Requirement: The operator hears when GitHub's rule changes
+### Requirement: The page shows where the ledger really stops
 
-When a branch no longer requires the ledger's check, or its list of required checks changes, the host SHALL tell the operator once, with what changed and when it was first seen.
+For each covered repository the page SHALL say whether GitHub requires the ledger's check there, from the last read of the rule and with its time.
 
 #### Scenario: The ledger's check is taken out of the rule
 
 - **WHEN** a read shows that the branch no longer requires the ledger's check
-- **THEN** the operator is told once, with the repository and the time
+- **THEN** the page says that the ledger stops nothing in that repository
 
 ### Requirement: The ledger shows before it stops
 
-The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Before that, the last 200 merges SHALL run through the answer, and the page SHALL count what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught.
+The ledger SHALL stop nothing in a repository until the operator switches the stops on there, also after a new install. Before that, the last 200 merges SHALL run through the part about required checks, with "no stored review" as an answer of its own, and the page SHALL count what it would have stopped, how many of those stops were wrong, and whether each planted mistake was caught.
 
 #### Scenario: Cairn is installed for the first time
 
