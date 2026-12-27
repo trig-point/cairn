@@ -29,7 +29,7 @@ import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, managedStar
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
-import { GITHUB_CLI_NOT_FOUND, GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
+import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
 import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
