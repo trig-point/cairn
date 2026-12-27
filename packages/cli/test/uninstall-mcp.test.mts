@@ -174,18 +174,20 @@ void test("uninstall owns a direct MCP entry whether it spells the default XDG_C
   context.after(() => rm(home, { recursive: true, force: true }));
   const platform = process.platform === "win32" ? "win32" : "linux";
   const [defaultHome, custom] = [join(home, ".config"), join(home, "elsewhere")];
-  for (const [configured, entryEnv, state] of [
+  const ownState = join(home, "own-state");
+  for (const [configured, entryEnv, state, stateHome] of [
     [defaultHome, {}, "owned"], [undefined, { XDG_CONFIG_HOME: defaultHome }, "owned"], [defaultHome, { XDG_CONFIG_HOME: defaultHome }, "owned"],
     [custom, {}, "foreign"], [defaultHome, { XDG_CONFIG_HOME: custom }, "foreign"], [defaultHome, { AIDB_ROOT: "other" }, "foreign"],
+    [defaultHome, { XDG_STATE_HOME: ownState }, "owned", ownState], [defaultHome, {}, "owned", ownState], [defaultHome, { XDG_STATE_HOME: custom }, "foreign", ownState],
   ] as const) {
     const lines = ["[mcp_servers.cairn-corpus]", `command = ${JSON.stringify(join(home, "tools", "node"))}`,
       `args = [${JSON.stringify(join(home, "old-release", "packages", "mcp", "dist", "server.mjs"))}]`, "[mcp_servers.cairn-corpus.env]",
       ...Object.entries(entryEnv).map(([name, value]) => `${name} = ${JSON.stringify(value)}`)];
     await mkdir(join(home, ".codex"), { recursive: true });
     await writeFile(join(home, ".codex", "config.toml"), `${lines.join("\n")}\n`);
-    const environment = configured === undefined ? {} : { XDG_CONFIG_HOME: configured };
+    const environment = { ...(configured === undefined ? {} : { XDG_CONFIG_HOME: configured }), ...(stateHome === undefined ? {} : { XDG_STATE_HOME: stateHome }) };
     const plan = await readMcp(environment, platform, home, undefined);
-    assert.equal(plan.readings.find((reading) => reading.cli === "codex")?.state, state, JSON.stringify({ configured, entryEnv }));
+    assert.equal(plan.readings.find((reading) => reading.cli === "codex")?.state, state, JSON.stringify({ configured, entryEnv, stateHome }));
   }
 });
 

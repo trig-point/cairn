@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { createServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import {
   SIDECAR_AUTH_SUBPROTOCOL,
   type ServerMessage,
 } from "@cairn/contract";
+import { recordFirstHost } from "@cairn/contract/host-record";
 import WebSocket from "ws";
 import { runClientHello } from "../src/handshake/hello.ts";
 
@@ -82,8 +83,9 @@ async function main(): Promise<void> {
   if (herdrSocketPath === undefined || herdrSocketPath.length === 0) {
     throw new Error("HERDR_SOCKET_PATH is required for the router smoke run");
   }
-  const temporaryDirectory = await mkdtemp(join(tmpdir(), "cairn-router-smoke-"));
+  const temporaryDirectory = await realpath(await mkdtemp(join(tmpdir(), "cairn-router-smoke-")));
   const configDirectory = join(temporaryDirectory, "cairn");
+  const nodeId = hostname().split(".")[0]!;
   const port = await findAvailablePort();
   await mkdir(configDirectory, { recursive: true });
   const config = {
@@ -97,7 +99,7 @@ async function main(): Promise<void> {
     daemon: {
       baseUrl: "http://127.0.0.1:4000",
       stateFeedUrl: `unix://${herdrSocketPath}`,
-      nodeId: hostname().split(".")[0],
+      nodeId,
     },
     lease: { ttlMilliseconds: 30_000 },
     attach: {
@@ -132,9 +134,11 @@ async function main(): Promise<void> {
     "utf8",
   );
 
+  const environment = { ...process.env, XDG_CONFIG_HOME: temporaryDirectory, XDG_STATE_HOME: join(temporaryDirectory, "state") };
+  await recordFirstHost(nodeId, environment);
   const child = spawn(process.execPath, ["src/bin.ts"], {
     cwd: join(import.meta.dirname, ".."),
-    env: { ...process.env, XDG_CONFIG_HOME: temporaryDirectory },
+    env: environment,
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
