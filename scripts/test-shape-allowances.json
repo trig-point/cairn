@@ -813,6 +813,10 @@
         "count": 1,
         "reason": "mountUserInput: lets xterm record composition completion before Enter."
       },
+      "apps/web/test/support/web-test-exit.mts": {
+        "count": 1,
+        "reason": "processHost.afterGrace: unreferenced grace before the runner ends itself; runtime code of the runner, not a test wait."
+      },
       "apps/web/test/tunnel-session.test.mts": {
         "count": 12,
         "reason": "withServedWindow and the unauthenticated-transport test callback: read, replace, delete and restore the window slot and use its opaque saved value."

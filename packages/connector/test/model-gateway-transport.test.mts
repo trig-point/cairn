@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import type { IncomingMessage } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -8,16 +8,20 @@ import fc from "fast-check";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { MAX_DATA_MESSAGE_BYTES, MODEL_RELAY_REFUSAL_HEADER, parseControlFrame, refusalResponse, type ControlFrame, type ModelRelayRefusal } from "@cairn/model-relay";
 import { HELD_BYTES_CEILING, MAX_HELD_BYTES, RELAY_HANDSHAKE_MILLISECONDS, RELAY_SILENCE_MILLISECONDS } from "../src/model-gateway/bridge.ts";
+import { teamClaudeConnectHead } from "../src/model-gateway/acceptance.ts";
 import { GatewayClientPorts } from "../src/model-gateway/client-ports.ts";
 import { GatewayStreamPool, POOL_REDIAL_INITIAL_MILLISECONDS } from "../src/model-gateway/gateway-pool.ts";
+import { probeGeminiFilter } from "../src/model-gateway/probe.ts";
 import { answering } from "./support/answering-balancer.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import {
-  echo, exchangeThrough, FLEET_SECRET, freePort, GATEWAY_SECRET, portOf, startBalancer, startRelay, StepClock, until,
+  echo, exchangeThrough, FLEET_NODE, FLEET_SECRET, freePort, GATEWAY_SECRET, portOf, startBalancer, startRelay, StepClock, until,
   type Balancer, type RelayHarness,
 } from "./support/relay-harness.mts";
 
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
+/** What Claude Code sends first; the gateway's end lets no other Claude stream through. */
+const CLAUDE_HEAD = "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\nProxy-Authorization: Bearer lane-key\r\n\r\n";
 
 type Fleet = Readonly<{
   harness: RelayHarness;
@@ -75,7 +79,7 @@ void test("bytes out equal bytes in through a client port, the relay and the gat
         ),
         fc.constantFrom("claude", "codex"),
         async (payload, balancerId) => {
-          const sent = Buffer.from(payload);
+          const sent = Buffer.concat([Buffer.from(balancerId === "claude" ? CLAUDE_HEAD : ""), payload]);
           const port = balancerId === "claude" ? fleet.claudePort : fleet.codexPort;
           const reply = await exchangeThrough(port, sent);
           assert.equal(reply.ending, "end");
@@ -155,7 +159,7 @@ void test("each marked request crosses the pool connection whose open and ready 
     const marks = ["request-0", "request-1"];
     // Each agent connects only after the last one paired, so record N belongs to request N while both stay open.
     for (const [index] of marks.entries()) {
-      const agent = connect({ host: "127.0.0.1", port: fleet.claudePort });
+      const agent = connect({ host: "127.0.0.1", port: fleet.codexPort });
       agent.on("error", () => undefined);
       agents.push(agent);
       await until(() => paired().length === index + 1, context.signal);
@@ -202,10 +206,10 @@ void test("a half-close from the agent reaches the balancer as a FIN while its r
   }));
   const fleet = await startFleet(balancer, context.signal);
   try {
-    const reply = await exchangeThrough(fleet.claudePort, Buffer.from("request"));
+    const reply = await exchangeThrough(fleet.claudePort, Buffer.from(`${CLAUDE_HEAD}request`));
     assert.equal(balancerSawEnd, true);
     assert.equal(reply.ending, "end");
-    assert.equal(reply.received.toString("utf8"), "reply:request");
+    assert.equal(reply.received.toString("utf8"), `reply:${CLAUDE_HEAD}request`);
   } finally {
     await fleet.close();
     await balancer.close();
@@ -234,7 +238,7 @@ void test("a balancer reset reaches the agent as a reset, not a clean end", opti
       connection.once("end", () => resolve("end"));
       connection.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "error"));
     });
-    connection.write("request");
+    connection.write(CLAUDE_HEAD);
     assert.equal(await ending, "ECONNRESET");
     assert.equal(Buffer.concat(received).toString(), "partial");
   } finally {
@@ -331,8 +335,8 @@ void test("the pool answers relay heartbeats, so idle sockets outlive many heart
     await stepAnswering(fleet.harness, 6 * 20_000, context.signal);
     assert.equal(fleet.harness.relay.counts().idlePool, 2);
     assert.equal(fleet.harness.logs.some((entry) => entry.event === "leg-closed"), false);
-    const reply = await exchangeThrough(fleet.claudePort, Buffer.from("still served"));
-    assert.equal(reply.received.toString("utf8"), "still served");
+    const reply = await exchangeThrough(fleet.claudePort, Buffer.from(CLAUDE_HEAD));
+    assert.equal(reply.received.toString("utf8"), CLAUDE_HEAD);
   } finally {
     await fleet.close();
     await balancer.close();
@@ -462,7 +466,7 @@ void test("an agent that stops reading for longer than the relay's heartbeat win
     connection.once("end", () => { ending ??= "end"; });
     connection.once("error", () => { ending ??= "reset"; });
     connection.pause();
-    connection.write("request");
+    connection.write(CLAUDE_HEAD);
     await until(() => balancerFlushed || fleet.harness.relay.counts().pausedLegs > 0, context.signal);
     await stepAnswering(fleet.harness, 60_000, context.signal);
     connection.resume();
@@ -493,7 +497,8 @@ void test("a stalled balancer makes both connectors stop reading: the gateway pa
   connection.on("error", () => undefined);
   try {
     const chunk = Buffer.alloc(MAX_DATA_MESSAGE_BYTES, 0x5a);
-    let sent = 0;
+    connection.write(CLAUDE_HEAD);
+    let sent = CLAUDE_HEAD.length;
     // A fixed payload can drain before both connectors pause when TCP buffers absorb more bytes.
     await until(() => {
       if (fleet.client.counts().connectionsPaused === 1 && fleet.pool.counts().relayPaused === 1) return true;
@@ -572,5 +577,205 @@ void test("a pool dial the relay never answers is abandoned at the handshake dea
   } finally {
     await pool.stop();
     await relay.close();
+  }
+});
+
+/** A Gemini balancer behind the whole relay, and a raw way to it from a member that filters nothing itself. */
+async function startGeminiFleet(signal: AbortSignal, answer: RequestListener) {
+  const harness = await startRelay(2, undefined, ["claude", "codex", "gemini"]);
+  const seen: string[] = [];
+  const balancer = createHttpServer({ maxHeaderSize: 64 * 1024 }, (incoming, response) => {
+    const key = incoming.headers["x-goog-api-key"] ?? incoming.headers.authorization;
+    // The pool's own keyless probe before each stream.
+    if (key === undefined && incoming.url === "/v1beta/models") return void response.writeHead(401).end();
+    seen.push(`${incoming.method} ${incoming.url} ${String(key)}`);
+    answer(incoming, response);
+  });
+  balancer.listen(0, "127.0.0.1");
+  await once(balancer, "listening");
+  const pool = new GatewayStreamPool({ relayUrl: harness.relayUrl, secret: GATEWAY_SECRET, ports: { gemini: portOf(balancer) }, clock: harness.clock });
+  const client = new GatewayClientPorts({ relayUrl: harness.relayUrl, secret: FLEET_SECRET, ports: { gemini: 0 }, clock: harness.clock });
+  pool.start();
+  await until(() => harness.relay.counts().idlePool === 2, signal);
+  const { gemini: port } = await client.start();
+  assert.ok(port);
+  return {
+    seen, pool, port, harness, balancer,
+    async raw(wire: string): Promise<string> {
+      const member = connect({ host: "127.0.0.1", port });
+      member.write(wire);
+      let reply = "";
+      for await (const chunk of member) reply += String(chunk);
+      await until(() => harness.relay.counts().idlePool === 2, signal);
+      return reply;
+    },
+    async close(): Promise<void> {
+      await client.stop();
+      await pool.stop();
+      await harness.close();
+      balancer.closeAllConnections();
+      balancer.close();
+    },
+  };
+}
+
+const MANAGEMENT_REFUSED = /^HTTP\/1\.1 403 [^]*\r\nx-cairn-relay-refused: 1\r\n/u;
+
+const requestWire = (method: string, path: string, headers = "x-goog-api-key: member-key", body = ""): string =>
+  `${method} ${path} HTTP/1.1\r\nHost: member\r\n${headers}\r\n${body === "" ? "" : `Content-Type: application/json\r\nContent-Length: ${body.length}\r\n`}\r\n${body}`;
+
+void test("a member's raw Gemini stream never reaches the balancer's management", options, async (context) => {
+  const fleet = await startGeminiFleet(context.signal, (_incoming, response) => { response.end("ok"); });
+  try {
+    for (const [method, path] of [
+      ["GET", "/v0/management/config"], ["GET", "/v8/management/config"], ["PATCH", "/v8/management/config/management"], ["GET", "/management.html"],
+      ["GET", "/v8/%6danagement/config"], ["GET", "/v8%2Fmanagement/config"], ["GET", "//v8/management/config"], ["GET", "/v8//management/config"],
+      ["GET", "/v1beta/models/../../v8/management/config"], ["GET", "/v1/models/../../management.html"], ["GET", "http://127.0.0.1/management.html"], ["GET", "/v1/responses"], ["POST", "/v1/messages"],
+    ] as const) {
+      assert.match(await fleet.raw(requestWire(method, path)), MANAGEMENT_REFUSED, `${method} ${path}`);
+    }
+    assert.deepEqual(fleet.seen, []);
+    const pipelined = await fleet.raw(requestWire("GET", "/v1beta/models") + requestWire("GET", "/v8/management/config"));
+    assert.match(pipelined, /^HTTP\/1\.1 200 /u);
+    assert.deepEqual(fleet.seen, ["GET /v1beta/models member-key"]);
+    for (const [wire, status] of [
+      ["CONNECT 127.0.0.1:8317 HTTP/1.1\r\nHost: member\r\n\r\n", 405],
+      [requestWire("GET", "/v1beta/models", "Connection: upgrade\r\nUpgrade: websocket"), 400],
+      [requestWire("GET", "/v1beta/models", "Content-Length: 4", "") + "body", 400],
+      [requestWire("POST", "/v1/responses", "Transfer-Encoding: chunked\r\nContent-Length: 4") + "0\r\n\r\n", 400],
+      [requestWire("GET", "/v1beta/models", `x-long: ${"a".repeat(70 * 1024)}`), 431],
+    ] as const) assert.match(await fleet.raw(wire), new RegExp(`^HTTP/1\\.1 ${String(status)} `, "u"));
+    assert.equal(fleet.seen.length, 1);
+  } finally { await fleet.close(); }
+});
+
+void test("a member's model requests pass the relay unchanged, with that member's own key, query, headers and any size", options, async (context) => {
+  const received: Readonly<{ url: string | undefined; headers: string[]; body: number }>[] = [];
+  const fleet = await startGeminiFleet(context.signal, (incoming, response) => {
+    let body = 0;
+    incoming.on("data", (chunk: Buffer) => { body += chunk.length; });
+    incoming.on("end", () => {
+      received.push({ url: incoming.url, headers: incoming.rawHeaders, body });
+      response.writeHead(200, ["x-balancer", "one", "x-balancer", "two", "Content-Encoding", "gzip", "x-long", "a".repeat(20 * 1024)]).end("answer");
+    });
+  });
+  // Over the 16 KiB of headers and the 32 MiB of body that a member's own ports allow.
+  const own = ["x-goog-api-key", "member-key", "Authorization", "Bearer member-key", "Accept-Encoding", "gzip", "x-repeat", "one", "x-repeat", "two", "x-long", "a".repeat(20 * 1024)];
+  const lines = own.flatMap((name, index) => index % 2 === 0 ? [`${name}: ${own[index + 1] ?? ""}`] : []).join("\r\n");
+  try {
+    for (const [method, path, size] of [
+      ["GET", "/v1beta/models?pageSize=1", 0], ["GET", "/v1beta/models/gemini-4-neon", 0], ["GET", "/v1/models", 0],
+      ["POST", "/v1beta/models/gemini-4-neon:generateContent", 6], ["POST", "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse&x=%2F", 6],
+      ["POST", "/v1beta/models/gemini-4-neon:countTokens", 6], ["POST", "/v1/responses", 40 * 1024 * 1024], ["POST", "/v1/responses/compact", 6],
+      ["POST", "/v1/chat/completions", 6],
+    ] as const) {
+      const reply = await fleet.raw(requestWire(method, path, `${lines}\r\nx-hop: gone\r\nConnection: x-hop`, "b".repeat(size)));
+      assert.match(reply, /^HTTP\/1\.1 200 OK\r\nx-balancer: one\r\nx-balancer: two\r\nContent-Encoding: gzip\r\n[^]*answer/u, path);
+      const [seen] = received.splice(0);
+      assert.deepEqual([seen?.url, seen?.body, seen?.headers.slice(0, 2 + own.length)], [path, size, ["Host", "member", ...own]], path);
+      assert.equal(seen?.headers.includes("x-hop"), false);
+    }
+  } finally { await fleet.close(); }
+});
+
+void test("the balancer's own answer to Expect reaches the member, and its early refusal comes before any upload", options, async (context) => {
+  const fleet = await startGeminiFleet(context.signal, (incoming, response) => { incoming.resume().on("end", () => { response.end("read"); }); });
+  fleet.balancer.on("checkContinue", (incoming: IncomingMessage, response: ServerResponse) => {
+    if (incoming.headers.authorization === "Bearer revoked") return void response.writeHead(401).end("no such key");
+    response.writeContinue();
+    fleet.balancer.emit("request", incoming, response);
+  });
+  const head = (key: string): string => `POST /v1/responses HTTP/1.1\r\nHost: member\r\nAuthorization: Bearer ${key}\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n`;
+  try {
+    assert.match(await fleet.raw(head("revoked")), /^HTTP\/1\.1 401 [^]*no such key/u);
+    assert.match(await fleet.raw(`${head("member-key")}body`), /^HTTP\/1\.1 100 Continue\r\n\r\nHTTP\/1\.1 200 [^]*read/u);
+  } finally { await fleet.close(); }
+});
+
+void test("a revoked machine's Gemini request ends at the balancer while another machine's goes on, and a broken reply does not look whole", options, async (context) => {
+  const open = new Map<string, ServerResponse>();
+  const ended: string[] = [];
+  const fleet = await startGeminiFleet(context.signal, (incoming, response) => {
+    const key = String(incoming.headers["x-goog-api-key"]);
+    incoming.on("error", () => undefined);
+    open.set(key, response);
+    response.once("close", () => { ended.push(key); });
+    // The uploading request is never answered.
+    if (key !== "uploading") response.writeHead(200, { "content-type": "text/event-stream" }).write("data: first\n\n");
+  });
+  const other = new GatewayClientPorts({ relayUrl: fleet.harness.relayUrl, secret: GATEWAY_SECRET, ports: { gemini: 0 }, clock: fleet.harness.clock });
+  const { gemini: otherPort } = await other.start();
+  const stream = (port: number, key: string, length = 2) => {
+    const member = connect({ host: "127.0.0.1", port }).on("error", () => undefined);
+    const seen = { reply: "", closed: false };
+    member.on("data", (chunk: Buffer) => { seen.reply += chunk.toString(); }).once("close", () => { seen.closed = true; });
+    member.write(`POST /v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: member\r\nx-goog-api-key: ${key}\r\nContent-Length: ${String(length)}\r\n\r\n{}`);
+    return seen;
+  };
+  try {
+    const revoked = stream(fleet.port, "revoked");
+    stream(fleet.port, "uploading", 1024);
+    const kept = stream(otherPort ?? assert.fail("no port"), "kept");
+    await until(() => open.size === 3 && revoked.reply.includes("first") && kept.reply.includes("first"), context.signal);
+    fleet.harness.revoke(FLEET_NODE);
+    await until(() => { fleet.harness.clock.advance(1_000); return ended.length === 2; }, context.signal);
+    assert.deepEqual(ended.sort(), ["revoked", "uploading"]);
+    open.get("kept")?.write("data: second\n\n");
+    await until(() => kept.reply.includes("second"), context.signal);
+    open.get("kept")?.destroy();
+    await until(() => kept.closed, context.signal);
+    assert.equal(kept.reply.endsWith("0\r\n\r\n"), false);
+  } finally {
+    await other.stop();
+    await fleet.close();
+  }
+});
+
+void test("the filter check tells this connector from one that relays every path to a balancer that refuses management itself", options, async (context) => {
+  const fleet = await startGeminiFleet(context.signal, (_incoming, response) => { response.writeHead(403).end("remote management disabled"); });
+  const check = () => probeGeminiFilter({ relayUrl: fleet.harness.relayUrl, secret: GATEWAY_SECRET, waitMs: 1_000, clock: fleet.harness.clock });
+  try {
+    assert.equal(await check(), "filtered");
+    assert.deepEqual(fleet.seen, []);
+    await fleet.pool.stop();
+    assert.equal(await check(), "unanswered");
+    const raw = new GatewayStreamPool({ relayUrl: fleet.harness.relayUrl, secret: GATEWAY_SECRET, ports: { gemini: portOf(fleet.balancer) }, clock: fleet.harness.clock,
+      dial: () => connect({ host: "127.0.0.1", port: portOf(fleet.balancer), allowHalfOpen: true }) });
+    raw.start();
+    try {
+      await until(() => fleet.harness.relay.counts().idlePool === 2, context.signal);
+      assert.equal(await check(), "unfiltered");
+    } finally { await raw.stop(); }
+  } finally { await fleet.close(); }
+});
+
+void test("a Claude stream reaches the balancer only as a tunnel to Anthropic", options, async (context) => {
+  const opened: string[] = [];
+  const balancer = await startBalancer(answering((socket) => {
+    socket.once("data", (bytes: Buffer) => { opened.push(bytes.toString()); socket.end("balancer"); });
+  }));
+  const fleet = await startFleet(balancer, context.signal);
+  const send = async (wire: string): Promise<string> => {
+    const reply = (await exchangeThrough(fleet.claudePort, Buffer.from(wire))).received.toString();
+    await until(() => fleet.harness.relay.counts().idlePool === 2, context.signal);
+    return reply;
+  };
+  const connectHead = (target: string): string => `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: Bearer member-key\r\n\r\n`;
+  try {
+    for (const target of ["172.17.0.3:8317", "172.17.0.1:8317", "host.docker.internal:8317", "api.anthropic.com:8317", "anthropic.com.example.test:443", "notanthropic.com:443"]) {
+      assert.match(await send(connectHead(target)), /^HTTP\/1\.1 403 /u, target);
+    }
+    // TeamClaude also relays plain HTTP to an address the caller names.
+    assert.match(await send(requestWire("GET", "http://172.17.0.3:8317/v8/management/config", "x-api-key: member-key")), /^HTTP\/1\.1 405 /u);
+    assert.match(await send("not a request"), /^HTTP\/1\.1 400 /u);
+    assert.deepEqual(opened, []);
+    const cairnKeyCheck = teamClaudeConnectHead("api.anthropic.com:443", "member-key");
+    for (const allowed of [connectHead("api.anthropic.com:443"), connectHead("anthropic.com:443"), cairnKeyCheck]) {
+      assert.equal(await send(allowed), "balancer");
+      assert.equal(opened.pop(), allowed);
+    }
+  } finally {
+    await fleet.close();
+    await balancer.close();
   }
 });

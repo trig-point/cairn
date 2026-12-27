@@ -790,13 +790,6 @@ void test("CAI-5281: sidecar config takes log or send for the ready ticket notic
   assert.equal(parse("on").success, false);
 });
 
-void test("sidecar config takes the machines whose sent images are not kept, and refuses a blank or misspelled entry", () => {
-  const config = validConfigInput();
-  const parse = (sentImages: unknown) => configSchema.safeParse({ ...config, sidecar: { ...config.sidecar, sentImages } });
-  assert.deepEqual(parse({ notKeptOn: ["laptop-a"] }).data?.sidecar.sentImages, { notKeptOn: ["laptop-a"] });
-  for (const invalid of [{ notKeptOn: [" "] }, { notKeptOn: "laptop-a" }, { notKeptOn: [], notKeptFor: ["laptop-a"] }, {}]) assert.equal(parse(invalid).success, false, JSON.stringify(invalid));
-});
-
 void test("a config file that still has the retired laneAutoClose loads", () => {
   const config = validConfigInput();
   for (const laneAutoClose of [{ enabled: true }, { machines: { "test-member": true } }, {}]) {

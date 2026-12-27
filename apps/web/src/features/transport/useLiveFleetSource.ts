@@ -702,6 +702,12 @@ export function createLiveFleetSocketBridge(
       leaseStore.observeDeparted(message.nodeId, message.occurrenceId, message.sessionId);
     }
   };
+  const forgetDepartedStops = (message: ServerMessage): void => {
+    if ((message.type !== "agent.feed.status" && message.type !== "agent.gone") || message.nodeId === undefined) return;
+    for (const requestId of keyboardStore.forgetDepartedStops(source.snapshot(), message.nodeId)) {
+      terminalInputRequests.delete(requestId);
+    }
+  };
   const observeAcceptedListing = (message: ServerMessage): void => {
     const listsWholeMachine = message.type === "agent.feed.status" && message.status === "feed-available";
     if ((message.type !== "agent.state" && !listsWholeMachine) || message.nodeId === undefined) {
@@ -844,6 +850,7 @@ export function createLiveFleetSocketBridge(
       source.receive(withNegotiatedAttachments(message, sidecarOffersAttachments));
       for (const row of source.snapshot().agents) parentStore.confirmFromFeed(row, source.snapshot().agents);
       observeAcceptedListing(message);
+      forgetDepartedStops(message);
       if (message.type === "agent.feed.status") {
         // The sidecar replays held leases before the roster and sends status last, so this frame
         // is the subscription saying the replay, and the rows the board held back for it, are in.
@@ -1219,7 +1226,7 @@ export function createLiveFleetSocketBridge(
     }
 
     const requestId = createClientRequestId("keys");
-    if (!keyboardStore.begin(requestId, key, onHeldDelivery, guardedStop)) {
+    if (!keyboardStore.begin(requestId, key, onHeldDelivery, guardedStop, guardedStop || data === "\x03")) {
       keyboardStore.markRefused(key, "keyboard request could not be tracked");
       return false;
     }

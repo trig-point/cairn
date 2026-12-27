@@ -655,3 +655,15 @@ void test("a save through the connector takes a hand-started agent's mode from i
   assert.deepEqual(read.records.map((record) => record.launchSettings?.permissionMode), ["default"],
     made.sockets.latest().sent.join("\n"));
 });
+
+void test("a second Start answers with the switch as the store holds it", async (context) => {
+  const { path, deps } = await scratch(context);
+  await runAgentSwitch(save, deps);
+  await deps.identities.updateSwitch!(save.switchId, (saved) => ({ ...saved, state: "stopped", reason: "start-refused", goneAtMs: 1 }));
+  const before = await readAgentIdentities(path);
+  // The second tap read the store before the first one's write.
+  const late = { ...deps, identities: { ...deps.identities, read: () => Promise.resolve(before) } };
+  const start = { step: "start", switchId: save.switchId } as const;
+  await runAgentSwitch(start, deps);
+  assert.equal((await runAgentSwitch(start, late)).switch.state, "waiting");
+});

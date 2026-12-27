@@ -1205,7 +1205,7 @@ async function composeStartedSidecar(
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
-  const sentImages = composedSentImages(config, statePath, senderIdentity, configuredUplink !== undefined, diagnostics);
+  const sentImages = composedSentImages(statePath, senderIdentity, configuredUplink !== undefined, diagnostics);
   const terminalRecord = new TerminalRecord({ path: `${statePath}.terminals.sqlite`, diagnostics });
   const terminals: { current?: TerminalProtection } = {};
   let loggedDirectorReadFailure = false;
@@ -2236,12 +2236,11 @@ function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent
 }
 
 function composedSentImages(
-  config: CairnConfig, statePath: string, index: SenderIdentityStore, takesPrompts: boolean, diagnostics: (message: unknown) => void,
+  statePath: string, index: SenderIdentityStore, takesPrompts: boolean, diagnostics: (message: unknown) => void,
 ): SentImageStore | undefined {
   return takesPrompts ? new SentImageStore({
     directory: `${statePath}.sent-images`,
     index,
-    notKeptOn: config.sidecar.sentImages?.notKeptOn,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : String(error)}`),
   }) : undefined;
 }

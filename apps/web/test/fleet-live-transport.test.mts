@@ -313,6 +313,26 @@ void test("guarded Stop takes control in the same session keys frame", () => {
   assert.equal(keyboardStore.get(target), "validation-failed: A question is open");
 });
 
+void test("a Ctrl+C Stop to a departed launch reports nothing on a late error or a closed connection", () => {
+  const keyboardStore = new KeyboardStateStore();
+  const harness = createFleetHelloHarness(undefined, {}, keyboardStore);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const receive = (message: object) => harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(message) }));
+  receive({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available" });
+  const target = { nodeId: "node-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" };
+  assert.equal(harness.bridge.sendKeys(target, 1, "\x03"), true);
+  const frame = parseClientMessage(JSON.parse(harness.sentPayloads.at(-1) ?? "null"));
+  assert.equal(frame.type, "session.keys");
+  assert.equal(keyboardStore.pendingCount(target), 1);
+
+  receive({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available", rosterComplete: true });
+  assert.equal(keyboardStore.pendingCount(target), 0);
+  receive({ type: "error", requestId: frame.requestId, code: "internal", message: "late" });
+  harness.bridge.callbacks.onClose?.({} as CloseEvent);
+  assert.equal(keyboardStore.get(target), null);
+});
+
 for (const failure of ["close", "deadline"]) {
   void test(`guarded Stop reports ${failure} as unconfirmed`, () => {
     let expire: (() => void) | undefined;
