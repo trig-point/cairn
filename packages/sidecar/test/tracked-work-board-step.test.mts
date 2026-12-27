@@ -13,7 +13,7 @@ type Task = NonNullable<Extract<BoardInput["plan"], { value: unknown }>["value"]
 type PullRequest = BoardInput["pullRequests"]["open"][number];
 type State = BoardInput["lanes"]["seen"][number]["state"];
 
-const ticket = (patch: Partial<Ticket> = {}) => ({ ticket: read<Ticket>({ category: "unstarted", classLabels: ["standard"], urgent: false, blockedBy: [], ...patch }) });
+const ticket = (patch: Partial<Ticket> = {}) => ({ ticket: read<Ticket>({ category: "unstarted", classLabels: ["standard"], urgent: false, blockedBy: [], descriptionWait: null, ...patch }) });
 const STARTED = ticket({ category: "started" });
 const JUDGMENT = ticket({ classLabels: ["judgment"] });
 const DONE = ticket({ category: "completed" });
@@ -57,6 +57,7 @@ const STOPS: Readonly<Record<string, string>> = {
   "head-not-reviewed": "decision decide-on-new-commits", "round-needs-operator": "decision ask-operator", "step-needs-operator": "decision ask-operator", draft: "decision mark-ready-or-close",
   "not-in-plan": "decision add-to-plan", "no-pull-request-task": "decision do-task-by-hand", "no-class": "decision set-class", "class-label-differs": "decision correct-label",
   "approach-not-approved": "decision run-new-check", "open-after-finish": "decision merge-or-close", "finished-without-merge": "decision look-at-ticket", "not-covered": "decision judge-ticket",
+  "waits-for-description": "waits take-wait-out-of-ticket",
 };
 const STEPS: Readonly<Record<string, string>> = {
   "approach-check": "check-running-or-older account-limit container-ticket", "copy-requirements": "container-ticket", "start-build": "free-places account-limit container-ticket",
@@ -116,6 +117,7 @@ const RULES: readonly Row[] = [
   ["one of two plans waits for a task", "waits-for-task", plan({}, { hold: { task: "1.0", ticket: "CAI-9" } })],
   ["waits for an event, pull requests never read", "waits-for-event", { ...plan({ hold: { event: "a release" } }), ...noPull({ doubt: "pull-requests-not-read" }) }],
   ["an earlier ticket could not be read", "earlier-task-not-read", plan({ hold: "not-read" })],
+  ["the description says it waits", "waits-for-description", ticket({ descriptionWait: { words: "a release" } })],
   ["an open blocker in Linear", "waits-for-blocker", ticket({ blockedBy: ["CAI-9"] })],
   ["a task without a pull request", "no-pull-request-task", plan({ noPr: true })],
   ["in triage", "not-covered", ticket({ category: "triage" })],
@@ -252,7 +254,7 @@ void test("the board's step, stop and action names are the ones the shared words
     "requirements-not-recorded", "merge-not-read", "start-not-confirmed", "same-stop-again", "waits-for-task", "waits-for-event", "waits-for-blocker", "checks-pending", "two-lanes",
     "two-pull-requests", "operator-question", "lane-asks", "lane-blocked", "lane-without-pull-request", "started-without-work", "pull-request-closed", "findings-without-lane",
     "failed-checks-without-lane", "no-checks", "hold-without-findings", "head-not-reviewed", "round-needs-operator", "step-needs-operator", "draft", "not-in-plan", "no-pull-request-task",
-    "no-class", "class-label-differs", "approach-not-approved", "open-after-finish", "finished-without-merge", "not-covered"];
+    "no-class", "class-label-differs", "approach-not-approved", "open-after-finish", "finished-without-merge", "not-covered", "waits-for-description"];
   assert.deepEqual([Object.keys(BOARD_STEPS), Object.keys(BOARD_STEP_WORDS), Object.keys(BOARD_STOPS), Object.keys(BOARD_STOP_WORDS)], [steps, steps, stops, stops]);
   assert.deepEqual([...new Set(Object.values(BOARD_STOPS).map(({ action }) => action))].sort(), Object.keys(BOARD_ACTION_WORDS).sort());
 });
@@ -269,7 +271,7 @@ const ended = (delivered: BoardInput["delivery"]): Change => (input) => ({ ...DO
 const HAPPENS: Readonly<Record<string, Change>> = {
   finished: ended(read({ open: [], merged: "o/r#7" })), "merge-unread": ended({ doubt: "pending" }), "finished-open": ended(read({ open: ["o/r#21"], merged: null })),
   started: ticketAs({ category: "started" }), triage: ticketAs({ category: "triage" }), blocked: ticketAs({ blockedBy: ["CAI-8"] }), urgent: ticketAs({ urgent: true }), "other-label": ticketAs({ classLabels: ["mechanical"] }),
-  outside: ticketAs({ classLabels: null, urgent: false, blockedBy: [] }), "ticket-unread": () => ({ ticket: { doubt: "failed" } }), "plan-unread": () => ({ plan: { doubt: "stale" } }), "questions-unread": () => ({ questions: { doubt: "failed" } }),
+  outside: ticketAs({ classLabels: null, urgent: false, blockedBy: undefined, descriptionWait: undefined }), "ticket-unread": () => ({ ticket: { doubt: "failed" } }), "plan-unread": () => ({ plan: { doubt: "stale" } }), "questions-unread": () => ({ questions: { doubt: "failed" } }),
   "approach-unread": () => ({ approach: { doubt: "failed" } }), "lanes-unread": ({ lanes: old }) => ({ lanes: { ...old, doubt: "lanes-not-read" } }), "links-unread": () => noPull({ doubt: "pull-requests-failed" }),
   "pulls-unread": ({ pullRequests: old }) => ({ pullRequests: { ...old, doubt: "pull-requests-failed" } }), "review-unread": pullsAs({ review: { doubt: "failed" } }), "checks-unread": pullsAs({ checks: "unknown" }),
   held: () => ({ unconfirmed: "held" }), sending: () => ({ unconfirmed: "sending" }), "starts-unread": () => ({ unconfirmed: "not-recorded" }), question: () => ({ questions: { value: ["ask-9"], readAt: null } }),
@@ -333,6 +335,7 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "open-after-finish": [delivery(["o/r#7", "o/r#8"], null), DONE_ALONE, "finished finished-open started triage"],
   "finished-without-merge": [{ ...delivery([], null), ...IDLE }, delivery([], "o/r#7"), "finished"],
   "not-covered": [ticket({ category: "triage" }), DONE_ALONE, "finished"],
+  "waits-for-description": [ticket({ descriptionWait: { words: "a release" } }), ticket(), "finished merge-unread finished-open started"],
 };
 const SETTINGS_KEPT: BoardSettings = { ...SETTINGS, operatorSteps: new Set(["clear-to-merge"]) };
 function stopFrom(given: Partial<BoardInput>) {
@@ -355,7 +358,7 @@ void test("every stop is over once its own fact was read and says so, and nothin
 
 void test("a changed answer alone ends no stop", async (context) => {
   const hold = (task: string) => plan({ hold: { task, ticket: `CAI-${task}` } });
-  const outside = ticket({ classLabels: null });
+  const outside = ticket({ classLabels: null, blockedBy: undefined, descriptionWait: undefined });
   const asks = (...value: readonly string[]) => ({ questions: { value, readAt: null } });
   const rows: Readonly<Record<string, readonly [given: Partial<BoardInput>, after: Partial<BoardInput>]>> = {
     "a lane's state turns unknown": [lanes(["question"]), lanes(["unknown"])],
@@ -400,4 +403,29 @@ void test("a stop that no longer has a line is never over, and a finished ticket
   assert.deepEqual((["question", "blocked", "unknown"] as const).map((state) => goneAfter(lanes([state]), DONE_ALONE)), [true, true, true], "its lane ended in that state");
   const stays = ["plan-not-read", "questions-not-read", "lanes-not-read", "lane-not-visible", "start-not-confirmed", "two-lanes", "operator-question", "lane-without-pull-request", "finished-without-merge"];
   assert.deepEqual(Object.keys(ENDINGS).filter((type) => !endsWithTicket(JSON.stringify(["issue-1", type, {}]))).sort(), stays.sort());
+});
+
+void test("readiness follows plan task, plan event, description wait, blocker, unread, then ready, and wait text cannot imitate unread", () => {
+  const orderRows: readonly Row[] = [
+    ["plan task beats plan event and description", "waits-for-task", { ...plan({ hold: { event: "release" } }, { hold: { task: "1.0", ticket: "CAI-9" } }), ...ticket({ descriptionWait: { words: "later" }, blockedBy: ["CAI-8"] }) }],
+    ["plan event beats description and blocker", "waits-for-event", { ...plan({ hold: { event: "release" } }), ...ticket({ descriptionWait: { words: "later" }, blockedBy: ["CAI-8"] }) }],
+    ["description beats blocker and unread earlier task", "waits-for-description", { ...plan({ hold: "not-read" }), ...ticket({ descriptionWait: { words: "not-read" }, blockedBy: ["CAI-8"] }) }],
+    ["blocker beats unread earlier task and unread description", "waits-for-blocker", { ...plan({ hold: "not-read" }), ...ticket({ descriptionWait: undefined, blockedBy: ["CAI-8"] }) }],
+    ["unread earlier task beats unread description", "earlier-task-not-read", { ...plan({ hold: "not-read" }), ...ticket({ descriptionWait: undefined, blockedBy: undefined }) }],
+    ["unread description beats ready", "tickets-not-read", ticket({ descriptionWait: undefined, blockedBy: [] })],
+    ["unread blockers beats ready", "tickets-not-read", ticket({ descriptionWait: null, blockedBy: undefined })],
+  ];
+  assert.deepEqual(outcomes(orderRows), expected(orderRows));
+  const unreadDesc = answer(ticket({ descriptionWait: undefined, blockedBy: [] }));
+  const unreadBlockers = answer(ticket({ descriptionWait: null, blockedBy: undefined }));
+  assert.ok(unreadDesc.kind === "stop" && unreadBlockers.kind === "stop");
+  assert.deepEqual([unreadDesc.facts, unreadBlockers.facts], [{ doubt: "description-not-read" }, { doubt: "blockers-not-read" }]);
+  const waitText = answer(ticket({ descriptionWait: { words: "not-read" } }));
+  assert.ok(waitText.kind === "stop");
+  assert.deepEqual([waitText.type, waitText.action, waitText.facts], ["waits-for-description", "take-wait-out-of-ticket", { wait: "not-read" }]);
+  assert.equal(goneAfter(ticket({ blockedBy: ["CAI-9"] }), ticket({ classLabels: null, blockedBy: [], descriptionWait: null })), true, "read outside ticket with no blockers clears waits-for-blocker");
+  assert.equal(goneAfter(ticket({ descriptionWait: { words: "later" } }), ticket({ descriptionWait: undefined })), false, "unread description never clears waits-for-description");
+  assert.equal(goneAfter(ticket({ descriptionWait: { words: "later" } }), ticket({ category: "started", descriptionWait: { words: "later" } })), true, "starting the ticket clears waits-for-description even if text stays");
+  assert.equal(goneAfter(ticket({ descriptionWait: undefined }), ticket({ descriptionWait: undefined })), false, "unread description keeps tickets-not-read uncleared");
+  assert.equal(goneAfter(ticket({ descriptionWait: undefined }), ticket({ descriptionWait: null, blockedBy: [] })), true, "reading both clears tickets-not-read");
 });

@@ -99,7 +99,8 @@ function isImageDownload(args: readonly string[]): boolean {
   return (args[0] === "--exec" || args[0] === "--host" ? args[2] : args[0]) === "pull";
 }
 
-export function createLoggedDockerAdapter(context: SetupToolContext, runners = { run: runDockerProgram, withInput: runDockerProgramWithInput }) {
+export function createLoggedDockerAdapter(context: SetupToolContext, runners = { run: runDockerProgram, withInput: runDockerProgramWithInput },
+  endpoint = () => configuredGatewayDockerEndpoint(context.environment)) {
   return createModelGatewayDockerAdapter(context.platform, async (program, args, mode, caller) =>
     (await runOutsideCommand({ ...context, signal: caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]) },
       // Container logs can carry secrets such as codex-lb's bootstrap token, so only their size is logged.
@@ -109,7 +110,7 @@ export function createLoggedDockerAdapter(context: SetupToolContext, runners = {
     (program, args, mode, cleanup = new AbortController().signal) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>
       (await runOutsideCommand({ ...context, signal: cleanup }, { tool: program, arguments: args, kind: "local" },
         (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value),
-    () => configuredGatewayDockerEndpoint(context.environment));
+    endpoint);
 }
 
 export function createLoggedMacToolRunner(context: SetupToolContext): MacToolRunner {
