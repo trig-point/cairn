@@ -107,7 +107,7 @@ async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal
   throw timeout() ?? new LaneCommandError("GitHub token unavailable.");
 }
 
-/** For a lane without a repository: the one the command names, else the one of the folder gh runs in. */
+/** For a lane without a repository: the one the command names, or the folder gh runs in. */
 async function unrecordedRepository(command: string, parameters: readonly string[], options: CommandOptions,
   environment: NodeJS.ProcessEnv, clock: TokenReadClock): Promise<string> {
   const named = commandRepositories(command, parameters);
