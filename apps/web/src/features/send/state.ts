@@ -24,6 +24,7 @@ type SendStatus =
   | "pending"
   | "seen"
   | "not-received"
+  | "canceled"
   | "not-seen"
   | "unconfirmed"
   | "failed"
@@ -310,11 +311,17 @@ export class SendStateStore {
 
   /** A send is received once the host's page of its own machine and session names its ID. */
   public receivePage({ nodeId, sessionId, items }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items">): void {
-    const received = items.flatMap((item) => (item.kind === "you" ? item.sends ?? [] : []))
+    const mine = (canceled: boolean): SendRecord[] => items
+      .flatMap((item) => (item.kind === "you" && (item.canceled === true) === canceled ? item.sends ?? [] : []))
       .flatMap((requestId) => this.records.get(requestId) ?? [])
       .filter((record) => record.nodeId === nodeId && record.sessionId === sessionId
         && record.status !== "seen" && record.status !== "failed");
-    if (received.length === 0) return;
+    const received = mine(false);
+    const takenBack = mine(true).filter((record) => record.status !== "canceled" && !received.includes(record));
+    if (received.length === 0 && takenBack.length === 0) return;
+    for (const record of takenBack) {
+      this.records.set(record.requestId, { ...record, status: "canceled" });
+    }
     const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
     for (const record of received) {
       this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
@@ -325,7 +332,7 @@ export class SendStateStore {
   private publish(): void {
     for (const [requestId, cancel] of this.receiptTimers) {
       const status = this.records.get(requestId)?.status;
-      if (status === "seen" || status === "failed") {
+      if (status === "seen" || status === "failed" || status === "canceled") {
         cancel();
         this.receiptTimers.delete(requestId);
       }

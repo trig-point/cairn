@@ -969,3 +969,15 @@ void test("a reconnect that worked is one divider keyed by the command's entry, 
       [[itemIdFor("tools-reconnected:worked"), "divider", "tools-reconnected"]]);
   });
 });
+
+void test("a message Claude took back out of its queue is a canceled item; other queue records change nothing", async () => {
+  const taken = "[cairn-sender: operator id=54edceaef1104b7cda63369c32bdabc7]\nQUEUED1 message to cancel";
+  const queue = (operation: string, content: string): JsonRecord =>
+    ({ type: "queue-operation", operation, timestamp: "2026-12-27T00:11:07.976Z", sessionId: SESSION_ID, content });
+  await withSession({}, async ({ reader, write }) => {
+    await write([await prompt("Start."), queue("enqueue", taken), queue("popAll", "typed in the terminal"), queue("unheardOf", taken), queue("popAll", taken)]);
+    const items = await readAll(reader);
+    assert.deepEqual(items.map((item) => item.kind === "you" ? [item.text, item.canceled === true] : item.kind),
+      [["Start.", false], [taken, true]]);
+  });
+});

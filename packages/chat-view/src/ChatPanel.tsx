@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, useMemo } from "react";
 
 import type { LinearTeamKeysResponse } from "@cairn/contract";
 
@@ -316,6 +316,7 @@ function PromptRow({
         <PromptContent item={item} />
         <ClipNote item={item} />
         {item.abandoned ? <span className="text-step--1 text-ink-2">abandoned</span> : null}
+        {item.canceled === true ? <span className="text-step--1 text-ink-2" data-chat-canceled>Canceled</span> : null}
       </div>
     </article>
   );
@@ -591,6 +592,17 @@ function threadRows(items: readonly TranscriptItem[], gapsAfter: readonly string
   return rows;
 }
 
+/** A taken-back message that reached Claude after all shows once, as received. */
+function withoutResentCanceled(segments: readonly ChatSegmentView[]): readonly ChatSegmentView[] {
+  const received = new Set(segments.flatMap((segment) => segment.state.items)
+    .flatMap((item) => (item.kind === "you" && item.canceled !== true ? item.sends ?? [] : [])));
+  const resent = (item: TranscriptItem): boolean =>
+    item.kind === "you" && item.canceled === true && (item.sends ?? []).every((id) => received.has(id));
+  return segments.map((segment) => segment.state.items.some(resent)
+    ? { ...segment, state: { ...segment.state, items: segment.state.items.filter((item) => !resent(item)) } }
+    : segment);
+}
+
 // Memoized because the page around it re-renders on every feed update and clock tick, and a
 // thousand rows rebuilt each time keep the main thread busy while the operator types or pastes.
 const ChatThread = memo(function ChatThread({
@@ -639,6 +651,7 @@ const ChatThread = memo(function ChatThread({
     ? `echo\u0000${tailEcho.sendId}`
     : tailItem === undefined ? null : `${lastSegment?.sessionId ?? ""}\u0000${tailItem.itemId}`;
   const loadingOlder = firstSegment?.state.loadingOlder === true;
+  const shownSegments = useMemo(() => withoutResentCanceled(segments), [segments]);
 
   useLayoutEffect(() => {
     const log = logRef.current;
@@ -762,7 +775,7 @@ const ChatThread = memo(function ChatThread({
         tabIndex={0}
       >
         <p className="m-0 text-center text-step--1 text-ink-3" data-chat-start>{startLabel}</p>
-        {segments.map((segment, segmentIndex) => (
+        {shownSegments.map((segment, segmentIndex) => (
           <div className="flex flex-col gap-3 in-data-[agent-surface-compact=true]:gap-1" data-chat-segment={segmentKeyOf(segment)} data-chat-session={segment.sessionId} key={segmentKeyOf(segment)}>
             {segmentIndex === 0 ? null : (
               <CentredEvent tone="caution">Session changed · now {segment.sessionId}</CentredEvent>

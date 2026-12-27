@@ -412,3 +412,19 @@ void test("a cleared notice stays gone while its message waits for an empty box"
     assert.equal(await notice.count(), 0);
   });
 });
+
+void test("a late answer to Clear line leaves a newer notice as it is", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("Look.");
+    await box.holds("");
+    await box.press("Hold back A's send over line text");
+    const notice = page.locator("[data-input-line]");
+    await box.press("Hold the next clear reply");
+    await box.press("Clear line");
+    await box.send("Again.");
+    await box.press("Hold back A's send over line text");
+    await box.press("Answer the held clear");
+    await notice.locator("button:enabled", { hasText: "Clear line" }).waitFor();
+    assert.equal(await notice.locator("pre").textContent(), "half a draft");
+  });
+});

@@ -4,16 +4,18 @@ import type { InputLineRows } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import type { ClearLineReply } from "../../send/index.ts";
 
+type InputLineUpdate = (current: InputLineRows | undefined) => InputLineRows | undefined;
+
 /**
  * The text that held a message back, as the agent's input line shows it, and the operator's button that
- * clears exactly those rows. `onChange` receives the remaining rows, or undefined once the line is empty.
+ * clears exactly those rows. `onChange` is asked to replace what is shown with the remaining rows.
  */
 export function InputLineNotice({ inputLine, agentName, onClear, onChange, className = "" }: {
   inputLine: InputLineRows;
   agentName?: string | undefined;
   /** Absent when the line cannot be cleared: the machine does not offer it, or the agent has no session yet. */
   onClear: ((rows: readonly string[]) => Promise<ClearLineReply>) | undefined;
-  onChange: (inputLine: InputLineRows | undefined) => void;
+  onChange: (update: InputLineUpdate) => void;
   className?: string;
 }): React.JSX.Element {
   const [pending, setPending] = useState(false);
@@ -25,7 +27,8 @@ export function InputLineNotice({ inputLine, agentName, onClear, onChange, class
     const reply = await clear(shown).catch((): ClearLineReply => ({ failed: "Clear unconfirmed" }));
     setPending(false);
     if ("failed" in reply) setFailure(reply.failed);
-    else onChange(reply.rows?.length === 0 ? undefined : reply);
+    // A late answer must not put its older rows over a newer notice.
+    else onChange((current) => current?.rows !== shown ? current : reply.rows?.length === 0 ? undefined : reply);
   };
   return (
     <div className={`flex min-w-0 flex-col items-start gap-1 text-step--1 ${className}`} data-input-line="">

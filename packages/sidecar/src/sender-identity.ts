@@ -634,7 +634,9 @@ export class SenderIdentityStore {
           }
           if (verified.length === 0) break;
         }
-        const pieces = namingSends(verified.length === 0 ? [item] : attributedPieces(item, verified), verified, sends);
+        // A canceled message is only the operator's to see: an agent reading this page must not take it as said.
+        const pieces = namingSends(verified.length === 0 ? [item] : attributedPieces(item, verified), verified, sends)
+          .filter((piece) => piece.canceled !== true || piece.sends !== undefined);
         return direction === "before" ? pieces.reverse() : pieces;
       });
       this.#loggedFailure = false;

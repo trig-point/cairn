@@ -22,7 +22,7 @@ interface ChatProps {
 }
 
 /** Prompts with images, keyed by the number of the message they replace. */
-type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonly images: readonly SentImage[] }>>;
+type SentImagePrompts = Readonly<Record<number, { readonly text: string; readonly images: readonly SentImage[]; readonly canceled?: true; readonly sends?: string[] }>>;
 
 interface ChatHarness {
   /** The direction and cursor of every read sent, oldest first. */
@@ -695,6 +695,25 @@ void test("pasting and dropping on either agent view adds unsent images without 
     assert.equal(await dispatch("textarea", "paste", "blocked.png"), false);
     assert.equal(await page.getByRole("list", { name: "Attached images" }).getByRole("img").count(), 4);
     assert.equal(await page.locator("[data-story-sends]").textContent(), "");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a canceled message says Canceled, and only the one that arrived after all goes away", async () => {
+  const page = await mountChat({
+    397: { text: "Taken back for good.", images: [], canceled: true, sends: ["kept"] },
+    398: { text: "Sent again later.", images: [], canceled: true, sends: ["resent"] },
+    399: { text: "Sent again later.", images: [], sends: ["resent"] },
+  });
+  try {
+    await chat.answer(page);
+    const canceled = page.locator("[data-chat-item]", { has: page.locator("[data-chat-canceled]") });
+    await canceled.first().waitFor();
+    assert.deepEqual(await canceled.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-chat-item"))), ["message-397"]);
+    assert.match(await canceled.innerText(), /Taken back for good\.[\s\S]*Canceled/u);
+    assert.equal(await page.locator("[data-chat-item=message-398]").count(), 0);
+    assert.equal(await page.locator("[data-chat-item=message-399]").count(), 1);
   } finally {
     await page.close();
   }

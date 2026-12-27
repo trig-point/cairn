@@ -940,7 +940,9 @@ const transcriptItemField = {
   kind: "union",
   discriminator: "kind",
   variants: {
-    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField },
+    you: { ...transcriptMessageItemFields, sender: transcriptSenderField, images: sentImagesField, sends: operatorSendsField,
+      // Claude took this message back out of its queue; a page only gets it with the sends it names.
+      canceled: { kind: "boolean", optional: true } },
     agent: transcriptMessageItemFields,
     tool: {
       ...transcriptItemBaseFields,
