@@ -1894,7 +1894,8 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   assert.match(await readFile(join(root, "cairn-guest-evidence-41-1-macos", "bundle-status.txt"), "utf8"), /Incomplete bundle:\nBROWSER_PANE_READ_FAILED panes-browser-codex\.log/u);
   assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log"));
   for (const [index, output] of outputs.slice(1).entries()) assert.match(output, /pair_receipt=.*"stage":"pair-macos-host","role":"host","outcome":"failed"/u, index === 0 ? "failed join" : "missing cleanup proof");
-  for (const kind of ["evidence", "staging"]) await rm(join(root, `cairn-guest-${kind}-41-1-macos`), { recursive: true, force: true });
+  await rm(join(root, "cairn-guest-evidence-41-1-macos"), { recursive: true });
+  await rm(join(root, "cairn-guest-staging-41-1-macos"), { recursive: true, force: true });
   Object.assign(process.env, { CAIRN_RUN_WITHOUT_CODEX: "true", CAIRN_PAIR_STARTED: "", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "skipped", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: join(root, "output-without-codex") });
   report.stages = { browser: 1 };
   await mkdir(folder, { recursive: true });
