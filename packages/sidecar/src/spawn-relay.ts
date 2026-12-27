@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +9,6 @@ import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_M
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
   SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
-import type { DirectorStarts } from "./director-role.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester } from "./spawn/index.ts";
@@ -22,6 +21,13 @@ type BriefSenders = Readonly<{
   deliveryIdLength: number;
   agentInPane(nodeId: string, paneId: string, roster: ReturnType<FeedConsumer["getRoster"]>): StartedBy | string;
   bindStart(nodeId: string, occurrenceId: string, sessionId: string): void;
+}>;
+type StartDirector = Readonly<{ ref: NonNullable<DirectorSnapshot["designation"]>["ref"]; name: string | null }>;
+export type DirectorStarts = Readonly<{
+  /** Whether a start asked for from this pane is the director's, or why not. */
+  check(nodeId: string, paneId: string): StartDirector | Readonly<{ refused: string }>;
+  /** Records a fresh start by the director. The answer says whether an asked-for Orchestrator role was set. */
+  record(spawned: AgentSpawnedMessage, director: StartDirector, orchestrator: boolean): "set" | "not-set" | undefined;
 }>;
 type Options = Readonly<{
   spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;

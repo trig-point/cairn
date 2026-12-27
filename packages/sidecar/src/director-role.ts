@@ -1,9 +1,10 @@
-import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type AgentSpawnedMessage, type FleetResolvableAgent } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type FleetResolvableAgent } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
-import { checkNamedDirector, matchNamedDirector, type DirectorRefusal, type NamedDirector } from "./named-director.ts";
+import { checkNamedDirector, matchNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
+import type { DirectorStarts } from "./spawn-relay.ts";
 
 const REFUSALS: Readonly<Record<DirectorRefusal, string>> = {
   "not-signed-in-as-lane": "only an agent can do this",
@@ -23,13 +24,6 @@ type Options = Readonly<{
   /** Shows the open pages a role that was written here. */
   published: () => void;
   onError: (error: Error) => void;
-}>;
-
-export type DirectorStarts = Readonly<{
-  /** Whether a start asked for from this pane is the director's, or why not. */
-  check(nodeId: string, paneId: string): NamedDirector | Readonly<{ refused: string }>;
-  /** Records a fresh start by the director. The answer says whether an asked-for Orchestrator role was set. */
-  record(spawned: AgentSpawnedMessage, director: NamedDirector, orchestrator: boolean): "set" | "not-set" | undefined;
 }>;
 
 /** Every ref a role can be stored under, the one read now first: an agent may get its Cairn ID after a role. */

@@ -8,7 +8,7 @@ import { messageOf, type LaneCommandRuntime } from "./lane-target.ts";
 import { findNamedParent, readFleetRoster } from "./managed-lane-start.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 
-export const DIRECTOR_ROLE_USAGE = "  cairn director role set|clear <agent> [--machine <node>]\n"
+const DIRECTOR_ROLE_USAGE = "  cairn director role set|clear <agent> [--machine <node>]\n"
   + "  The named director gives an agent the role Orchestrator, or takes it back.";
 /** Why the host was never asked, with the exit code the other director verbs give it. */
 export class RoleConnectError extends Error {
