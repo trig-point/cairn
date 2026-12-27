@@ -245,7 +245,7 @@ export function plannedTickets(items: readonly KeelItem[]): Readonly<{ named: Re
 type KeelTaskState = PageKeel["tasks"][number]["state"];
 
 /** The tickets other projects hold for a plan, each as its newest read has it. */
-export const latestHolders = (placed: PlacedTickets, newest: ReadonlyMap<string, NewestRead>): PlacedTickets => ({ outside: placed.outside,
+const latestHolders = (placed: PlacedTickets, newest: ReadonlyMap<string, NewestRead>): PlacedTickets => ({ outside: placed.outside,
   tracked: new Map([...placed.tracked].map(([key, holder]) => [key, { ...holder, member: newest.get(refKey(holder.member.issueRef))?.member ?? holder.member }])) });
 
 /** The one rule for a task's state, "ready" included: the page shows it and the refresher reads by it. */
