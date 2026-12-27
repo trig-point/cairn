@@ -54,9 +54,7 @@ function gatewayFailure(logPath: string | undefined, ownError: string, stillFail
   try { if (stillFailing && logPath !== undefined) log = readFileSync(logPath, "utf8"); } catch (error) { log = (error as Error).name; }
   const status = /(?:^|: )Error (\d{3}), Message:/u.exec(ownError)?.[1] ?? [...log.matchAll(LOGGED_STATUS)].at(-1)?.[1];
   if (status === "429" || /quota|RESOURCE_EXHAUSTED/iu.test(ownError)) return unavailable("The Neon account is at its usage limit");
-  if (status === "401" || status === "403") return unavailable("The Gemini gateway refused this machine's key");
-  if (status === "502" || status === "503") return unavailable("The Gemini gateway gave no usable answer");
-  return undefined;
+  return status === undefined ? undefined : unavailable(`The Gemini gateway answered with status ${status}`);
 }
 
 /** Reads agy's stream-json answer. Reasons are fixed text: agy's own can carry a sign-in address. */
@@ -131,7 +129,11 @@ async function repositoryRefusal(repo: string, git: (args: string[]) => Promise<
   let entries: string;
   // Configured values, so no rewrite applies. Not "--local", which skips config.worktree; this Git reads no global or system file.
   try { entries = await git(["config", "--includes", "--null", "--get-regexp", String.raw`^remote\..*\.(push)?url$`]); }
-  catch (error) { return { reason: `The checkout has no readable remote (${(error as Error).name})`, never: (error as { status?: unknown }).status === 1 }; }
+  catch (error) {
+    const none = (error as { status?: unknown }).status === 1;
+    const words = none ? "The checkout has no readable remote" : "Git could not read the checkout's remotes";
+    return { reason: `${words} (${(error as Error).name})`, never: none };
+  }
   for (const entry of entries.split("\0").filter(Boolean)) {
     const [name = "", address = ""] = entry.split("\n");
     // Without a colon the address is a local path, whatever it spells.
@@ -226,7 +228,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     // A named refusal explains a stopped run better than the limit does. The capture never finishes such a run, and the
     // round's time starts first, so the gateway's status is read whoever stopped it.
     const late = signal.aborted && launched.outcome.status !== "unavailable" ? capture.gateway() ?? ownLimit() : undefined;
-    return done(late ?? launched.outcome, late !== undefined || launched.timedOut);
+    return done(late ?? launched.outcome, launched.timedOut);
   } catch (error) {
     const timedOut = timeout.aborted || Date.now() >= deadline;
     const outcome = ownLimit() ?? (signal.aborted || timedOut ? empty("CLI seat stopped")

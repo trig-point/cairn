@@ -19,9 +19,10 @@ const logged = status => "I1226 16:36:58.028559     587 machine_generate.go:599]
 const failedStep = () => console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "error_message", state: "DONE" } }));
 const agyLog = () => process.argv[process.argv.indexOf("--log-file") + 1];
 // The last line quotes a status as a patch would: it does not start one of agy's lines.
-if (mode === "busy" || mode === "retrying") fs.writeFileSync(agyLog(), logged(503) + "\\n+  Run: attempt 1 failed (Error 401, Message: quoted)\\n");
+const [kind, code = 503] = mode.split("-");
+if (mode === "busy" || kind === "retrying") fs.writeFileSync(agyLog(), logged(code) + "\\n+  Run: attempt 1 failed (Error 401, Message: quoted)\\n");
 if (mode === "recovered") fs.writeFileSync(agyLog(), logged(429) + "\\n");
-if (mode === "retrying") { failedStep(); fs.writeFileSync(home + "/failed", ""); setInterval(() => {}, 1000); }
+if (kind === "retrying") { failedStep(); fs.writeFileSync(home + "/failed", ""); setInterval(() => {}, 1000); }
 else if (mode === "recovered") {
   failedStep();
   console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", state: "DONE" } }));
@@ -129,7 +130,7 @@ void test("the Neon seat starts only for a trig-point origin and a gateway route
 void test("the Neon seat is left out with its reason at the limit and removes its folder after a stop", neonSkip, async context => {
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
   assert.deepEqual((await fixture.launch("limit")).outcome, { status: "unavailable", reason: "The Neon account is at its usage limit" });
-  assert.deepEqual((await fixture.launch("busy")).outcome, { status: "unavailable", reason: "The Gemini gateway gave no usable answer" });
+  assert.deepEqual((await fixture.launch("busy")).outcome, { status: "unavailable", reason: "The Gemini gateway answered with status 503" });
   rmSync(join(fixture.state, "seen.json"));
   const stop = new AbortController();
   const running = fixture.launch("hang", { signal: stop.signal });
@@ -148,7 +149,7 @@ void test("a status a retry got past names nothing, and one still failing at the
   const running = fixture.launch("retrying");
   while (!existsSync(join(fixture.state, "failed"))) await checkpoint();
   limit.abort(new DOMException("fixture", "TimeoutError"));
-  assert.deepEqual(await running, { outcome: { status: "unavailable", reason: "The Gemini gateway gave no usable answer" }, timedOut: true });
+  assert.deepEqual(await running, { outcome: { status: "unavailable", reason: "The Gemini gateway answered with status 503" }, timedOut: true });
 });
 
 void test("only a missing remote or another owner means the seat can never run here", neonSkip, async context => {
@@ -171,7 +172,27 @@ void test("a round that stops a seat still retrying names the gateway's status",
   const running = fixture.launch("retrying", { signal: round.signal });
   while (!existsSync(join(fixture.state, "failed"))) await checkpoint();
   round.abort(new DOMException("fixture", "TimeoutError"));
-  assert.equal(((await running).outcome as { reason: string }).reason, "The Gemini gateway gave no usable answer");
+  assert.equal(((await running).outcome as { reason: string }).reason, "The Gemini gateway answered with status 503");
+});
+
+void test("an operator's stop names the logged status, whichever it is, and is no timeout", neonSkip, async context => {
+  const stopped = async (mode: string) => {
+    const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
+    const round = new AbortController();
+    const running = fixture.launch(mode, { signal: round.signal });
+    while (!existsSync(join(fixture.state, "failed"))) await checkpoint();
+    round.abort(new DOMException("fixture", "AbortError"));
+    return running;
+  };
+  for (const code of [500, 403, 503]) {
+    assert.deepEqual(await stopped(`retrying-${code}`), { outcome: { status: "unavailable", reason: `The Gemini gateway answered with status ${code}` }, timedOut: false });
+  }
+});
+
+void test("a Git that fails is not worded as a checkout with no remote", neonSkip, async context => {
+  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
+  appendFileSync(join(fixture.repo, ".git", "config"), "[\n");
+  assert.match(((await fixture.launch("answer")).outcome as { reason: string }).reason, /^Git could not read the checkout's remotes \(\w+\)$/u);
 });
 
 void test("an empty or denied end is named as that, whatever status the log still holds", context => {
@@ -204,7 +225,7 @@ void test("a Neon answer that is empty, refused, denied or from another model is
     [finish({ ...success, response: "VERDICT: SHIP" }, undefined, "", false), "no_output", "agy answered without reading the patch"],
     [finish({ ...success, response: "VERDICT: SHIP" }), "under_delivered", "Review body is below the substantive minimum"],
     [finish({ ...success, denied_actions: [{ action: "read_file" }] }), "no_output", "agy answered nothing after a denied action"],
-    [finish({ status: "ERROR", response: "", error: "Error 401, Message: Invalid API key, Status: 401" }), "unavailable", "The Gemini gateway refused this machine's key"],
+    [finish({ status: "ERROR", response: "", error: "Error 401, Message: Invalid API key, Status: 401" }), "unavailable", "The Gemini gateway answered with status 401"],
     [finish({ status: "ERROR", response: "", error: "Error 429, Message: slow down" }), "unavailable", "The Neon account is at its usage limit"],
     [finish({ ...success, response: "VERDICT: SHIP" }, "gemini-4-neon-xhigh"), "harness_error", "agy did not report the requested model and effort"],
   ] as const;
