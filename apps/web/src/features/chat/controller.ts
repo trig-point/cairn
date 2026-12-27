@@ -383,9 +383,9 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       settle(purpose, byOperator, outcome, sentHeadCursor, sentTailCursor);
       publishFilling();
       const read = outcome.kind === "page";
-      // The opening read forward brings a cursor, not the conversation. A poll short of the end has
-      // more to bring, and only a forward read's `reachedEnd` says so.
-      const behind = purpose === "poll" && outcome.kind === "page" && !outcome.reachedEnd;
+      // The opening read forward brings a cursor, not the conversation. A poll has more to bring when
+      // it stops short of the end, or holds an item that a history read still has to place.
+      const behind = purpose === "poll" && outcome.kind === "page" && (!outcome.reachedEnd || rejoinWanted);
       if (purpose !== "older" && !(purpose === "newest" && read) && !behind) {
         for (const listener of readListeners) listener(read);
       }

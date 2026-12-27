@@ -642,6 +642,21 @@ void test("Compact sends only once the reader has caught up, so an earlier compa
   assert.deepEqual(run.last(), ["Compacting", true]);
 });
 
+void test("Compact waits for a rejoin, so a compaction still to be placed never counts", async () => {
+  const harness = createHarness();
+  const chat = harness.cache.hold(LANE);
+  chat.controller.setActive(true);
+  pending(harness, LANE).settle(page([], "tail"));
+  harness.clock.advance(TRANSCRIPT_READ_FLOOR_MS);
+  pending(harness, LANE).settle(page([message(1)], "head", true));
+  chat.controller.setActive(false);
+  const run = compactLane({ outcome: "delivered" }, harness);
+  await run.answer([compaction(2)]);
+  assert.equal(run.sends(), 0);
+  await run.answer([compaction(2), message(1)]);
+  assert.deepEqual([run.sends(), run.last()], [1, ["Compacting", true]]);
+});
+
 void test("Compact is not confirmed once a question opens, or ten minutes after the send", async () => {
   const asked = compactLane();
   await asked.open();
