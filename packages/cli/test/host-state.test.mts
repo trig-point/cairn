@@ -380,6 +380,7 @@ cases.push(suite.test("a stopped restore does not go on over what somebody did s
     ["Cairn ran while a store was aside", ({ live }) => { run(live("tracked-work"), "CREATE TABLE fresh (one)"); }],
     ["Cairn runs or was killed", ({ live }) => { writeFileSync(`${live("tracked-work")}-wal`, "rows"); }],
     ["another release", ({ link }) => { link.release = "cairn-third"; }],
+    ["a credential taken away", ({ live }) => { rmSync(live("credentials")); }],
   ];
   for (const [name, change] of cases) {
     const each = smallHost(context, ["tracked-work"]), { root, live, tasks, link, lines, folder, host: saved } = each;
@@ -440,6 +441,7 @@ cases.push(suite.test("the way back refuses before it touches anything when a pe
     ["fleet-registry", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, registry([], 2)); }],
     ["fleet-registry in another form", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, JSON.stringify({ version: 3, machines: [] })); }],
     ["credentials", "Restore blocked by changes in credentials.", (live) => { writeFileSync(join(dirname(live("credentials")), "new-machine.json"), "{}"); }],
+    ["a credential taken away", "Restore blocked by changes in credentials.", (live) => { rmSync(live("credentials")); }],
     ["operator-asks", "Restore blocked by changes in operator-asks.asks.", (live) => { run(live("operator-asks"), "INSERT INTO asks VALUES ('new', 1, '{}')"); }],
     ["director-inbox", "Restore blocked by changes in director-inbox.entries.", (live) => { run(live("director-inbox"), "INSERT INTO entries (id, director, ask_key, record) VALUES ('new', 'director', 'key', '{}')"); }],
     ["lane-attempts", "Restore blocked by changes in lane-attempts.lane_attempts.", (live) => { run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('new', '${lane("new", "done")}')`); }],

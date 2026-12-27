@@ -267,9 +267,11 @@ function changedSince(set: SavedSet, folder: string, output: Output): number {
   const { paths } = set;
   // What only came after the save has nothing to go back to, so it stays.
   const compares = ({ name, after }: HostStateEntry): boolean => after === "refuses" && !set.absent.includes(name);
-  const asSaved = ({ live, saved }: StateFile): boolean => existsSync(join(folder, saved)) && readFileSync(live).equals(readFileSync(join(folder, saved)));
+  const asSaved = ({ live, saved }: StateFile): boolean => existsSync(live) && existsSync(join(folder, saved)) && readFileSync(live).equals(readFileSync(join(folder, saved)));
+  // The saved files too: one that is gone was taken away, and must not come back without a word.
+  const known = [...hostStateFiles(paths), ...set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! }))];
   const changed = corpusChanged(set, folder) ? "config" : !set.absent.includes("fleet-registry") && !sameMachines(paths.fleetStatePath, join(folder, "fleet-registry")) ? "fleet-registry"
-    : hostStateFiles(paths).find((file) => compares(file.entry) && file.entry.kind === "folder" && !asSaved(file))?.entry.name;
+    : known.find((file) => compares(file.entry) && file.entry.kind === "folder" && !asSaved(file))?.entry.name;
   if (changed !== undefined) {
     output.warn(`Restore blocked by changes in ${changed}.`);
     return RESTORE_CHANGED_EXIT_CODE;
@@ -442,7 +444,10 @@ const digests = (live: string): (string | null)[] => ["", ...SIDE_SUFFIXES].map(
 function changedSinceStop(set: SavedSet, plan: Plan, folder: string, system: HostSystem | undefined): string | undefined {
   const release = system?.readRelease();
   if (release !== undefined && release !== plan.from && release !== set.release) return "the current release";
+  const moves = new Set([...plan.back, ...plan.extra].map(({ live }) => live));
   for (const [live, found] of Object.entries(plan.found)) {
+    // Only a file that this restore moves can be missing because of the stop.
+    if (!moves.has(live) && found[0] !== null && !existsSync(live)) return live;
     const file = set.files.find((each) => each.live === live);
     const saved = file === undefined ? undefined : file.sha256 ?? sha256(join(folder, file.saved));
     if (digests(live).some((now, part) => now !== null && now !== found[part] && !(part === 0 && now === saved))) return live;
