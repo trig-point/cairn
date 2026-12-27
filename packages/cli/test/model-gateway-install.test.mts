@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -9,7 +10,7 @@ import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
-import { inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
 import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
@@ -54,6 +55,12 @@ import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
 import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
+import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
+import { runToolProcess, withPowerShellScript } from "@cairn/host-service/windows-powershell";
+import { copyToClipboard } from "../src/clipboard.ts";
+import { runGeminiPageCommand } from "../src/cliproxy-open-command.ts";
+import { turnOnGeminiPage } from "../src/cliproxy-page.ts";
 import { hash } from "bcryptjs";
 import { ConfigPublicationError, nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 
@@ -2526,7 +2533,7 @@ void test("CAI-3286 case 16: install records only the image it pulled, with the 
 
 function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   const docker = new FakeDockerAdapter();
-  const state = { secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
+  const state = { panelLostAfterWrite: false, page: GEMINI_PAGE_SHA256 as string, steps: [] as string[], secret: "", config: "", interrupt: false, rewrite: false, malformed: false, blockedPort: false, uncertainWrite: false, owned: true, conflicts: 0, droppedWrites: 0, readsFailFrom: Infinity, onRead: () => {}, reads: 0, writes: 0, deadlines: 0, googleAccount: false, oauth: "{}", oauthWrites: 0 };
   let etag = `"${"a".repeat(64)}"`;
   const expectedProgram = platform === "win32" ? "wsl.exe" : "docker";
   const run: DockerProgramRunner = (program, raw, mode) => {
@@ -2549,6 +2556,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
   };
   function volumeResult(args: readonly string[], stdin: string, emit: (value: string) => void): DockerCommandResult {
     assert.ok(args.includes("--log-driver") && args.includes("none"));
+    if (args.some(arg => arg.includes("/data/static/management.html"))) return pageResult(args, stdin, emit);
     if (args.at(-1) === "/data/management-secret") state.secret = stdin;
     else if (args.at(-1) === "/data/config.yaml") {
       if (state.interrupt) return { exitCode: 1, stdout: "", stderr: state.secret };
@@ -2560,6 +2568,36 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
       return { exitCode: 1, stdout: "" };
     } else emit(state.secret + "\0" + (state.malformed && docker.containers.get(name)?.running ? "{" : state.config));
     return { exitCode: 0, stdout: "" };
+  }
+  function pageResult(args: readonly string[], stdin: string, emit: (value: string) => void): DockerCommandResult {
+    if (args.includes("--mount") && args.some(arg => arg.endsWith(",readonly"))) emit(state.page + "\n");
+    else {
+      // As in the volume: the size cuts off the runner's newline, and a file with another hash is not put in place.
+      const file = Buffer.from(stdin).subarray(0, Number(args.at(-2)));
+      if (createHash("sha256").update(file).digest("hex") !== args.at(-1)) return { exitCode: 1, stdout: "" };
+      state.page = args.at(-1)!;
+      state.steps.push("page");
+    }
+    return { exitCode: 0, stdout: "" };
+  }
+  function panelRequest(stdin: string, emit: (value: string) => void): boolean {
+    if (!stdin.includes('/v8/management/config/management"')) return false;
+    const config = JSON.parse(state.config) as { management: Record<string, unknown> };
+    const written = stdin.split("\n").find(line => line.startsWith("data-binary = "));
+    if (written !== undefined && state.conflicts > 0) {
+      state.conflicts--;
+      emit("HTTP/1.1 412 Precondition Failed\r\n\r\n{}");
+      return true;
+    }
+    if (written !== undefined) {
+      assert.ok(stdin.includes('request = "PATCH"') && stdin.includes("If-Match: "));
+      Object.assign(config.management, JSON.parse(JSON.parse(written.slice("data-binary = ".length)) as string));
+      state.config = JSON.stringify(config);
+      state.steps.push("setting");
+    }
+    if (state.panelLostAfterWrite && state.steps.includes("setting")) return true;
+    emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.management)}`);
+    return true;
   }
   // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
   function googleRequest(stdin: string, emit: (value: string) => void): boolean {
@@ -2586,7 +2624,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     if (args.includes("python3")) return docker.runWithInput(args, () => Promise.resolve(stdin), signal, output);
     assert.equal(stdin.includes(state.secret.replace(/\r?\n$/u, "")), true);
     // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
-    if (googleRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
+    if (googleRequest(stdin, emit) || panelRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
     if (stdin.includes('request = "PUT"')) {
       if (state.conflicts > 0) {
@@ -3145,7 +3183,8 @@ for (const machine of ["a host", "a member"] as const) {
     state.interrupt = false;
     assert.equal(await run(), true, output.join("\n"));
     assert.equal((await saved())?.unfinished, undefined);
-    assert.equal(output.at(-1), "Gateway sign-in complete.");
+    // This machine has no relay, so the Gemini page step after it adds its one line and changes nothing.
+    assert.deepEqual(output.slice(-2), ["Gateway sign-in complete.", "Gemini page is not on (Cairn works without it): The model relay did not answer. Retry: cairn model-gateway open gemini"]);
   }));
 }
 
@@ -5879,4 +5918,140 @@ void test("the files of WSL are saved through wsl.exe, and only when Docker runs
     assert.equal((await adapter.syncWsl!())?.exitCode, native ? undefined : 0);
     assert.equal(calls.includes("wsl.exe --exec sync"), !native);
   }
+});
+
+const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable-auto-update-panel": true };
+const PAGE_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };
+
+/** An installed, running Gemini without the page file. `prove` stands for the running connector. */
+async function geminiWithoutPage() {
+  const gateway = fakeGemini("darwin");
+  const record = emptyRecord();
+  const { adapter, docker, state } = gateway;
+  assert.equal(await installModelGatewayProduction({ adapter, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+    balancers: ["gemini"], rerunCommand: "unused", persist: async () => {}, print: () => {} }), undefined);
+  state.page = "absent";
+  state.steps.length = 0;
+  docker.calls.length = 0;
+  const settings = () => {
+    const { "secret-key": key, ...management } = (JSON.parse(state.config) as { management: Record<string, unknown> }).management;
+    assert.equal(key === state.secret, true);
+    return management;
+  };
+  const output: string[] = [];
+  const prove = () => { state.steps.push("proof"); return Promise.resolve(); };
+  const pageStep = (proof: () => Promise<void> = prove) => addGeminiPage({ adapter, record, environment: {}, print: line => output.push(line), progress: undefined, signal: undefined, prove: proof });
+  return { ...gateway, record, settings, output, prove, pageStep };
+}
+
+void test("the page step puts the file in first, asks for the filter, then changes only the three settings, without a restart", async () => {
+  const { adapter, docker, state, record, settings, output, pageStep } = await geminiWithoutPage();
+  assert.deepEqual(settings(), PAGE_OFF);
+  const before = JSON.parse(state.config) as { management: Record<string, unknown> };
+  // As an earlier Cairn wrote it.
+  delete before.management["disable-auto-update-panel"];
+  state.config = JSON.stringify(before);
+  state.conflicts = 1;
+  await pageStep();
+  assert.deepEqual([state.steps, state.page, output], [["page", "proof", "setting"], GEMINI_PAGE_SHA256, []]);
+  assert.deepEqual(JSON.parse(state.config), { ...before, management: { ...before.management, ...PAGE_ON } });
+  assert.equal(docker.calls.some(({ argumentsList: [noun, verb] }) => noun === "container" && verb !== "inspect"), false);
+  // Cairn's own reads still open, and a second run changes nothing.
+  assert.deepEqual(await (await openInstalledGeminiPool(adapter, record.modelGateway)).list(), []);
+  await pageStep(() => assert.fail("a page that is on needs no proof"));
+  assert.deepEqual(state.steps, ["page", "proof", "setting"]);
+});
+
+void test("a page step that fails prints one line, keeps the settings and ends normally", async () => {
+  const { state, settings, output, pageStep } = await geminiWithoutPage();
+  await pageStep(() => Promise.reject(new Error("The running connector lets other machines reach the Gemini page.")));
+  assert.deepEqual([settings(), state.steps], [PAGE_OFF, ["page"]]);
+  assert.deepEqual(output, ["Gemini page is not on (Cairn works without it): The running connector lets other machines reach the Gemini page. Retry: cairn model-gateway open gemini"]);
+  // The change is in, but its reply and the read after it are lost.
+  state.panelLostAfterWrite = true;
+  await pageStep();
+  assert.deepEqual([settings(), output.at(-1)], [PAGE_ON,
+    "Gemini page is not confirmed (Cairn works without it): CLIProxyAPI did not confirm the management page setting. Retry: cairn model-gateway open gemini"]);
+});
+
+void test("another changed setting stops Cairn's reads by its name, and the page still opens to put it back", async () => {
+  const { adapter, state, record, settings, output, prove, pageStep } = await geminiWithoutPage();
+  const config = JSON.parse(state.config) as { management: Record<string, unknown>; observability: { logs: Record<string, unknown> } };
+  config.observability.logs["request-log"] = true;
+  state.config = JSON.stringify(config);
+  await pageStep();
+  assert.match(output.join(), /^Gemini page is not on \(Cairn works without it\): .*settings: observability\.logs\.request-log\. No machine key can be added or revoked until it is put back\./u);
+  const open = () => turnOnGeminiPage(adapter, record.modelGateway, prove, undefined, undefined, verifyKeyOnly);
+  assert.equal(await open() === state.secret, true);
+  assert.deepEqual(settings(), PAGE_ON);
+  state.config = JSON.stringify({ ...config, management: { ...config.management, "allow-remote": true } });
+  await assert.rejects(open(), /managed settings: management page\./u);
+  state.config = JSON.stringify({ ...config, management: { ...config.management, "secret-key": "another key" } });
+  await assert.rejects(open(), /management secret is missing or mismatched/u);
+});
+
+void test("open hands the key to the clipboard program on stdin and reads it back, never printing it, and close turns the page off", { skip: process.platform === "win32" }, async () => {
+  await withTemporaryDirectory(async directory => {
+    const { adapter, state, record, settings, output, prove } = await geminiWithoutPage();
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state"), PATH: join(directory, "bin") };
+    const { recordPath, cairnState } = resolveHostInstallPaths(environment, "");
+    await mkdir(cairnState, { recursive: true });
+    await mkdir(environment.PATH);
+    await writeInstallRecord(recordPath, record);
+    const run = (action: string) => runGeminiPageCommand([action, "gemini"], { environment, platform: "linux", adapter, prove, print: line => output.push(line) });
+    for (const args of [["close", "claude"], ["show", "gemini"]]) assert.equal(await runGeminiPageCommand(args, { environment, platform: "linux", adapter, prove, print: line => output.push(line) }), 2);
+    assert.deepEqual(output.splice(0), ["Usage: cairn model-gateway close gemini", "Usage: cairn model-gateway <open|close> gemini"]);
+    // wl-copy fails here as it does without Wayland, and this xclip keeps the text but does not give it back.
+    await writeFile(join(environment.PATH, "wl-copy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    await writeFile(join(environment.PATH, "xclip"), '#!/bin/sh\n[ $# = 2 ] || exit 0\nexec /bin/cat > "$0.held"\n', { mode: 0o700 });
+    assert.equal(await run("open"), 1);
+    assert.deepEqual(output, ["Key not copied: no clipboard here."]);
+    assert.equal(await readFile(join(environment.PATH, "xclip.held"), "utf8") === "", true, "a copy that is not confirmed is emptied");
+    await writeFile(join(environment.PATH, "xclip"), '#!/bin/sh\n[ $# = 2 ] || exec /bin/cat "$0.held"\necho "$@" > "$0.arguments"\nexec /bin/cat > "$0.held"\n', { mode: 0o700 });
+    assert.equal(await run("open"), 0);
+    assert.equal(await readFile(join(environment.PATH, "xclip.held"), "utf8") === state.secret, true);
+    assert.equal(await readFile(join(environment.PATH, "xclip.arguments"), "utf8"), "-selection clipboard\n");
+    assert.equal(output.at(-1), "Key copied. Open http://127.0.0.1:8317/management.html and paste it.");
+    assert.deepEqual(settings(), PAGE_ON);
+    assert.equal(await run("close"), 0);
+    assert.deepEqual([settings(), output.at(-1)], [PAGE_OFF, "Gemini page is off."]);
+    assert.equal(output.join("\n").includes(state.secret), false);
+  });
+});
+
+void test("a copy that hangs after the write says that it is not confirmed, on every platform", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
+  await withTemporaryDirectory(async directory => {
+    const { adapter, state, record, output, prove } = await geminiWithoutPage();
+    const environment = { HOME: directory, XDG_STATE_HOME: join(directory, "state"), PATH: join(directory, "bin") };
+    const { recordPath, cairnState } = resolveHostInstallPaths(environment, "");
+    await mkdir(cairnState, { recursive: true });
+    await mkdir(environment.PATH);
+    await writeInstallRecord(recordPath, record);
+    const inheritedPath = process.env.PATH;
+    try {
+      // Without an installed wl-copy, xclip is the one that runs. The Windows program is found on this process's own PATH.
+      process.env.PATH = environment.PATH;
+      for (const [platform, program] of [["linux", "xclip"], ["win32", "powershell.exe"]] as const) {
+        const standIn = join(environment.PATH, program);
+        // It takes the text and hangs; asked again, to empty the clipboard, it fails.
+        await writeFile(standIn, '#!/bin/sh\n[ ! -e "$0.written" ] || exit 1\n/bin/cat > "$0.held"\n: > "$0.written"\nexec /bin/sleep 1000\n', { mode: 0o700 });
+        const limits: AbortController[] = [];
+        const clipboardLimit = () => { limits.push(new AbortController()); return limits.at(-1)!.signal; };
+        const opened = runGeminiPageCommand(["open", "gemini"], { environment, platform, adapter, prove, clipboardLimit, print: line => output.push(line) });
+        while (!existsSync(standIn + ".written")) await new Promise(resolve => setImmediate(resolve));
+        for (const limit of limits) limit.abort();
+        assert.equal(await opened, 1);
+        assert.deepEqual(output.splice(0), ["Copy not confirmed. Clear your clipboard."], platform);
+        assert.equal(await readFile(standIn + ".held", "utf8") === state.secret, true);
+      }
+    } finally { process.env.PATH = inheritedPath; }
+  });
+});
+
+void test("the Windows clipboard holds a copied key and is told to keep it out of history and cloud sync", { skip: process.platform !== "win32" }, async () => {
+  assert.equal(await copyToClipboard("made-up-key-0123456789", "win32", process.env), "copied");
+  // The clipboard cuts a text at its first NUL, so this one reads back shorter and is not confirmed.
+  assert.equal(await copyToClipboard("made-up-key\0-0123456789", "win32", process.env), "not-copied");
+  const held = await withPowerShellScript("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::ContainsText()", args => runToolProcess("powershell.exe", ["-STA", ...args]));
+  assert.equal(held.stdout.trim(), "False");
 });
