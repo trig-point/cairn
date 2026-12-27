@@ -388,14 +388,6 @@ async function promotedContent(
 	return {content: stamped.content, status: stamped.outcome};
 }
 
-/**
- * CAI-302: mint a NEW topic from a staged `create-topic` proposal. Re-serializes
- * a clean manifest from the parsed staged file via the core topic writer: this
- * drops the MCP provenance / control keys (no stripStagingControlKeys needed) and
- * normalizes the file. Seed docs that don't exist live are dropped so the manifest
- * never carries a dangling `docs:` path. Atomic create-only: never clobbers a
- * topic that was created since the proposal was staged.
- */
 /** A new live topic: no inbox fields, no provenance, and only documents that are live. */
 export async function liveTopicManifest(
 	topic: {title: string; docs: readonly string[]; tickets: string[]; body: string},
@@ -409,7 +401,12 @@ export async function liveTopicManifest(
 }
 
 /**
- * The staged proposal is rebuilt, never copied. Atomic create-only.
+ * CAI-302: mint a NEW topic from a staged `create-topic` proposal. Re-serializes
+ * a clean manifest from the parsed staged file via the core topic writer: this
+ * drops the MCP provenance / control keys (no stripStagingControlKeys needed) and
+ * normalizes the file. Seed docs that don't exist live are dropped so the manifest
+ * never carries a dangling `docs:` path. Atomic create-only: never clobbers a
+ * topic that was created since the proposal was staged.
  */
 async function promoteNewTopic(
 	storage: StorageAdapter,

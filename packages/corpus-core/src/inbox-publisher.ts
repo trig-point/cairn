@@ -350,6 +350,8 @@ interface TopicWrite {
 }
 
 export interface PublishedTopic {
+	/** False when the topic was there already. */
+	created: boolean;
 	absolutePath: string;
 	bytesWritten: number;
 	contentSha256: string;
@@ -432,13 +434,15 @@ export async function publishTopic(
 			const manifestPath = await assertDestinationAuthorized(join(realRoot, TOPICS_DIR, `${slug}.md`));
 			const {kind, content} = await planTopicWrite(realRoot, slug, docPaths, seed, isLive);
 			if (kind === "create") {
-				return publishToLive(resource, content, realRoot, {deadline, ...(admission === undefined ? {} : {admission})});
+				const {absolutePath, bytesWritten, contentSha256} =
+					await publishToLive(resource, content, realRoot, {deadline, ...(admission === undefined ? {} : {admission})});
+				return {created: true, absolutePath, bytesWritten, contentSha256};
 			}
 			if (kind === "add") {
 				assertTimeLeft(deadline, `replacing ${resource}`);
 				await writeReplacing(realRoot, manifestPath, content);
 			}
-			return {absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: createHash("sha256").update(content, "utf8").digest("hex")};
+			return {created: false, absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: createHash("sha256").update(content, "utf8").digest("hex")};
 		},
 		(error) => options.reportReleaseFailure(error instanceof Error ? error.message : String(error)),
 	);

@@ -52,8 +52,7 @@ import {sanitizeReadPath} from "./read-path.ts";
 import {MAX_CONTENT_BYTES} from "./sanitize.ts";
 import {scanForSecrets} from "./secret-scan.ts";
 import {assertNoSymlinkAncestors, auditLog, stageToInbox, type StageResult} from "./stage.ts";
-import {publishToLive} from "./stage-live.ts";
-import type {WriteDeadline} from "./stage-live.ts";
+import {publishToLive, type WriteDeadline} from "./stage-live.ts";
 import {assertFileVersion, bindStagedLocation, rawDigest, stagedWriteConflict, withCheckedStagedWrite} from "./staged-write.ts";
 import {topicWarningForStage} from "./topic-warning.ts";
 import {mintProposedTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
@@ -100,8 +99,8 @@ export interface UpdateRequest {
 	directPublish?: DirectPublishAdmission;
 	/** sha256 of the live text the writer read; a direct replace needs it. */
 	expectedSha256?: string;
-	/** A direct update may remove more than half of a longer document. */
 	deadline?: WriteDeadline | undefined;
+	/** A direct update may remove more than half of a longer document. */
 	allowWipe?: boolean;
 	aidbRoot?: string;
 	now?: () => Date;

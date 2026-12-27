@@ -8,8 +8,7 @@ import {assertDestinationAuthorized, assertWriteAuthorized} from "./corpus-write
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
 import {withDocumentWriteLock, type DirectPublishAdmission} from "./publish-policy.ts";
-import type {WriteDeadline} from "./stage-live.ts";
-import {publishToLive} from "./stage-live.ts";
+import {publishToLive, type WriteDeadline} from "./stage-live.ts";
 import {redactSecrets} from "./redact.ts";
 import {isTopicCoverageFailureForSlug, loadTopics, isCorpusIgnoredDirectory} from "./corpus.ts";
 import {CorpusWriteRefusedError, formatCorpusCoverageFailures, WriteError} from "./errors.ts";
@@ -342,6 +341,7 @@ export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Docum
 		if (!recorded) warnings.push("The write audit could not be recorded.");
 		if (admission === undefined) await plan.afterReviewWrite?.(result, warnings);
 		else await publishDocumentTopics(root, cleanRel, plan.topics ?? [], plan.toMint ?? [], {
+			admission,
 			deadline: turn.deadline,
 			published: (slug, topic) => {
 				if (!audit("published", {requested: `_topics/${slug}.md`, resolved: redactSecrets(topic.absolutePath).text,

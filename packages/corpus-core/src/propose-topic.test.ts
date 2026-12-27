@@ -10,7 +10,7 @@ import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {clearCorpusCache} from "./corpus.ts";
 import {WriteError} from "./errors.ts";
 import {promoteInbox} from "./inbox-publisher.ts";
-import {aidbProposeTopic, titleFromSlug} from "./propose-topic.ts";
+import {aidbProposeTopic, publishDocumentTopics, titleFromSlug} from "./propose-topic.ts";
 import {aidbUpdate} from "./update.ts";
 import {aidbWrite, type WriteRequest} from "./write.ts";
 import {topicProposalSuccessText} from "./write-forwarding.ts";
@@ -464,7 +464,8 @@ describe("new topics with the approval switched off", () => {
 		const held = `${await read("_topics/home.md")}${SECRET}\n`;
 		await writeFile(topicPath("home"), held, "utf8");
 		if (off) {
-			await expect(write(DOC, ["home"])).rejects.toMatchObject({code: "SECRET_DETECTED"});
+			await expect(write(DOC, ["home"])).rejects.toMatchObject({code: "SECRET_DETECTED",
+				message: 'Nothing was written: topic "home" holds secret-like text. The document can be written without this topic.'});
 			expect(await read(DOC)).toBeNull();
 		} else {
 			const staged = await write(DOC, ["home"], {directPublish: undefined});
@@ -480,6 +481,62 @@ describe("new topics with the approval switched off", () => {
 		const attempt = write(rel, [], off ? {} : {directPublish: undefined});
 		if (off) await expect(attempt).rejects.toThrow("create_handoff");
 		else await expect(attempt).rejects.toThrow(/violates the AIDB conventions/u);
+	});
+
+	function failLookup(method: "stat" | "open", suffix: string): void {
+		const original = filesystem[method] as (...args: unknown[]) => Promise<never>;
+		vi.spyOn(filesystem, method).mockImplementation((async (...args: unknown[]) => {
+			if (String(args[0]).endsWith(suffix)) throw Object.assign(new Error("refused"), {code: "EACCES"});
+			return original(...args);
+		}) as never);
+		syncBuiltinESMExports();
+	}
+
+	it("still answers for the live document when the topic lookup after a failure throws", async () => {
+		failLookup("stat", join("_topics", "macro.md"));
+		const result = await write(DOC, ["macro"], {deadline: EXPIRED});
+		expect(result.topicWarning).toContain('Could not check whether topic "macro" exists (EACCES)');
+		expect(await read(DOC)).not.toBeNull();
+	});
+
+	it.each(["write", "proposal"])("says a live topic is live when the waiting proposal cannot be looked up, from a %s", async (from) => {
+		if (from === "proposal") await write(DOC, []);
+		failLookup("stat", join("_inbox", "_topics", "macro.md"));
+		const result = from === "write" ? await write(DOC, ["macro"]) : await propose([DOC]);
+		expect(result.topicWarning).toContain("Could not check whether a proposal still waits");
+		expect(result.topicWarning).not.toContain("not in topic");
+		expect(await read("_topics/macro.md")).toContain(DOC);
+	});
+
+	it.skipIf(POSIX_PERMISSION_SKIP)("says a topic may have been published when its save is unconfirmed", async () => {
+		await mkdir(join(root, "_topics"), {recursive: true});
+		failLookup("open", `${join("/", "_topics")}`);
+		const result = await write(DOC, ["macro"]);
+		expect(result.topicWarning).toContain('Topic "macro" may have been published. Check it with aidb_topics');
+		expect(result.topicWarning).not.toContain("not in topic");
+	});
+
+	it("holds a new topic of a document to the admitted root", async () => {
+		await write(DOC, []);
+		const warnings: string[] = [];
+		const real = await realpath(root);
+		await publishDocumentTopics(real, DOC, ["macro"], ["macro"], {admission: {root: real, identity: {dev: 0, ino: 0}}, published: () => undefined}, warnings);
+		expect(warnings.join()).toContain("[ESCAPES_ROOT]");
+		expect(await read("_topics/macro.md")).toBeNull();
+	});
+
+	it("says a proposal's title was not used when the topic was there already", async () => {
+		await write(DOC, []);
+		// Another writer creates the topic after this proposal saw none, before it takes the lock.
+		const original = filesystem.stat;
+		vi.spyOn(filesystem, "stat").mockImplementation((async (path: string) => {
+			if (path.endsWith(DOC.split("/").at(-1) ?? DOC) && await read("_topics/macro.md") === null) await seedTopic("macro", "First");
+			return original(path);
+		}) as never);
+		syncBuiltinESMExports();
+		const result = await propose([DOC], {title: "Second"});
+		expect(result.topicWarning).toContain("The topic was there already; the documents were added, title and description were not used.");
+		expect(await read("_topics/macro.md")).toContain("title: First");
 	});
 
 	it("records an audit line for the topic it publishes", async () => {

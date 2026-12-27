@@ -139,9 +139,23 @@ async function isLiveDocument(root: string, docRel: string): Promise<boolean> {
 	});
 }
 
+/** Asked after something is live, so a failed lookup costs only its line. */
 async function waitingProposalLine(root: string, slug: string): Promise<string | undefined> {
 	const waiting = `_inbox/${topicRel(slug)}`;
-	return await isLiveDocument(root, waiting) ? `A proposal for this topic still waits at ${waiting}.` : undefined;
+	return isLiveDocument(root, waiting).then(
+		(found) => found ? `A proposal for this topic still waits at ${waiting}.` : undefined,
+		(error: NodeJS.ErrnoException) => `Could not check whether a proposal still waits at ${waiting} (${error.code}).`,
+	);
+}
+
+/** How to get a live document into a topic it did not reach. */
+async function repeatAdvice(root: string, slug: string, docPath: string): Promise<string> {
+	return isLiveDocument(root, topicRel(slug)).then(
+		(exists) => exists
+			? `Repeat with aidb_update of ${docPath}: replace_section with a section's current text, expected_sha256 from aidb_get, and topics ["${slug}"].`
+			: `Repeat with aidb_propose_topic: slug "${slug}", seed_docs ["${docPath}"].`,
+		(error: NodeJS.ErrnoException) => `Could not check whether topic "${slug}" exists (${error.code}); look with aidb_topics before repeating.`,
+	);
 }
 
 /** The approval is switched off: the topic goes live with the seed documents that exist. */
@@ -164,8 +178,10 @@ async function publishProposal(
 	});
 	const waiting = await waitingProposalLine(root, slug);
 	if (waiting !== undefined) lines.push(waiting);
+	const {created, ...saved} = published;
+	if (!created) lines.push("The topic was there already; the documents were added, title and description were not used.");
 	return {
-		...published, stagedRelativePath: topicRel(slug), promotesTo: topicRel(slug),
+		...saved, stagedRelativePath: topicRel(slug), promotesTo: topicRel(slug),
 		...(lines.length === 0 ? {} : {topicWarning: lines.join("\n")}),
 	};
 }
@@ -178,7 +194,10 @@ export async function checkTopicText(root: string, docPath: string, topics: read
 			await planTopicWrite(root, slug, [docPath], seed, () => Promise.resolve(true));
 		} catch (error) {
 			// An unreadable or missing topic is reported after the document is live.
-			if (error instanceof WriteError && error.code.startsWith("SECRET_")) throw error;
+			if (!(error instanceof WriteError && error.code.startsWith("SECRET_"))) continue;
+			const found = error.code === "SECRET_DETECTED" ? "holds secret-like text" : "could not be checked for secrets";
+			throw Object.assign(new WriteError(error.code,
+				`Nothing was written: topic "${slug}" ${found}. The document can be written without this topic.`), {cause: error});
 		}
 	}
 }
@@ -189,7 +208,11 @@ export async function publishDocumentTopics(
 	docPath: string,
 	topics: readonly string[],
 	toMint: readonly string[],
-	options: {deadline?: WriteDeadline | undefined; published: (slug: string, topic: PublishedTopic) => void},
+	options: {
+		admission: DirectPublishAdmission;
+		deadline?: WriteDeadline | undefined;
+		published: (slug: string, topic: PublishedTopic) => void;
+	},
 	warnings: string[],
 ): Promise<void> {
 	for (const slug of new Set(topics)) {
@@ -197,6 +220,7 @@ export async function publishDocumentTopics(
 		try {
 			const topic = await publishTopic(root, slug, [docPath], {
 				...(minting ? {seed: {title: titleFromSlug(slug), body: ""}} : {}),
+				admission: options.admission,
 				deadline: options.deadline,
 				reportReleaseFailure: () => { warnings.push("A topic write lock could not be released."); },
 			});
@@ -206,11 +230,12 @@ export async function publishDocumentTopics(
 			const waiting = await waitingProposalLine(root, slug);
 			if (waiting !== undefined) warnings.push(waiting);
 		} catch (error) {
+			if (error instanceof WriteError && error.code === "DURABILITY_UNCONFIRMED") {
+				warnings.push(`Topic "${slug}" may have been published. Check it with aidb_topics, slug "${slug}", before repeating.`);
+				continue;
+			}
 			const reason = error instanceof WriteError ? `[${error.code}] ${redactSecrets(error.message).text}` : "[IO_ERROR]";
-			const exists = await isLiveDocument(root, topicRel(slug));
-			const repeat = exists
-				? `Repeat with aidb_update of ${docPath}: replace_section with a section's current text, expected_sha256 from aidb_get, and topics ["${slug}"].`
-				: `Repeat with aidb_propose_topic: slug "${slug}", seed_docs ["${docPath}"].`;
+			const repeat = await repeatAdvice(root, slug, docPath);
 			warnings.push(`The document is live at ${docPath}. It is not in topic "${slug}": ${reason} ${repeat}`);
 		}
 	}
