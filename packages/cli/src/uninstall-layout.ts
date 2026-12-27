@@ -183,10 +183,14 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
   return files;
 }
 
-/** The launcher folder may be a link to one of the person's, so each launcher is decided at its real path. */
+/** The launcher folder may be a link to one of the person's. Only the folder is resolved, so a launcher replaced by a link is never followed. */
+export async function realLauncherPath(path: string): Promise<string> {
+  return join(await resolvedPath(dirname(path), plainRealpath), basename(path));
+}
+
 async function launcherEntries(tools: string, platform: NodeJS.Platform, kept: KeptPath[]): Promise<StateEntry[]> {
   const entries: StateEntry[] = [];
-  for (const path of await ownedLaunchers(tools, platform)) entries.push(...await insideTheirs(await resolvedPath(path, plainRealpath), "file", kept));
+  for (const path of await ownedLaunchers(tools, platform)) entries.push(...await insideTheirs(await realLauncherPath(path), "file", kept));
   return entries;
 }
 

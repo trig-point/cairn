@@ -17,6 +17,7 @@ import { launcherKey } from "./launcher-source.ts";
 import type { GitGlobalConfig, UserPath } from "./uninstall-bootstrap.ts";
 import { contains, directoryNames, entryAt, plainRealpath, qualifyPath, resolvedPath } from "./uninstall-files.ts";
 import { removeLineInPlace, withoutLastCopy } from "./uninstall-lines.ts";
+import { realLauncherPath } from "./uninstall-layout.ts";
 import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
 import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
@@ -296,10 +297,13 @@ async function planPaths(loaded: LoadedReceipt, base: ReplayBase, entries: reado
     kept: [...base.kept, ...notCreated, ...loaded.path === undefined ? [] : [{ path: loaded.path, reason: "the install receipt, removed last" }]] });
 }
 
+/** `recorded` is set on a launcher whose digest shows it is Cairn's: the path in the receipt, while `path` is the real one. */
+type PathEntry = Entry<"folder" | "file"> & Readonly<{ recorded?: string }>;
+
 /** The receipt of a CLI-only install decides the launchers itself: each one still Cairn's at its real path, as its folder may be a link. */
-async function withRealLaunchers<Path extends Entry<"folder" | "file">>(entries: readonly Path[], base: ReplayBase, platform: NodeJS.Platform): Promise<Path[]> {
+async function withRealLaunchers(entries: readonly PathEntry[], base: ReplayBase, platform: NodeJS.Platform): Promise<PathEntry[]> {
   const owned = new Set(base.receiptOnly ? base.launchers?.owned.map((path) => launcherKey(platform, path)) : []);
-  return Promise.all(entries.map(async (entry) => owned.has(launcherKey(platform, entry.path)) ? { ...entry, path: await resolvedPath(entry.path, plainRealpath) } : entry));
+  return Promise.all(entries.map(async (entry) => owned.has(launcherKey(platform, entry.path)) ? { ...entry, path: await realLauncherPath(entry.path), recorded: entry.path } : entry));
 }
 
 const keptReason = (ownership: ReceiptEntry["ownership"]) => ownership === "shared" ? "Cairn shares it" : "it was there before Cairn";
@@ -311,13 +315,14 @@ const removedWhole = (entry: Entry<"folder" | "file">, receipt: string | undefin
 type PathOutcome = "plan" | "skip" | Readonly<{ named: string; kept: readonly KeptPath[] }>;
 
 /** "skip" when today's uninstall already decides it; a launcher it keeps by its digest also stays out of a folder removed whole. */
-async function pathOutcome(entry: Entry<"folder" | "file">, base: ReplayBase, platform: NodeJS.Platform): Promise<PathOutcome> {
+async function pathOutcome(entry: PathEntry, base: ReplayBase, platform: NodeJS.Platform): Promise<PathOutcome> {
   if (base.planned.some((path) => contains(path, entry.path))) return "skip";
   const key = (path: string) => launcherKey(platform, path);
   // An unreadable path keeps its spelling here and is named below.
   const real = await resolvedPath(entry.path, plainRealpath).catch(() => entry.path);
   const named = base.planned.some((path) => contains(path, real)) || base.kept.some((kept) => [key(entry.path), key(real)].includes(key(kept.path)));
-  if (!base.roots.some((root) => root !== entry.path && contains(root, entry.path))) return named ? "skip" : { named: `Left ${entry.path}: the install receipt names it, but it is outside the folders Cairn writes to.`, kept: [] };
+  const recorded = entry.recorded ?? entry.path;
+  if (!base.roots.some((root) => root !== recorded && contains(root, recorded))) return named ? "skip" : { named: `Left ${entry.path}: the install receipt names it, but it is outside the folders Cairn writes to.`, kept: [] };
   if (entry.kind === "file" && base.launchers !== undefined && key(entry.path) !== key(base.launchers.folder) && contains(base.launchers.folder, entry.path)) {
     const owned = base.launchers.owned.some(path => key(path) === key(entry.path));
     if (!owned) return { named: `Kept ${entry.path}: it is not the launcher Cairn wrote.`, kept: [{ path: entry.path, reason: "it is not the launcher Cairn wrote" }] };
