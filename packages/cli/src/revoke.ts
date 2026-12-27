@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { win32 } from "node:path";
 import { liveSidecarRelease } from "./admission-application.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
-import { isMissingOperatorEmailHealth, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES, parseExistingConfig, resolveConfigFilePath, resolveFleetStatePath, readSidecarRuntimeDigest, type CairnConfig } from "@cairn/contract/config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
@@ -22,6 +21,8 @@ import { describeLockRefusal, tryTakeRunLock } from "./backup/run-lock.ts";
 import { validInstallerNodeId } from "./admit-arguments.ts";
 import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 import type { AdmitContext } from "./install-shared-types.ts";
+import { hostOutage, type emitHostOutage } from "./host-outage.ts";
+import { sidecarReachable } from "./sidecar-reachable.ts";
 import { waitForRevokeCleanup } from "./revoke-cleanup.ts";
 
 export type RevokeOutcome = {
@@ -29,7 +30,7 @@ export type RevokeOutcome = {
   teardown: "confirmed" | "unconfirmed"; cleanup: "not-configured" | "unconfirmed" | "confirmed";
   complete: boolean; generation?: number; reason?: string;
 };
-type RevokeContext = AdmitContext & { revocation?: { health?: (config: CairnConfig, signal: AbortSignal) => Promise<boolean> } };
+type RevokeContext = AdmitContext & { revocation?: { health?: (config: CairnConfig, signal: AbortSignal) => Promise<boolean>; recordOutage?: typeof emitHostOutage } };
 type Host = { config: CairnConfig; text: string; record: InstallRecord; paths: ReturnType<typeof resolveHostInstallPaths>; service: OwnedSidecar; inspect: () => Promise<OwnedSidecar>;
   release: { root: string; digest: string } | { problem: string } };
 type Selection = { state: Host; hash: string; baseline: number; rowless: boolean };
@@ -263,6 +264,7 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
   let running = state.service.running;
   let repair = "restore owned sidecar inspection";
   let lastError = "";
+  const outage = hostOutage(context.environment, context.revocation?.recordOutage);
   const command = context.hostAdmission?.command ?? runAdmissionCommand;
   const clock = context.hostAdmission?.clock ?? admissionClock;
   const abort = new AbortController();
@@ -277,23 +279,29 @@ async function restart(context: RevokeContext, state: Host, generation: number, 
     if ("problem" in state.release) throw new Error(state.release.problem);
     const { root: releaseRoot, digest: release } = state.release;
     repair = "restore owned sidecar service access";
+    const healthy = (signal: AbortSignal) => (context.revocation?.health ?? sidecarReachable)(state.config, signal);
+    await outage.watch(healthy, (milliseconds, signal) => admissionClock.wait(milliseconds, signal));
     const execution = state.service.target.kind === "launchd" ? command(CONNECTOR_SUPERVISOR_EXECUTABLES.launchd, ["kickstart", "-k", `gui/${process.getuid?.()}/${state.service.target.label}`])
       : withPowerShellScript(commands.restart, (argumentList) => command("powershell.exe", argumentList));
     const failure = await execution.then(({ code, stdout, stderr }) => code === 0 ? undefined : `Sidecar restart failed (exit ${code}): ${restartDiagnostic(stdout, stderr)}; ${advice(running)}`);
     if (failure !== undefined) return failure;
+    outage.confirm();
     while (!abort.signal.aborted && clock.now() < deadline) {
       try {
         const current = await state.inspect(); running = current.running;
         const snapshot = await snapshotFor(context, state);
         if (replacementMatches(previous, current, state.paths.configPath) && release === readSidecarRuntimeDigest(releaseRoot) && snapshot.generation > generation
-          && await (context.revocation?.health ?? sidecarReachable)(state.config, abort.signal)) return { pid: current.pid!, generation: snapshot.generation };
+          && await healthy(abort.signal)) {
+          outage.answered();
+          return { pid: current.pid!, generation: snapshot.generation };
+        }
         lastError = "";
       } catch (error) { lastError = `${errorMessage(error)}; `; }
       await clock.wait(100, abort.signal);
     }
     return `Sidecar restart unconfirmed: ${lastError}${advice(running)}`;
   } catch (error) { return `Sidecar restart unconfirmed: ${errorMessage(error)}; ${repair}; ${advice(running)}`; }
-  finally { abort.abort(); cancel(); context.hostAdmission?.signal?.removeEventListener("abort", interrupted); }
+  finally { await outage.report(); abort.abort(); cancel(); context.hostAdmission?.signal?.removeEventListener("abort", interrupted); }
 }
 function restartDiagnostic(stdout: string, stderr: string | undefined): string {
   // Bound regex work before redacting, then clip the visible diagnostic.
@@ -313,12 +321,6 @@ function replacementMatches(previous: OwnedSidecar, current: OwnedSidecar, confi
   return current.loaded && current.running && current.pid !== undefined && previous.pid !== undefined && current.pid !== previous.pid && processes !== undefined && !processes.includes(previous.pid) && processes.includes(current.pid)
     && (current.target.kind !== "launchd" || processes.length === 1) && equalDefinitions(previous.definitions, current.definitions) && resolveConfigFilePath(current.environment) === configPath
     && JSON.stringify(current.programArguments) === JSON.stringify(previous.programArguments);
-}
-async function sidecarReachable(config: CairnConfig, signal: AbortSignal): Promise<boolean> {
-  try {
-    const response = await fetch(`http://${config.sidecar.bindHost}:${config.sidecar.port}${SIDECAR_HEALTHZ_PATH}`, { signal });
-    return response.status === 200 || await isMissingOperatorEmailHealth(response);
-  } catch { return false; }
 }
 function readText(context: RevokeContext, path: string): Promise<string | undefined> { return (context.hostAdmission?.readText ?? readProtectedText)(path); }
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }

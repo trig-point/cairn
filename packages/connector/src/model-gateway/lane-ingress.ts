@@ -6,6 +6,7 @@ import { systemClock, type RelayClock } from "@cairn/model-relay";
 import { PAID_HOOK_WAIT_MILLISECONDS } from "../paid-conversations.ts";
 import { teamClaudeConnectHead } from "./acceptance.ts";
 import { createGeminiIngressServer, GEMINI_BODY_LIMIT } from "./gemini-ingress.ts";
+import { createGeminiRelayServer } from "./gemini-relay.ts";
 import { createPaidCodexServer } from "./paid-codex-port.ts";
 
 /** A head that has not ended by this size is refused rather than buffered further. */
@@ -32,8 +33,8 @@ export type LaneIngressOptions = Readonly<{
   marker?: string;
   /** A recovered lane's existing port; omitted picks a free one. */
   port?: number;
-  /** The model API or CONNECT proxy served on this listener. */
-  protocol?: "connect" | "codex" | "gemini" | "paid-codex";
+  /** The model API or CONNECT proxy served on this listener. A "-relay" one is the gateway's end of a relay stream: it adds no key. */
+  protocol?: "connect" | "codex" | "gemini" | "paid-codex" | "claude-relay" | "gemini-relay";
   /** Told when a model tunnel could not reach the upstream port at all. */
   onUnreachable?: () => void;
   /** Times a refused upload; a test steps its own. */
@@ -56,6 +57,7 @@ export async function openLaneIngress(options: LaneIngressOptions): Promise<Lane
     socket.once("close", () => sockets.delete(socket));
   };
   const http = options.protocol === "gemini" ? createGeminiIngressServer(options.upstreamPort, options.readKey)
+    : options.protocol === "gemini-relay" ? createGeminiRelayServer(options.upstreamPort)
     : options.protocol === "paid-codex" ? createPaidCodexServer(options.upstreamPort, options.readKey) : undefined;
   const server = http ?? createServer({ allowHalfOpen: true }, (lane) => {
         track(lane);
@@ -89,11 +91,13 @@ function readHead(lane: Socket, options: LaneIngressOptions, track: (socket: Soc
       if (buffered.length > MAX_HEAD_BYTES) finish(lane, onData, 431);
       return;
     }
-    lane.off("data", onData);
+    lane.off("data", onData).off("end", onEnd);
     lane.pause();
     tunnel(lane, buffered.subarray(0, end).toString("latin1"), buffered.subarray(end + 4), options, track);
   };
+  const onEnd = (): void => { finish(lane, onData, 400); };
   lane.on("data", onData);
+  lane.once("end", onEnd);
 }
 
 function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOptions, track: (socket: Socket) => void): void {
@@ -106,8 +110,15 @@ function tunnel(lane: Socket, head: string, rest: Buffer, options: LaneIngressOp
   const port = Number(target?.[2]);
   if (target === null || port < 1 || port > 65_535) return refused(400);
   const host = (target[1] ?? "").toLowerCase().replace(/^\[(.*)\]$/u, "$1");
-  if (host === MODEL_DOMAIN || host.endsWith(`.${MODEL_DOMAIN}`)) {
-    if (port !== MODEL_PORT) return refused(403);
+  const toModel = host === MODEL_DOMAIN || host.endsWith(`.${MODEL_DOMAIN}`);
+  const relayed = options.protocol === "claude-relay";
+  // TeamClaude tunnels to any private address, the other balancers' management included.
+  if (toModel ? port !== MODEL_PORT : relayed) return refused(403);
+  if (relayed) {
+    return splice(lane, connect({ host: "127.0.0.1", port: options.upstreamPort, allowHalfOpen: true }),
+      Buffer.concat([Buffer.from(`${head}\r\n\r\n`, "latin1"), rest]), undefined, track, refused, undefined, true);
+  }
+  if (toModel) {
     const key = options.readKey();
     if (key === undefined) return refused(503);
     const head = Buffer.from(teamClaudeConnectHead(`${host}:${String(port)}`, key, options.row), "latin1");
@@ -157,12 +168,13 @@ function underCodexPath(target: string): boolean {
 }
 
 function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: string | undefined, track: (socket: Socket) => void,
-  refused: (status: RefusalStatus) => void, marker?: string): void {
+  refused: (status: RefusalStatus) => void, marker?: string, passesReset = false): void {
   track(upstream);
   let connected = false;
+  const abort = (): void => { if (passesReset) lane.resetAndDestroy(); else lane.destroy(); };
   upstream.on("error", () => {
     if (!connected) refused(502);
-    else lane.destroy();
+    else abort();
   });
   upstream.once("connect", () => {
     connected = true;
@@ -181,7 +193,7 @@ function splice(lane: Socket, upstream: Socket, toUpstream: Buffer, toLane: stri
   lane.once("close", (hadError: boolean) => { if (hadError) upstream.destroy(); else upstream.destroySoon(); });
   upstream.once("close", (hadError: boolean) => {
     if (!connected) return;
-    if (hadError) lane.destroy();
+    if (hadError) abort();
     else lane.destroySoon();
   });
 }

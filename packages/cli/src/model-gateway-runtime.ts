@@ -1,5 +1,8 @@
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 
+/** Resolves only when this machine's running connector refuses management on a relay stream. */
+export type FilterProof = (signal?: AbortSignal) => Promise<void>;
+
 export type DashboardSessionTransport = (url: URL, signal: AbortSignal) => Promise<unknown>;
 
 export type DockerCommandResult = Readonly<{ exitCode: number; stdout: string; stderr?: string; spawnErrorCode?: string }>;
@@ -42,6 +45,8 @@ export type ModelGatewayRuntime = Readonly<{
   dashboardSessionTransport?: DashboardSessionTransport;
   dashboardBrowser?: DashboardBrowser;
   plan?: ModelGatewayPlanOverride;
+  /** Asks the relay whether this machine's connector filters Gemini streams; a test has no relay. */
+  proveGeminiFilter?: FilterProof;
   portProblem?: (kind: "claude" | "codex" | "gemini", port: number) => Promise<string | undefined>;
   telemetry?: (started: bigint, exitCode: number) => Promise<void>;
   /** The Windows CA folder writer for the host install, replaced in a test; a member install uses the writer in its Windows options. */

@@ -182,7 +182,7 @@ export class RestartSweep {
     const rows = records.flatMap((record): AgentNotBack[] => {
       const saved = record.switch;
       if (saved === undefined || saved.state === "closed" || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
-      const pane = lists.panes.find((candidate) => candidate.terminalId === saved.home.terminalId);
+      const pane = this.switchHome(record, saved, lists)?.pane;
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
         ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: "switch open", working: false, switch: shownSwitch(saved) }];
     });
@@ -532,17 +532,21 @@ export class RestartSweep {
     return true;
   }
 
+  /** The pane a switch belongs to: its own terminal, or the one that holds its agent after a Herdr restart. */
+  private switchHome(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists):
+    Readonly<{ pane: ListedPane; restored: boolean }> | undefined {
+    const own = lists.panes.find((pane) => pane.terminalId === saved.home.terminalId);
+    if (own !== undefined) return { pane: own, restored: false };
+    const restored = this.options.run.pane(record.cairnAgentId, lists.panes);
+    return restored === undefined ? undefined : { pane: restored, restored: true };
+  }
+
   private createSwitchStarts(switches: SwitchStartOptions): SwitchStarts {
     const options = this.options;
     return new SwitchStarts({
       switches, now: options.now, processInfo: options.processInfo, resume: options.resume, log: options.log,
       ready: () => options.ready() && this.inFlight < STARTS_AT_ONCE,
-      home: (record, saved, lists) => {
-        const own = lists.panes.find((pane) => pane.terminalId === saved.home.terminalId);
-        if (own !== undefined) return { pane: own, restored: false };
-        const restored = options.run.pane(record.cairnAgentId, lists.panes);
-        return restored === undefined ? undefined : { pane: restored, restored: true };
-      },
+      home: (record, saved, lists) => this.switchHome(record, saved, lists),
       restoreOff: async (generation) => await this.restoreOff(generation),
       holds: async (record, paneId) => {
         try {
