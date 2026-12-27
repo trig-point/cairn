@@ -281,14 +281,16 @@ void test("CAI-7359: a known number of ready tickets is always shown, with what 
   assert.equal(notes[1], "3 tickets");
   assert.equal(notes[2], "3 tickets · Cannot tell if waiting: 1 ticket");
   assert.match(notes[3]!, /^1 ticket · Cannot tell if other tickets wait: /u);
-  assert.deepEqual(notes.slice(4), ["Cannot tell if waiting: 2 tickets", "not known", null, null]);
+  assert.equal(notes[4], "Cannot tell if waiting: 2 tickets");
+  assert.match(notes[5]!, /^Cannot tell if tickets wait: /u);
+  assert.deepEqual(notes.slice(6), [null, null]);
 });
 
 void test("CAI-7359: the summary names every project the head counts, with why", () => {
-  const page = initiativePage([blocked, missing, running(1), running(), finished]);
+  const page = initiativePage([{ word: "blocked", reason: "CAI-2 waits for CAI-1", notConnected: ["laptop"] }, missing, running(1), running(), finished]);
   const text = summary(page, "web");
   assert.equal(initiativeReading(initiatives(page)[0]!).line, "3 of 5 need attention");
-  assert.match(text, /\|Needs attention\|Project 0\| CAI-2 waits for CAI-1\|Project 1\| Project not found\|Project 2\| 1 needs you\|(?!Project)/u);
+  assert.match(text, /\|Needs attention\|Project 0\| CAI-2 waits for CAI-1 · laptop not connected\|Project 1\| Project not found\|Project 2\| 1 needs you\|(?!Project)/u);
 });
 
 void test("CAI-7359: an initiative is removed from its summary, one without projects too, and never from the rail", () => {

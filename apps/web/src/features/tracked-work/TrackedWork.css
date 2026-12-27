@@ -301,6 +301,12 @@
   font-size: var(--step--1);
 }
 
+/* A long name in the question wraps instead of widening a phone. */
+.tracked-work-rail__remove span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Track a Linear project: one field, one button and the outcome line, under the rail. */
 .tracked-work-rail__track {
   display: flex;

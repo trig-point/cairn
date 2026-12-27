@@ -76,19 +76,18 @@ export const initiativeName = ({ name }: Initiative): string => name ?? "Initiat
 
 /** Why a project needs attention: the reason of a missing or blocked one, and who it waits for. */
 export function attentionNote({ status }: RailEntry): string {
-  const reason = status.word === "missing" || status.word === "blocked" ? status.reason : null;
-  return [reason, needYouText(needYou(status))].filter((part) => part !== null).join(" · ");
+  const detail = status.word === "missing" || status.word === "blocked" ? statusText(status).detail : needYouText(needYou(status));
+  return detail ?? "";
 }
 
 /** What one project's ready tickets with no lane read as, or null when it has none and that is certain. */
 export function readyNote({ readyWaits }: RailEntry): string | null {
   if (readyWaits === undefined) return "not known";
-  const { waiting, cannotTell, judged, longestSince } = readyWaits;
+  const { waiting, longestSince } = readyWaits;
   const { counts, machines } = readyWaitsLines(readyWaits, formatEastern);
   // The first line counts the waiting tickets with their wait time; the summary states the count itself.
   const doubts = counts.slice(longestSince === null ? 0 : 1);
-  const nothingKnown = waiting === 0 && cannotTell === 0 && judged !== "yes" && judged !== "no-plan";
   const count = waiting > 0 ? [`${waiting} ${waiting === 1 ? "ticket" : "tickets"}`] : [];
-  const parts = [...count, ...(nothingKnown ? ["not known"] : doubts), ...machines];
+  const parts = [...count, ...doubts, ...machines];
   return parts.length === 0 ? null : parts.join(" · ");
 }
