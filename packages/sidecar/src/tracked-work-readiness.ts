@@ -1,4 +1,7 @@
 import { KEEL_WAITS_FOR_MAX, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { refKey } from "./tracked-work-keys.ts";
+import type { OutsideBlocker } from "./tracked-work-outside-tickets.ts";
+import { unmarked } from "./tracked-work-ticket-requirements.ts";
 
 /** One read of a blocking issue, keyed by Linear's issue ID so renames still match. */
 export type BlockerSnapshot = Readonly<{ issueRef: ExternalRef; identifier: string; category: WorkflowCategory }>;
@@ -34,13 +37,6 @@ export type ReadinessVerdict =
 const WAIT_PREFIX = /^(?:waits for|trigger):(.*)$/iu;
 const LIST_MARKER = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/u;
 
-/** Strips Markdown marks and backslash escapes Linear may put around the lead words, matching `plain` in ticket-requirements. */
-const plainLine = (line: string): string =>
-  line.replace(/\\(?=\p{P})/gu, "").replace(/\*\*|`|~~/gu, "").replace(/^\s*\[[ xX]\]\s*/u, "").trim();
-
-const unmarkedLine = (line: string): string =>
-  plainLine(line).replace(/(?<![\p{L}\p{N}])[*_]+|[*_]+(?![\p{L}\p{N}])/gu, "").trim();
-
 function boundWords(raw: string): string {
   const singleLine = raw.replace(/\s+/gu, " ").trim().slice(0, KEEL_WAITS_FOR_MAX).replace(/[\uD800-\uDBFF]$/u, "").trim();
   return singleLine === "" ? DESCRIPTION_WAIT_EMPTY : singleLine;
@@ -55,12 +51,12 @@ export function parseDescriptionWait(description: string | null): string | null 
   const lines = description.split(/\r?\n/u);
   const firstIndex = lines.findIndex((line) => line.trim() !== "");
   if (firstIndex === -1) return null;
-  const match = WAIT_PREFIX.exec(unmarkedLine(lines[firstIndex]!));
+  const match = WAIT_PREFIX.exec(unmarked(lines[firstIndex]!).trim());
   if (match === null) return null;
   const sameLine = match[1]!.trim();
   if (sameLine !== "") return boundWords(sameLine);
   for (const later of lines.slice(firstIndex + 1)) {
-    const cleaned = unmarkedLine(later).replace(LIST_MARKER, "").trim();
+    const cleaned = unmarked(later).trim().replace(LIST_MARKER, "").trim();
     if (cleaned !== "") return boundWords(cleaned);
   }
   return DESCRIPTION_WAIT_EMPTY;
@@ -69,6 +65,23 @@ export function parseDescriptionWait(description: string | null): string | null 
 /** Wraps a stored optional wait text so no wait text can imitate unread. */
 export const descriptionWaitOf = (stored: string | null | undefined): DescriptionWait =>
   stored === undefined ? undefined : stored === null ? null : { words: stored };
+
+/** Maps stored outside blockers into snapshots on their connection for `openBlockers`. */
+export const outsideBlockerSnapshots = (connectionId: string, blockers: readonly OutsideBlocker[]): BlockerSnapshot[] =>
+  blockers.map(({ issueId, identifier, category }) => ({ issueRef: { connectionId, externalId: issueId }, identifier, category }));
+
+/** The current keys of the blockers still open at the newest read that knows each one. */
+export function openBlockers(
+  blockers: readonly BlockerSnapshot[],
+  members: ReadonlyMap<string, BlockerSnapshot> | null,
+  blockerState: BlockerState,
+  readMs: number,
+): string[] {
+  return blockers.flatMap((blocker) => {
+    const state = blockerState(members?.get(refKey(blocker.issueRef)) ?? blocker, readMs);
+    return state.open ? [state.identifier] : [];
+  });
+}
 
 /**
  * Judges whether a not-started ticket is ready, held or not read, from plain facts alone.

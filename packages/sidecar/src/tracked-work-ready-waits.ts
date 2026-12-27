@@ -6,7 +6,7 @@ import { outsideCategories, outsideMemberOf, type OutsideEntries } from "./track
 import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, placeTickets, planTaskStates } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
-import { descriptionWaitOf, judgeReadiness, type DescriptionWait, type OpenBlockers, type PlanTaskHold } from "./tracked-work-readiness.ts";
+import { descriptionWaitOf, judgeReadiness, openBlockers, outsideBlockerSnapshots, type BlockerSnapshot, type DescriptionWait, type OpenBlockers, type PlanTaskHold } from "./tracked-work-readiness.ts";
 import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
 import type { ReadyWaitRow, TrackedWorkStore, WaitCover } from "./tracked-work-store.ts";
@@ -211,38 +211,32 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     if (firstEvent !== undefined) return { event: firstEvent };
     return earlierUnreadOf(task) ? "not-read" : null;
   };
+  const holderMembers = new Map<string, ReadonlyMap<string, BlockerSnapshot>>();
   const ticketFactsOf = (task: KeelTask): Readonly<{ descriptionWait: DescriptionWait; blockers: OpenBlockers }> => {
     if (task.ticket === null || !isCurrent(task)) return { descriptionWait: undefined, blockers: undefined };
     const key = task.ticket.toUpperCase();
     const ownMember = own.get(key);
     if (ownMember !== undefined) {
-      const blockers = ownMember.blockedBy.flatMap((blocker) => {
-        const state = blockerState(ownByRef.get(refKey(blocker.issueRef)) ?? blocker, ownReadAt);
-        return state.open ? [state.identifier] : [];
-      });
-      return { descriptionWait: descriptionWaitOf(ownMember.descriptionWait), blockers };
+      return { descriptionWait: descriptionWaitOf(ownMember.descriptionWait), blockers: openBlockers(ownMember.blockedBy, ownByRef, blockerState, ownReadAt) };
     }
     const holder = placed.tracked.get(key);
     if (holder !== undefined) {
       const confirmed = "latest" in holder.membership && holder.membership.confirmed?.outcome === "read" ? holder.membership.confirmed : null;
       if (confirmed === null) return { descriptionWait: undefined, blockers: undefined };
       const holderReadAt = Date.parse(confirmed.readAt);
-      const holderMembers = new Map(confirmed.snapshot.members
-        .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member] as const] : []));
-      const blockers = holder.member.blockedBy.flatMap((blocker) => {
-        const state = blockerState(holderMembers.get(refKey(blocker.issueRef)) ?? blocker, holderReadAt);
-        return state.open ? [state.identifier] : [];
-      });
-      return { descriptionWait: descriptionWaitOf(holder.member.descriptionWait), blockers };
+      let membersOfHolder = holderMembers.get(holder.item.itemId);
+      if (membersOfHolder === undefined) {
+        membersOfHolder = new Map(confirmed.snapshot.members
+          .flatMap((member) => member.presence === "present" ? [[refKey(member.issueRef), member] as const] : []));
+        holderMembers.set(holder.item.itemId, membersOfHolder);
+      }
+      return { descriptionWait: descriptionWaitOf(holder.member.descriptionWait), blockers: openBlockers(holder.member.blockedBy, membersOfHolder, blockerState, holderReadAt) };
     }
     const answer = outside.get(key)?.answer;
     const outsideTicket = answer?.ticket ?? null;
     if (answer == null || outsideTicket === null) return { descriptionWait: undefined, blockers: undefined };
-    const outsideReadAt = Date.parse(answer.readAt);
-    const blockers = outsideTicket.blockedBy === undefined ? undefined : outsideTicket.blockedBy.flatMap((blocker) => {
-      const state = blockerState({ issueRef: { connectionId: item.projectRef.connectionId, externalId: blocker.issueId }, identifier: blocker.identifier, category: blocker.category }, outsideReadAt);
-      return state.open ? [state.identifier] : [];
-    });
+    const blockers = outsideTicket.blockedBy === undefined ? undefined
+      : openBlockers(outsideBlockerSnapshots(item.projectRef.connectionId, outsideTicket.blockedBy), null, blockerState, Date.parse(answer.readAt));
     return { descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait), blockers };
   };
   const readyOf = (task: KeelTask): boolean | null => {
