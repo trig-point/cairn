@@ -143,11 +143,12 @@ void test("the page stays through the switch and finds the new machine by itself
   const steps = [{ label: "Last copy", state: "done", detail: "38 MB" }, { label: "Switch", state: "now" }, { label: "Check", state: "waiting" }] as const;
   const { page, host } = await open(context, { ...given, progress: { steps: [...steps], end: null } });
   await page.getByRole("listitem").filter({ hasText: "Switch, now" }).waitFor();
-  for (const outage of ["no-answer", "bad-gateway"] as const) {
+  // The new machine answers "none" until it knows of the move.
+  for (const outage of ["no-answer", "bad-gateway", { kind: "none" }] as const) {
     host.view = outage;
     await page.clock.runFor(2_000);
     await page.getByText("Waiting for the new machine").waitFor();
-    assert.equal(await page.getByRole("listitem").count(), 3, `${outage}: the steps stay`);
+    assert.equal(await page.getByRole("listitem").count(), 3, `${JSON.stringify(outage)}: the steps stay`);
     host.view = { ...given, progress: { steps: [...steps], end: null } };
     await page.clock.runFor(2_000);
     await page.getByText("Waiting for the new machine").waitFor({ state: "detached" });

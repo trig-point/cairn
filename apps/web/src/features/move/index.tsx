@@ -165,9 +165,15 @@ function screenTitle(view: MoveView | undefined): string {
 }
 
 export function MoveScreen(): React.JSX.Element {
+  const queryClient = useQueryClient();
   const { data: view, error } = useQuery({
     queryKey: moveKeys.view(),
-    queryFn: ({ signal }) => readMove(signal),
+    queryFn: async ({ signal }) => {
+      const next = await readMove(signal);
+      // The new machine doesn't know the move at first; the screen keeps what it saw.
+      if (next.kind === "none" && queryClient.getQueryData<MoveView>(moveKeys.view())?.kind === "given") throw new Error("The host doesn't know the move yet");
+      return next;
+    },
     // Asked again also while the connection is down: during the move the page finds the new machine this way.
     networkMode: "always", retry: false, staleTime: 0, refetchOnWindowFocus: "always",
     refetchInterval: ({ state: { data } }) => data?.kind !== "given" ? WHILE_READY_MILLISECONDS : data.progress?.end != null ? false : WHILE_MOVING_MILLISECONDS,
