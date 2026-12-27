@@ -319,10 +319,10 @@ export class SendStateStore {
     const received = mine(false);
     const takenBack = mine(true).filter((record) => record.status !== "canceled" && !received.includes(record));
     if (received.length === 0 && takenBack.length === 0) return;
-    for (const record of takenBack) {
-      this.records.set(record.requestId, { ...record, status: "canceled" });
-    }
     const pageImageIds = items.flatMap((item) => (item.kind === "you" ? item.images ?? [] : [])).map(({ id }) => id);
+    for (const record of takenBack) {
+      this.records.set(record.requestId, { ...record, status: "canceled", pageImageIds });
+    }
     for (const record of received) {
       this.records.set(record.requestId, { ...record, status: "seen", seenAt: this.now(), pageImageIds });
     }

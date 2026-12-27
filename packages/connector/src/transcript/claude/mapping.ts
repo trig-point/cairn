@@ -301,7 +301,8 @@ class ClaudeSessionIndex {
       item.text = body.text;
       item.sentIds = body.sentIds;
       if (body.canceled === true) item.canceled = true;
-      this.lastPromptOffset = record.startOffset;
+      // A taken-back message never reached Claude, so the reply around it stays one.
+      else this.lastPromptOffset = record.startOffset;
     }
     return turn;
   }

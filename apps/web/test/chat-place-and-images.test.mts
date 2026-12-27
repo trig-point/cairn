@@ -702,6 +702,8 @@ void test("pasting and dropping on either agent view adds unsent images without 
 
 void test("a canceled message says Canceled, and only the one that arrived after all goes away", async () => {
   const page = await mountChat({
+    395: { text: "Taken back twice.", images: [], canceled: true, sends: ["twice"] },
+    396: { text: "Taken back twice.", images: [], canceled: true, sends: ["twice"] },
     397: { text: "Taken back for good.", images: [], canceled: true, sends: ["kept"] },
     398: { text: "Sent again later.", images: [], canceled: true, sends: ["resent"] },
     399: { text: "Sent again later.", images: [], sends: ["resent"] },
@@ -710,10 +712,28 @@ void test("a canceled message says Canceled, and only the one that arrived after
     await chat.answer(page);
     const canceled = page.locator("[data-chat-item]", { has: page.locator("[data-chat-canceled]") });
     await canceled.first().waitFor();
-    assert.deepEqual(await canceled.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-chat-item"))), ["message-397"]);
-    assert.match(await canceled.innerText(), /Taken back for good\.[\s\S]*Canceled/u);
+    assert.equal(await page.locator("[data-chat-item=message-395]").count(), 0);
+    assert.deepEqual(await canceled.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-chat-item"))), ["message-396", "message-397"]);
+    assert.match(await canceled.last().innerText(), /Taken back for good\.[\s\S]*Canceled/u);
     assert.equal(await page.locator("[data-chat-item=message-398]").count(), 0);
     assert.equal(await page.locator("[data-chat-item=message-399]").count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a gap stays when the canceled message before it is hidden", async () => {
+  const page = await mountChat({
+    399: { text: "Sent again later.", images: [], canceled: true, sends: ["resent"] },
+    405: { text: "Sent again later.", images: [], sends: ["resent"] },
+  });
+  try {
+    await chat.answer(page);
+    await chat.advance(page, 500);
+    await chat.answer(page, 50);
+    await page.locator("[data-chat-item=message-405]").waitFor();
+    assert.equal(await page.locator("[data-chat-item=message-399]").count(), 0);
+    assert.equal(await page.locator("[data-chat-missing]").count(), 1);
   } finally {
     await page.close();
   }

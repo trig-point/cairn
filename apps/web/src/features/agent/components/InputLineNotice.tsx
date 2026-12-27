@@ -28,7 +28,8 @@ export function InputLineNotice({ inputLine, agentName, onClear, onChange, class
     setPending(false);
     if ("failed" in reply) setFailure(reply.failed);
     // A late answer must not put its older rows over a newer notice.
-    else onChange((current) => current?.rows !== shown ? current : reply.rows?.length === 0 ? undefined : reply);
+    // An empty line is true of every notice, also one that was reported again meanwhile.
+    else onChange((current) => reply.rows?.length === 0 ? undefined : current?.rows !== shown ? current : reply);
   };
   return (
     <div className={`flex min-w-0 flex-col items-start gap-1 text-step--1 ${className}`} data-input-line="">
