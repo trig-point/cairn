@@ -23,6 +23,12 @@ function parseEntry(line: string): QueueLine | Readonly<{ unreadable: unknown }>
   }
 }
 
+/** A dequeue names nothing and takes the oldest; the others name what they took. */
+function takeOut(waiting: WaitingEntry[], content: string | undefined): void {
+  const index = content === undefined ? 0 : waiting.findIndex((candidate) => candidate.content === content);
+  if (index >= 0) waiting.splice(index, 1);
+}
+
 /**
  * What waits now by Claude's own record: every `enqueue` that no later `dequeue`, `remove` or `popAll`
  * took out, less task notifications, which Up leaves in the queue. A line that cannot be read may have
@@ -43,9 +49,7 @@ export function claudeQueue(record: string): ClaudeQueue {
     if (entry.operation === "enqueue") {
       waiting.push({ content: content ?? "", sendId: content === undefined ? undefined : operatorSendId(content) });
     } else if (entry.operation === "dequeue" || entry.operation === "remove" || entry.operation === "popAll") {
-      // A dequeue names nothing and takes the oldest; the others name what they took.
-      const index = content === undefined ? 0 : waiting.findIndex((candidate) => candidate.content === content);
-      if (index >= 0) waiting.splice(index, 1);
+      takeOut(waiting, content);
       if (entry.operation === "popAll") popped.push({ sendId: operatorSendId(content ?? ""), at: Date.parse(String(entry.timestamp)) });
     }
   }

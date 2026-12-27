@@ -347,7 +347,7 @@ function actionWorld(
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
-    transcripts?: ActionExecutorOptions["transcripts"];
+    reading?: Pick<ActionExecutorOptions, "transcripts">;
   }> = {},
 ): ActionWorld {
   const clock = options.clock ?? new FakeClock();
@@ -365,7 +365,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
-    ...(options.transcripts === undefined ? {} : { transcripts: options.transcripts }),
+    ...options.reading,
     ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,
@@ -6796,7 +6796,7 @@ for (const scenario of cancelCases) {
       public readQueue(): Promise<ClaudeQueue> { return Promise.resolve(queues.length > 1 ? queues.shift()! : queues[0]!); }
     }
     const clock = new FakeClock();
-    const world = actionWorld(client, { clock, transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 },
+    const world = actionWorld(client, { clock, reading: { transcripts: { registry: new TranscriptReaderRegistry({ claude: new QueueReader() }), inlineClipBytes: 1_024, replyFrameBytes: 65_536 } },
       timer: (callback, delayMs) => {
         const cancel = clock.timer(callback, delayMs);
         if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });

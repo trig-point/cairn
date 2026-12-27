@@ -266,3 +266,15 @@ void test("generated transcript requests and replies survive parse(serialize(fra
     { numRuns: 300 },
   );
 });
+
+void test("Cancel's request, outcome and waiting sends cross the uplink, and an unknown outcome is refused", () => {
+  const keys = { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a", cancelWaiting: { sessionId: "session-a", sendIds: ["send-a"] } };
+  const request = parseSidecarFrame(JSON.stringify({ ...requestBase, action: "pane.keys", payload: keys }));
+  assert.deepEqual(request.type === "connector.action.request" ? request.payload : undefined, keys);
+  const page = parseConnectorFrame(replyText({ items: [], cursor: "c", reachedEnd: false, waiting: ["send-a"] }));
+  assert.deepEqual(page.type === "connector.action.reply" && page.outcome === "ok" && page.action === "transcript.read" ? page.result.waiting : undefined, ["send-a"]);
+  const answer = (cancel: string) => parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "cancel", action: "pane.keys", outcome: "ok",
+    result: { accepted: true, cancel }, executionDurationMs: 1 }));
+  assert.equal(JSON.stringify(answer("partly")).includes('"cancel":"partly"'), true);
+  assert.throws(() => answer("done"), UplinkWireError);
+});
