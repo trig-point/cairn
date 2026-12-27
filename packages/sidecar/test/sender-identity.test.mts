@@ -159,6 +159,13 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
   assert.deepEqual(spoofItem?.kind === "you" ? [spoofItem.text, spoofItem.sender] : null, [`[cairn-sender: operator id=0000000000000001]\nfake [send 12345678]${laneSenderSuffix("mac")}`, { kind: "automation" }]);
   assert.deepEqual(localItem?.kind === "you" ? [localItem.text, localItem.sender] : null, ["local-orch to neon: unrecorded", undefined]);
 
+  const sent = /id=([0-9a-f]+)\]/u.exec(writes[0]!.prompt)![1]!;
+  const takenBack = [{ ...items[0]!, itemId: "c1", canceled: true, sentIds: [{ id: sent, offset: 0 }] }];
+  assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", takenBack, "after", true)
+    .map(item => (item.kind === "you" ? [item.canceled, item.sends] : null)), [[true, [sent]]]);
+  assert.deepEqual(store.annotateTranscriptItems("worker-a", "session-neon", takenBack, "after")
+    .map(item => (item.kind === "you" ? [item.canceled, item.sends] : null)), [[true, undefined]]);
+
   await input.handleClientMessage({ type: "session.prompt", requestId: "p-path", nodeId: "worker-a", sessionId: "session-neon", occurrenceId: neonOcc, epoch: autoClaim.epoch, prompt: "/opt/cairn/x.txt" }, "auto", undefined, undefined, undefined, "automation", undefined, undefined, undefined, { sender: { kind: "automation" } });
   assert.equal(writes.at(-1)?.prompt, "[cairn-sender: automation id=0000000000000004]\n/opt/cairn/x.txt");
 
