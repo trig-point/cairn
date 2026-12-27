@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { defaultCriticDependencies, HarnessExit, main, providerFinishDisposition, resolveProviderRoute } from "../src/index.ts";
+import { checkout } from "./fixtures/unpacked-git.mts";
 
 void test("runs a review seat through the critic entry point", async (context) => {
   const scratch = mkdtempSync(join(tmpdir(), "critic-harness-"));
@@ -52,6 +53,25 @@ void test("runs a review seat through the critic entry point", async (context) =
   assert.equal(result.message, "Seat review");
   assert.deepEqual(stdout.mock.calls.map((call) => call.arguments), [["Seat review"]]);
   assert.match(readFileSync(usageFile, "utf8"), /"servedModel":\s*"review-fixture"/u);
+});
+
+void test("an API seat reads no left-out file in its patch or its changed list, and is told which", async context => {
+  const repo = mkdtempSync(join(tmpdir(), "critic-leave-out-"));
+  context.after(() => rmSync(repo, { recursive: true, force: true }));
+  const moved = "moved text\n".repeat(20);
+  const base = checkout(repo, [["old-name.txt", moved, "100644"]]);
+  const head = checkout(repo, [["kept.txt", "kept row\n", "100644"], ["new-name.txt", moved, "100644"]], base);
+  const paths = ["new-name.txt", "old-name.txt"];
+  const read = async (exclusion?: { paths: string[]; files: string[] }) => defaultCriticDependencies(
+    { providerUrls: {}, fetchProvider: () => assert.fail("Unexpected request"), buildTools: () => [], buildToolRuntime: () => assert.fail("Unexpected tools") },
+    { headRef: head, ...(exclusion && { exclusion }) }).readDiff(repo, base);
+  const whole = await read();
+  assert.equal(whole.changed, "kept.txt\nnew-name.txt\nold-name.txt");
+  assert.doesNotMatch(whole.diff, /rename from/u);
+  const { changed, diff } = await read({ paths, files: paths });
+  assert.match(changed, /^kept\.txt\n\nFiles the caller left out of the patch: 2\..*\n"new-name\.txt"\n"old-name\.txt"$/u);
+  assert.match(diff, /kept row/u);
+  assert.doesNotMatch(diff, /old-name|new-name|moved text/u);
 });
 
 void test("preserves every harness exit code", () => {
