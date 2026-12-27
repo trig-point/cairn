@@ -1,5 +1,5 @@
 import {execFile} from "node:child_process";
-import {constants, type BigIntStats} from "node:fs";
+import {constants, existsSync, type BigIntStats} from "node:fs";
 import {lstat, open, readdir, realpath, stat} from "node:fs/promises";
 import {basename, dirname, isAbsolute, join, parse, relative, sep} from "node:path";
 import {promisify} from "node:util";
@@ -177,14 +177,16 @@ export async function readDirectPublishAdmission(root = resolveAidbRoot(), priva
 		if (policy.kind === "invalid-policy") refused(policy.reason ?? "the approval setting file is damaged");
 		return policy.kind === "valid" && !policy.approvalRequired ? {root: binding.root, identity: binding.identity} : undefined;
 	} catch (error) {
-		// With no setting stored there is nothing to explain.
-		if (await hasStoredPolicy(process.env)) refused(error instanceof Error ? error.message : String(error));
-		return undefined;
+		return refusedWhenStored(error, refused);
 	}
 }
 
-async function hasStoredPolicy(env: NodeJS.ProcessEnv): Promise<boolean> {
-	return lstat(join(dirname(corpusConfigPath(env)), PUBLISH_POLICY_FILENAME)).then(() => true, () => false);
+/** With no setting stored there is nothing to explain. */
+function refusedWhenStored(error: unknown, refused: (reason: string) => void): undefined {
+	if (existsSync(join(dirname(corpusConfigPath(process.env)), PUBLISH_POLICY_FILENAME))) {
+		refused(error instanceof Error ? error.message : String(error));
+	}
+	return undefined;
 }
 
 export function approvalWaitLine(reason: string): string {

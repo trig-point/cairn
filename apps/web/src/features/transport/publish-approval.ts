@@ -1,4 +1,6 @@
 import type { CorpusApprovalMessage, ServerMessage } from "@cairn/contract";
+
+type CorpusApprovalResultMessage = Extract<ServerMessage, { type: "corpus.approval.result" }>;
 import { createClientRequestId } from "./hello.ts";
 
 type Target = { nodeId: string; controlEpoch: string };
@@ -19,6 +21,16 @@ export interface PublishApprovalControl {
 }
 
 const replyTimeoutMs = 35_000;
+
+function readingOf(result: CorpusApprovalResultMessage["result"]): PublishApprovalReading {
+  if (result.outcome === "state") {
+    const { rootId, approvalRequired, unproved } = result;
+    return { kind: "ready", rootId, approvalRequired, ...(unproved === undefined ? {} : { unproved }) };
+  }
+  if (result.outcome === "operator-session-required") return { kind: "sign-in", approvalRequired: true };
+  const reason = "reason" in result ? result.reason : undefined;
+  return { kind: "failed", approvalRequired: true, ...(reason === undefined ? {} : { reason }) };
+}
 
 export function createPublishApproval(send: (payload: string) => boolean) {
   const listeners = new Set<() => void>();
@@ -102,11 +114,8 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     clearPending();
     if (!active) return true;
     const { result } = message;
-    if (result.outcome === "state") publish({ kind: "ready", rootId: result.rootId, approvalRequired: result.approvalRequired,
-      ...(result.unproved === undefined ? {} : { unproved: result.unproved }) });
-    else if (result.outcome === "operator-session-required") publish({ kind: "sign-in", approvalRequired: true });
-    else if (op === "save" && result.outcome === "unknown") refresh();
-    else publish({ kind: "failed", approvalRequired: true, ...("reason" in result && result.reason !== undefined ? { reason: result.reason } : {}) });
+    if (op === "save" && result.outcome === "unknown") refresh();
+    else publish(readingOf(result));
     return true;
   }
 

@@ -1420,8 +1420,8 @@
     "reason": "parsePublicationReport: catch without a binding; readCanonicalPublication: caught error not rethrown, returned or recorded (x2)."
   },
   "packages/corpus-core/src/publish-policy.ts": {
-    "count": 2,
-    "reason": "hasInterruptedInstallLink: silent rejection handler; readDirectPublishAdmission: catch without a binding."
+    "count": 1,
+    "reason": "hasInterruptedInstallLink: silent rejection handler."
   },
   "packages/corpus-core/src/read-provenance.ts": {
     "count": 1,
