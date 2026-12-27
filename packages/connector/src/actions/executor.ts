@@ -5868,7 +5868,6 @@ export class ActionExecutor {
     if (pinned !== undefined && resume === undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
     const pinFlags = await this.codexPinFlags(entry, request, pinned, profileFlags);
     const identity = resume === undefined
-    const identity = resume === undefined
       // The identity store takes no empty repository: one would make the whole store unreadable.
       ? await this.prepareLaunchIdentity(entry, launch, route, profile, profileFlags, repo || undefined, hiddenSkills)
       : await this.prepareResumeIdentity(entry, resume, github, pinned?.resumeDigest, hiddenSkills);
