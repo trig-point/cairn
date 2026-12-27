@@ -52,7 +52,7 @@ for (const shell of posixShells) {
     await runShellHalf(shell.path!, probe, panePath, context.signal);
     await writePaneHarness(probe, panePath, () => undefined);
     const harness = new HarnessProbe({
-      moduleDirectory: probe, releaseBuild: "unknown", claudeHome: join(probe, ".claude"), codexHome: join(probe, ".codex"),
+      moduleDirectory: probe, releaseBuild: "unknown", claudeHome: join(probe, ".claude"), codexHome: join(probe, ".codex"), agentConfigOutcomeFile: join(probe, "outcome.json"),
       routeSources: () => ({ claude: { kind: "none" }, codex: { kind: "none" }, muse: { kind: "none" }, gemini: { kind: "none" } }),
       readVersion: (kind, signal) => readAgentVersion(kind, { env: serviceEnvironment, signal }),
       serviceEnvironment, onDiagnostic: () => undefined,

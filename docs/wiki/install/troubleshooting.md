@@ -152,7 +152,11 @@ leftover files the refusal names, and only while nothing is signing or updating 
 
 - At the root of the folder browser, **Use this folder** can leave the working directory empty.
   Type the full path into the spawn form instead, such as `C:\Users\yourname\project`.
-- **Software out of date** means a machine's Cairn build, Claude config, Claude Code or Codex differs from the
+- **Behind master** means the agent config installed on a machine is not the newest one. The hourly sync
+  installs it; check that the sync runs on that machine.
+- **Agent config sync failed** means the last sync on a machine failed. The **Agent config** row shows the
+  reason.
+- **Software out of date** means a machine's Cairn build, Claude Code or Codex differs from the
   host's. Compare `cairn --version`, `claude --version` and `codex --version` on both machines, then update the
   older one. Lane starts accept any Codex at or above the required version; a lower one is refused with
   `Codex <version> or newer required`.
