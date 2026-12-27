@@ -27,6 +27,7 @@ import { FleetConnector, gatewayCaFingerprint, gatewayHealthBinding, readGateway
 import { composeFleetModelGateway, FleetGatewayCa, fleetGatewayCaPath, fleetModelGatewayAck, readLocalGatewayCa, secureFleetGatewayCaDirectory } from "../src/fleet-model-gateway.ts";
 import { fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { composeSidecar } from "../src/compose.ts";
+import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createFleetHealthReader } from "../src/fleet-health.ts";
 import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
 import { dirname } from "node:path";
@@ -450,8 +451,13 @@ void test("composed gateway acknowledgments carry the whole list to every member
 void test("the composed host announces its record's number and logs a member's refusal", () =>
   withComposedGateway(async config => {
     const said: string[] = [];
-    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)),
-      announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } });
+    const options = { localClaudeSessionStatus: "none", onDiagnostic: (line: unknown) => { said.push(String(line)); },
+      announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } } as const;
+    const asked = () => {
+      const asks = operatorAskDisposition(`${config.sidecar.fleet!.statePath!}.operator-asks`, undefined, true);
+      try { return asks.openRoleFaultAsks().map(({ role, machine }) => [role, machine]); } finally { asks.close(); }
+    };
+    const composed = await composeSidecar(config, options);
     try {
       const leg = await openRawLeg(composed.connectorUplink!.address().port, CLIENT, baseHello);
       assert.deepEqual(leg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
@@ -461,6 +467,14 @@ void test("the composed host announces its record's number and logs a member's r
       (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "refusal");
       assert.equal(said.filter((line) => line.includes("client-node did not follow gateway-node (number 3): older")).length, 1);
     } finally { await composed.close(); }
+    assert.deepEqual(asked(), [["gateways", CLIENT.nodeId]]);
+
+    const later = await composeSidecar(config, options);
+    try {
+      const leg = await openRawLeg(later.connectorUplink!.address().port, CLIENT, { ...baseHello, roles: [{ role: "gateways", number: 3, machine: GATEWAY.nodeId }] });
+      await leg.exchange({ type: "connector.feed.status", status: "feed-available" }, (frame) => frame.type === "connector.fence");
+    } finally { await later.close(); }
+    assert.deepEqual(asked(), []);
   }));
 
 void test("a host behind its members says so once, and again after a restart with the member away", () =>

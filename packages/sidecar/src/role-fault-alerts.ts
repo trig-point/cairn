@@ -18,9 +18,9 @@ type Options = Readonly<{
   onError: (error: Error) => void;
 }>;
 
-/** The same for every report of one stop to one host, so a repeat finds the ask and a new host raises its own. */
-function caseId(sender: string, { role, at }: RoleFaultReport, { nodeId, number }: Options["host"]): string {
-  const digest = createHash("sha256").update(JSON.stringify(["role-fault", sender, role, at, nodeId, number])).digest("hex");
+/** The same ID for the same case, so a repeated report finds the ask that is already there. */
+export function roleFaultAskId(parts: readonly unknown[]): string {
+  const digest = createHash("sha256").update(JSON.stringify(["role-fault", ...parts])).digest("hex");
   return [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join("-");
 }
 
@@ -40,17 +40,18 @@ export class RoleFaultAlerts {
     if (host.number === report.number && host.nodeId !== report.machine) return { taken: false, reason: "not-host" };
     const admitted = this.options.admission(sender);
     if (admitted === undefined || admitted === null) return { taken: false, reason: "not-saved" };
-    const id = caseId(sender, report, host);
+    // The host is part of the case, so a new host raises its own ask.
+    const id = roleFaultAskId([sender, report.role, report.at, host.nodeId, host.number]);
     const since = new Date(host.since).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
       timeZoneName: "short", timeZone: this.options.timeZone });
-    const refusal = asks.postRoleFaultAsk({ id, machine: sender, owner: admitted.owner, hostNumber: host.number, title: `${nameOf(sender)} stopped as host`,
+    const refusal = asks.postRoleFaultAsk({ id, role: "host", machine: sender, owner: admitted.owner, hostNumber: host.number, title: `${nameOf(sender)} stopped as host`,
       body: `${nameOf(host.nodeId)} is host since ${since} (number ${host.number}).` });
     if (refusal !== undefined) {
       this.options.onError(new Error(`Stopped host ask not posted: ${refusal}`));
       return { taken: false, reason: "not-saved" };
     }
     // A disk restored to an earlier stop reports it again, which must not close the later stop's ask.
-    if (asks.openRoleFaultAsks().some((ask) => ask.id === id)) this.withdraw((ask) => ask.machine === sender && ask.id !== id);
+    if (asks.openRoleFaultAsks().some((ask) => ask.id === id)) this.withdraw((ask) => ask.role === "host" && ask.machine === sender && ask.id !== id);
     return { taken: true, machine: host.nodeId };
   }
 
@@ -64,7 +65,7 @@ export class RoleFaultAlerts {
 
   /** Withdraws what was asked under another host number. A machine that is still stopped reports again. */
   public dropEarlierHosts(): void {
-    this.withdrawOrReport(({ hostNumber }) => hostNumber !== this.options.host.number);
+    this.withdrawOrReport(({ role, hostNumber }) => role === "host" && hostNumber !== this.options.host.number);
   }
 
   private withdrawOrReport(over: (ask: RoleFaultAsk) => boolean): void {
