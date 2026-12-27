@@ -9,6 +9,7 @@ import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
+import type { GatewayPause, GatewayWrite } from "./gateway-pause.ts";
 import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
 
 /** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
@@ -19,15 +20,16 @@ export type ProviderAccountsDispatch = (request: ProviderAccountsRequest, live: 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 
 /** Sends a request to the gateway machine's connector; undefined when the operator's session ended before the send. */
-export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded, debugEnabled = transportDebugEnabled }: Readonly<{
+export function createProviderAccountsDispatch({ relay, usage, authority, uplink, onAccountsAdded, pause, debugEnabled = transportDebugEnabled }: Readonly<{
   relay: CairnConfig["modelRelay"];
   usage: NonNullable<CairnConfig["sidecar"]["providerUsage"]>["codex"];
   authority: () => MachineAuthorityRegistry;
   uplink: () => Readonly<{ actionCapabilitiesFor(nodeId: string): readonly UplinkActionName[]; takesGoogleSignIn?(nodeId: string): boolean }> | undefined;
   onAccountsAdded: (balancer: ProviderAccountsRequest["balancer"]) => void;
   debugEnabled?: () => boolean;
+  pause?: GatewayPause;
 }>): ProviderAccountsDispatch {
-  return async (request, live) => {
+  const send = async (request: ProviderAccountsRequest, live: () => boolean, held: GatewayWrite | undefined): Promise<ProviderAccountsResult | undefined> => {
     if (relay === undefined || !relay.balancers.includes(request.balancer)) return unavailable("not-configured");
     const { gatewayNodeId } = relay;
     // Only codex-lb's login is read beside its usage, so only its usage machine is held to the gateway.
@@ -47,6 +49,7 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
       { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
+    held?.left();
     const { settlement } = await outcome.settled;
     // A change that left this host may have been made, whatever became of its reply.
     // A lost poll changed nothing either, so the page asks again.
@@ -57,6 +60,14 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
       onAccountsAdded(request.balancer);
     }
     return result;
+  };
+  return async (request, live) => {
+    if (pause === undefined || request.op === "usage") return await send(request, live, undefined);
+    if (request.op === "list") return await pause.explain(await send(request, live, undefined));
+    const held = await pause.begin("accounts", PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS);
+    if (held === undefined) return unavailable("moving");
+    try { return await send(request, live, held); }
+    finally { held.end(); }
   };
 }
 
