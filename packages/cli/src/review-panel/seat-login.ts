@@ -1,5 +1,4 @@
 import { rmSync } from "node:fs";
-import { dirname } from "node:path";
 import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
   type GeminiGatewayRoute, type SeatProviderRoute } from "@cairn/critic-harness";
@@ -81,14 +80,21 @@ async function openGeminiSeatRoute(connector: NonNullable<CairnConfig["connector
     catch (error) { reportFailure("remove", error); }
   };
   try {
-    const header = writeOwnerCredential(createCredentialDirectory(credentialOwnerRoot()), "gateway",
-      new URL(`${baseUrl}/chat/completions`), accepted.key);
-    directory = dirname(header);
+    directory = createCredentialDirectory(credentialOwnerRoot());
+    const header = writeOwnerCredential(directory, "gateway", new URL(`${baseUrl}/chat/completions`), accepted.key);
     return { route: { kind: "gateway" as const, baseUrl, credentialHeaderFile: header }, release };
   } catch (error) {
     reportFailure("write", error);
+    release();
     return { refusal: "The Gemini seat's credential file could not be written" };
   }
+}
+
+async function geminiSeatLogin(login: SeatLogin, opening: ReturnType<typeof openGeminiSeatRoute> | undefined): Promise<SeatLoginRoute> {
+  if (login.kind === "unreadable") return { refusal: login.reason };
+  const opened = await opening;
+  if (opened === undefined) return { refusal: "This machine's config has no Gemini gateway route", cannotRunHere: true };
+  return "refusal" in opened ? { refusal: opened.refusal } : { route: opened.route };
 }
 
 /** One listener for the round's Claude seats, one for its Codex seat and one for its Gemini seat. Each seat waits only for its own. */
@@ -106,12 +112,7 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
     listens: claude !== undefined || codex !== undefined || gemini !== undefined,
     async for(seat) {
       if (!usesLogin(seat)) return {};
-      if (seat.kind === "gemini") {
-        if (login.kind === "unreadable") return { refusal: login.reason };
-        const opened = await geminiSeat;
-        if (opened === undefined) return { refusal: "This machine's config has no Gemini gateway route", cannotRunHere: true };
-        return "refusal" in opened ? { refusal: opened.refusal } : { route: opened.route };
-      }
+      if (seat.kind === "gemini") return geminiSeatLogin(login, geminiSeat);
       if (usesGemini(seat) && geminiRefusal !== undefined) return { refusal: geminiRefusal, cannotRunHere: true };
       if (login.kind === "unreadable") return { refusal: login.reason };
       if (usesGemini(seat)) {
