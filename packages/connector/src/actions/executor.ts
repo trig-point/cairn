@@ -178,6 +178,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
+import { switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
 import {
@@ -995,6 +996,7 @@ const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
+  if ("cause" in reason && reason.cause === SWITCH_WORDS.open) return reason.cause;
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
     || reason.cause?.startsWith("Paid key "))) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
@@ -1642,7 +1644,7 @@ export class ActionExecutor {
   private async execute(entry: PendingAction): Promise<ActionResult> {
     switch (entry.request.action) {
       case "bulk-move.hold":
-        return this.executeBulkMoveHold(entry, entry.request.payload.operationId);
+        return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
       case "agent.start.attempt":
         return await this.readStartAttempt(entry, entry.request);
       case "workspace.create":
@@ -2868,7 +2870,7 @@ export class ActionExecutor {
       entry.sent = true;
       const replay = this.corpusSettlementResult(await begun.record.result);
       if (request.payload.directWriteReceipts !== true && replay.outcome === "written"
-        && replay.written.kind === "write" && replay.written.stagedRelativePath === replay.written.promotesTo) {
+        && (replay.written.kind === "write" || replay.written.kind === "topic-proposal") && replay.written.stagedRelativePath === replay.written.promotesTo) {
         return ambiguousCorpusWrite(operationId, "This route cannot confirm a live publication receipt");
       }
       return replay;
@@ -3693,8 +3695,36 @@ export class ActionExecutor {
     return { kind: dropped ? "record_dropped" : "unknown_agent" };
   }
 
-  private executeBulkMoveHold(entry: PendingAction, operationId: string): BulkMoveHoldResult {
+  /** The saved switches still open here; undefined where the record cannot be read. */
+  private async openSwitches(): Promise<readonly Readonly<{ id: string; paneId: string; sessionId: string }>[] | undefined> {
+    const { identities } = this;
+    if (identities === undefined) return [];
+    const stored = await identities.read();
+    if (stored.kind !== "ok") return undefined;
+    return stored.records.flatMap(({ herdrSession, switch: saved }) => herdrSession !== identities.herdrSession || saved === undefined
+      || !switchOpen(saved) ? [] : [{ id: saved.id, paneId: saved.home.paneId, sessionId: saved.sessionId }]);
+  }
+
+  private async refuseOverSwitch(paneId: string, sessionId: string | undefined, switchId: string | undefined): Promise<void> {
+    // A start goes on over an unreadable record: one bad file would otherwise refuse every start on the machine.
+    const saved = await this.openSwitches();
+    if (saved === undefined && !this.toldUnreadableSwitches) {
+      this.toldUnreadableSwitches = true;
+      this.onDiagnostic("Saved agents unreadable: going on without checking for an open switch");
+    }
+    const held = (saved ?? []).some((open) => open.id !== switchId && (open.paneId === paneId || open.sessionId === sessionId));
+    if (held) throw new ActionRefusalError("source-held", SWITCH_WORDS.open, SWITCH_WORDS.open);
+  }
+
+  private toldUnreadableSwitches = false;
+
+  private async executeBulkMoveHold(entry: PendingAction, operationId: string): Promise<BulkMoveHoldResult> {
     const attempts = this.requireStartAttempts(entry);
+    // Answered, not thrown: the host drops its claim only on a definite answer.
+    const open = await this.openSwitches();
+    this.assertRunnable(entry);
+    if (open === undefined) throw new ActionRefusalError("busy", SWITCH_WORDS.unreadable, SWITCH_WORDS.unreadable);
+    if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "switch-open" } };
     if (!attempts.holdSource(operationId)) throw new ActionRefusalError("busy", "Source already held");
     return { operationId, inventory: { kind: "unknown", reason: attempts.inventoryReason() } };
   }
@@ -4242,6 +4272,7 @@ export class ActionExecutor {
 
   private async checkSwitchResume(entry: PendingAction, owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void> {
     const { home, sessionId, permissionMode } = saved;
+    await this.refuseOverSwitch(home.paneId, sessionId, saved.id);
     const cwd = home.agentFolder ?? home.cwd;
     const { lastName: name } = owner;
     if (name === undefined || !isValidAgentName(name)) throw switchRefusal("unnamed");
@@ -4361,18 +4392,12 @@ export class ActionExecutor {
     const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
     if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
     const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
-    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) {
-      entry.sent = false;
-      return lookedAtMs === undefined ? false : "endLate";
-    }
+    // From the first key on, a Claude that stays now may still leave: never a refusal, and the mark stays.
+    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) throw switchRefusal("endUnconfirmed");
     const outcome = await this.endCapturedProcesses(targets, { deadlineAtMs: hardDeadlineAtMs, connectorPid: process.pid });
     // It may have left by itself meanwhile.
     if (!outcome.ended.includes(target.pid) && !this.processAlive(target.pid)) {
       return this.endLeftBySwitchClaude(entry, targets.filter(({ pid }) => !outcome.ended.includes(pid)), target.pid);
-    }
-    if (outcome.ended.length === 0) {
-      entry.sent = false;
-      return outcome.late === true ? "endLate" : false;
     }
     if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
     const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
@@ -4868,6 +4893,7 @@ export class ActionExecutor {
     const account = this.noteStartAccount(entry, request.payload);
     // Ahead of every step that can leave a file, an identity or Git config behind.
     await this.checkExpectedRepository(entry, request.payload);
+    await this.refuseOverSwitch(paneId, request.payload.resumeSessionId, local?.switchId);
     const kind = request.payload.kind;
     const needsGateway = this.resumeNeedsGateway(local, kind);
     const folder = await this.geminiResumeFolder(entry, request.payload);

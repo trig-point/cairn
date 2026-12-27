@@ -112,7 +112,7 @@ function relayRequest(
 		// The wire spells every enum in kebab case; the update tool's modes use underscores.
 		payload[wireName] = wireName === "mode" && typeof value === "string" ? value.replaceAll("_", "-") : value;
 	}
-	return parseCorpusRelayLocalRequest(JSON.stringify({relay: CORPUS_RELAY_LOCAL_VERSION, operationId, canonicalNodeId, payload, ...(tool === "aidb_write" || tool === "aidb_update" ? {directWriteReceipts: true} : {})}));
+	return parseCorpusRelayLocalRequest(JSON.stringify({relay: CORPUS_RELAY_LOCAL_VERSION, operationId, canonicalNodeId, payload, ...(tool === "aidb_write" || tool === "aidb_update" || tool === "aidb_propose_topic" ? {directWriteReceipts: true} : {})}));
 }
 
 function recordField(reply: Record<string, unknown>, name: string): Record<string, unknown> {

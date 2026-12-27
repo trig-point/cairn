@@ -1595,7 +1595,7 @@ void test("a proved-gone switch is started once with its own mode and route, and
   await made.list([shellPane()]);
   const [first, ...more] = made.state.started as [LocalResume, ...LocalResume[]];
   const target = Object.fromEntries(Object.entries(first).filter(([key]) => key !== "readyLine"));
-  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, name: "lane-1", paneId: "w1:p1",
+  assert.deepEqual([target, more.length], [{ type: "session.resume", kind: "claude", unasked: true, switchId: "switch-1", name: "lane-1", paneId: "w1:p1",
     terminalId: "new-1", cwd: FOLDER, sessionId: sessionOf(1), permissionMode: "bypass", paidKey: "work", expectedRoute: route }, 0]);
   assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
 });

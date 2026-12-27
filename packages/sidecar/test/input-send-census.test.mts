@@ -13,7 +13,7 @@ import ts from "typescript";
  */
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const SOURCE_ROOTS = ["packages/sidecar/src", "packages/connector/src"];
-const PORT_WRITE_METHODS = new Set(["sendKeys", "sendText", "submitPrompt"]);
+const PORT_WRITE_METHODS = new Set(["sendKeys", "sendText", "submitPrompt", "promptWrapUp", "escapeQuestion"]);
 const UPLINK_WRITE_ACTIONS = new Set(["pane.input", "pane.keys", "agent.prompt"]);
 const DAEMON_WRITE_METHODS = new Set(["pane.send_text", "pane.send_keys", "pane.send_input", "agent.prompt"]);
 
@@ -154,6 +154,16 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",
   "packages/connector/src/actions/executor.ts :: submitMarkedLaunch :: this.writeManagedStart :: pane.send_input":
     "marked launch into the reserved and checked empty shell",
+  // Test contract corrected because: CAI-7280 adds the saved switch, which sends its wrap-up prompt only
+  // after a read proves the input box empty, and declines each question with one Escape.
+  "packages/sidecar/src/restart/saved-switch.ts :: sendWrapUp :: deps.port.promptWrapUp :: ":
+    "operator's permission switch under the session lease, typed only at an empty input box",
+  "packages/sidecar/src/restart/saved-switch.ts :: declineQuestion :: deps.port.escapeQuestion :: ":
+    "operator's permission switch under the session lease, one Escape per question",
+  "packages/sidecar/src/restart/remote-port.ts :: escapeQuestion :: this.#write :: pane.keys":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/restart/remote-port.ts :: promptWrapUp :: this.#write :: agent.prompt":
+    "sidecar to connector forwarder",
 };
 
 function productionSources(root: string): string[] {

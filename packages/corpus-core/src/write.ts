@@ -1,15 +1,14 @@
 /* Creates use the canonical writer for staging or policy-authorized direct publication. */
-import {ALL_PRE_TICKET_STATUSES, CorpusWriteLockError, isPreTicketStatus, isValidSlug, nearestSlugs, validateDocConvention, frontmatterYamlErrors, parseFrontmatterYaml, splitFrontmatter} from "@cairn/core";
+import {matchDocKind, ALL_PRE_TICKET_STATUSES, CorpusWriteLockError, isPreTicketStatus, isValidSlug, nearestSlugs, validateDocConvention, frontmatterYamlErrors, parseFrontmatterYaml, splitFrontmatter} from "@cairn/core";
 import {isMap, isScalar} from "yaml";
 import {lstat, readdir} from "node:fs/promises";
 import {dirname, join, relative} from "node:path";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertDestinationAuthorized, assertWriteAuthorized} from "./corpus-write-guard.ts";
-import {applyTopicMemberships} from "./inbox-publisher.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
 import {withDocumentWriteLock, type DirectPublishAdmission} from "./publish-policy.ts";
-import {publishToLive} from "./stage-live.ts";
+import {publishToLive, type WriteDeadline} from "./stage-live.ts";
 import {redactSecrets} from "./redact.ts";
 import {isTopicCoverageFailureForSlug, loadTopics, isCorpusIgnoredDirectory} from "./corpus.ts";
 import {CorpusWriteRefusedError, formatCorpusCoverageFailures, WriteError} from "./errors.ts";
@@ -19,7 +18,7 @@ import {sanitizeRelativePath, MAX_CONTENT_BYTES} from "./sanitize.ts";
 import {scanForSecrets} from "./secret-scan.ts";
 import {auditLog, stageToInbox, type StageResult, type AuditEntry} from "./stage.ts";
 import {topicWarningForStage} from "./topic-warning.ts";
-import {mintProposedTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
+import {checkTopicText, mintProposedTopics, publishDocumentTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
 import {CONVENTION_VERSION, SERVER_VERSION} from "./version.ts";
 
 // Re-exported for the writers that historically imported them from here
@@ -51,6 +50,7 @@ export interface WriteRequest {
 	aidbRoot?: string;
 	/** Injected clock (tests). */
 	now?: () => Date;
+	deadline?: WriteDeadline | undefined;
 }
 
 export interface WriteResult extends StageResult {
@@ -224,21 +224,28 @@ async function resolveWriteTopics(req: WriteRequest, root: string): Promise<{inb
 	return {inboxTopics: slugs, toMint};
 }
 
-/** Handoffs and writes that mint a topic are not published by the direct path. */
+function isHandoffName(cleanRel: string, kind: string | undefined): boolean {
+	return kind === "handoff" || cleanRel.split("/").some((segment) => segment.replace(/\.+$/u, "") === "handoffs");
+}
+
+/** Handoffs are not published by the direct path. */
 export function directAdmission(
-	cleanRel: string, kind: string | undefined, toMint: readonly unknown[], admission: DirectPublishAdmission | undefined,
+	cleanRel: string, kind: string | undefined, admission: DirectPublishAdmission | undefined,
 ): DirectPublishAdmission | undefined {
-	const handoffPath = cleanRel.split("/").some((segment) => segment.replace(/\.+$/u, "") === "handoffs");
-	return kind === "handoff" || handoffPath || toMint.length > 0 ? undefined : admission;
+	return isHandoffName(cleanRel, kind) ? undefined : admission;
 }
 
 async function prepareWrite(req: WriteRequest) {
 	const cleanRel = sanitizeRelativePath(req.relativePath);
+	// Said before the content rules, so a handoff is not asked to repair what this tool will not take.
+	if (req.directPublish !== undefined && isHandoffName(cleanRel, matchDocKind(cleanRel)?.id)) {
+		throw new WriteError("CONVENTION_VIOLATION", "A handoff is written with create_handoff, not aidb_write.");
+	}
 	const kind = validateDocument(cleanRel, req.content, req.allowSecrets === true);
 	const root = req.directPublish?.root ?? req.aidbRoot ?? resolveAidbRoot();
 	const {inboxTopics, toMint} = await resolveWriteTopics(req, root);
 	const inboxStatus = req.status ? validateStatus(req.status) : undefined;
-	const admission = directAdmission(cleanRel, kind, toMint, req.directPublish);
+	const admission = directAdmission(cleanRel, kind, req.directPublish);
 	return {cleanRel, root, inboxTopics, inboxStatus, toMint, admission};
 }
 
@@ -269,17 +276,6 @@ async function writeDirect(cleanRel: string, ready: string, admission: DirectPub
 	return publishToLive(cleanRel, ready, root, {admission});
 }
 
-async function applyDirectTopics(root: string, cleanRel: string, inboxTopics: string[] | undefined, warnings: string[]): Promise<void> {
-	if (!inboxTopics?.length) return;
-	try {
-		const topics = await applyTopicMemberships(root, {promotesTo: cleanRel, proposedTopics: inboxTopics},
-			() => undefined, () => { warnings.push("A topic membership lock could not be released."); });
-		if (topics.failed.length + topics.skipped.length > 0) warnings.push("Some topic memberships could not be applied.");
-	} catch {
-		warnings.push("Topic memberships could not be applied.");
-	}
-}
-
 function publicationError(error: unknown): WriteError {
 	if (error instanceof CorpusWriteLockError) {
 		return new WriteError("IO_ERROR", `Corpus write lock ${error.code.toLowerCase()}. Retry this write.`);
@@ -297,6 +293,8 @@ export interface DocumentPlan {
 	existingDocument?: boolean;
 	/** Topic memberships a direct write applies once the document is live. */
 	topics?: string[] | undefined;
+	/** Which of `topics` do not exist yet. */
+	toMint?: string[] | undefined;
 	/** The stamped text. Runs under the document lock. */
 	compose: (warnings: string[]) => string | Promise<string>;
 	place: (ready: string, warnings: string[]) => Promise<StageResult>;
@@ -309,6 +307,7 @@ export interface DocumentTurn {
 	requested: string;
 	now: Date;
 	directAdmitted: boolean;
+	deadline?: WriteDeadline | undefined;
 }
 
 /** The lock, content rules, audit line, receipt and unconfirmed-save answer of a document write. */
@@ -329,7 +328,10 @@ export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Docum
 			cleanRel,
 			async () => {
 				const stamped = await plan.compose(warnings);
-				return plan.place(admission === undefined ? stamped : prepareDirectContent(cleanRel, stamped, plan), warnings);
+				if (admission === undefined) return plan.place(stamped, warnings);
+				const ready = prepareDirectContent(cleanRel, stamped, plan);
+				await checkTopicText(root, cleanRel, plan.topics ?? [], plan.toMint ?? []);
+				return plan.place(ready, warnings);
 			},
 			() => { warnings.push("The document write lock could not be released."); },
 		);
@@ -338,7 +340,17 @@ export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Docum
 		});
 		if (!recorded) warnings.push("The write audit could not be recorded.");
 		if (admission === undefined) await plan.afterReviewWrite?.(result, warnings);
-		else await applyDirectTopics(root, cleanRel, plan.topics, warnings);
+		else await publishDocumentTopics(root, cleanRel, plan.topics ?? [], plan.toMint ?? [], {
+			admission,
+			deadline: turn.deadline,
+			published: (slug, topic) => {
+				if (!audit("published", {requested: `_topics/${slug}.md`, resolved: redactSecrets(topic.absolutePath).text,
+					sha256: topic.contentSha256, bytesWritten: topic.bytesWritten})) warnings.push("The write audit could not be recorded.");
+			},
+			failed: (slug, code, cause) => {
+				audit("topic-membership-failed", {requested: `_topics/${slug}.md`, code, error: cause});
+			},
+		}, warnings);
 		return {...result, publicationMode, ...(warnings.length === 0 ? {} : {topicWarning: warnings.join("\n")})};
 	} catch (error) {
 		const safeError = publicationError(error);
@@ -355,11 +367,11 @@ export function aidbWrite(req: WriteRequest): Promise<WriteResult> {
 
 function writeTurn(req: WriteRequest): Promise<WriteResult> {
 	const now = req.now?.() ?? new Date();
-	const turn: DocumentTurn = {tool: "aidb_write", source: req.source, requested: req.relativePath, now, directAdmitted: req.directPublish !== undefined};
+	const turn: DocumentTurn = {tool: "aidb_write", source: req.source, requested: req.relativePath, now, directAdmitted: req.directPublish !== undefined, deadline: req.deadline};
 	return documentWriteTurn(turn, async () => {
 		const {cleanRel, root, inboxTopics, inboxStatus, toMint, admission} = await prepareWrite(req);
 		return {
-			cleanRel, root, admission, status: inboxStatus, topics: inboxTopics,
+			cleanRel, root, admission, status: inboxStatus, topics: inboxTopics, toMint,
 			compose: () => stampProvenance(req.content, {
 				source: req.source, serverVersion: SERVER_VERSION, conventionVersion: CONVENTION_VERSION,
 				stagedAt: now.toISOString(),
