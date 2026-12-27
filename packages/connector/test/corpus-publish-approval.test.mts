@@ -21,7 +21,7 @@ const unsupported = process.platform === "win32";
 const caller = { accessIdentity: "operator@cairn.invalid" };
 const admitted = () => undefined;
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, privacy?: PublishPrivacy) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-")));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "corpus");
@@ -31,7 +31,8 @@ async function fixture(context: TestContext) {
     corpusHome: join(directory, "home"), canonical: { host: shortHostname(), authoringRoot: root },
     fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
   }));
-  const options = { root: () => Promise.resolve(root), environment: { AIDB_CORPUS_CONFIG: config } };
+  const options = { root: () => Promise.resolve(root), environment: { AIDB_CORPUS_CONFIG: config },
+    ...(privacy === undefined ? {} : { privacy }) };
   const service = new CanonicalCorpusApproval(options);
   const state = await service.read(caller, admitted);
   assert.equal(state.outcome, "state");
@@ -154,6 +155,36 @@ void test("a port that cannot prove privacy blocks approval off and leaves appro
   assert.deepEqual(await readBoundPublishPolicy(binding), { kind: "invalid-policy", reason: "rights unproven" });
 });
 
+// Accepts every folder and file, so these cases run on every system without reading access lists.
+const trusting = (assertApprovalOff: PublishPrivacy["assertApprovalOff"]): PublishPrivacy => ({
+  assertDirectory: () => Promise.resolve(), assertFile: () => Promise.resolve(), assertApprovalOff,
+});
+
+void test("a save of approval off reads the rights no more often than it needs", async (context) => {
+  let checks = 0;
+  const { options, request, path, root } = await fixture(context, trusting(() => { checks += 1; return Promise.resolve(); }));
+  // The exclusive writer keeps the audit files off the Windows private writer, which starts PowerShell.
+  const service = new CanonicalCorpusApproval({ ...options, audit: writeFileDurablyExclusive });
+  await writeFile(path, JSON.stringify({ version: 1, authoringRoot: root, approvalRequired: false }));
+  checks = 0;
+  assert.equal((await service.save(request, admitted, admitted)).outcome, "state");
+  assert.equal(checks, 2, "off over off: the two reads already prove it");
+});
+
+void test("a policy file swapped during the rights check means approval required", async (context) => {
+  let swap: () => Promise<void> = () => Promise.resolve();
+  const privacy = trusting(() => swap());
+  const { options, path, root } = await fixture(context, privacy);
+  const contents = JSON.stringify({ version: 1, authoringRoot: root, approvalRequired: false });
+  await writeFile(path, contents);
+  swap = async () => {
+    await writeFile(`${path}.other`, contents);
+    await rename(`${path}.other`, path);
+  };
+  const binding = await bindPublishPolicy(root, options.environment, privacy);
+  assert.deepEqual(await readBoundPublishPolicy(binding), { kind: "invalid-policy", reason: "The policy file changed" });
+});
+
 const windowsOnly = process.platform !== "win32";
 // No clock in a test: the rights check gets a signal that never fires.
 const unhurried = () => windowsPublishPrivacy(() => new AbortController().signal);
@@ -270,9 +301,9 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
   });
 
   await suite.test("a Windows rights check that ran out of time means approval required", async (context) => {
-    const { policyDirectory, store, stored } = await windowsFixture(context);
+    const { store, stored } = await windowsFixture(context);
     await store(false);
-    await assertUnproven(stored(windowsPublishPrivacy(() => AbortSignal.abort())), `The rights of ${policyDirectory} could not be read`);
+    await assertUnproven(stored(windowsPublishPrivacy(() => AbortSignal.abort())), "The rights check did not finish in time");
   });
 
   await suite.test("an interrupted Windows save answers unknown when the change may have landed", async (context) => {

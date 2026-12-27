@@ -84,12 +84,13 @@ function writeAudit(binding: ApprovalBinding, path: string, contents: string, in
 type ApprovalWrite = Readonly<{ written: true }> | Readonly<{ written: false; installed: boolean }>;
 
 async function writeWindowsAudit(binding: ApprovalBinding, path: string, contents: string,
-  operations: WindowsPrivateWriteOperations): Promise<ApprovalWrite> {
+  operations: WindowsPrivateWriteOperations, check: () => void): Promise<ApprovalWrite> {
   try {
     await writeConfigFileAtomically(path, contents, { replaceExisting: false }, {
       ...operations,
       commitWithoutReplacing(temporary, target, baseline) {
         assertBindingCurrent(binding);
+        check();
         return operations.commitWithoutReplacing(temporary, target, baseline);
       },
     });
@@ -153,6 +154,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       const policy = await readBoundPublishPolicy(binding);
       check();
       assertBindingCurrent(binding);
+      if (!("approvalRequired" in policy)) console.error("[cairn-connector] corpus approval read failed:", policy);
       return "approvalRequired" in policy ? state(binding, policy.approvalRequired) : { outcome: policy.kind };
     });
   }
@@ -196,15 +198,19 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     }
 
     const policy = await readBoundPublishPolicy(binding);
-    const prepared = await this.#prepare(binding, payload, policy).catch((): CorpusApprovalResult => ({ outcome: "refused" }));
+    const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown): CorpusApprovalResult => {
+      console.error("[cairn-connector] corpus approval check failed:", error);
+      return { outcome: "refused" };
+    });
     const intent: AuditIntent = { saveId, time: new Date().toISOString(), accessIdentity, root: binding.root,
       rootId, old: "approvalRequired" in policy ? policy.approvalRequired : null, requested };
     const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested });
     if (Buffer.byteLength(largestOutcome) > PUBLISH_FILE_BYTE_LIMIT) return { outcome: "refused" };
     const audit = this.#options.audit;
     const windows = this.#windowsWrites();
-    const write = async (path: string, contents: string): Promise<ApprovalWrite> => {
-      if (audit === undefined && windows !== undefined) return writeWindowsAudit(binding, path, contents, windows);
+    // The outcome is written even for a cancelled save, because the change may already be in place.
+    const write = async (path: string, contents: string, current = () => {}): Promise<ApprovalWrite> => {
+      if (audit === undefined && windows !== undefined) return writeWindowsAudit(binding, path, contents, windows, current);
       let installed = false;
       const result = audit === undefined
         ? writeAudit(binding, path, contents, () => { installed = true; }, this.#options.writes?.syncDirectory)
@@ -212,7 +218,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       return result.written ? { written: true } : { written: false, installed };
     };
     check();
-    const recorded = await write(intentPath, JSON.stringify(intent));
+    const recorded = await write(intentPath, JSON.stringify(intent), check);
     if (!recorded.written) {
       if (!recorded.installed) return { outcome: "audit-failed" };
       onAccepted();
@@ -232,7 +238,8 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       || fresh.directoryIdentity.dev !== binding.directoryIdentity.dev || fresh.directoryIdentity.ino !== binding.directoryIdentity.ino
       || !unchanged(before, await readBoundPublishPolicy(fresh))) return { outcome: "refused" };
     // Do not report "approval off" as saved if the next read would reject it.
-    if (!payload.approvalRequired) await fresh.privacy.assertApprovalOff(fresh.directory);
+    // A stored "off" was already proved by the read above.
+    if (!payload.approvalRequired && before.approvalRequired) await fresh.privacy.assertApprovalOff(fresh.directory);
     return before;
   }
 
