@@ -23,7 +23,7 @@ Each task is one pull request and one Linear ticket. Checked tasks cite their me
 - [ ] 3.2 Mint and inject the private carrier only for qualified opt-in test launches; compose Claude Code reporting using one verified settings file and prove the original status line and normal launches stay unchanged when the reporter is missing
 - [ ] 3.3 Map and validate captured Claude Code facts and the checked version range; prove a bounded real connector receipt on a qualified test route without classifying input readiness
 - [ ] 3.4 Map events from the captured isolated Codex receipt and validate versions; record Interrupt and no live effort without changing managed-profile hook trust or Windows launch support
-- [ ] 3.5 Register reporting against the inert Gemini kind, presence and conversation-binding deliverables from provider-settings, not an existing implementation on main; change no launch or refusal policy
+- [ ] 3.5 Register reporting against the existing Gemini kind, presence checks and conversation binding from provider-settings; change no launch or refusal policy
 - [ ] 3.6 Map sanitized Antigravity status-line fixtures to typed facts and validate event shape and version without running an agent or claiming live support
 - [ ] 3.7 Produce opt-in Antigravity launch proof on an already qualified private provider-settings route: preserve the user's status command while injecting the wrapper and private carrier, and verify the current process and root conversation; record unsupported if either proof is missing
 - [ ] 3.8 Prove a live bounded Antigravity receipt, diagnostics and Fleet value display against 3.7's verified injection and process/root proof; do not dispatch on an unsupported receipt or enable a normal launch route
