@@ -7,6 +7,7 @@ import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSi
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
+import { readAnnouncedRole } from "@cairn/contract/host-record";
 import { requireHostStart } from "./host-start.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
@@ -109,6 +110,7 @@ async function main(): Promise<void> {
     const { readLocalPushChecks } = await import("@cairn/connector");
     const sidecar = await composeSidecar(config, {
       hostNumber: hostStart.number,
+      announcedGateways: await readAnnouncedRole("gateways"),
       releaseBuild,
       bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),
       commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
