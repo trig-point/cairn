@@ -61,7 +61,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
 const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
 
 /** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
-export const pausedSeatIds: readonly string[] = ["gemini-4-neon", "gemini-neon"];
+export const pausedSeatIds: readonly string[] = ["gemini-4-neon"];
 
 /** Throws before any seat starts when a caller names a paused seat. */
 export function refusePausedSeats(requested: Iterable<string>, paused: readonly string[] = pausedSeatIds): void {
