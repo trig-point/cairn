@@ -73,6 +73,17 @@ function combinedChecks(statusCheckRollup: unknown): HeadChecks {
   return lists.every(Array.isArray) && total === contexts?.totalCount ? { state, counts } : { state };
 }
 
+function countedChecks(contexts: readonly Fields[]): HeadChecks {
+  const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
+  for (const context of contexts) {
+    const value = context.__typename === "StatusContext" ? context.state : context.status === "COMPLETED" ? context.conclusion : context.status;
+    const verdict = verdictOf(value);
+    if (verdict === undefined) return { state: "unknown" };
+    counts[verdict] += 1;
+  }
+  return { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts };
+}
+
 /** A commit's checks from the newest run of each, since GitHub's combined state also counts the replaced ones. */
 export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks {
   if (errors.length > 0) return errors.every(isRefusedCheck) ? combinedChecks(statusCheckRollup) : { state: "unknown" };
@@ -86,12 +97,5 @@ export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields
   if (nodes.length === 0) return { state: "none" };
   const read = nodes.map(fields);
   if (!read.every((context) => context !== undefined)) return { state: "unknown" };
-  const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
-  for (const context of newestContexts(read)) {
-    const value = context.__typename === "StatusContext" ? context.state : context.status === "COMPLETED" ? context.conclusion : context.status;
-    const verdict = verdictOf(value);
-    if (verdict === undefined) return { state: "unknown" };
-    counts[verdict] += 1;
-  }
-  return { state: counts.failed > 0 ? "failed" : counts.running > 0 ? "running" : "passed", counts };
+  return countedChecks(newestContexts(read));
 }
