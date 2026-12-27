@@ -185,18 +185,7 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   // A plan may still name a moved ticket by the key its stored row has.
   const storedKeys = new Map(rows.map(({ issueRef, planKey }) => [refKey(issueRef), planKey]));
   // Tickets without a row need only a current ticket read, whatever the plan's read says.
-  const unplannedRows: Readiness[] = [];
-  if (ticketsOfOwn) {
-    const { verdictOf } = ticketVerdicts({ item, evidence, keel: NO_PLAN, present, placed: { tracked: new Map(), outside: new Set() },
-      planned: new Map(), answered: new Map(), outside, blockerState, holderIsCurrent });
-    for (const member of present) {
-      const storedKey = storedKeys.get(refKey(member.issueRef)) ?? member.identifier;
-      if (!NOT_STARTED.has(member.category) || unplanned.isNamed(member.issueRef, member.identifier) || unplanned.isNamed(member.issueRef, storedKey)) continue;
-      const { kind } = verdictOf(member.identifier);
-      const ready = kind === "held" ? false : kind === "ready" && !unplanned.mayBeNamed ? true : null;
-      unplannedRows.push({ issueRef: member.issueRef, planKey: unplannedKey(member.identifier), ready, unplanned: true });
-    }
-  }
+  const unplannedRows = !ticketsOfOwn ? [] : unplannedRowsOf({ item, evidence, present, outside, blockerState, holderIsCurrent }, unplanned, storedKeys);
   const unplannedRefs = new Set(unplannedRows.map(({ issueRef }) => refKey(issueRef)));
   /**
    * A stored row with no judgement of its own: over when a current ticket read and every plan's names say so. So is one of a
@@ -242,6 +231,20 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   const judged = new Set([...inPlan.keys(), ...unplannedRefs]);
   return { plan: unknown ? "readiness-not-confirmed" : "yes", outside: [...unheld.values()], readiness: [...inPlan.values(), ...unplannedRows,
     ...rows.filter(({ issueRef }) => !judged.has(refKey(issueRef))).map((row) => ({ issueRef: row.issueRef, planKey: row.planKey, ready: dropped(row) ? false : null }))] };
+}
+
+type RowlessInput = Pick<Parameters<typeof ticketVerdicts>[0], "item" | "evidence" | "present" | "outside" | "blockerState" | "holderIsCurrent">;
+
+/** The not-started tickets that no plan names, each with its verdict. */
+function unplannedRowsOf(input: RowlessInput, unplanned: ReturnType<typeof unplannedOf>, storedKeys: ReadonlyMap<string, string>): Readiness[] {
+  const { verdictOf } = ticketVerdicts({ ...input, keel: NO_PLAN, placed: { tracked: new Map(), outside: new Set() }, planned: new Map(), answered: new Map() });
+  return input.present.flatMap((member) => {
+    const storedKey = storedKeys.get(refKey(member.issueRef)) ?? member.identifier;
+    if (!NOT_STARTED.has(member.category) || unplanned.isNamed(member.issueRef, member.identifier) || unplanned.isNamed(member.issueRef, storedKey)) return [];
+    const { kind } = verdictOf(member.identifier);
+    const ready = kind === "held" ? false : kind === "ready" && !unplanned.mayBeNamed ? true : null;
+    return [{ issueRef: member.issueRef, planKey: unplannedKey(member.identifier), ready, unplanned: true as const }];
+  });
 }
 
 /** Which tickets any plan on the project's connection names, and whether a plan that was never read may name more. */
