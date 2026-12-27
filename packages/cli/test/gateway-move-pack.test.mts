@@ -20,7 +20,7 @@ const STORE = JSON.stringify({ version: "1.0.0", revisions: ["r1"] });
 /** Volumes are one string each, which is also what `tar` reads and writes. */
 function engine(contents: Readonly<Record<string, string>> = {}) {
   const volumes = new Map(Object.entries(contents).map(([name, content]) => [name, { content, label: "" }]));
-  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE };
+  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0 };
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
   const adapter: ModelGatewayDockerAdapter = {
     run: async (args) => {
@@ -35,6 +35,8 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
         return found === undefined ? answer("", 1, "Error: no such volume") : answer(line.includes("cairn.move") ? found.label : last);
       }
       if (line.startsWith("volume create")) { volumes.set(last, { content: "", label: /cairn\.move=(\w+)/u.exec(line)![1]! }); return answer(); }
+      // Docker keeps a volume that a running container holds.
+      if (line.startsWith("volume rm") && state.loading > 0) return answer("", 1, "volume is in use");
       if (line.startsWith("volume rm")) { volumes.delete(last); return answer(); }
       if (line.includes("--entrypoint sh")) return answer(`regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
       if (line.includes("chainShortfall")) return answer(state.certificate);
@@ -45,10 +47,14 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
     stream: async (args, input) => {
       const output = new PassThrough();
       const volume = volumes.get(volumeOf(args))!;
-      if (input === undefined) output.end(volume.content);
-      else volume.content = String(await buffer(input));
-      if (input !== undefined) output.end();
-      return { output, result: Promise.resolve({ exitCode: 0, stdout: "" }) };
+      const done = { exitCode: 0, stdout: "" };
+      if (input === undefined) {
+        output.end(volume.content);
+        return { output, result: Promise.resolve(done) };
+      }
+      state.loading += 1;
+      const result = buffer(input).then((content) => { volume.content = String(content); state.loading -= 1; output.end(); return done; });
+      return { output, result };
     },
     hostPath: (path) => Promise.resolve(path),
   };
@@ -109,7 +115,7 @@ void test("a link gets its owner back", async (t) => {
     const run = adapter.run;
     Object.assign(adapter, { run: async (args: readonly string[]) => {
       const result = await run(args);
-      return args.includes("sh") ? { ...result, stdout: `${result.stdout}symbolic link|777|1000:1000|./a-link\n` } : result;
+      return args.includes("sh") ? { ...result, stdout: `${result.stdout}symbolic link|777|1000:1000|./a-link\nsymbolic link|777|1000:1000|./outward\nsymbolic link|777|1000:1000|./dangling\n./outward>/etc/hostname\n./dangling>nowhere\n` } : result;
     } });
   }
   const run = to.adapter.run, restored: string[] = [];
@@ -118,7 +124,9 @@ void test("a link gets its owner back", async (t) => {
     return run(args);
   } });
   await unpack(await pack());
-  assert.deepEqual(restored, ["-h 1000:1000 /v/./a-link", "-h 1000:1000 /v/./a-link"]);
+  // `-h` changes the link itself, so a target outside the volume, or none, is never touched.
+  const links = ["a-link", "dangling", "outward"].map((name) => `-h 1000:1000 /v/./${name}`);
+  assert.deepEqual(restored, [...links, ...links]);
 });
 
 void test("packing refuses before the first byte", async (t) => {

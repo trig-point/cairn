@@ -121,13 +121,12 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
       // A program that ended early takes no more; its exit code says so below.
       if (!input.destroyed && !input.write(bytes)) await Promise.race([once(input, "drain"), once(input, "close"), loading]);
     });
-  } catch (error) {
-    input.destroy(new Error("Stopped."));
+  } finally {
+    // The program holds the volume until it ends, so it ends before anything is refused or removed.
+    input.end();
     await loading.catch(() => undefined);
-    throw error;
   }
-  input.end();
-  if (end.received !== end.sha256 || (await loading).exitCode !== 0) throw damaged(`Volume ${volume}`);
+  if ((await loading).exitCode !== 0 || end.received !== end.sha256) throw damaged(`Volume ${volume}`);
   // busybox tar leaves a link with root as its owner.
   for (const line of end.files ?? []) {
     const [type, , owner, ...name] = line.split("|");
