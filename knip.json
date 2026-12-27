@@ -91,6 +91,7 @@
         "src/web-content-policy.ts", // The sidecar imports it by this subpath.
         "src/config-schema.ts",
         "src/config-writer.ts",
+        "src/host-state-list.ts",
         "src/install-config.ts",
         "src/install-receipt.ts",
         "src/notification-event.ts",

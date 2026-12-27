@@ -36,7 +36,7 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
   } finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
 }
 
-export function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Context, "environment" | "platform">): HostStatePaths {
+function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Context, "environment" | "platform">): HostStatePaths {
   const paths = resolveHostInstallPaths(environment, "");
   const home = environment.HOME ?? homedir();
   const bootstrap = bootstrapPaths(environment, platform, home);
