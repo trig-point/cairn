@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseBuildProof } from "../packages/contract/src/build-proof.ts";
-import { needsFromCapabilities, privateRuns, proveBuild } from "./build-proof.mts";
+import { nativeRun } from "./bootstrap-tools.mts";
+import { factsFromCapabilities, privateRuns, proveBuild, readArchiveFacts } from "./build-proof.mts";
 import { addBuild, addProof, commit, digest, fakeGitHub, november, proofOf } from "./test-fixtures/fake-builds-release.mts";
 
 const OPS = "trig-point/cairn-install-ops", HARNESS = "c".repeat(40);
@@ -22,11 +24,12 @@ function privateRun({ file, platforms }: typeof install, id: number, build: numb
 }
 
 /** Build 1 (Nov 1) and build 2 (Nov 2) are published, and the job runs on Nov 5. */
-function setUp(runs: PrivateRun[], options: { ci?: Row[]; refuse?: string; answer?: string } = {}) {
+function setUp(runs: PrivateRun[], options: { ci?: Row[]; refuse?: string; answer?: string; commitCount?: number | undefined } = {}) {
   const ci = (index: number) => ({ id: 1000 + index, run_attempt: 2, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: commit(index), status: "completed", conclusion: "success" });
   const fake = fakeGitHub({ runs: options.ci ?? [ci(1), ci(2)] });
   addBuild(fake, 1, 1);
   addBuild(fake, 2, 2);
+  const facts = { needs, commitCount: "commitCount" in options ? options.commitCount : 7100 };
   const lines: string[] = [], read: string[] = [], needsRead: string[] = [];
   const command = async (args: string[]): Promise<string> => {
     const path = args.at(-1)!;
@@ -52,7 +55,7 @@ function setUp(runs: PrivateRun[], options: { ci?: Row[]; refuse?: string; answe
     return list("artifacts", [...run.results.keys()].map((name, index) => ({ id: index + 1, name, created_at: november(4) })));
   };
   const prove = (requested?: string) => proveBuild({ github: fake.github, command, now: () => Date.parse(november(5)), report: line => { lines.push(line); },
-    readNeeds: (archive, build) => { needsRead.push(`${build} ${digest(archive)}`); return Promise.resolve(needs); } }, requested);
+    readFacts: (archive, build) => { needsRead.push(`${build} ${digest(archive)}`); return Promise.resolve(facts); } }, requested);
   const published = () => fake.state.files.filter(file => file.name.endsWith(".proof.json"));
   return { fake, prove, lines, read, needsRead, published };
 }
@@ -62,7 +65,7 @@ void test("a build whose CI, install, and start and update runs all passed gets 
   assert.equal(await job.prove(), commit(2));
   assert.deepEqual(job.published().map(file => file.name), [`cairn-${commit(2)}.proof.json`]);
   assert.deepEqual(JSON.parse(job.published()[0]!.bytes.toString("utf8")), {
-    schemaVersion: 1, commit: commit(2),
+    schemaVersion: 1, commit: commit(2), commitCount: 7100,
     archiveSha256: digest(Buffer.from(`cairn-${commit(2)}.tar.gz`)), bootstrapSha256: digest(Buffer.from(`cairn-bootstrap-${commit(2)}.tar.gz`)),
     runs: { ci: { id: 1002, attempt: 2 }, install: { id: 71, attempt: 1 }, startAndUpdate: { id: 81, attempt: 1 } },
     provenAt: "2026-11-05T00:00:00.000Z", needs,
@@ -145,6 +148,12 @@ void test("a failed private read shows GitHub's status and none of its text", as
   await assert.rejects(setUp([], { refuse: "workflows/nightly-proof.yml", answer: "private-name is down" }).prove(), { message: "GITHUB_LIST_INVALID" });
 });
 
+void test("a build that does not state its number gets no proof, and the job says so", async () => {
+  const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)], { commitCount: undefined });
+  assert.equal(await job.prove(), undefined);
+  assert.deepEqual([job.lines, job.published()], [["Nothing to prove: the build does not say how new it is."], []]);
+});
+
 void test("a rerun never counts, and the job says so", async () => {
   const job = setUp([privateRun(install, 71, 2, 3, { run_attempt: 2 }), privateRun(start, 81, 2, 4)]);
   assert.equal(await job.prove(), undefined);
@@ -160,8 +169,8 @@ void test("the newest build that passed everything wins, and a person can name a
 });
 
 void test("a build older than the 10 kept proofs is not proven again", async () => {
-  const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)]);
-  for (let index = 11; index <= 20; index += 1) { addBuild(job.fake, index, 3); addProof(job.fake, index); }
+  const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)], { commitCount: 7002 });
+  for (let index = 11; index <= 20; index += 1) { addBuild(job.fake, index, 1); addProof(job.fake, index); }
   assert.equal(await job.prove(), undefined);
   await assert.rejects(job.prove(commit(2)), /10 newer builds are already proven/u);
   assert.equal(job.published().length, 10);
@@ -181,7 +190,24 @@ void test("private runs or proofs that cannot be read fail the job and write not
 
 void test("the needs come from the build's own capabilities file, and one that does not state them all gives none", () => {
   const stamp = { build: commit(2), node: "22.23.4", herdr: "0.9.5", connectorProtocol: { min: 58, max: 61 }, reviewHistorySchema: 5 };
-  assert.deepEqual(needsFromCapabilities(JSON.stringify(stamp), commit(2)), needs);
-  for (const field of ["node", "herdr", "connectorProtocol", "reviewHistorySchema"]) assert.equal(needsFromCapabilities(JSON.stringify({ ...stamp, [field]: undefined }), commit(2)), undefined, field);
-  assert.throws(() => needsFromCapabilities(JSON.stringify(stamp), commit(1)), /does not name build/u);
+  assert.deepEqual(factsFromCapabilities(JSON.stringify(stamp), commit(2)).needs, needs);
+  for (const field of ["node", "herdr", "connectorProtocol", "reviewHistorySchema"]) assert.equal(factsFromCapabilities(JSON.stringify({ ...stamp, [field]: undefined }), commit(2)).needs, undefined, field);
+  assert.throws(() => factsFromCapabilities(JSON.stringify(stamp), commit(1)), /does not name build/u);
+});
+
+void test("the needs and the build's number come out of the archive itself, and an archive without the capabilities file is refused", async context => {
+  const stage = await mkdtemp(join(tmpdir(), "build-proof-test-")), root = `cairn-${commit(2)}`;
+  context.after(() => rm(stage, { recursive: true, force: true }));
+  await mkdir(join(stage, root));
+  const pack = async (name: string, text: string) => {
+    await writeFile(join(stage, root, name), text);
+    assert.equal((await nativeRun(new AbortController().signal)("tar", ["-czf", join(stage, "build.tar.gz"), "-C", stage, root])).code, 0);
+    return readFile(join(stage, "build.tar.gz"));
+  };
+  await assert.rejects(readArchiveFacts(await pack("SOURCE_SHA.txt", commit(2)), commit(2)), /BUILD_CAPABILITIES\.json/u);
+  // Different archives of one build, so facts from anywhere else cannot fit them all.
+  for (const [node, commitCount] of [["22.23.4", 7100], ["24.1.0", 7101], ["24.1.0", undefined]] as const) {
+    const stamp = { build: commit(2), commitCount, node, herdr: "0.9.5", connectorProtocol: { min: 58, max: 61 }, reviewHistorySchema: 5 };
+    assert.deepEqual(await readArchiveFacts(await pack("BUILD_CAPABILITIES.json", JSON.stringify(stamp)), commit(2)), { needs: { ...needs, node }, commitCount });
+  }
 });
