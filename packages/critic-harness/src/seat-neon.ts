@@ -1,12 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { normalizeRepositoryKey } from "@cairn/contract";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, setViewDirectories } from "./approach-view.ts";
 import type { GeminiGatewayRoute } from "./seat-cli-profile.ts";
 import { classifyCompletedReview } from "./seat-cli-output.ts";
 import { resolveReviewExecutable } from "./review-launcher.ts";
-import { checkoutGit, checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
+import { checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
 import { reviewPreparation, runSeatCli, type CliSeatCapture, type SignedInReviewResult } from "./seat-cli-process.ts";
 import { NEON_LIST_FILE, NEON_PATCH_FILE, NEON_USES_FILE, writeNeonContext } from "./seat-neon-context.ts";
 import { DEFAULT_TIMEOUT_MS, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, type SignedInReviewSeatInput } from "./seat-signed-in.ts";
@@ -15,8 +14,6 @@ import { trustedSeatPath } from "./seat-tools.ts";
 
 // Medium, not higher: the account is a small plan.
 const NEON_AGY_MODEL = "gemini-4-neon-medium";
-// Only this owner's code may reach the operator's Google account.
-const NEON_REPOSITORY_OWNER = "trig-point";
 // agy's own timeout ends this much before the seat's limit, so that it can still report.
 const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
@@ -124,53 +121,20 @@ function neonPrompt(input: NeonReviewSeatInput, folder: string, omitted: readonl
     input.prompt, ...omittedNotice(omitted)].join("\n\n");
 }
 
-/** `never` holds for what another try can't change; a Git that fails otherwise says nothing about the checkout. */
-async function repositoryRefusal(repo: string, git: (args: string[]) => Promise<string>): Promise<{ reason: string; never: boolean } | undefined> {
-  let entries: string;
-  // Configured values, so no rewrite applies. Not "--local", which skips config.worktree; this Git reads no global or system file.
-  try { entries = await git(["config", "--includes", "--null", "--get-regexp", String.raw`^remote\..*\.(push)?url$`]); }
-  catch (error) {
-    const none = (error as { status?: unknown }).status === 1;
-    const words = none ? "The checkout has no readable remote" : "Git could not read the checkout's remotes";
-    return { reason: `${words} (${(error as Error).name})`, never: none };
-  }
-  for (const entry of entries.split("\0").filter(Boolean)) {
-    const [name = "", address = ""] = entry.split("\n");
-    // Without a colon the address is a local path, whatever it spells.
-    const key = address.includes(":") ? normalizeRepositoryKey(address) : undefined;
-    // The name only: an address can hold a token.
-    if (!key?.startsWith(`${NEON_REPOSITORY_OWNER}/`)) return { reason: `Neon reviews only ${NEON_REPOSITORY_OWNER} repositories, and ${name} is not one`, never: true };
-  }
-  return undefined;
-}
-
 function removeScratch(scratch: string): void {
   try { setViewDirectories(join(scratch, "committed-view"), 0o700); rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }); }
   catch (error) { process.emitWarning(`Could not remove CLI review scratch (${(error as NodeJS.ErrnoException).code})`); }
 }
 
-/** Why this machine or checkout can never run the seat, asked before any listener opens. */
-export async function neonHostRefusal(repo: string, signal: AbortSignal): Promise<string | undefined> {
-  if (process.platform === "win32") return "The Neon seat is unavailable on Windows";
-  try {
-    const real = realpathSync.native(repo);
-    const paths = trustedSeatPath(real, process.env.PATH);
-    const git = resolveReviewExecutable(real, paths, "git");
-    // The seat itself names a missing Git, which counts like any other failure.
-    if (!git) return undefined;
-    const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
-    const refusal = await repositoryRefusal(real, args => checkoutGit(real, Date.now() + 30_000, args, env, git, reviewPreparation(undefined, signal)));
-    return refusal?.never ? refusal.reason : undefined;
-  } catch (error) {
-    // The seat meets the same failure and names it.
-    process.emitWarning(`Could not ask whether the Neon seat can run here (${(error as Error).name})`);
-    return undefined;
-  }
+/** Why this machine can never run the seat, asked before any listener opens. */
+export function neonHostRefusal(): string | undefined {
+  return process.platform === "win32" ? "The Neon seat is unavailable on Windows" : undefined;
 }
 
 export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<SignedInReviewResult> {
   const done = (outcome: SeatOutcome, timedOut = false): SignedInReviewResult => ({ outcome, timedOut });
-  if (process.platform === "win32") return done(unavailable("The Neon seat is unavailable on Windows"));
+  const cannotRun = neonHostRefusal();
+  if (cannotRun !== undefined) return done(unavailable(cannotRun));
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -188,8 +152,6 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     if (!git) return done(unavailable("Git is unavailable for the Neon seat"));
     const gitEnv = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
     const preparation = reviewPreparation(input.preparationGate, signal);
-    const refusal = await repositoryRefusal(repo, args => checkoutGit(repo, deadline, args, gitEnv, git, preparation));
-    if (refusal !== undefined) return done(unavailable(refusal.reason));
     const route = input.geminiRoute;
     if (!route) return done(unavailable("This machine's config has no Gemini gateway route"));
     const command = resolveReviewExecutable(repo, paths, "agy");

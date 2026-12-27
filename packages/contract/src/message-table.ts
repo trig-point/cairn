@@ -500,10 +500,13 @@ function harnessReadingField(value: FieldTable) {
     variants: { read: { value: { kind: "object", fields: value } }, unknown: { reason: nonEmptyStringField } },
   } as const;
 }
-const harnessRevisionFields = {
-  commit: { kind: "string", pattern: "^[0-9a-f]{40}$" },
-  generation: { kind: "integer", min: 0, nullable: true },
-  dirty: { kind: "boolean" },
+const harnessGenerationField = { kind: "integer", min: 0, nullable: true } as const;
+const harnessAgentConfigFields = {
+  result: { kind: "enum", values: ["success", "failed"] },
+  commit: { kind: "string", pattern: "^[0-9a-f]{40}$", nullable: true },
+  time: nonEmptyStringField,
+  reason: { kind: "string", maxLength: 200 },
+  skipped: { kind: "array", optional: true, items: nonEmptyStringField },
 } as const;
 const harnessVersionFields = { version: nonEmptyStringField } as const;
 // A CLI reading carries its source, primary path and the other copies found beside the reading.
@@ -552,7 +555,7 @@ const harnessRouteReadingField = {
 const harnessDriftEntryField = {
   kind: "object",
   fields: {
-    state: { kind: "enum", values: ["current", "behind", "ahead", "differs", "unknown"] },
+    state: { kind: "enum", values: ["current", "behind", "ahead", "differs", "unknown", "failed"] },
     reason: { ...nonEmptyStringField, optional: true },
   },
 } as const;
@@ -564,13 +567,12 @@ const harnessField = {
       kind: "object",
       nullable: true,
       fields: {
-        cairn: harnessReadingField({ version: nonEmptyStringField, build: nonEmptyStringField, generation: harnessRevisionFields.generation }),
-        claudeConfig: harnessReadingField(harnessRevisionFields),
+        cairn: harnessReadingField({ version: nonEmptyStringField, build: nonEmptyStringField, generation: harnessGenerationField }),
+        agentConfig: harnessReadingField(harnessAgentConfigFields),
         claudeCode: harnessCliReadingField,
         codex: harnessCliReadingField,
         muse: { ...harnessCliReadingField, optional: true },
         agy: { ...harnessCliReadingField, optional: true },
-        codexConfig: harnessReadingField(harnessRevisionFields),
         routing: { kind: "object", fields: { claude: harnessRouteReadingField, codex: harnessRouteReadingField } },
       },
     },
@@ -579,7 +581,7 @@ const harnessField = {
       kind: "object",
       fields: {
         cairn: harnessDriftEntryField,
-        claudeConfig: harnessDriftEntryField,
+        agentConfig: harnessDriftEntryField,
         claudeCode: harnessDriftEntryField,
         codex: harnessDriftEntryField,
       },
