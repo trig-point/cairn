@@ -122,17 +122,17 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   if (startOf.size === 0) return nothing(`no new start and update run passed in ${RUN_DAYS} days`);
 
   const installOf = installFinder(sources, files);
-  let reason = "";
+  const reasons: [commit: string, reason: string][] = [];
   for (const [commit, start] of [...startOf].toSorted(([left], [right]) => buildDate(files, right) - buildDate(files, left))) {
     const ci = (await readPushRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
-    if (ci === undefined) { reason = "CI has not passed"; continue; }
+    if (ci === undefined) { reasons.push([commit, "CI has not passed"]); continue; }
     const install = await installOf(commit);
-    if (install === undefined) { reason = "no install run passed on both Windows and macOS"; continue; }
+    if (install === undefined) { reasons.push([commit, "no install run of this build passed on both Windows and macOS"]); continue; }
     const { needs, commitCount } = await sources.readFacts(await downloadBuildArchive(github, files, commit), commit);
-    if (needs === undefined) { reason = "the build does not say what it needs"; continue; }
-    if (commitCount === undefined) { reason = "the build does not say how new it is"; continue; }
+    if (needs === undefined) { reasons.push([commit, "the build does not say what it needs"]); continue; }
+    if (commitCount === undefined) { reasons.push([commit, "the build does not say how new it is"]); continue; }
     // A proof past the kept ones would be deleted by the next clean-up and written again an hour later.
-    if (commitCount <= (proven[KEEP_PROVEN - 1]?.proof.commitCount ?? 0)) { reason = `${KEEP_PROVEN} newer builds are already proven`; continue; }
+    if (commitCount <= (proven[KEEP_PROVEN - 1]?.proof.commitCount ?? 0)) { reasons.push([commit, `${KEEP_PROVEN} newer builds are already proven`]); continue; }
     const digest = (name: string) => files.find(file => file.name === name)!.digest!.replace("sha256:", "");
     const proof: BuildProof = {
       schemaVersion: BUILD_PROOF_VERSION, commit, commitCount, archiveSha256: digest(archiveName(commit)), bootstrapSha256: digest(bootstrapName(commit)),
@@ -143,7 +143,9 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
     report(`Proven: ${commit}`);
     return commit;
   }
-  return nothing(reason);
+  if (requested !== undefined) return nothing(reasons[0]![1]);
+  for (const [commit, reason] of reasons) report(`Nothing to prove. ${commit.slice(0, 9)}: ${reason}.`);
+  return undefined;
 }
 
 /** What the build's own capabilities file says; a build packed before the file said so lacks that part. */
