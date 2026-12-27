@@ -105,6 +105,7 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "directed-crews": return line(JSON.stringify(result.crews));
 		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
+		case "machines": return line(JSON.stringify(result.machines));
 		case "error": return failure(result.code);
 	}
 }
@@ -553,6 +554,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"An agent on a machine that is not connected is left out.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
+	registrar.registerTool("machines_read", {
+		roles: ROLES,
+		title: "Read the fleet's machines",
+		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, and update, the line the web app shows about updating it. ${FOR_WHOM} ` +
+			"No update field means the app shows none.",
+		annotations: {readOnlyHint: true},
+	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
 		roles: ROLES,
 		title: "Read which projects the board works out next steps for",

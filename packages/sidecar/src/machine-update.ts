@@ -194,6 +194,8 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     dispositions,
     disconnect: list.disconnect,
     reported,
+    /** Each machine's latest run, as the update list sends it; undefined when it cannot be read. */
+    latest: (): MachineUpdateRun[] | undefined => guarded(undefined, db => latestUpdates(db).map(view)),
     lastUpdateFailed: (nodeId: string): boolean => guarded(false, db => {
       const run = latestUpdate(db, nodeId);
       return run !== undefined && machineUpdateOutcome(run) === "failed";
