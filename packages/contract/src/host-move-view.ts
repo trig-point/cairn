@@ -28,6 +28,8 @@ export const movePlanSchema = z.strictObject({
   agents: z.array(agentSchema),
   /** What the move deletes before it starts. */
   leftovers: z.array(lineSchema),
+  /** Machines that haven't reported since the host's start, so nobody knows whether one has heard of a newer move. */
+  notReported: z.array(lineSchema),
   wayBack: lineSchema,
   /** After a power cut, the new machine goes on only once somebody signs in to Windows. */
   waitsForWindowsSignIn: z.boolean(),
@@ -46,7 +48,9 @@ export type MoveProgress = z.infer<typeof moveProgressSchema>;
 
 export const moveViewSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("none") }),
-  z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over"]) }),
+  z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over", "check-failed"]),
+    /** What the move program said when its check failed. */
+    because: z.string().optional() }),
   /** The time left is relative, so a phone with a wrong clock shows it right. */
   z.strictObject({ kind: z.literal("ready"), plan: movePlanSchema, digest: z.string(), validForMilliseconds: z.number().positive(),
     /** Why the move program refused the yes before this plan. */
@@ -59,7 +63,7 @@ export const moveYesSchema = z.strictObject({ digest: z.string().min(1) });
 
 /** Why a yes didn't count, with what the screen shows now. */
 export const moveYesRefusalSchema = z.strictObject({
-  refused: z.enum(["changed", "program-silent", "time-over", "already-given"]),
+  refused: z.enum(["changed", "program-silent", "time-over", "check-failed", "already-given"]),
   view: moveViewSchema,
 });
 export type MoveYesRefusal = z.infer<typeof moveYesRefusalSchema>;

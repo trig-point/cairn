@@ -61,7 +61,7 @@ const nothingToUndo = () => Promise.resolve();
 const findMove = (entries: readonly HostRecordEntry[], { role, number }: MoveReference) => entries.find((entry) => entry.role === role && entry.number === number);
 const isPastOpen = (outcome: Outcome | undefined) => outcome === "started" || outcome === "done";
 /** After a restore a number can be given twice, so a number alone doesn't name a move. */
-const isSameMove = (one: MoveEntry | HostRecordEntry, other: MoveEntry | HostRecordEntry) =>
+export const isSameMove = (one: MoveEntry | HostRecordEntry, other: MoveEntry | HostRecordEntry) =>
   one.role === other.role && one.number === other.number && one.machine === other.machine && one.previousMachine === other.previousMachine && one.at === other.at;
 
 /** Every question to a machine goes through here, so that a move that stops names the machine. */
