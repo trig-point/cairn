@@ -534,11 +534,14 @@ const sentOrders = (page: Page) => page.evaluate(() => window.railWire.sent.flat
 /** Holds a unit's head over the top of the first unit, with the mouse still down. */
 async function dragToTop(page: Page, name: string): Promise<void> {
   const from = (await unitRow(page, name).boundingBox())!;
-  const top = (await unitRow(page, "api-orch").boundingBox())!;
+  // The drop is on the first card's symbol. Playwright sends dragover only for a move inside the element it is in.
+  const mark = (await unitRow(page, "api-orch").locator(".role-symbol").boundingBox())!;
+  const [x, y] = [mark.x + mark.width / 2, mark.y + mark.height / 2];
   await page.mouse.move(from.x + 20, from.y + from.height / 2);
   await page.mouse.down();
-  await page.mouse.move(top.x + 60, top.y + 6, { steps: 4 });
-  await page.mouse.move(top.x + 60, top.y + 4);
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.move(x + 1, y);
+  await page.mouse.move(x, y);
   await page.locator(`[data-rail-unit="${first}"][data-rail-drop="before"]`).waitFor();
 }
 
