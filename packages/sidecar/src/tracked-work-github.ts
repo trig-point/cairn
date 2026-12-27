@@ -3,6 +3,7 @@ import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
+import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
@@ -557,7 +558,7 @@ function queryFor(count: number, role: PrRole): string {
   const parameters = ["$owner: String!", ...indexes.flatMap((index) => [`$name${index}: String!`, `$number${index}: Int!`])];
   const status = role === "pr-status";
   const fields = status
-    ? "createdAt mergedAt isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }"
+    ? `createdAt mergedAt isDraft headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } }`
     : "title createdAt merged mergedAt closedAt mergeCommit { oid } headRefOid";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
       nameWithOwner
@@ -649,14 +650,8 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const head = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
-  const status = record(rollup)?.state;
-  let checks = "unknown";
-  if (head?.oid === pull.headRefOid && errors.length === 0) {
-    if (rollup === null) checks = "none";
-    else if (status === "PENDING" || status === "EXPECTED") checks = "pending";
-    else if (status === "FAILURE" || status === "ERROR") checks = "failed";
-    else if (status === "SUCCESS") checks = "passed";
-  }
+  const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
+  const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks,
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });

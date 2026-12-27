@@ -11,6 +11,14 @@ type Ports = Readonly<{
 /** `name` is the one saved when the operator named the director. */
 export type NamedDirector = Readonly<{ ref: DirectorDesignation["ref"]; name: string | null }>;
 export type DirectorRefusal = "not-signed-in-as-lane" | "pane-not-found" | "no-director-named" | "not-the-director";
+
+/** Said to an agent that asked for something only the named director may do. */
+export const DIRECTOR_REFUSALS: Readonly<Record<DirectorRefusal, string>> = {
+  "not-signed-in-as-lane": "only an agent can do this",
+  "pane-not-found": "your pane does not hold exactly one agent",
+  "no-director-named": "no director is named on the Operator asks page",
+  "not-the-director": "only the director named on the Operator asks page can do this",
+};
 export type DirectorCheck = NamedDirector | Readonly<{ refused: DirectorRefusal }>;
 
 /** Whether the pane holds the director the operator named. The caller has proven which machine asks. */
