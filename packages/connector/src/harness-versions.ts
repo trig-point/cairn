@@ -18,7 +18,7 @@ import {
   type HarnessVersion,
 } from "@cairn/contract/fleet";
 import type { SupportedAgentKind } from "@cairn/contract";
-import { BUILD_CAPABILITIES_FILE } from "@cairn/contract/config";
+import { BUILD_CAPABILITIES_FILE, commitCountOf } from "@cairn/contract/config";
 import { redactSecrets } from "@cairn/corpus-core/redact";
 
 import { generationOf, systemRunGit, type RunGit } from "./harness-git.ts";
@@ -294,9 +294,7 @@ export class HarnessProbe {
   /** An installed release has no history to count, so the count was written when it was packed. */
   private packedCommitCount(root: string, build: string): number | null {
     try {
-      const stamp = JSON.parse(this.readText(join(root, BUILD_CAPABILITIES_FILE), CONFIG_MAX_BYTES)) as { build?: unknown; commitCount?: unknown } | null;
-      const count = stamp?.commitCount;
-      return stamp?.build === build && typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : null;
+      return commitCountOf(this.readText(join(root, BUILD_CAPABILITIES_FILE), CONFIG_MAX_BYTES), build);
     } catch (error: unknown) {
       this.options.onDiagnostic(`${BUILD_CAPABILITIES_FILE} could not be read: ${error instanceof Error ? error.message : String(error)}`);
       return null;

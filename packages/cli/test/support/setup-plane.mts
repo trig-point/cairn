@@ -2,6 +2,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
+import { occurrenceLeaseKey } from "@cairn/sidecar";
 
 import type { DirectorInboxRequestMessage } from "@cairn/contract";
 import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
@@ -44,6 +45,7 @@ export type FakePlaneOptions = Readonly<{
   /** A reading of the spawned agent sent right after its brief is accepted. */
   readingAfterBrief?: AgentStateMessage["state"];
   sessionAfterBrief?: string;
+  delaySessionAfterBrief?: boolean;
   checkPromptError?: boolean | "pending" | "held";
   releaseError?: boolean | "absent";
   onRequest?: (message: ClientMessage) => void;
@@ -84,7 +86,11 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
   const peers: { socket: FakeSocket; reply: (message: ServerMessage) => void; ownerId: string }[] = [];
   const prompts: { message: Extract<ClientMessage, { type: "session.prompt" }>; peer: typeof peers[number] }[] = [];
   const handshakeHeaders: IncomingHttpHeaders[] = [];
-  const world: PlaneWorld = { spawnedName: "child-lane", briefRefusals: options.briefRefusals?.count ?? 0, briefAccepted: false, markerSent: false, laneGone: false };
+  const world: PlaneWorld = {
+    spawnedName: "child-lane", spawnedKind: "codex", briefRefusals: options.briefRefusals?.count ?? 0,
+    briefAccepted: false, markerSent: false, laneGone: false, sessionId: null, occurrenceLeaseOwner: undefined,
+    leaseEpoch: options.leaseEpoch ?? 7,
+  };
   server.on("connection", (socket, request) => {
     handshakeHeaders.push(request.headers);
     const reply = (message: ServerMessage): void => { socket.send(JSON.stringify(message)); };
@@ -123,7 +129,11 @@ export async function startFakePlane(options: FakePlaneOptions): Promise<FakePla
       credentialFiles: [],
     },
     received, handshakeHeaders,
-    broadcast: message => { for (const peer of peers) peer.reply(message); },
+    broadcast: message => {
+      if (message.type === "agent.state" && message.sessionId !== null) world.sessionId = message.sessionId;
+      if (message.type === "lease.transferred") world.sessionId = message.sessionId;
+      for (const peer of peers) peer.reply(message);
+    },
     closePeers: () => { for (const socket of server.clients) socket.close(); },
     close: () => new Promise<void>(resolveClose => server.close(() => resolveClose())),
   };
@@ -144,7 +154,17 @@ function broadcastGrant(message: Extract<ClientMessage, { type: "session.prompt"
     nodeId: message.nodeId, sessionId: message.sessionId, ownerId, epoch, expiresAt: "2026-10-19T18:00:00.000Z" });
 }
 
-type PlaneWorld = { spawnedName: string; briefRefusals: number; briefAccepted: boolean; markerSent: boolean; laneGone: boolean };
+type PlaneWorld = {
+  spawnedName: string;
+  spawnedKind: string;
+  briefRefusals: number;
+  briefAccepted: boolean;
+  markerSent: boolean;
+  laneGone: boolean;
+  sessionId: string | null;
+  occurrenceLeaseOwner: string | undefined;
+  leaseEpoch: number;
+};
 
 function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
   options: FakePlaneOptions, socket: FakeSocket, ownerId: string, world: PlaneWorld): void {
@@ -172,15 +192,19 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       answerStartManagement(message, reply, options.startManagement);
       return;
     case "agent.spawn":
-      world.spawnedName = message.name;
+      world.spawnedName = message.name; world.spawnedKind = message.kind;
       world.briefAccepted = false; world.markerSent = false; world.laneGone = false;
-      answerSpawn(message, reply, options.spawnError ?? options.spawn ?? "spawned", options.prompt === "text-only");
+      world.sessionId = null; world.occurrenceLeaseOwner = undefined; world.leaseEpoch = options.leaseEpoch ?? 7;
+      answerSpawn(message, reply, options.spawnError ?? options.spawn ?? "spawned", options.prompt === "text-only", world);
       return;
     case "lease.claim":
-      answerClaim(message, reply, options, ownerId);
+      answerClaim(message, reply, options, ownerId, world);
       return;
     case "session.prompt":
       answerPrompt(message, reply, options, socket, world);
+      return;
+    case "occurrence.keys":
+      answerOccurrenceKeys(message, reply, options, socket, world);
       return;
     case "lease.release":
       answerRelease(message, reply, options, world);
@@ -204,26 +228,39 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
 }
 
 function answerClaim(message: Extract<ClientMessage, { type: "lease.claim" }>,
-  reply: (message: ServerMessage) => void, options: FakePlaneOptions, ownerId: string): void {
+  reply: (message: ServerMessage) => void, options: FakePlaneOptions, ownerId: string, world: PlaneWorld): void {
   const check = message.requestId.startsWith("check-lease");
+  const occurrenceClaim = "occurrenceId" in message;
+  const target = occurrenceClaim
+    ? { occurrenceId: message.occurrenceId }
+    : { sessionId: world.sessionId ?? LANE_SESSION };
   if (check && options.killLease === "absent") return;
   if (check && options.killLease === "refused") {
-    reply({ type: "lease.rejected", nodeId: message.nodeId, requestId: message.requestId, sessionId: LANE_SESSION, reason: "no-lease" });
+    reply({ type: "lease.rejected", nodeId: message.nodeId, requestId: message.requestId, ...target, reason: "no-lease" });
     return;
   }
+  const effectiveOwner = check && options.killLease === "wrong-owner" ? "another-owner" : ownerId;
+  if (occurrenceClaim) world.occurrenceLeaseOwner = effectiveOwner;
   reply({ type: "lease.granted", nodeId: message.nodeId, requestId: message.requestId,
-    ownerId: check && options.killLease === "wrong-owner" ? "another-owner" : ownerId,
-    epoch: options.leaseEpoch ?? 7, expiresAt: "2026-10-19T18:00:00.000Z", sessionId: LANE_SESSION });
+    ownerId: effectiveOwner, epoch: world.leaseEpoch, expiresAt: "2026-10-19T18:00:00.000Z", ...target });
 }
 
 function answerRelease(message: Extract<ClientMessage, { type: "lease.release" }>,
   reply: (message: ServerMessage) => void, options: FakePlaneOptions, world: PlaneWorld): void {
   const requestId = message.requestId;
+  const occurrenceRelease = "occurrenceId" in message;
+  const expectedOccurrenceSession = occurrenceLeaseKey(message.nodeId, LANE_OCCURRENCE).sessionId;
+  const currentSession = world.sessionId ?? expectedOccurrenceSession;
+  if (occurrenceRelease) world.occurrenceLeaseOwner = undefined;
   // A departed agent's lease is already gone, so its release falls through to the refusal below.
   if (requestId.startsWith("check-release") && !world.laneGone) {
     if (options.releaseError === "absent") return;
     if (options.releaseError) reply({ type: "error", requestId, code: "delivery-unconfirmed", message: "Lease release refused" });
-    else reply({ type: "lease.released", requestId, sessionId: LANE_SESSION, epoch: message.epoch, reason: "released" });
+    else reply({ type: "lease.released", requestId, ...(occurrenceRelease ? { occurrenceId: message.occurrenceId } : { sessionId: currentSession }), epoch: message.epoch, reason: "released" });
+    return;
+  }
+  if (!world.laneGone && (occurrenceRelease || message.sessionId === currentSession)) {
+    reply({ type: "lease.released", requestId, ...(occurrenceRelease ? { occurrenceId: message.occurrenceId } : { sessionId: currentSession }), epoch: message.epoch, reason: "released" });
     return;
   }
   reply({ type: "lease.rejected", nodeId: message.nodeId, requestId, reason: "no-lease",
@@ -247,7 +284,8 @@ function answerTranscript(message: Extract<ClientMessage, { type: "transcript.re
 function answerKill(message: Extract<ClientMessage, { type: "agent.kill" }>,
   reply: (message: ServerMessage) => void, options: FakePlaneOptions, world: PlaneWorld): void {
   const { requestId, nodeId, agentId, occurrenceId, sessionId, paneId } = message;
-  if (options.kill === "refused" || sessionId !== LANE_SESSION) {
+  const expectedSession = world.sessionId ?? occurrenceLeaseKey(nodeId, occurrenceId).sessionId;
+  if (options.kill === "refused" || sessionId !== expectedSession) {
     reply({ type: "error", requestId, code: "not-found", message: "Kill refused for session" });
     return;
   }
@@ -259,7 +297,7 @@ function answerKill(message: Extract<ClientMessage, { type: "agent.kill" }>,
       waitedMs: 1, evidence: "departure-timeout" });
   } else {
     world.laneGone = true;
-    reply({ type: "agent.gone", nodeId, agentId, occurrenceId, sessionId, paneId, reason: "pane-closed", ...options.goneIdentity });
+    reply({ type: "agent.gone", nodeId, agentId, occurrenceId, sessionId: world.sessionId, paneId, reason: "pane-closed", ...options.goneIdentity });
   }
 }
 
@@ -274,10 +312,55 @@ function refuseBrief(message: Extract<ClientMessage, { type: "session.prompt" }>
   return true;
 }
 
+function answerOccurrenceKeys(message: Extract<ClientMessage, { type: "occurrence.keys" }>,
+  reply: (message: ServerMessage) => void, options: FakePlaneOptions, socket: FakeSocket, world: PlaneWorld): void {
+  const { requestId, nodeId, occurrenceId, epoch } = message;
+  const brief = requestId.startsWith("lane-start-brief");
+  const spawnedReading = (state: AgentStateMessage["state"], sessionId: string | null): AgentStateMessage => ({
+    ...laneState(state, sessionId), name: world.spawnedName, ...(state === "unknown" ? { unknownReason: "screen-pending" } : {}),
+  });
+  if (brief && world.briefRefusals > 0) {
+    world.briefRefusals -= 1;
+    reply({ type: "error", requestId, code: "operator-session-required",
+      message: `Occurrence ${occurrenceId} on node ${nodeId} has an unknown input state, so only the operator's own session may type into it` });
+    const readingAfter = options.briefRefusals?.readingAfter;
+    if (readingAfter !== undefined) reply({ ...spawnedReading(readingAfter, world.sessionId), inputReady: readingAfter === "starting" });
+    return;
+  }
+  if (options.initialBriefError && requestId === "lane-start-brief") {
+    reply({ type: "error", requestId, code: "delivery-unconfirmed", message: "Initial brief refused" });
+    return;
+  }
+  if (options.promptError !== undefined) {
+    reply({ type: "error", requestId, code: options.promptError, message: "prompt refused" });
+    return;
+  }
+  reply({ type: "keys.accepted", requestId, nodeId, occurrenceId });
+  const textOnly = options.prompt === "text-only" || options.prompt === "text-then-running" || options.prompt === "text";
+  reply({ type: "prompt.accepted", requestId, nodeId, occurrenceId, epoch, startedBy: textOnly ? "text" : "working" });
+  if (options.prompt === "closed") { socket.close(); return; }
+  if (options.prompt === "gone") {
+    reply({ type: "agent.gone", nodeId, agentId: "agent-lane", paneId: "w9:p1", sessionId: world.sessionId, occurrenceId, reason: "pane-closed" });
+    return;
+  }
+  if (brief) world.briefAccepted = true;
+  if (options.prompt === "text-then-running") reply(spawnedReading("running", world.sessionId));
+  if (options.delaySessionAfterBrief === true) return;
+  const createdSession = options.sessionAfterBrief ?? LANE_SESSION;
+  world.sessionId = createdSession;
+  if (world.occurrenceLeaseOwner !== undefined) {
+    world.leaseEpoch += 1;
+    reply({ type: "lease.transferred", nodeId, sessionId: createdSession, replacedOccurrenceId: occurrenceId,
+      ownerId: world.occurrenceLeaseOwner, epoch: world.leaseEpoch, expiresAt: "2026-10-19T18:00:00.000Z", expiresInMilliseconds: 60_000 });
+  }
+  if (options.readingAfterBrief === "starting") reply({ ...spawnedReading("starting", null), inputReady: true });
+  else reply(spawnedReading(options.readingAfterBrief ?? "waiting", createdSession));
+}
+
 function answerPrompt(message: Extract<ClientMessage, { type: "session.prompt" }>,
   reply: (message: ServerMessage) => void, options: FakePlaneOptions, socket: FakeSocket, world: PlaneWorld): void {
   const { requestId, nodeId, sessionId } = message;
-  const epoch = options.leaseEpoch ?? 7;
+  const epoch = world.leaseEpoch;
   const brief = requestId.startsWith("lane-start-brief");
   if (requestId === "setup-check-prompt") world.markerSent = true;
   const spawnedReading = (state: AgentStateMessage["state"]): AgentStateMessage => ({ ...laneState(state, sessionId), name: world.spawnedName,
@@ -334,6 +417,7 @@ function answerSpawn(
   reply: (message: ServerMessage) => void,
   outcome: SpawnOutcome | NonNullable<FakePlaneOptions["spawnError"]>,
   runsWhileStarting: boolean,
+  world: PlaneWorld,
 ): void {
   const requestId = message.requestId;
   if (outcome === "held") return;
@@ -353,11 +437,12 @@ function answerSpawn(
   const state = (value: AgentStateMessage["state"], sessionId: string | null): AgentStateMessage => ({
     ...laneState(value, sessionId), name: message.name, parentAgentId: message.parentAgentId,
   });
-  if (outcome === "at-prompt-starting") {
+  if (outcome === "at-prompt-starting" || message.kind === "gemini") {
     reply({ ...state("starting", null), inputReady: true });
     return;
   }
   reply(state("starting", null));
   if (runsWhileStarting) reply(state("running", LANE_SESSION));
+  world.sessionId = LANE_SESSION;
   reply(state("waiting", LANE_SESSION));
 }
