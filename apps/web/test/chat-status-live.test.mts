@@ -49,3 +49,11 @@ void test("the final reply hides Working through feed lag and stays hidden once 
     ["working", "none", "none", "none"],
   );
 });
+
+void test("a canceled message after the reply does not bring Working back", () => {
+  const opened = [reply("you-1", "you")];
+  const answered = [...opened, reply("agent-2")];
+  const takenBack: TranscriptItem = { kind: "you", itemId: "you-3", revision: 1, recordedAt: null, text: "you-3", clip: { clipped: false }, abandoned: false, canceled: true };
+  assert.deepEqual(footerViews([["working", opened], ["working", answered], ["working", [...answered, takenBack]]], false),
+    ["working", "none", "none"]);
+});

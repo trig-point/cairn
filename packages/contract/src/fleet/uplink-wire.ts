@@ -1374,6 +1374,8 @@ type TranscriptMessageItem = TranscriptItemBase & Readonly<{
   abandoned: boolean;
   /** Only on "you": every sender ID in the whole record, unchecked, so the sidecar never passes it on. */
   sentIds?: readonly SentId[];
+  /** Only on "you": Claude took this message back out of its queue. */
+  canceled?: boolean;
 }>;
 
 type TranscriptToolItem = TranscriptItemBase & Readonly<{
@@ -3783,6 +3785,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         ...(kind === "agent" || item.sentIds === undefined
           ? {}
           : { sentIds: arrayOf(item, "sentIds", context, MAX_SENT_IDS).map(parseSentId) }),
+        ...(kind === "agent" || item.canceled === undefined ? {} : { canceled: requiredBoolean(item, "canceled") }),
       };
     case "tool": {
       const text = item.text === null ? null : requiredText(item, "text");
