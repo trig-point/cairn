@@ -14,7 +14,7 @@ import {
   selectDeparture,
   sessionLeaseKeys,
 } from "../src/shared/fleet/derive.ts";
-import { rollupGroup } from "../src/features/fleet/rollup.ts";
+import { laneLineParts } from "../src/features/fleet/railCardWords.ts";
 import {
   isStartingAgentStuck,
   startingAgeText,
@@ -343,10 +343,8 @@ void test("a starting row counts as an agent, never as needing you and never as 
   }), observedAt);
   snapshot = reduceFleetMessage(snapshot, runningState("orchestrator"), observedAt);
 
-  const rollup = rollupGroup(snapshot.agents.filter((agent) => agent.parentId !== null));
-  assert.equal(rollup.laneCount, 1);
-  assert.equal(rollup.idleCount, 0);
-  assert.equal(rollup.startingCount, 1);
+  const line = laneLineParts(snapshot.agents.filter((agent) => agent.parentId !== null));
+  assert.deepEqual(line.map((part) => part.text), ["1 lane:", "1 starting"]);
   assert.deepEqual(needsYouItems(snapshot), []);
 });
 
