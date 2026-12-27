@@ -9,7 +9,7 @@ import { readOptionalText } from "./optional-text.ts";
 import { canonicalStartedRelease } from "./release-paths.ts";
 import { validAdmissionAttempts } from "./admission-record.ts";
 import { retainedPath, validMemberMetadata, validMemberApplication } from "./member-install-record.ts";
-import { validModelGatewayRecord } from "./model-gateway-record.ts";
+import { validGatewayResources, validModelGatewayRecord } from "./model-gateway-record.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installPhase, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { antigravitySetupProblem, prepareServicePairing } from "./install-antigravity.ts";
@@ -229,7 +229,13 @@ function validNotificationRetry(value: unknown): boolean {
 
 function validGatewayFields(raw: Record<string, unknown>): boolean {
   if (raw.modelGateway !== undefined && !validModelGatewayRecord(raw.modelGateway)) return false;
+  if (raw.movedGateways !== undefined && !validMovedGateways(raw.movedGateways)) return false;
   return raw.fleetModelGateway === undefined || raw.fleetModelGateway === "gateway" || raw.fleetModelGateway === "own-logins";
+}
+
+function validMovedGateways(value: unknown): boolean {
+  return Array.isArray(value) && value.every((moved: unknown) => objectRecord(moved) && validGatewayResources(moved.resources)
+    && (moved.dockerHost === undefined || typeof moved.dockerHost === "string"));
 }
 
 function validRecordedService(value: unknown): value is RecordedService {
