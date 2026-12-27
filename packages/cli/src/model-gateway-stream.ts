@@ -16,7 +16,10 @@ export function runDockerStream(program: string, argumentsList: readonly string[
   // `pipe` holds the source back while the reader is slow.
   child.stdout!.pipe(output, { end: false });
   // A reader that gives up must not leave the program blocked on a full pipe.
-  output.on("close", () => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  output.on("close", () => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    child.stdout!.destroy();
+  });
   let fed: Promise<void> = Promise.resolve();
   if (input !== undefined) {
     child.stdin!.on("error", (error) => { failure ??= error; });

@@ -1,0 +1,12 @@
+import { refusal, type GatewayMoveRefusal } from "./gateway-move-source.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+
+/** Removes one throwaway thing, also after the operator stopped the run. What stays is named in a refusal. */
+export async function removeThrowaway(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], what: string, refusals: GatewayMoveRefusal[]): Promise<void> {
+  try {
+    const result = await (adapter.runCleanup ?? adapter.run)(argumentsList, "capture");
+    if (result.exitCode !== 0 && !/\bNo such (?:container|volume|image)\b/iu.test(result.stderr ?? "")) refusals.push(refusal("cleanup-failed", `Could not remove ${what}: Docker exit code ${result.exitCode}.`));
+  } catch (error) {
+    refusals.push(refusal("cleanup-failed", `Could not remove ${what}: ${error instanceof Error ? error.message : String(error)}`));
+  }
+}

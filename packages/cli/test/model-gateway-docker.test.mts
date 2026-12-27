@@ -11,6 +11,7 @@ import test, { type TestContext } from "node:test";
 import { createModelGatewayDockerAdapter, dockerAvailable, runDockerProgram } from "../src/model-gateway-install.ts";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { setImmediate as turn } from "node:timers/promises";
 import { runDockerStream } from "../src/model-gateway-stream.ts";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS, LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
@@ -290,4 +291,15 @@ void test("a Docker stream ends only after a clean exit", async (t) => {
     await assert.rejects(buffer(stream.output));
     assert.notEqual((await stream.result).exitCode, 0);
   });
+});
+
+void test("a reader that gives up after the program ended still gets its result", { timeout: 60_000, skip: process.platform === "win32" }, async () => {
+  // The program ends at once and leaves its output open, as one whose last bytes are not read yet does.
+  const stream = runDockerStream("sh", ["-c", "(while printf . 2>/dev/null; do sleep 0.02; done) & printf '%-20s' $$"], process.env);
+  await once(stream.output, "readable");
+  const pid = Number.parseInt(String(stream.output.read(20)), 10);
+  const alive = () => { try { return process.kill(pid, 0); } catch (error) { assert.equal((error as NodeJS.ErrnoException).code, "ESRCH"); return false; } };
+  while (alive()) await turn();
+  stream.output.destroy();
+  await stream.result;
 });

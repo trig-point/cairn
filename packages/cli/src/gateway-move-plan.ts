@@ -1,11 +1,37 @@
+import { inspect } from "node:util";
+import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
 import { GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source.ts";
 
+/** Marks what this move makes: its value is the ID of the container being moved. */
+const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;
+
+/** Whether this move made the container or volume. Only such a thing is a leftover that may be removed. */
+export async function gatewayMoveOwns(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<boolean> {
+  const labels = kind === "container" ? ".Config.Labels" : ".Labels";
+  const result = await adapter.run([kind, "inspect", "--format", `{{index ${labels} "${GATEWAY_MOVE_LABEL}"}}`, name], "capture");
+  return result.exitCode === 0 && result.stdout.trim() === containerId;
+}
+
+/** `docker` arguments with environment values. JSON and `inspect` show names only; `entries` is the one way to the values. */
+class PrivateArguments {
+  readonly #entries: readonly string[];
+  constructor(entries: readonly string[]) { this.#entries = entries; }
+  entries(): string[] { return [...this.#entries]; }
+  toJSON(): string[] {
+    return this.#entries.map((argument, index) => this.#entries[index - 1] === "--env" ? `${argument.slice(0, argument.indexOf("="))}=[redacted]` : argument);
+  }
+  [inspect.custom](): string[] { return this.toJSON(); }
+}
+
 export type GatewayMovePlannedContainer = Readonly<{
   name: string;
-  /** For `docker`: makes the container stopped. Holds environment values, so it is never printed. */
-  createArguments: readonly string[];
+  /** Makes the container's volume, marked as this move's. */
+  volumeArguments: readonly string[];
+  /** Makes the container stopped. */
+  createArguments: PrivateArguments;
   /** Set once the move is past its point of no return. */
   restartPolicy: string;
 }>;
@@ -14,7 +40,8 @@ export type GatewayMovePlannedContainer = Readonly<{
 export function planContainers(source: GatewayMoveSource, images: ReadonlyMap<string, string> = new Map()): GatewayMovePlannedContainer[] {
   return source.containers.map((container) => ({
     name: container.plan.name,
-    createArguments: createArguments(container, "stream" in container.transfer ? images.get(container.imageId) ?? container.imageId : container.image),
+    volumeArguments: ["volume", "create", "--label", CAIRN_CREATED_LABEL, "--label", moveLabel(container.id), container.plan.volume],
+    createArguments: new PrivateArguments(createArguments(container, "stream" in container.transfer ? images.get(container.imageId) ?? container.imageId : container.image)),
     restartPolicy: container.restartPolicy,
   }));
 }
@@ -26,6 +53,6 @@ function createArguments(container: GatewayMoveContainer, image: string): string
     environment: Object.fromEntries(container.environment.entries()),
     ...(container.entrypoint === undefined ? {} : { entrypoint: container.entrypoint }),
   }, false);
-  return ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", `${GATEWAY_MOVE_LABEL}=${container.id}`,
+  return ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
 }

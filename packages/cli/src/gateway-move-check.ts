@@ -6,8 +6,9 @@ import { homedir } from "node:os";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
-import { CAIRN_CREATED_LABEL, gatewayName, GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
-import { volumeLabelState } from "./model-gateway-install.ts";
+import { CAIRN_CREATED_LABEL, gatewayName } from "./model-gateway-record.ts";
+import { gatewayMoveOwns } from "./gateway-move-plan.ts";
+import { removeThrowaway } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
 import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, refusal, type GatewayMoveContainer, type GatewayMoveRefusal, type GatewayMoveSource, type PortProblem } from "./gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -15,6 +16,8 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 const run = promisify(execFile);
 const PROBE_CEILING_MILLISECONDS = 15_000;
 const PROBE_PORT = 8080;
+/** The probe's own end, for a check that is killed before it can remove it. */
+const PROBE_LIFETIME_SECONDS = 2 * PROBE_CEILING_MILLISECONDS / 1000;
 
 export type GatewayMoveClock = Readonly<{ now: () => number; wait: (milliseconds: number) => Promise<void> }>;
 export const moveClock: GatewayMoveClock = { now: Date.now, wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)) };
@@ -43,6 +46,7 @@ export type CheckNewMachineInputs = Readonly<{
   namePrefix?: string;
   clock?: GatewayMoveClock;
   progress?: (step: string) => void;
+  signal?: AbortSignal;
 }>;
 
 /** Checks the new machine. It leaves nothing behind: the probe containers and an image pulled for them are removed. */
@@ -74,17 +78,15 @@ const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 async function checkNames(adapter: ModelGatewayDockerAdapter, container: GatewayMoveContainer,
   refusals: GatewayMoveRefusal[], leftovers: GatewayMoveLeftover[]): Promise<void> {
   const { name, volume } = container.plan;
-  const listed = await dockerText(adapter, ["container", "ls", "--all", "--filter", `name=^/${name}$`,
-    "--format", `{{.State}}|{{.Label "${GATEWAY_MOVE_LABEL}"}}`], `look for container ${name}`);
+  const listed = await dockerText(adapter, ["container", "ls", "--all", "--filter", `name=^/${name}$`, "--format", "{{.State}}"], `look for container ${name}`);
   if (listed !== "") {
-    const [state, moved] = listed.split("|");
-    if (moved && (state === "created" || state === "exited")) leftovers.push({ kind: "container", name });
+    if ((listed === "created" || listed === "exited") && await gatewayMoveOwns(adapter, "container", name, container.id)) leftovers.push({ kind: "container", name });
     else refusals.push(refusal("container-taken", `The new machine already has a container ${name}.`));
   }
   const volumes = await dockerText(adapter, ["volume", "ls", "--filter", `name=^${volume}$`, "--format", "{{.Name}}"], `look for volume ${volume}`);
   if (volumes === "") return;
-  if (await volumeLabelState(adapter, volume) === "cairn") leftovers.push({ kind: "volume", name: volume });
-  else refusals.push(refusal("volume-taken", `The new machine has a volume ${volume} that Cairn did not make.`));
+  if (await gatewayMoveOwns(adapter, "volume", volume, container.id)) leftovers.push({ kind: "volume", name: volume });
+  else refusals.push(refusal("volume-taken", `The new machine has a volume ${volume} that this move did not make.`));
 }
 
 async function readDrive({ adapter, platform = process.platform, driveFreeBytes }: CheckNewMachineInputs): Promise<number | string | undefined> {
@@ -100,7 +102,11 @@ async function dockerDriveFreeBytes(platform: NodeJS.Platform): Promise<number> 
   if (platform === "win32") {
     const reg = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
     const { stdout } = await run(reg, ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", "/s", "/v", "BasePath"],
-      { encoding: "utf8", timeout: LOCAL_TOOL_HANG_CEILING_MS, windowsHide: true });
+      { encoding: "utf8", timeout: LOCAL_TOOL_HANG_CEILING_MS, windowsHide: true }).catch((error: unknown) => {
+      // reg.exe ends with 1 where the key is absent: this machine has no WSL.
+      if (error instanceof Error && "code" in error && error.code === 1) return { stdout: "" };
+      throw error;
+    });
     folders.push(...[...stdout.matchAll(/BasePath\s+REG_SZ\s+(.+)$/gmu)].map((match) => match[1]!.trim().replace(/^\\\\\?\\/u, "")));
   }
   const free = await Promise.all(folders.map(async (folder) => { const drive = await statfs(folder); return drive.bavail * drive.bsize; }));
@@ -109,49 +115,60 @@ async function dockerDriveFreeBytes(platform: NodeJS.Platform): Promise<number> 
 
 /** Publishes each port from a throwaway container and connects to it, which also reads the engine's free space. */
 async function probeEngine(inputs: CheckNewMachineInputs, requiredBytes: number, refusals: GatewayMoveRefusal[]): Promise<number | undefined> {
-  const { source, adapter, portProblem, freedPorts = [], namePrefix = "cairn-move" } = inputs;
-  const present = (await adapter.run(["image", "inspect", "--format", "{{.Id}}", CLIPROXY_CURL_IMAGE], "capture")).exitCode === 0;
-  if (!present && (await adapter.run(["pull", CLIPROXY_CURL_IMAGE], "capture")).exitCode !== 0) {
-    refusals.push(refusal("image-pull", "The new machine could not pull the helper image."));
+  const { source, adapter, signal, portProblem, freedPorts = [], namePrefix = "cairn-move" } = inputs;
+  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", CLIPROXY_CURL_IMAGE], "capture", signal);
+  const absent = inspected.exitCode !== 0 && /\bNo such image\b/iu.test(inspected.stderr ?? "");
+  if (inspected.exitCode !== 0 && !absent) {
+    refusals.push(refusal("image-unread", "The new machine's Docker could not look for the helper image."));
     return undefined;
   }
   try {
+    if (absent && (await adapter.run(["pull", CLIPROXY_CURL_IMAGE], "capture", signal)).exitCode !== 0) {
+      refusals.push(refusal("image-pull", "The new machine could not pull the helper image."));
+      return undefined;
+    }
     const free = parseFreeBytes(await dockerText(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", CLIPROXY_CURL_IMAGE, "-Pk", "/"], "read free disk space"));
     if (free < requiredBytes) refusals.push(refusal("engine-disk", `The new machine's Docker needs ${gigabytes(requiredBytes)} free.`));
     for (const container of source.containers) {
       for (const { hostPort } of container.ports) {
+        signal?.throwIfAborted();
         // A port the connector frees cannot be published yet.
         if (freedPorts.includes(hostPort)) continue;
         const holder = await portProblem(container.kind, hostPort);
-        const problem = holder === undefined ? await probePort(inputs, `${namePrefix}-probe-${randomUUID()}`, hostPort)
-          : refusal("port-taken", `Port ${hostPort}, which ${gatewayName(container.kind)} needs, is not free (${holder})`);
-        if (problem !== undefined) refusals.push(problem);
+        if (holder !== undefined) refusals.push(refusal("port-taken", `Port ${hostPort}, which ${gatewayName(container.kind)} needs, is not free (${holder})`));
+        else await probePort(inputs, `${namePrefix}-probe-${randomUUID()}`, hostPort, refusals);
       }
     }
     return free;
+  } catch (error) {
+    refusals.push(refusal("check-stopped", `The check of the new machine stopped: ${error instanceof Error ? error.message : String(error)}`));
+    return undefined;
   } finally {
-    if (!present) await adapter.run(["image", "rm", CLIPROXY_CURL_IMAGE], "capture");
+    if (absent) await removeThrowaway(adapter, ["image", "rm", CLIPROXY_CURL_IMAGE], "the helper image", refusals);
   }
 }
 
-async function probePort({ adapter, clock = moveClock }: CheckNewMachineInputs, name: string, port: number): Promise<GatewayMoveRefusal | undefined> {
+/** Everything that uses a gateway dials it on 127.0.0.1 of its own machine, so that is where the port must answer. */
+async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachineInputs, name: string, port: number, refusals: GatewayMoveRefusal[]): Promise<void> {
   const nonce = randomUUID();
   try {
-    const started = await adapter.run(["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--publish", `127.0.0.1:${port}:${PROBE_PORT}`,
-      "--entrypoint", "sh", CLIPROXY_CURL_IMAGE, "-c", `while true; do echo ${nonce} | nc -l -p ${PROBE_PORT}; done`], "capture");
+    const started = await adapter.run(["run", "--detach", "--rm", "--name", name, "--label", CAIRN_CREATED_LABEL, "--publish", `127.0.0.1:${port}:${PROBE_PORT}`,
+      "--entrypoint", "timeout", CLIPROXY_CURL_IMAGE, String(PROBE_LIFETIME_SECONDS), "sh", "-c", `while true; do echo ${nonce} | nc -l -p ${PROBE_PORT}; done`], "capture", signal);
     if (started.exitCode !== 0) {
-      return /port is already allocated|address already in use|ports are not available/iu.test(started.stderr ?? "")
+      refusals.push(/port is already allocated|address already in use|ports are not available/iu.test(started.stderr ?? "")
         ? refusal("port-taken", `Port ${port} is not free in the new machine's Docker.`)
-        : refusal("probe-failed", `Docker could not publish port ${port} on the new machine.`);
+        : refusal("probe-failed", `Docker could not publish port ${port} on the new machine.`));
+      return;
     }
     const end = clock.now() + PROBE_CEILING_MILLISECONDS;
     do {
-      if (await reads(port, nonce)) return undefined;
+      if (await reads(port, nonce)) return;
+      signal?.throwIfAborted();
       await clock.wait(250);
     } while (clock.now() < end);
-    return refusal("port-unreachable", `The new machine cannot reach a port its Docker publishes on 127.0.0.1:${port}.`);
+    refusals.push(refusal("port-unreachable", `The new machine cannot reach a port its Docker publishes on 127.0.0.1:${port}.`));
   } finally {
-    await adapter.run(["rm", "--force", name], "capture");
+    await removeThrowaway(adapter, ["rm", "--force", name], `container ${name}`, refusals);
   }
 }
 

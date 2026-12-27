@@ -42,9 +42,9 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
 const df = (free: number): Answer => ({ stdout: `Filesystem 1024-blocks Used Available Capacity Mounted\noverlay 100 1 ${free} 1% /` });
 const PLENTY = 100 * 1024 ** 2;
 
-function oldContainer(changes: Readonly<{ running?: boolean; host?: object; image?: string }> = {}) {
-  return JSON.stringify({ Id: ID, Image: IMAGE, State: { Running: changes.running ?? true, Restarting: false },
-    Config: { Image: changes.image ?? MODEL_GATEWAY_IMAGES.claude.reference, Env: ["PATH=/bin", `OWNER_KEY=${SECRET}`], Cmd: ["server", "--headless"], Entrypoint: ["run"], Hostname: ID.slice(0, 12) },
+function oldContainer(changes: Readonly<{ state?: object; host?: object; image?: string; entrypoint?: string[]; networks?: object }> = {}) {
+  return JSON.stringify({ Id: ID, Image: IMAGE, State: { Running: true, Restarting: false, Paused: false, ...changes.state }, NetworkSettings: { Networks: changes.networks ?? { bridge: {} } },
+    Config: { Image: changes.image ?? MODEL_GATEWAY_IMAGES.claude.reference, Env: ["PATH=/bin", `OWNER_KEY=${SECRET}`], Cmd: ["server", "--headless"], Entrypoint: changes.entrypoint ?? ["run"], Hostname: ID.slice(0, 12) },
     HostConfig: { RestartPolicy: { Name: "always" }, NetworkMode: "bridge", LogConfig: { Type: "json-file", Config: {} },
       PortBindings: { "3456/tcp": [{ HostIp: "127.0.0.1", HostPort: "3456" }] }, ...changes.host },
     Mounts: [{ Type: "volume", Name: "teamclaude-data", Destination: "/data", RW: true }] });
@@ -85,7 +85,14 @@ void test("the old machine refuses by name", async (t) => {
   for (const [code, changes] of unfinished) {
     await t.test(code, async () => assert.deepEqual(codes(await read(oldContainer(), { gateway: { ...record, ...changes } })), [code]));
   }
-  await t.test("a gateway that is down", async () => assert.deepEqual(codes(await read(oldContainer({ running: false }))), ["gateway-down"]));
+  await t.test("a gateway that is down", async () => assert.deepEqual(codes(await read(oldContainer({ state: { Running: false } }))), ["gateway-down"]));
+  await t.test("a paused gateway", async () => assert.deepEqual(codes(await read(oldContainer({ state: { Paused: true } }))), ["gateway-down"]));
+  await t.test("an unhealthy gateway", async () => assert.deepEqual(codes(await read(oldContainer({ state: { Health: { Status: "unhealthy" } } }))), ["gateway-down"]));
+  await t.test("a second network", async () => assert.match((await read(oldContainer({ networks: { bridge: {}, other: {} } }))).refusals[0]!.message, /Networks/u));
+  await t.test("a command kept beside its own entrypoint", async () => {
+    const [container] = (await read(oldContainer({ entrypoint: ["own"] }))).containers;
+    assert.deepEqual([container!.entrypoint, container!.command], ["own", ["server", "--headless"]]);
+  });
   await t.test("an image that is in no pin", async () => assert.deepEqual(codes(await read(oldContainer({ image: "made-up:1" }))), ["image-unknown"]));
   await t.test("settings the new container would not get", async () => {
     const source = await read(oldContainer({ host: { Privileged: true, Memory: 5 } }));
@@ -143,14 +150,17 @@ void test("the new machine is checked", async (t) => {
     assert.ok(result.asked.some((line) => line.startsWith("rm --force cairn-move-probe-")));
   });
   await t.test("leftovers of an earlier move", async () => {
-    const result = await check({ answers: [[/^container ls/u, { stdout: `created|${ID}` }], [/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: "1" }]] });
+    const result = await check({ answers: [[/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: ID }], [/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: ID }]] });
     assert.deepEqual([codes(result), result.leftovers], [[], [{ kind: "container", name: "codex-lb" }, { kind: "volume", name: "codex-lb-data" }]]);
   });
   const refused: readonly (readonly [string, Parameters<typeof check>[0]])[] = [
     ["same-engine", { answers: [[/^info/u, { stdout: "old-engine" }]] }],
     ["docker-unreachable", { answers: [[/^info/u, { exitCode: 1 }]] }],
-    ["container-taken", { answers: [[/^container ls/u, { stdout: "running|" }]] }],
+    ["container-taken", { answers: [[/^container ls/u, { stdout: "running" }], [/^container inspect/u, { stdout: ID }]] }],
+    // A TeamClaude that `model-gateway update` made and someone stopped carries the label with another ID.
+    ["container-taken", { answers: [[/^container ls/u, { stdout: "exited" }], [/^container inspect/u, { stdout: "d".repeat(64) }]] }],
     ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: "" }]] }],
+    ["image-unread", { answers: [[/^image inspect/u, { exitCode: 1, stderr: "Cannot connect to the Docker daemon" }]] }],
     ["drive-full", { inputs: { driveFreeBytes: () => Promise.resolve(1) } }],
     ["drive-unread", { inputs: { driveFreeBytes: () => Promise.reject(new Error("no drive")) } }],
     ["engine-disk", { answers: [[/--entrypoint df/u, df(1)]] }],
@@ -159,6 +169,16 @@ void test("the new machine is checked", async (t) => {
     ["port-unreachable", { publishes: false }],
   ];
   for (const [code, changes] of refused) await t.test(code, async () => assert.deepEqual(codes(await check(changes)), [code]));
+  await t.test("an image that was there stays", async () => {
+    const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Cannot connect to the Docker daemon" }]] });
+    assert.ok(!result.asked.some((line) => line.startsWith("image rm")));
+  });
+  await t.test("a probe that cannot be removed is named, and ends by itself", async () => {
+    const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^rm --force/u, () => Promise.reject(new Error("made up"))]] });
+    assert.ok(result.refusals.some((entry) => entry.code === "cleanup-failed" && entry.message.includes("cairn-move-probe-")));
+    assert.ok(result.asked.some((line) => /^run --detach --rm .*--entrypoint timeout \S+ \d+ sh -c /u.test(line)));
+    assert.ok(result.asked.some((line) => line.startsWith("image rm")));
+  });
   await t.test("a port the role change frees is not probed", async () => {
     const port = await freePort();
     const result = await check({ inputs: { source: source(port), freedPorts: [port], portProblem: () => Promise.resolve("held") } });
@@ -177,6 +197,31 @@ void test("images reach the new machine", async (t) => {
     const { repoDigest, reference } = MODEL_GATEWAY_IMAGES.codex;
     const result = await prepare(source(2455, { transfer: { pull: repoDigest }, image: reference }), []);
     assert.deepEqual([codes(result), result.asked], [[], [`pull ${repoDigest}`, `tag ${repoDigest} ${reference}`]]);
+  });
+  await t.test("a name with a digest is not tagged", async () => {
+    const { repoDigest, reference } = MODEL_GATEWAY_IMAGES.codex;
+    const both = `${reference}${repoDigest.slice(repoDigest.indexOf("@"))}`;
+    const result = await prepare(source(2455, { transfer: { pull: repoDigest }, image: both }), []);
+    assert.deepEqual([codes(result), result.asked], [[], [`pull ${repoDigest}`]]);
+  });
+  await t.test("a cut transfer is refused and what it loaded is removed", async () => {
+    let listed = 0;
+    const result = await prepare(source(2455), [[/^image ls/u, () => ({ stdout: listed++ === 0 ? "" : HAND_BUILT })], [/^image inspect/u, { exitCode: 1 }]]);
+    assert.deepEqual(codes(result), ["image-transfer"]);
+    assert.ok(result.asked.includes(`image rm ${HAND_BUILT}`));
+  });
+  await t.test("a source that fails is refused", async () => {
+    const fake = docker([]);
+    const result = await prepareImages({ source: source(2455), adapter: fake.adapter, readImage: () => Promise.reject(new Error("made up")) });
+    assert.deepEqual(codes(result), ["image-transfer"]);
+  });
+  await t.test("a throwaway that stays is named, and the other is still removed", async () => {
+    const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "false" }], [/^info/u, { stdout: "aarch64" }],
+      [/^rm --force/u, { exitCode: 1, stderr: "made up" }]]);
+    assert.deepEqual(codes(result), ["image-cannot-run", "cleanup-failed"]);
+    assert.ok(result.asked.some((line) => line.startsWith("volume rm cairn-move-try-")));
+    assert.match(result.refusals[0]!.message, /did not start/u);
+    assert.doesNotMatch(result.refusals[0]!.message, /Build it/u);
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
     const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
@@ -198,7 +243,9 @@ void test("images reach the new machine", async (t) => {
 
 void test("a planned container is made stopped, with the old one's settings", () => {
   const [planned] = planContainers(source(2455, { stopTimeout: 60 }), new Map([[IMAGE, HAND_BUILT]]));
-  assert.deepEqual(planned, { name: "codex-lb", restartPolicy: "always", createArguments: ["create", "--label", `cairn.move=${ID}`, "--stop-timeout", "60",
+  assert.doesNotMatch(JSON.stringify(planned) + inspect(planned, { depth: 9 }), new RegExp(SECRET, "u"));
+  assert.deepEqual(planned!.volumeArguments, ["volume", "create", "--label", "cairn.created=1", "--label", `cairn.move=${ID}`, "codex-lb-data"]);
+  assert.deepEqual([planned!.name, planned!.restartPolicy, planned!.createArguments.entries()], ["codex-lb", "always", ["create", "--label", `cairn.move=${ID}`, "--stop-timeout", "60",
     "--name", "codex-lb", "--label", "cairn.created=1", "--restart", "no", "--network", "bridge", "--env", `OWNER_KEY=${SECRET}`,
-    "--publish", "127.0.0.1:2455:2455", "--volume", "codex-lb-data:/var/lib/codex-lb", HAND_BUILT] });
+    "--publish", "127.0.0.1:2455:2455", "--volume", "codex-lb-data:/var/lib/codex-lb", HAND_BUILT]]);
 });

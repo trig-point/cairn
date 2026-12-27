@@ -341,3 +341,18 @@ void test("setup's lookup returns a fatal login-shell exit while a profile worke
   assert.ok(process.kill(await worker(), 0), "the profile worker is left running");
   assert.deepEqual(lines.map(line => JSON.parse(line) as { tool: string; exitCode: number }).map(row => [row.tool, row.exitCode]), [["login-shell", 2]]);
 });
+
+void test("a value given with --env stands in no log line and no error", async (context) => {
+  const local = await sandbox(context);
+  const given = ["exec", "--env", "OWNER_KEY=made-up-long-value", "-e", "PIN=4821", "--env=OTHER=second-made-up-value", "-e", "const answer = 1", "image"];
+  let failure: unknown;
+  await runOutsideCommand({ ...local, signal: new AbortController().signal }, { tool: "docker", arguments: given, kind: "local" }, (_signal, record) => {
+    record({ exitCode: 1, stderr: "bad OWNER_KEY=made-up-long-value and second-made-up-value" });
+    throw new Error("made up");
+  }).catch((error: unknown) => { failure = error; });
+  assert.ok(failure instanceof OutsideCommandFailure);
+  const text = await readFile(failure.logPath, "utf8");
+  assert.doesNotMatch(text + failure.message, /made-up-long-value|second-made-up-value|4821/u);
+  assert.deepEqual((JSON.parse(text.trim()) as Record<string, unknown>).arguments,
+    ["exec", "--env", "OWNER_KEY=[redacted]", "-e", "PIN=[redacted]", "--env=OTHER=[redacted]", "-e", "const answer = 1", "image"]);
+});

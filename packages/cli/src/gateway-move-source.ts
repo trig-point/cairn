@@ -124,7 +124,8 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
 
 type Inspected = Readonly<{
   Id: string; Image: string;
-  State: Readonly<{ Running: boolean; Restarting: boolean }>;
+  State: Readonly<{ Running: boolean; Restarting: boolean; Paused: boolean; Health?: Readonly<{ Status: string }> }>;
+  NetworkSettings: Readonly<{ Networks: Readonly<Record<string, unknown>> | null }>;
   Config: Readonly<Record<string, unknown>> & Readonly<{ Image: string; Env: readonly string[] | null; Cmd: readonly string[] | null; Entrypoint: readonly string[] | null; Hostname: string; StopTimeout?: number }>;
   HostConfig: Readonly<Record<string, unknown>> & Readonly<{ RestartPolicy: Readonly<{ Name: string }>; NetworkMode: string;
     PortBindings: Readonly<Record<string, readonly Readonly<{ HostIp: string; HostPort: string }>[] | null>> | null;
@@ -141,7 +142,8 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
   const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", name], "capture");
   if (found.exitCode !== 0) return refusal("gateway-down", `${gatewayName(kind)} has no container ${name}.`);
   const container = JSON.parse(found.stdout) as Inspected;
-  if (!container.State.Running || container.State.Restarting) return refusal("gateway-down", `${gatewayName(kind)} is not running. Start it first.`);
+  const { Running, Restarting, Paused, Health } = container.State;
+  if (!Running || Restarting || Paused || Health?.Status === "unhealthy") return refusal("gateway-down", `${gatewayName(kind)} is not running well. Start it first.`);
   const image = JSON.parse(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`)) as InspectedImage;
   const reference = container.Config.Image;
   const pin = findGatewayPin(kind, reference);
@@ -163,13 +165,15 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
     .map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)] as const);
   const resource = gateway.resources.find((entry) => entry.kind === "container" && entry.name === name);
   const { Cmd: command, Entrypoint: entrypoint, StopTimeout: stopTimeout } = container.Config;
+  const ownEntrypoint = entrypoint !== null && !same(entrypoint, image.Config.Entrypoint);
   return {
     kind, plan, id: container.Id, image: named ? container.Image : reference, imageId: container.Image, architecture: image.Architecture,
     transfer: named ? { stream: true } : { pull: pin!.repoDigest },
     imageBytes: image.Size, volumeBytes: Number.parseInt(measured, 10) * 1024,
     environment: new PrivateEnvironment(new Map(environment)),
-    ...(command === null || same(command, image.Config.Cmd) ? {} : { command }),
-    ...(entrypoint === null || same(entrypoint, image.Config.Entrypoint) ? {} : { entrypoint: entrypoint[0]! }),
+    // Docker drops the image's command beside another entrypoint, so the command goes along then.
+    ...(command === null || !ownEntrypoint && same(command, image.Config.Cmd) ? {} : { command }),
+    ...(ownEntrypoint ? { entrypoint: entrypoint[0]! } : {}),
     ...(stopTimeout === undefined ? {} : { stopTimeout }),
     ports: Object.entries(container.HostConfig.PortBindings ?? {}).flatMap(([port, bindings]) =>
       (bindings ?? []).map((binding) => ({ hostPort: Number(binding.HostPort), containerPort: Number.parseInt(port, 10) }))),
@@ -212,10 +216,11 @@ function settingsThatStay(container: Inspected, image: InspectedImage, kind: Mod
   if (host.LogConfig.Type !== (gemini ? "none" : logDriver) || !unset(host.LogConfig.Config)) found.push("LogConfig");
   if (host.NetworkMode !== "bridge" && host.NetworkMode !== "default") found.push("NetworkMode");
   if (!same(host["Tmpfs"] ?? {}, plan.tmpfs === undefined ? {} : { [plan.tmpfs.path]: plan.tmpfs.options })) found.push("Tmpfs");
-  for (const name of ["User", "WorkingDir", "Healthcheck", "StopSignal"]) if (!unset(config[name]) && !same(config[name], image.Config[name])) found.push(name);
+  found.push(...["User", "WorkingDir", "Healthcheck", "StopSignal"].filter((name) => !unset(config[name]) && !same(config[name], image.Config[name])));
   if (config.Hostname !== container.Id.slice(0, 12)) found.push("Hostname");
   if (config.Entrypoint !== null && !same(config.Entrypoint, image.Config.Entrypoint) && config.Entrypoint.length !== 1) found.push("Entrypoint");
   if (!onlyVolume(mounts, plan)) found.push("Mounts");
+  if (Object.keys(container.NetworkSettings.Networks ?? {}).some((network) => network !== "bridge")) found.push("Networks");
   if (!loopbackOnly(host.PortBindings, plan)) found.push("PortBindings");
   return found;
 }

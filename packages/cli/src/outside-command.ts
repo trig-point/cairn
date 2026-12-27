@@ -172,7 +172,15 @@ async function runAttempts<Value>(request: OutsideCommandRequest, operation: Com
 
 function commandRedactor(argumentsList: readonly string[]): (text: string) => string {
   const secrets: string[] = [];
+  const assignments = new Map<string, string>();
   for (const [index, argument] of argumentsList.entries()) {
+    const flagged = argument.startsWith("--env=") ? argument.slice(6) : /^(?:--env|-e)$/u.test(argumentsList[index - 1] ?? "") ? argument : "";
+    const [, name, value] = /^([A-Za-z_]\w*)=([\s\S]+)$/u.exec(flagged) ?? [];
+    if (name !== undefined && value !== undefined) {
+      assignments.set(`${name}=${value}`, `${name}=[redacted]`);
+      // A shorter value alone would also blank ordinary numbers and words in the line.
+      if (value.length >= 4) secrets.push(value);
+    }
     if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) {
       const secret = argumentsList[index + 1];
       if (secret !== undefined && secret !== "") secrets.push(secret);
@@ -182,6 +190,7 @@ function commandRedactor(argumentsList: readonly string[]): (text: string) => st
   }
   return (text) => {
     let safe = text;
+    for (const [assignment, shown] of assignments) safe = safe.replaceAll(assignment, shown);
     for (const secret of secrets) safe = safe.replaceAll(secret, "[redacted]");
     return redactCommandText(safe);
   };
