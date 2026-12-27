@@ -20,9 +20,10 @@ const TASK_NAME = new RegExp(`(?:^|[\\\\.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
 const anyCase = (name: string) => [...name].map(letter => `[${letter}${letter.toUpperCase()}]`).join("");
 const NAMED_WORD = new RegExp(`(?:(?<![a-zA-Z])|(?<=[a-z])(?=[A-Z]))(?:${NAMES.map(anyCase).join("|")})(?![a-z])`, "u");
 
-/** The message's product name: the last listed name in the leftover, "Cairn" when it holds none. */
+/** The message's product name: the first listed name in the leftover's own file name, "Cairn" when it holds none. A folder or computer name may hold the other. */
 function product(leftover: string): string {
-  const name = leftover.match(new RegExp(ANY_NAME, "giu"))?.at(-1)?.toLowerCase() ?? NAMES[0];
+  const file = leftover.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? "";
+  const name = NAMED_WORD.exec(file)?.[0].toLowerCase() ?? NAMES[0];
   return `${name[0]!.toUpperCase()}${name.slice(1)}`;
 }
 
@@ -88,7 +89,8 @@ export function keychainInventory(output: string, include = new RegExp(`${NAMED_
   return records.flatMap(record => {
     const header = /^keychain: "[^\n]+"\r?\nversion: \d+\r?\nclass: ("[a-zA-Z0-9]{4}"|0x[\da-fA-F]+)[\t ]*\r?\nattributes:\r?(?:\n|$)/u.exec(record);
     if (header === null) throw new Error("Malformed keychain inventory record");
-    if (!include.test(record)) return [];
+    // The header holds the keychain's path, so an account named like the product would match every item there.
+    if (!include.test(record.slice(header[0].length))) return [];
     // An unreadable label still has to name the item, so the class stands in for it.
     const label = /^\s+(?:"(?:svce|labl|srvr)"|0x0000000[17])\s*<blob>=(?:0x[\da-fA-F]+\s+)?"([^"\r\n]+)"\r?$/mu.exec(record)?.[1]
       ?? `class:${header[1]}`;
@@ -98,10 +100,11 @@ export function keychainInventory(output: string, include = new RegExp(`${NAMED_
 
 export const keychainLabels = (output: string): string[] => keychainInventory(output).map(entry => entry.slice(0, entry.lastIndexOf(":")));
 
-// A root that ends in a file name must end there, so "bin/cairn" does not take "bin/cairnfoo".
+// A root may not sit inside a longer word: "bin/cairn" does not take "bin/cairnfoo", nor "cairn-uninstall-" "mycairn-uninstall-".
 function runsFrom(command: string, root: string): boolean {
   const literal = root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return new RegExp(/[\\/-]$/u.test(root) ? literal : `${literal}(?![a-z])`, "iu").test(command);
+  const start = /^[a-z]/iu.test(root) ? "(?<![a-z])" : "", end = /[\\/-]$/u.test(root) ? "" : "(?![a-z])";
+  return new RegExp(`${start}${literal}${end}`, "iu").test(command);
 }
 
 /** Processes started from a Cairn folder, except the harness's own process tree (itself, its parent and their children). */
