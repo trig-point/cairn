@@ -193,7 +193,7 @@ function HistoryRow({ ask }: { ask: Pick<OperatorAsk, "id" | "title" | "crew" | 
   </li>;
 }
 
-type SetDirector = Extract<AskOperation, { action: "set-director" | "set-directed" }>;
+type SetDirector = Extract<AskOperation, { action: "set-director" | "set-directed" | "set-crew-repositories" }>;
 
 /** The open orchestrators without the director, whether that list is whole, and the director's present name. */
 function directorCrew(fleet: FleetSnapshot | undefined, designation: DirectorSnapshot["designation"]) {
@@ -227,6 +227,39 @@ function DirectedList({ director, names, complete, submit, pending }: {
         </label>
       </li>)}
     </ul>
+  </>;
+}
+
+function CrewRules({ director, submit, pending }: {
+  director: DirectorSnapshot; submit: (operation: SetDirector) => void; pending: boolean;
+}): React.JSX.Element {
+  const { canSet, crewAdds = [], crewRepositories = [], knownRepositories = [] } = director;
+  const disabled = !canSet || pending;
+  const repositories = [...new Set([...crewRepositories, ...knownRepositories])].sort();
+  const save = (next: readonly string[]) => submit({ action: "set-crew-repositories", repositories: [...next] });
+  return <>
+    {crewAdds.length > 0 && <ul aria-label="Crews added by the director" className="m-0 grid max-h-64 list-none gap-2 overflow-y-auto p-0">
+      {crewAdds.map(({ crew, by, at }) => <li className="flex min-w-0 flex-wrap items-center gap-3" key={crew}>
+        <span className="break-words">{crew} · added by {by ?? "the director"} · <time dateTime={at}>{easternTime.format(new Date(at))} ET</time></span>
+        <Button variant="outline" aria-label={`Take off ${crew}`} disabled={disabled}
+          onClick={() => submit({ action: "set-directed", crew, directed: false })}>Take off</Button>
+      </li>)}
+    </ul>}
+    <p className="m-0"><strong>Director may add crews from</strong></p>
+    <p className="m-0 text-sm">A listed crew takes the director’s commands and sends it copies of your answers and ticket notices.</p>
+    {crewRepositories.length === 0 && <p className="m-0">No repositories</p>}
+    <ul aria-label="Crew repositories" className="m-0 grid max-h-48 list-none gap-2 overflow-y-auto p-0">
+      {repositories.map(repository => <li key={repository}>
+        <label className="flex items-center gap-1 break-all">
+          <input type="checkbox" checked={crewRepositories.includes(repository)} disabled={disabled}
+            onChange={event => save(event.target.checked ? [...crewRepositories, repository]
+              : crewRepositories.filter(other => other !== repository))} />
+          {repository}
+        </label>
+      </li>)}
+    </ul>
+    {canSet && crewRepositories.length === 0 && knownRepositories.length > 0 &&
+      <Button className="w-fit" variant="outline" disabled={pending} onClick={() => save(knownRepositories)}>Add all</Button>}
   </>;
 }
 
@@ -267,6 +300,7 @@ export function DirectorRow({ director, fleet, changingFrom, change, submit, pen
         </ul>)}
     </>}
     <DirectedList director={director} names={crew.names} complete={crew.complete} submit={submit} pending={pending} />
+    <CrewRules director={director} submit={submit} pending={pending} />
   </section>;
 }
 

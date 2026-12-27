@@ -118,8 +118,8 @@ and reports **Not delivered**.
   groups orchestrators under it. The panel also lists the orchestrators open now on any machine, without
   the director, each with a **Directed** tick. A closed one keeps its tick and shows it again when an
   orchestrator of that name opens. **Names may be missing** means a list is loading or a machine does not
-  answer; **No orchestrators open** means the list is complete and empty. Until you
-  change a tick, the list is `sidecar.directorCopyCrews`; after that the setting is not read. The
+  answer; **No orchestrators open** means the list is complete and empty. Until the
+  list changes, it is `sidecar.directorCopyCrews`; after that the setting is not read. The
   director gets a copy of each reply for those crews, and a notice about open tickets outside a keel only
   for their projects: a day after the crew was told, or at once when no orchestrator can take it.
   With `sidecar.readyTicketNotices` set to `send`, that notice also names
@@ -143,6 +143,20 @@ director inbox at once. It can give only **Orchestrator**, never to itself.
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
 so under the agent's row and in **Set role**, with the time, and you change it there.
+
+### The director adds a crew it started
+
+- **Director may add crews from** on the asks page is your list of repositories. It starts empty.
+  **Add all** takes the repositories of your tracked projects and of the crews you ticked, and you
+  tick or untick each one. Changing it needs your Access sign-in.
+- The director runs `cairn director crew add <name>` (MCP tool `director_crew_set`). The crew must be
+  one live orchestrator that the director started, with the role **Orchestrator**, in a listed
+  repository. You can still tick any other crew yourself.
+- A crew on the list takes the director's commands, for itself and the agents under it. The director
+  gets copies of your answers to it and ticket notices about its projects.
+- The page shows each crew the director added, with who added it and when. **Take off** removes it,
+  and the director cannot add it again until you tick it.
+- `cairn director crew remove <name>` takes off only a crew the director added.
 
 ### Running an ask's command
 

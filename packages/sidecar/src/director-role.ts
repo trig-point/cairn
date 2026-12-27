@@ -33,7 +33,7 @@ export type DirectorStarts = Readonly<{
 }>;
 
 /** Every ref a role can be stored under, the one read now first: an agent may get its Cairn ID after a role. */
-function agentRefs(agent: FleetResolvableAgent): AgentRoleRef[] {
+export function agentRefs(agent: FleetResolvableAgent): AgentRoleRef[] {
   const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
   return refs.filter((ref, index): ref is AgentRoleRef => ref !== undefined && (index === 0 || ref.kind !== refs[0]?.kind));
 }
