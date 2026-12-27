@@ -16,6 +16,7 @@ const ENTRIES = [
 	{source: "corpus.ts", output: "corpus"},
 	{source: "corpus-lease.ts", output: "corpus-lease"},
 	{source: "errors.ts", output: "errors"},
+	{source: "redact.ts", output: "redact"},
 	{source: "read.ts", output: "read"},
 	{source: "read-path.ts", output: "read-path"},
 	{source: "inbox/index.ts", output: "inbox/index"},

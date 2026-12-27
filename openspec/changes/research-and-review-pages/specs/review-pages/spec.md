@@ -1,3 +1,5 @@
+Archived for Web V1 under CAI-3401. `docs/archive/research-reviews-scorecard.md` names the restore point and the removed features.
+
 ## ADDED Requirements
 
 ### Requirement: The PR page shows rounds, with detail on sub-screens
