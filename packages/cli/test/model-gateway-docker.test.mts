@@ -306,8 +306,9 @@ void test("a reader that gives up after the program ended still gets its result"
 
 void test("a stop closes the output of a reader that has paused", { timeout: 60_000, skip: process.platform === "win32" }, async () => {
   const stop = new AbortController();
-  const stream = runDockerStream("yes", [], process.env, undefined, stop.signal);
-  // Nothing is read, so the program's output stays full.
+  // The kill ends the program but not the heir of its output, which is how output outlives a stopped program.
+  const stream = runDockerStream("sh", ["-c", "(while printf . 2>/dev/null; do sleep 0.02; done) & wait"], process.env, undefined, stop.signal);
+  // The reader never reads, and never closes the output itself.
   await once(stream.output, "readable");
   stop.abort();
   assert.notEqual((await stream.result).exitCode, 0);
