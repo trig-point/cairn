@@ -86,7 +86,8 @@ void test("the PR status query separates rollup errors and unusable heads from m
     [rollupOf("ERROR"), null, oid, "OPEN", false, "failed"],
     [rollupOf("SUCCESS"), null, oid, "OPEN", false, "passed"],
     [rollupOf(), null, oid, "OPEN", false, "none"],
-    [{ state: "SUCCESS", contexts: { totalCount: 101, nodes: [] } }, null, oid, "OPEN", false, "unknown"],
+    [{ state: "SUCCESS", contexts: { totalCount: 101, nodes: [] } }, null, oid, "OPEN", false, "passed"],
+    [{ state: "FAILURE", contexts: { totalCount: 101, nodes: [] } }, null, oid, "OPEN", false, "unknown"],
     [{ state: "SUCCESS" }, null, oid, "OPEN", false, "unknown"],
     [null, null, oid, "OPEN", true, "none"],
     [null, "statusCheckRollup", oid, "OPEN", false, "unknown"],
@@ -314,6 +315,26 @@ void test("the board calls a pull request passed when its red check was repaired
   const target = cairn(2710);
   const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
   assert.equal(result.outcome === "read" ? result.snapshot.checks : result.outcome, "passed");
+});
+
+void test("a refusal of single checks leaves the board that pull request's combined state and the others their own", async () => {
+  const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
+  const replaced = JSON.parse(readFileSync(new URL("./fixtures/github-checks-replaced-captured.json", import.meta.url), "utf8")) as Fields;
+  const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+    Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: {
+      oid: head, statusCheckRollup: { state: "FAILURE", contexts: { totalCount: 1, nodes: [null] } },
+    } }] } });
+    Object.assign(pull(body, "pr1"), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: replaced }] } });
+    body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+      path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
+    return body;
+  })) });
+  const targets = [cairn(2710), cairn(2708)];
+  const { reads } = await reader.readPrStatuses(targets, new AbortController().signal);
+  assert.deepEqual(targets.map((target) => {
+    const { result } = reads.get(refKey(target))!;
+    return result.outcome === "read" ? result.snapshot.checks : result.outcome;
+  }), ["failed", "passed"]);
 });
 
 void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {

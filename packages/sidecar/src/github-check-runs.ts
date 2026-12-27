@@ -8,14 +8,13 @@ export const CHECK_VERDICTS = {
 type Verdict = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
 
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
-export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount nodes { __typename
+export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
   ... on CheckRun { name status conclusion checkSuite { app { slug } workflowRun { databaseId runAttempt event workflow { id } } } }
   ... on StatusContext { context state } } }`;
 
 export type HeadChecks =
   | Readonly<{ state: "none" | "unknown" }>
-  | Readonly<{ state: "passed"; counts?: undefined }>
-  | Readonly<{ state: "passed" | "failed" | "running"; counts: Readonly<Record<Verdict, number>> }>;
+  | Readonly<{ state: "passed" | "failed" | "running"; counts?: Readonly<Record<Verdict, number>> }>;
 
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined =>
@@ -50,14 +49,39 @@ function newestContexts(contexts: readonly Fields[]): Fields[] {
     .map(({ context }) => context);
 }
 
+/** GitHub refuses a fine-grained key each single check of a private repository, and still gives the state and the counts. */
+const isRefusedCheck = ({ type, path }: Fields): boolean =>
+  type === "FORBIDDEN" && Array.isArray(path) && path[6] === "statusCheckRollup" && path[7] === "contexts" && path[8] === "nodes";
+
+/** GitHub's combined state, and its counts when they add up to every check and status. Replaced runs are in both. */
+function combinedChecks(statusCheckRollup: unknown): HeadChecks {
+  const rollup = fields(statusCheckRollup);
+  const state = verdictOf(rollup?.state);
+  if (state === undefined || state === "skipped") return { state: "unknown" };
+  const contexts = fields(rollup?.contexts);
+  const lists = [contexts?.checkRunCountsByState, contexts?.statusContextCountsByState];
+  const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
+  let total = 0;
+  for (const item of lists.flatMap((list): unknown[] => (Array.isArray(list) ? list : []))) {
+    const { state: value, count } = fields(item) ?? {};
+    const verdict = verdictOf(value);
+    if (verdict === undefined) return { state: "unknown" };
+    if (typeof count !== "number") return { state };
+    counts[verdict] += count;
+    total += count;
+  }
+  return lists.every(Array.isArray) && total === contexts?.totalCount ? { state, counts } : { state };
+}
+
 /** A commit's checks from the newest run of each, since GitHub's combined state also counts the replaced ones. */
-export function headChecksOf(statusCheckRollup: unknown): HeadChecks {
+export function headChecksOf(statusCheckRollup: unknown, errors: readonly Fields[] = []): HeadChecks {
+  if (errors.length > 0) return errors.every(isRefusedCheck) ? combinedChecks(statusCheckRollup) : { state: "unknown" };
   if (statusCheckRollup === null) return { state: "none" };
   const rollup = fields(statusCheckRollup);
   const contexts = fields(rollup?.contexts);
   const nodes = contexts?.nodes;
   if (!Array.isArray(nodes) || typeof contexts?.totalCount !== "number") return { state: "unknown" };
-  // An unread run may replace a read one, so a cut-off list is certain only when GitHub saw nothing but success.
+  // An unread run may replace a read one. GitHub's combined state counts more runs, never fewer, so only its success is certain.
   if (contexts.totalCount !== nodes.length) return rollup?.state === "SUCCESS" ? { state: "passed" } : { state: "unknown" };
   if (nodes.length === 0) return { state: "none" };
   const read = nodes.map(fields);

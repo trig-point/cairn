@@ -647,10 +647,8 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const head = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
-  const read = head?.oid === pull.headRefOid && errors.length === 0 ? headChecksOf(rollup) : undefined;
-  // A cut-off list never reads as passed on the board, though the hover card may say so.
-  const cutOff = read?.state === "passed" && read.counts === undefined;
-  const checks = read === undefined || cutOff ? "unknown" : read.state === "running" ? "pending" : read.state;
+  const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
+  const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks,
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });

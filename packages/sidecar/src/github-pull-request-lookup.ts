@@ -53,17 +53,17 @@ function interpretPullRequest(entry: unknown, errors: readonly Fields[], reposit
   const parsed = githubPullRequestSchema.safeParse({
     title: pull.title,
     state: pull.state === "OPEN" ? open : pull.state === "CLOSED" ? "closed" : pull.state === "MERGED" ? "merged" : undefined,
-    checks: others.length < errors.length ? { state: "unknown" } : headChecks(pull),
+    checks: headChecks(pull, errors.filter(rollupError)),
     reviewDecision: REVIEW_DECISIONS.get(pull.reviewDecision),
   });
   return parsed.success ? { kind: "read", facts: parsed.data } : fail("malformed-response");
 }
 
 /** The head commit's checks, as long as the reply is about the pull request's own head. */
-function headChecks(pull: Fields): unknown {
+function headChecks(pull: Fields, errors: readonly Fields[]): unknown {
   const nodes = record(pull.commits)?.nodes;
   const commit = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
-  return commit === undefined || commit.oid !== pull.headRefOid ? { state: "unknown" } : headChecksOf(commit.statusCheckRollup);
+  return commit === undefined || commit.oid !== pull.headRefOid ? { state: "unknown" } : headChecksOf(commit.statusCheckRollup, errors);
 }
 
 export type PullRequestRoute = Readonly<{ lookUp: LookUpPullRequest; diagnostics: (message: unknown) => void }>;

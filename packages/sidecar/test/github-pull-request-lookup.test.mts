@@ -134,10 +134,10 @@ void test("checks that cannot be read are unknown, a cut-off list has no counts,
 });
 
 void test("only the newest run of each check decides the state and the counts", () => {
-  const run = (conclusion: string | null, id: number, over: { name?: string; workflow?: string; attempt?: number; app?: string; bare?: boolean } = {}) => ({
+  const run = (conclusion: string | null, id: number, over: { name?: string; workflow?: string; attempt?: number; app?: string; event?: string; bare?: boolean } = {}) => ({
     __typename: "CheckRun", name: over.name ?? "guardrails", status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
     checkSuite: { app: { slug: over.app ?? "github-actions" },
-      workflowRun: over.bare === true ? null : { databaseId: id, runAttempt: over.attempt ?? 1, event: "pull_request", workflow: { id: over.workflow ?? "W1" } } },
+      workflowRun: over.bare === true ? null : { databaseId: id, runAttempt: over.attempt ?? 1, event: over.event ?? "pull_request", workflow: { id: over.workflow ?? "W1" } } },
   });
   const read = (nodes: unknown[]) => {
     const checks = headChecksOf({ state: "FAILURE", contexts: { totalCount: nodes.length, nodes } });
@@ -148,6 +148,9 @@ void test("only the newest run of each check decides the state and the counts", 
     ["green then red", [run("SUCCESS", 1), run("FAILURE", 2)], ["failed", 0, 1, 0]],
     ["a later attempt of one run", [run("FAILURE", 1), run("SUCCESS", 1, { attempt: 2 })], ["passed", 1, 0, 0]],
     ["red in another workflow of the same name", [run("FAILURE", 1, { workflow: "W2" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["only the event differs", [run("FAILURE", 1, { event: "push" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["only the name differs", [run("FAILURE", 1, { name: "lint" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["only the app differs", [run("FAILURE", 1, { app: "other" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
     ["two jobs of one name in one attempt", [run("FAILURE", 2), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
     ["the newest still running", [run("FAILURE", 1), run(null, 2)], ["running", 0, 0, 1]],
     ["another app and no workflow run", [run("FAILURE", 1, { bare: true }), run("SUCCESS", 2, { bare: true }), run("SUCCESS", 3, { app: "other" })], ["failed", 2, 1, 0]],
@@ -160,6 +163,25 @@ void test("only the newest run of each check decides the state and the counts", 
 void test("the hover card of a pull request whose red check was repaired shows no failed check", async () => {
   const facts = await factsOf(changed((reply) => { commitOf(reply).statusCheckRollup = replaced.statusCheckRollup; }));
   assert.deepEqual(typeof facts === "string" ? facts : facts.checks, { state: "passed", counts: { passed: 16, failed: 0, skipped: 7, running: 0 } });
+});
+
+void test("the hover card shows the combined state and counts where GitHub refuses the key each check", async () => {
+  // Built from GitHub's words for a private repository: every node null, each with its own refusal.
+  const refusal = { type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+    path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] };
+  const rows: readonly (readonly [string, readonly Fields[], unknown])[] = [
+    ["only refusals", [refusal], { state: "passed", counts: { passed: 22, failed: 0, skipped: 5, running: 0 } }],
+    ["another error beside them", [refusal, { type: "INTERNAL", path: refusal.path.slice(0, 7) }], { state: "unknown" }],
+  ];
+  const got = [];
+  for (const [name, errors] of rows) {
+    const facts = await factsOf(changed((reply) => {
+      rollupOf(reply).contexts.nodes = nodesOf(reply).map(() => null);
+      reply.errors = [...errors];
+    }));
+    got.push([name, typeof facts === "string" ? facts : facts.checks]);
+  }
+  assert.deepEqual(got, rows.map(([name, , checks]) => [name, checks]));
 });
 
 void test("each way GitHub or the vault can refuse has its own reason", async () => {
