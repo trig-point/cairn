@@ -717,6 +717,23 @@ void test("a dry run removes the release it unpacked and nothing else, so the sa
   assert.equal(freshReleaseFolder(releaseDir), releaseDir);
 });
 
+void test("a run that has too little time left refuses before it stops anything, and one with just enough goes on", async (context) => {
+  const needed = runner.SWITCH_MS + runner.CANARY_ROLLBACK_RESERVE_MS, started = Date.now();
+  for (const [left, code, outcome, reason, kept] of [[needed, 0, "DONE", undefined, true], [needed - 1000, 2, "REFUSED", "not enough time left to switch: 479 s of 480 s", false]] as const) {
+    await context.test(outcome, async (inner) => {
+      let now = started, saved = 0;
+      inner.mock.method(Date, "now", () => now);
+      const { paths, steps, releaseDir } = harness(inner, goAt("run"));
+      const { unpack: unpacking, saveStores } = steps;
+      steps.unpack = (...given) => { now = started + 14 * 60_000 - left; return unpacking(...given); };
+      steps.saveStores = (...given) => { saved += 1; return saveStores(...given); };
+      assert.equal(await runGo(paths, steps), code);
+      const receipt = receiptsIn(paths.receipts.run)[0] as { outcome: string; reason?: string; secondsLeftToSwitch?: number } | undefined;
+      assert.deepEqual([receipt?.outcome, receipt?.reason, receipt?.secondsLeftToSwitch, saved, existsSync(releaseDir)], [outcome, reason, left / 1000, kept ? 1 : 0, kept]);
+    });
+  }
+});
+
 void test("the unpacked release is removed on a refusal before the crossing and kept after it", async (context) => {
   const busy = { managedHerdr: "herdr", configPath: "", rollbackDir: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
   const cases: [string, Partial<Steps>, number, boolean][] = [
@@ -1186,13 +1203,14 @@ void test("install never sees a disabled Cairn task, judged by install's own own
 void test("the runner rolls back itself only when the rollback installer takes the track's flags and wants the runner's Node", (context) => {
   const folder = scratch(context);
   writeFileSync(join(folder, ".nvmrc"), `${process.version.slice(1)}\n`);
-  const consenting = { code: 0, stdout: "  cairn install --role host [--restart-herdr] [--check]\n" };
-  const older = { code: 0, stdout: "  cairn install --role host [--check]\n" };
+  const answered = (stdout: string) => ({ reply: { code: 0, stdout, timedOut: false }, problem: undefined });
+  const consenting = answered("  cairn install --role host [--restart-herdr] [--check]\n");
+  const older = answered("  cairn install --role host [--check]\n");
   const go = (track: "cairn" | "herdr") => parseGo(encode({ ...goFields(), track }), issued);
   assert.equal(selfRollbackProblem(go("herdr"), folder, consenting), undefined);
   assert.equal(selfRollbackProblem(go("cairn"), folder, older), undefined, "the cairn track passes no Herdr flag");
   assert.equal(selfRollbackProblem(go("herdr"), folder, older), "unavailable: the rollback installer does not take --restart-herdr");
-  assert.equal(selfRollbackProblem(go("cairn"), folder, { code: 1, stdout: "" }), "unavailable: the rollback installer --help exited 1");
+  assert.equal(selfRollbackProblem(go("cairn"), folder, { reply: { code: 1, stdout: "", timedOut: true }, problem: "rollback --help: no answer" }), "unavailable: rollback --help: no answer");
   assert.equal(selfRollbackProblem(go("cairn"), join(folder, "missing"), older), "unavailable: the rollback release has no .nvmrc");
   writeFileSync(join(folder, ".nvmrc"), "20.0.0\n");
   assert.equal(selfRollbackProblem(go("cairn"), folder, older), `unavailable: the rollback release wants Node v20.0.0, the runner has ${process.version}`);
@@ -1679,42 +1697,58 @@ void test("the update program waits for a first answer as long as the installer 
   assert.equal(runner.FIRST_ANSWER_CEILING_MS, FIRST_ANSWER_CEILING_MS);
 });
 
-void test("a release that gives no usable first answer is refused with what happened, and the receipt keeps the times", async (context) => {
-  const good = { code: 0, stdout: `cairn ${target}\n`, timedOut: false };
-  const killed = { code: 1, stdout: "", timedOut: true }, crashed = { code: 1, stdout: "", timedOut: false, stderr: "file.js:1\n\nError: Cannot find module 'x'\n" };
-  for (const [name, version, help, refused, asked] of [
-    ["no version in time", killed, good, /^target --version: no answer within 300 s$/u, ["target --version"]],
-    ["a crash", crashed, good, /^target --version: exited 1: Error: Cannot find module 'x'$/u, ["target --version"]],
-    ["another commit", { ...good, stdout: `cairn ${rollback}\n` }, good, new RegExp(`^target --version: reports cairn ${rollback}, not the target sha$`, "u"), ["target --version"]],
-    ["no text", { ...good, stdout: "" }, good, /^target --version: reports nothing, not the target sha$/u, ["target --version"]],
-    ["no help in time", good, killed, /^target --help: no answer within 2\d\d s$/u, ["target --version", "target --help", "rollback --help"]],
-  ] as const) {
-    const root = scratch(context), owned = join(root, "private");
+void test("a first answer may be slow, and one that is no use is refused with what happened and its times", async (context) => {
+  const version = { code: 0, stdout: `cairn ${target}\n`, seconds: 40 };
+  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check]\n  cairn tracked-work backup <new absolute folder>\n  cairn tracked-work restore <backup folder>\n${canaryHelp}`, seconds: 100 };
+  const crash = { code: 1, stdout: "", stderr: "file.js:1\n\nError: Cannot find module 'x'\n", seconds: 40 };
+  const all = ["target --version", "target --help", "rollback --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
+  const cases: [string, Partial<Record<string, typeof crash | typeof version>>, string | undefined, string[]][] = [
+    ["slow and good", {}, undefined, all],
+    ["no version in time", { "target --version": { ...version, seconds: 301 } }, `target --version: ${late}`, all.slice(0, 1)],
+    ["a crash", { "target --version": crash }, `target --version: ${crashed}`, all.slice(0, 1)],
+    ["another commit", { "target --version": { ...version, stdout: `cairn ${rollback}\n` } }, `target --version: reports cairn ${rollback}, not the target sha`, all.slice(0, 1)],
+    ["no text", { "target --version": { ...version, stdout: "" } }, "target --version: reports nothing, not the target sha", all.slice(0, 1)],
+    ["no help in what is left of the window", { "target --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
+    ["no help from the rollback in time", { "rollback --help": { ...help, seconds: 261 } }, `rollback install check: rollback --help: ${late}`, all],
+    ["the rollback's help crashes", { "rollback --help": crash }, `rollback install check: rollback --help: ${crashed}`, all],
+  ];
+  for (const [name, changed, refused, asked] of cases) {
+    const root = scratch(context), owned = join(root, "private"), rollbackDir = join(root, "rollback-release"), releases = join(root, "releases");
     mkdirSync(owned);
-    const ceilings: number[] = [];
-    context.mock.method(performance, "now", () => ceilings.length * 40_000);
-    const runChild: RunChild = (_file, args, ceiling) => {
-      if (args[0] === "-tf") return Promise.resolve({ code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false });
-      if (args[0] === "-tvf") return Promise.resolve({ code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false });
+    mkdirSync(rollbackDir);
+    writeFileSync(join(rollbackDir, ".nvmrc"), process.version.slice(1));
+    let clock = 0;
+    context.mock.method(performance, "now", () => clock);
+    const runChild: RunChild = async (_file, args, ceiling) => {
+      if (args[0] === "-tf") return { code: 0, stdout: `cairn-${target}/\ncairn-${target}/SOURCE_SHA.txt\n`, timedOut: false };
+      if (args[0] === "-tvf") return { code: 0, stdout: "drwxr-xr-x  0 0 0 0 Dec  9 04:00 x\n-rw-r--r--  0 0 0 9 Dec  9 04:00 x\n", timedOut: false };
       if (args[0] === "-xf") {
         const release = join(args[3]!, `cairn-${target}`);
         mkdirSync(release);
         writeFileSync(join(release, "SOURCE_SHA.txt"), target);
         writeFileSync(join(release, ".nvmrc"), process.version.slice(1));
-        return Promise.resolve({ code: 0, stdout: "", timedOut: false });
+        return { code: 0, stdout: "", timedOut: false };
       }
-      ceilings.push(ceiling);
-      return Promise.resolve(args[1] === "--version" ? version : help);
+      if (args.includes("--check")) return { code: 0, stdout: "Host install check passed\n", timedOut: false };
+      const asking = `${args[0]!.startsWith(rollbackDir) ? "rollback" : "target"} ${args[1]!}`;
+      const { seconds, ...reply } = changed[asking] ?? (args[1] === "--version" ? version : help);
+      const began = clock;
+      // Both help questions run at the same time.
+      await Promise.resolve();
+      clock = Math.max(clock, began + Math.min(seconds * 1000, ceiling));
+      // taskkill ends a child that is too late with code 1.
+      return seconds * 1000 > ceiling ? { code: 1, stdout: "", timedOut: true } : { ...reply, timedOut: false };
     };
     const go = parseGo(encode({ ...goFields(), mode: "run" }), issued), receipt: Record<string, unknown> = {};
     const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt, left: (ceiling: number) => ceiling, step: () => {} };
-    await assert.rejects(unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir: join(root, "rollback-release"), managedHerdr: "herdr" }, { runChild }, join(root, "releases")),
-      (error: unknown) => error instanceof Refused && refused.test(error.message), name);
-    const answers = receipt.firstAnswers as { asked: string }[];
-    assert.deepEqual(answers.map((answer) => answer.asked), asked, name);
-    assert.deepEqual(answers[0], { asked: "target --version", seconds: 40, code: version.code, timedOut: version.timedOut }, name);
-    // The help answers get what the version left of the one window.
-    assert.ok(ceilings.slice(1).every((ceiling) => ceiling <= 260_000), name);
+    const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), rollbackDir, managedHerdr: "herdr" }, { runChild }, releases);
+    if (refused === undefined) assert.equal((await unpacking).releaseDir, join(releases, `cairn-${target}`), name);
+    else await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
+    const answers = receipt.firstAnswers as { asked: string; seconds: number }[];
+    assert.deepEqual(answers.map((answer) => answer.asked).sort(), [...asked].sort(), name);
+    const slowest = changed["target --version"]?.seconds ?? version.seconds;
+    assert.equal(answers[0]?.seconds, Math.min(slowest, 300), name);
+    if (asked === all) assert.equal(receipt.selfRollback, changed["rollback --help"] === undefined ? name === "slow and good" ? "available" : undefined : `unavailable: ${refused!.replace("rollback install check: ", "")}`, name);
   }
 });
 
@@ -1782,6 +1816,7 @@ void test("a failed PowerShell read says PowerShell's own reason", () => {
   assert.equal(runner.childReason(stderr.replace("At line:2 char:1", "In Zeile:2 Zeichen:1").replace("not-there", "caf_x00E9_")), "Get-ScheduledTask : No matching objects found for 'caf\u00e9'.");
   assert.equal(runner.childReason('#< CLIXML\r\n<Objs><Obj S="progress"></Obj></Objs>'), "");
   assert.equal(runner.childReason("plain\r\n"), "plain");
+  assert.equal(runner.childReason("Error: bad token in config.json:12:40\n"), "Error: bad token in config.json:12:40");
   assert.equal(runner.childReason("node:internal/modules/run_main:107\n    throw err;\n    ^\n\nError: Cannot find module 'x'\n    at a (b:1:2)\n"), "Error: Cannot find module 'x'");
 });
 

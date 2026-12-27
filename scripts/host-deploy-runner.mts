@@ -32,6 +32,8 @@ const RUN_DEADLINE_MS = 14 * 60_000;
 export const FIRST_ANSWER_CEILING_MS = 300_000;
 export const CANARY_CEILING_MS = 60_000;
 export const CANARY_ROLLBACK_RESERVE_MS = 180_000;
+/** From the first stopped task to the end of the canary: about twice the slowest steps measured in real updates. */
+export const SWITCH_MS = 300_000;
 const CANARY_HERDR_READ_MS = 5_000;
 const CANARY_RETRY_MS = 500;
 const CANARY_KIND = "claude";
@@ -360,10 +362,11 @@ const UNCHECKED_ROLLBACK = "unavailable: the rollback installer does not take --
 /**
  * Whether the runner can check and reinstall the rollback release itself, including the track's flags and pinned Node.
  */
-export function selfRollbackProblem(go: Go, rollbackDir: string, help: { code: number | null; stdout: string }): string | undefined {
-  if (help.code === 0 && !installCheckListed(help)) return UNCHECKED_ROLLBACK;
+export function selfRollbackProblem(go: Go, rollbackDir: string, { reply: help, problem }: Answer): string | undefined {
+  if (problem !== undefined) return `unavailable: ${problem}`;
+  if (!installCheckListed(help)) return UNCHECKED_ROLLBACK;
   const missing = trackPlan(go).installFlags.filter((flag) => !help.stdout.includes(flag));
-  if (help.code !== 0 || missing.length > 0) return `unavailable: the rollback installer ${help.code === 0 ? `does not take ${missing.join(" ")}` : `--help exited ${String(help.code)}`}`;
+  if (missing.length > 0) return `unavailable: the rollback installer does not take ${missing.join(" ")}`;
   let pinned: string;
   try { pinned = `v${readFileSync(join(rollbackDir, ".nvmrc"), "utf8").trim()}`; } catch { return "unavailable: the rollback release has no .nvmrc"; }
   return pinned === process.version ? undefined : `unavailable: the rollback release wants Node ${pinned}, the runner has ${process.version}`;
@@ -579,9 +582,11 @@ function runChild(file: string, args: string[], timeoutMs: number, options: Chil
   });
 }
 
+export type Answer = { reply: ChildResult; problem: string | undefined };
+
 /** Why an unpacked release gave no usable answer. */
-export function answerProblem(name: string, { code, timedOut, stderr }: ChildResult, seconds: number): string | undefined {
-  if (timedOut) return `${name}: no answer within ${String(seconds)} s`;
+export function answerProblem(name: string, { code, timedOut, stderr }: ChildResult, windowSeconds: number): string | undefined {
+  if (timedOut) return `${name}: no answer within the ${String(windowSeconds)} s for all first answers`;
   if (code === 0) return undefined;
   const reason = childReason(stderr ?? "");
   return `${name}: exited ${String(code)}${reason && `: ${reason}`}`;
@@ -595,8 +600,8 @@ export function childReason(stderr: string): string {
     .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&")
     // Node prints the source line before the error itself.
     : /^\w*Error\b.*$/mu.exec(stderr)?.[0] ?? stderr;
-  // The place in the script follows in the system's language, and its next lines start with a plus.
-  return text.split(/^[^\r\n]*:\d+[^\r\n]*:\d+\s*$|^\+ /mu)[0]!.replace(/\s+/gu, " ").trim().slice(0, 300);
+  // PowerShell's place in the script follows in the system's language, and its next lines start with a plus.
+  return (clixml ? text.split(/^[^\r\n]*:\d+[^\r\n]*:\d+\s*$|^\+ /mu)[0]! : text).replace(/\s+/gu, " ").trim().slice(0, 300);
 }
 
 async function powershell(script: string, env: Record<string, string>, timeoutMs: number): Promise<Record<string, unknown>> {
@@ -997,20 +1002,20 @@ export async function unpack(run: Run, { archiveBytes, rollbackDir, managedHerdr
     if (`v${readFileSync(join(releaseDir, ".nvmrc"), "utf8").trim()}` !== process.version) throw new Refused("target .nvmrc does not match the runner's Node");
     const bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
     // One window for every first answer, so a slow release leaves time for the update itself.
-    const answersBy = performance.now() + left(FIRST_ANSWER_CEILING_MS), answers: { asked: string; seconds: number; code: number | null; timedOut: boolean }[] = [];
+    const answerWindow = left(FIRST_ANSWER_CEILING_MS), answersBy = performance.now() + answerWindow, answers: { asked: string; seconds: number; code: number | null; timedOut: boolean }[] = [];
     receipt.firstAnswers = answers;
-    const ask = async (name: string, file: string, flag: string, cwd: string): Promise<{ reply: ChildResult; problem: string | undefined }> => {
-      const began = performance.now(), ceiling = Math.max(answersBy - began, 1);
-      const reply = await io.runChild(process.execPath, [file, flag], ceiling, { cwd });
+    const ask = async (name: string, file: string, flag: string, cwd: string): Promise<Answer> => {
+      const began = performance.now();
+      const reply = await io.runChild(process.execPath, [file, flag], Math.max(answersBy - began, 1), { cwd });
       answers.push({ asked: name, seconds: Math.round((performance.now() - began) / 100) / 10, code: reply.code, timedOut: reply.timedOut });
-      return { reply, problem: answerProblem(name, reply, Math.round(ceiling / 1000)) };
+      return { reply, problem: answerProblem(name, reply, Math.round(answerWindow / 1000)) };
     };
     const { reply: version, problem: unanswered } = await ask("target --version", bin, "--version", releaseDir);
     if (unanswered !== undefined) throw new Refused(unanswered);
     const reported = version.stdout.trim();
     if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const rollbackBin = join(rollbackDir, "packages", "cli", "dist", "bin.js");
-    const [{ reply: help, problem: helpless }, { reply: rollbackHelp }] = await Promise.all([
+    const [{ reply: help, problem: helpless }, rollbackHelp] = await Promise.all([
       ask("target --help", bin, "--help", releaseDir), ask("rollback --help", rollbackBin, "--help", rollbackDir)]);
     const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
     if (problem !== undefined) throw new Refused(problem);
@@ -1044,15 +1049,15 @@ async function checkHostInstall({ paths, left }: Run, cwd: string, argv: string[
 }
 
 async function checkReleaseInstalls(run: Run, managedHerdr: string,
-  target: { bin: string; cwd: string }, rollback: { bin: string; cwd: string }, rollbackHelp: ChildResult, runChild: RunChild): Promise<void> {
+  target: { bin: string; cwd: string }, rollback: { bin: string; cwd: string }, { reply: rollbackHelp, problem: rollbackUnanswered }: Answer, runChild: RunChild): Promise<void> {
   const { go, step, receipt } = run;
   step("check-target-install");
   const forward = await checkHostInstall(run, target.cwd, hostInstallArguments(target.bin, managedHerdr, trackPlan(go).installFlags), runChild);
   const targetProblem = "error" in forward ? forward.error : forward.plan === "replace" ? forward.line : undefined;
   step("check-rollback-install");
-  const legacy = rollbackHelp.code === 0 && !rollbackHelp.timedOut && !installCheckListed(rollbackHelp);
+  const legacy = rollbackUnanswered === undefined && !installCheckListed(rollbackHelp);
   const reverse = legacy ? { error: UNCHECKED_ROLLBACK }
-    : rollbackHelp.code !== 0 || rollbackHelp.timedOut ? { error: "rollback installer help could not be read" }
+    : rollbackUnanswered !== undefined ? { error: rollbackUnanswered }
       : await checkHostInstall(run, rollback.cwd, hostInstallArguments(rollback.bin, managedHerdr, []), runChild);
   // A forward install can change the rollback plan, so the preserving check runs again at rollback entry.
   const rollbackProblem = legacy && go.mode === "dry" ? undefined : "error" in reverse ? reverse.error : undefined;
@@ -1339,6 +1344,14 @@ const sameTerminals = (before: PaneTerminal[], after: PaneTerminal[]): boolean =
 async function readSnapshot(read: Checked["readHerdr"], left?: Run["left"], includePanes?: boolean): Promise<HerdrRead> {
   if (read === undefined) return { error: "Herdr snapshot reader is unavailable" };
   try { return await read(left, includePanes); } catch (error) { return { error: message(error) }; }
+}
+
+/** After this the tasks stop, and a run that is out of time could neither finish nor go back. */
+function requireTimeToSwitch({ left, receipt }: Run): void {
+  const remaining = left(RUN_DEADLINE_MS), needed = SWITCH_MS + CANARY_ROLLBACK_RESERVE_MS;
+  const seconds = Math.floor(remaining / 1000);
+  receipt.secondsLeftToSwitch = seconds;
+  if (remaining < needed) throw new Refused(`not enough time left to switch: ${String(seconds)} s of ${String(needed / 1000)} s`);
 }
 
 async function lastReadBeforeLine({ go, step, receipt }: Run, checked: Checked): Promise<HerdrSnapshot> {
@@ -1670,6 +1683,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS): Promise
       await checked.waitForJudge();
     }
     before = await lastReadBeforeLine(run, checked);
+    requireTimeToSwitch(run);
     step("crossing");
     crossed = true;
     const saving = checked;
