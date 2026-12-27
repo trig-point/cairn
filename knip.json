@@ -97,6 +97,7 @@
         "src/host-record.ts",
         "src/host-move.ts",
         "src/host-move-view.ts", // The web app imports it by this subpath.
+        "src/program-run.ts",
         "src/notification-event.ts",
         "src/operator-ruling.ts",
         "src/review-panel.ts",
