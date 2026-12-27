@@ -4599,8 +4599,10 @@ export class ActionExecutor {
       throw new ActionRefusalError("internal", "workspace.create received the wrong action");
     }
     const { attemptId, claudeResume } = request.payload;
-    await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, claudeResume?.sessionId ?? request.payload.resumeSessionId,
-      claudeResume === undefined ? "codex" : "claude");
+    if (this.githubLaneReady?.() === false) {
+      await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, claudeResume?.sessionId ?? request.payload.resumeSessionId,
+        claudeResume === undefined ? "codex" : "claude");
+    }
     const resumeIdentity = claudeResume === undefined ? undefined : await this.verifyClaudeWorkspace(entry, request);
     const profile = await this.workspaceProfileLaunch(entry, request);
     const profileEnvironment = profile?.launch.environment;
@@ -4855,8 +4857,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
-    await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, request.payload.resumeSessionId,
-      request.payload.kind as ResumeTarget["kind"]);
+    await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
     const local = this.localResumes.get(request.requestId)?.target;
@@ -5237,6 +5238,13 @@ export class ActionExecutor {
     return { kind: "cairn" };
   }
 
+  private async checkAgentStartLane(entry: PendingAction,
+    { workingDirectory, resumeSessionId, kind }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]): Promise<void> {
+    if (this.githubLaneReady?.() === false) {
+      await this.requireGitHubLaneForStart(entry, workingDirectory, resumeSessionId, kind as ResumeTarget["kind"]);
+    }
+  }
+
   /** The machine's own login needs no relay, so one that dies from here on doesn't stop this start. */
   private noteMachineLogin(entry: PendingAction, github: Readonly<{ kind: string }>): void {
     if (github.kind === "none" && this.githubLaneCommands !== undefined) entry.githubLaneNotNeeded = true;
@@ -5248,7 +5256,6 @@ export class ActionExecutor {
    */
   private async requireGitHubLaneForStart(entry: PendingAction, cwd: string | undefined, sessionId: string | undefined,
     kind: ResumeTarget["kind"]): Promise<void> {
-    if (this.githubLaneReady?.() !== false) return;
     const directory = this.githubLaneCommands;
     if (directory === undefined || await this.githubWorktreeStep(() => githubWithoutRepository(this.readGithubWithoutRepository)) !== "machine") {
       this.requireGitHubLaneReady();
