@@ -25,8 +25,11 @@ export type LocalResume = Readonly<{
   unasked?: true;
   /** Asked right before the start is typed; false refuses it. */
   stillFree?: () => Promise<boolean>;
-  /** A saved switch's alone, asked before each line is typed: only "ready" types, "busy" is asked again. Set in process only. */
-  readyLine?: () => Promise<"ready" | "busy" | "refused">;
+  /**
+   * A saved switch's alone, asked before each line is typed: "busy" is asked again, and "unproved" types without
+   * dropping what stands in the input line. Set in process only.
+   */
+  readyLine?: () => Promise<"ready" | "unproved" | "busy" | "refused">;
   /** Overrides the mode the session was launched with; the machine still decides whether bypass is allowed. */
   permissionMode?: AgentPermissionMode;
   /** The route a saved switch was accepted on. Set in process only. */
@@ -38,6 +41,9 @@ export type LocalResume = Readonly<{
 export type LocalResumeNotice = "launch-settings-unavailable" | "permission-defaulted" | "bypass-denied";
 
 export const LOCAL_RESUME_BUDGET_MS = 60_000;
+
+/** A restored Windows PowerShell names its folder with a closing separator until the shell reports it. */
+export const withoutClosingSeparator = (path: string): string => path.replace(/(?<![:\\/])[\\/]+$/u, "");
 
 /** A resume the executor answered with a refusal, told apart by its fields, never by its words. */
 export class LocalResumeRefusal extends Error {
