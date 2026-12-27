@@ -1,9 +1,10 @@
 import { z } from "zod";
 
 export const GITHUB_ACCESS_PATH = "/settings/github-access";
-/** The GitHub section's address on the Settings page. */
-export const GITHUB_ACCESS_ID = "github-access";
 export const GITHUB_ACCESS_REVISION_HEADER = "x-cairn-settings-revision";
+
+/** The ID of the GitHub section of Settings, which refusals link to. */
+export const GITHUB_ACCESS_SECTION_ID = "github-access";
 
 export type GitHubAccessChange = Readonly<
   | { operation: "add" | "replace"; owner: string; token: string }
@@ -19,7 +20,9 @@ export const githubTokenSchema = z.string().trim().refine(value => value.startsW
 
 export const githubTokenResultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("available"), token: githubTokenSchema }),
-  z.object({ kind: z.literal("missing") }),
+  // Only a bare HTTPS origin gets into a printed address; anything else is dropped, so no key or account can ride along.
+  z.object({ kind: z.literal("missing"),
+    browserOrigin: z.string().refine(value => value.startsWith("https://") && URL.parse(value)?.origin === value).optional().catch(undefined) }),
   z.object({ kind: z.literal("unavailable") }),
 ]);
 export type GitHubTokenResult = z.infer<typeof githubTokenResultSchema>;

@@ -58,7 +58,7 @@ import { SAVED_KEY_READ_MILLISECONDS } from "./outside-command-limits.ts";
 import { createSetupCliResolver, withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { readAbsentAgents } from "./setup-prerequisites.ts";
 import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
-import { GITHUB_ACCESS_ID, LINEAR_ACCESS_ID } from "@cairn/contract";
+import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
 import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
@@ -155,7 +155,7 @@ async function missingKeyLines(part: RunnablePart | undefined, answers: SetupAns
     }, options.clock)).catch((error: unknown) => ({ failure: error }));
   signal.throwIfAborted();
   const keys: SavedKeys = "failure" in read ? { github: "unreadable", linear: "unreadable" } : read;
-  return ([["GitHub token", keys.github, GITHUB_ACCESS_ID], ["Linear key", keys.linear, LINEAR_ACCESS_ID]] as const).filter(([, presence]) => presence !== "saved")
+  return ([["GitHub token", keys.github, GITHUB_ACCESS_SECTION_ID], ["Linear key", keys.linear, LINEAR_ACCESS_SECTION_ID]] as const).filter(([, presence]) => presence !== "saved")
     .map(([name, presence, section]) => presence === "missing" ? `No ${name}. Add one in Settings: https://${answers.cloudflare!.browserHostname}/settings#${section}`
       : `Could not check for a ${name}.`);
 }

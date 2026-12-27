@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, type FormEvent } from "react";
 import {
-  LINEAR_ACCESS_ID, LINEAR_CONNECTION_NAME_MAX, LINEAR_CONNECTIONS_PATH, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, linearConnectionsResponseSchema,
+  LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTION_NAME_MAX, LINEAR_CONNECTIONS_PATH, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, linearConnectionsResponseSchema,
   type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearWebhookState,
 } from "@cairn/contract";
 import { formatEastern } from "../../../shared/easternTime.ts";
@@ -59,7 +59,7 @@ async function readConnections(response: Response): Promise<LinearConnectionsRes
 }
 
 export function LinearAccessSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  return window.location.protocol === "https:" ? <LinearAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id={LINEAR_ACCESS_ID} title="Linear access" />;
+  return window.location.protocol === "https:" ? <LinearAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id={LINEAR_ACCESS_SECTION_ID} title="Linear access" />;
 }
 
 function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
@@ -133,7 +133,7 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
   }
 
   return (
-    <CredentialSection id={LINEAR_ACCESS_ID} title="Linear access" add={writable ? {
+    <CredentialSection id={LINEAR_ACCESS_SECTION_ID} title="Linear access" add={writable ? {
       label: "Add workspace", disabled: locked, onClick: () => { setEditor({}); setRemoving(undefined); },
     } : undefined}>
       {access.isPending ? <p className="m-0 text-ink-2">Loading Linear access</p> : null}

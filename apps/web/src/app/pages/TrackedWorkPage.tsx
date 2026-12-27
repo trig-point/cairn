@@ -5,7 +5,7 @@ import type { FreeLanes, ProjectDetail, RailEntry, SummaryDetail, TrackedWorkPag
 
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
 import { listOrchestrators } from "../../features/parent/state.ts";
-import { LINEAR_ACCESS_ID } from "@cairn/contract";
+import { LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
 import {
   IssuesView, NextSteps, orchestratorNames, ProjectRail, ProjectView, SourceIndicators, TaskDetailPanel, TrackProjectForm, type OrchestratorChoice, type TaskOpenRequest,
 } from "../../features/tracked-work/index.ts";
@@ -80,8 +80,8 @@ function LinearAccessLink({ children }: { readonly children: string }): React.JS
   // A box (so the touch minimum applies) with the in-app text link underline.
   const className = "inline-flex items-center text-inherit underline underline-offset-4";
   return router == null
-    ? <a className={className} href={`/settings#${LINEAR_ACCESS_ID}`}>{children}</a>
-    : <Link className={className} to="/settings" hash={LINEAR_ACCESS_ID}>{children}</Link>;
+    ? <a className={className} href={`/settings#${LINEAR_ACCESS_SECTION_ID}`}>{children}</a>
+    : <Link className={className} to="/settings" hash={LINEAR_ACCESS_SECTION_ID}>{children}</Link>;
 }
 
 /** A page with no project beside a filled rail lost its project to a removal, so it answers no selection. */
