@@ -22,6 +22,7 @@ import {
   type SpawnRequester,
 } from "../src/spawn/index.ts";
 import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
+import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
   SPAWN_NODE_ID,
@@ -1376,6 +1377,22 @@ void test("every Gemini gateway refusal reaches the spawn caller as its sentence
   }
 });
 
+void test("Gemini gateway refusal whose pane fails to close omits daemonCode", async () => {
+  const harness = spawnHarness();
+  harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "gateway-unreachable", cause: GEMINI_GATEWAY_REFUSALS["route-missing"] } });
+  harness.dispatcher.queue("pane.close", { outcome: "refused", reason: { code: "not-found" } });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const response = await handler.handleClientMessage({ ...spawnMessage(), kind: "gemini", parentAgentId: null },
+    { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
+  assert.equal(response.type, "error");
+  if (response.type === "error") {
+    assert.equal(response.code, "spawn-failed");
+    assert.equal(response.daemonCode, undefined);
+    assert.match(response.message, /pane pane-1 is possibly live/u);
+  }
+});
+
 void test("a gateway Gemini start with a lost answer is read back and never resent", async () => {
   const pane = { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" };
   for (const [name, settlement, start, line] of [
@@ -1616,6 +1633,61 @@ void test("setup router accepts agent.spawn for gemini without reading a managed
   assert.equal(spawn.kind, "handler");
   await spawn.handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setupClient);
   assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
+});
+
+void test("setup router allows occurrence.keys for its own target and refuses another connection or another target", async (context) => {
+  const harness = spawnHarness();
+  const setupName = "setup-check-1123456789abcdef0123";
+  let pushFeed: ((event: { event: "agent.list"; agents: RawAgentSnapshot[] }) => void) | undefined;
+  const consumer = new FeedConsumer([{ nodeId: SPAWN_NODE_ID,
+    subscribe: (listener, lifecycle) => { lifecycle.open(1); pushFeed = listener; return () => { pushFeed = undefined; }; },
+  }], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const time = steppedTimers();
+  const port = new RemoteSpawnPort({ authority: harness.authority, records: consumer,
+    capabilitiesFor: () => [...harness.capabilities], offeredCapabilitiesFor: () => [...harness.offered],
+    protocolFor: () => CONNECTOR_PROTOCOL_VERSION, feedGenerationFor: () => 1,
+    clock: time.clock, timer: time.timer,
+    callDeadlineMs: 5_000, createdEntryLifetimeMs: 5_000 });
+  const baseRow = harness.observation({ agent: "agy", name: setupName, interactive_ready: true }).record;
+  const otherRow = { ...baseRow, terminal_id: "terminal-other", pane_id: "pane-other", name: "other-agent" };
+  harness.dispatcher.onDispatch = (action) => {
+    if (action === "agent.start") pushFeed?.({ event: "agent.list", agents: [otherRow, baseRow] });
+  };
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const delivered: string[] = [];
+  const inputStub = { deliverOccurrenceKeys: (message: { requestId: string; nodeId: string; occurrenceId: string; agentId: string }) => {
+    delivered.push(message.occurrenceId);
+    return Promise.resolve({ type: "keys.accepted", requestId: message.requestId, nodeId: message.nodeId, occurrenceId: message.occurrenceId } as const);
+  } };
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
+    { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")), inputHandler: inputStub as never });
+  context.after(() => { controller.close(); consumer.close(); });
+  const repliesA: ServerMessage[] = [];
+  const repliesB: ServerMessage[] = [];
+  const setupA: RouterHandlerContext = { ownerId: "setup-host-a", inputOrigin: "automation", setupHostCurrent: () => true, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => repliesA.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+  const setupB: RouterHandlerContext = { ownerId: "setup-host-b", inputOrigin: "automation", setupHostCurrent: () => true, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => repliesB.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+  controller.openConnection(setupA);
+  controller.openConnection(setupB);
+  const table = controller.createDispositionTable();
+  assert.equal(table["agent.spawn"].kind, "handler");
+  assert.equal(table["occurrence.keys"].kind, "handler");
+  await table["agent.spawn"].handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setupA);
+  const spawned = repliesA.at(-1);
+  assert.equal(spawned?.type, "agent.spawned", JSON.stringify(repliesA));
+  const otherOccurrenceId = consumer.locateSession(SPAWN_NODE_ID, "terminal-other")?.occurrenceId
+    ?? consumer.lookupKillTarget(SPAWN_NODE_ID, "terminal-other")?.occurrenceId;
+  assert.ok(otherOccurrenceId && otherOccurrenceId !== spawned.occurrenceId);
+
+  await table["occurrence.keys"].handle({ type: "occurrence.keys", requestId: "keys-own", nodeId: SPAWN_NODE_ID, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: 1, data: "Reply with READY\r" }, setupA);
+  assert.equal(repliesA.at(-1)?.type, "keys.accepted", JSON.stringify(repliesA));
+  assert.deepEqual(delivered, [spawned.occurrenceId]);
+
+  await table["occurrence.keys"].handle({ type: "occurrence.keys", requestId: "keys-other-target", nodeId: SPAWN_NODE_ID, agentId: "terminal-other", occurrenceId: otherOccurrenceId, epoch: 1, data: "Reply with READY\r" }, setupA);
+  assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "keys-other-target", code: "unauthorized" });
+
+  await table["occurrence.keys"].handle({ type: "occurrence.keys", requestId: "keys-other-conn", nodeId: SPAWN_NODE_ID, agentId: spawned.agentId, occurrenceId: spawned.occurrenceId, epoch: 1, data: "Reply with READY\r" }, setupB);
+  assert.partialDeepStrictEqual(repliesB.at(-1), { type: "error", requestId: "keys-other-conn", code: "unauthorized" });
+  assert.deepEqual(delivered, [spawned.occurrenceId]);
 });
 
 void test("a pane closes while another agent's lease is held, and not while its own agent's is", async () => {

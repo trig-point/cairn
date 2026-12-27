@@ -1378,7 +1378,7 @@ export class FeedLeaseRouterController {
     message: OccurrenceKeysMessage,
     context: RouterHandlerContext,
   ): Promise<void> {
-    const current = () => this.hasMutationCredential(context);
+    const current = () => this.mayUseLease(context, message);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     let initialResponseSent = false;
     let bufferedLatePending: ServerMessage | undefined;

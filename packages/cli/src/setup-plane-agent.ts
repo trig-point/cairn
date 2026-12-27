@@ -7,15 +7,15 @@ import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
 import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
-import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent } from "./lane-start.ts";
+import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent, trackTransferredLease, type TrackedLease } from "./lane-start.ts";
 
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import { openPlaneConnection, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
-type KillProgress = { request?: { id: string; fromIndex: number }; accepted: boolean };
-type BriefSubmission = { fromIndex: number; sessionId: string };
+type KillProgress = { request?: { id: string; fromIndex: number; sessionId: string; occurrenceOnly: boolean }; accepted: boolean };
+type BriefSubmission = { fromIndex: number; sessionId: string | null };
 export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string }>;
 export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   ok: boolean;
@@ -84,6 +84,12 @@ async function response(plane: PlaneConnection, requestId: string, signal: Abort
   return plane.waitFor((message) => "requestId" in message && message.requestId === requestId ? message : undefined, signal);
 }
 
+function currentTarget(plane: PlaneConnection, target: Target): Target {
+  const latest = plane.history().findLast((message): message is AgentStateMessage =>
+    message.type === "agent.state" && sameTarget(message, target) && message.sessionId !== null);
+  return latest === undefined ? target : { ...target, sessionId: latest.sessionId };
+}
+
 async function observeKill(plane: PlaneConnection, target: Target, progress: KillProgress, signal: AbortSignal,
   stage: (value: Stage) => void, evidence: ServerMessage[]): Promise<void> {
   const request = progress.request;
@@ -91,8 +97,9 @@ async function observeKill(plane: PlaneConnection, target: Target, progress: Kil
   if (!progress.accepted) {
     const ack = await response(plane, request.id, signal);
     evidence.push(ack);
-    const sessionId = target.sessionId ?? occurrenceLeaseKey(target.nodeId, target.occurrenceId).sessionId;
-    if (ack.type !== "agent.kill.ack" || !sameTarget(ack, target) || ack.sessionId !== sessionId || ack.daemonResult !== "accepted") {
+    const liveSession = currentTarget(plane, target).sessionId;
+    if (ack.type !== "agent.kill.ack" || !sameTarget(ack, target)
+      || (ack.sessionId !== request.sessionId && ack.sessionId !== liveSession) || ack.daemonResult !== "accepted") {
       throw new Error("Kill was refused or unconfirmed.");
     }
     progress.accepted = true;
@@ -100,19 +107,21 @@ async function observeKill(plane: PlaneConnection, target: Target, progress: Kil
   stage("gone");
   const gone = await plane.waitFor((message) => {
     if (message.type === "agent.kill.stalled" && message.requestId === request.id) throw new Error("Agent departure was not confirmed.");
-    return message.type === "agent.gone" && sameTarget(message, target) && message.sessionId === target.sessionId ? message : undefined;
+    if (message.type !== "agent.gone" || !sameTarget(message, target)) return undefined;
+    const liveSession = currentTarget(plane, target).sessionId;
+    return message.sessionId === liveSession || (request.occurrenceOnly && message.sessionId === null) ? message : undefined;
   }, signal, request.fromIndex);
   evidence.push(gone);
 }
 
-async function releaseKillLease(plane: PlaneConnection, target: Target, epoch: number, signal: AbortSignal,
+async function releaseKillLease(plane: PlaneConnection, target: Target, lease: TrackedLease, signal: AbortSignal,
   evidence: ServerMessage[], note: (message: string) => void): Promise<void> {
   try {
     const closed = plane.closedError();
     if (closed !== undefined) throw closed;
     const requestId = `check-release-${randomUUID()}`;
-    const key = target.sessionId === null ? { occurrenceId: target.occurrenceId } : { sessionId: target.sessionId };
-    plane.send({ type: "lease.release", requestId, nodeId: target.nodeId, ...key, epoch });
+    plane.send({ type: "lease.release", requestId, nodeId: target.nodeId, epoch: lease.epoch,
+      ...(lease.kind === "occurrence" ? { occurrenceId: lease.occurrenceId } : { sessionId: lease.sessionId }) });
     const reply = await response(plane, requestId, signal);
     if (reply.type !== "lease.released") {
       evidence.push(reply);
@@ -126,26 +135,37 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
   if (progress.request !== undefined) return observeKill(plane, target, progress, signal, stage, evidence);
   stage("kill");
   signal.throwIfAborted();
+  const live = currentTarget(plane, target);
   const requestId = `check-lease-${randomUUID()}`;
-  const key = target.sessionId === null ? { occurrenceId: target.occurrenceId } : { sessionId: target.sessionId };
-  plane.send({ type: "lease.claim", requestId, nodeId: target.nodeId, ...key });
+  const claimFrom = plane.history().length;
+  const key = live.sessionId === null ? { occurrenceId: live.occurrenceId } : { sessionId: live.sessionId };
+  plane.send({ type: "lease.claim", requestId, nodeId: live.nodeId, ...key });
   const grant = await response(plane, requestId, signal);
   const owner = plane.history().find((message) => message.type === "hello.ack")?.ownerId;
-  if (grant.type !== "lease.granted" || grant.nodeId !== target.nodeId || grant.ownerId !== owner
-    || (target.sessionId === null ? !("occurrenceId" in grant) || grant.occurrenceId !== target.occurrenceId
-      : !("sessionId" in grant) || grant.sessionId !== target.sessionId)) {
+  if (grant.type !== "lease.granted" || grant.nodeId !== live.nodeId || grant.ownerId !== owner
+    || (live.sessionId === null ? !("occurrenceId" in grant) || grant.occurrenceId !== live.occurrenceId
+      : !("sessionId" in grant) || grant.sessionId !== live.sessionId)) {
     evidence.push(grant);
     throw new Error("Kill lease not granted for this agent.");
   }
-  const sessionId = target.sessionId ?? occurrenceLeaseKey(target.nodeId, target.occurrenceId).sessionId;
+  const initialLease: TrackedLease = "sessionId" in grant
+    ? { kind: "session", sessionId: grant.sessionId, epoch: grant.epoch, ownerId: owner }
+    : { kind: "occurrence", occurrenceId: grant.occurrenceId, epoch: grant.epoch, ownerId: owner };
+  const lease = () => trackTransferredLease(plane, live.nodeId, claimFrom, initialLease);
   try {
     signal.throwIfAborted();
-    progress.request = { id: `check-kill-${randomUUID()}`, fromIndex: plane.history().length };
-    plane.send({ type: "agent.kill", requestId: progress.request.id, ...target, sessionId, epoch: grant.epoch });
-    await observeKill(plane, target, progress, signal, stage, evidence);
+    const active = lease();
+    const current = currentTarget(plane, live);
+    const killSessionId = active.kind === "session"
+      ? active.sessionId
+      : occurrenceLeaseKey(live.nodeId, active.occurrenceId).sessionId;
+    progress.request = { id: `check-kill-${randomUUID()}`, fromIndex: plane.history().length, sessionId: killSessionId,
+      occurrenceOnly: active.kind === "occurrence" };
+    plane.send({ type: "agent.kill", requestId: progress.request.id, ...current, sessionId: killSessionId, epoch: active.epoch });
+    await observeKill(plane, live, progress, signal, stage, evidence);
   } catch (error) {
     // Only without agent.gone: departure ends the lease, and closing the plane drops any it leaves held.
-    await releaseKillLease(plane, target, grant.epoch, signal, evidence, note);
+    await releaseKillLease(plane, live, lease(), signal, evidence, note);
     throw error;
   }
 }
@@ -245,11 +265,13 @@ async function waitForBriefInput(plane: PlaneConnection, target: Target, fromInd
 async function readBriefReply(plane: PlaneConnection, target: Target, kind: PlaneAgentCheckInput["kind"],
   submission: BriefSubmission | undefined, signal: AbortSignal, runtime: Runtime, evidence: ServerMessage[]): Promise<ServerMessage> {
   if (submission === undefined) throw new Error("Initial brief submission is unconfirmed.");
-  if (target.sessionId !== submission.sessionId) throw new Error("Initial brief session changed.");
+  if (submission.sessionId !== null && target.sessionId !== submission.sessionId) throw new Error("Initial brief session changed.");
   // Prompt acceptance proves submission, but Codex queues another prompt until the brief's turn finishes.
   const reply = await readReply(plane, target, kind, "READY", signal,
     runtime.pause ?? ((waitSignal) => pause(500, undefined, { signal: waitSignal })), evidence);
-  await waitForBriefInput(plane, target, submission.fromIndex, signal);
+  const sessionIndex = submission.sessionId !== null ? -1 : plane.history().findIndex((message, index) =>
+    index >= submission.fromIndex && message.type === "agent.state" && sameTarget(message, target) && message.sessionId === target.sessionId);
+  await waitForBriefInput(plane, target, Math.max(submission.fromIndex, sessionIndex), signal);
   return reply;
 }
 
@@ -346,7 +368,9 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     const waiting = AbortSignal.any([signal, block.signal]);
     const shared: PlaneConnection = { ...connection, close: () => undefined, send: (message) => {
       if (message.type === "agent.spawn") { spawned = true; spawnRequestId = message.requestId; cleanup = "unconfirmed"; }
-      if (message.type === "session.prompt" && message.requestId.startsWith("lane-start-brief")) briefSubmission = { fromIndex: connection.history().length, sessionId: message.sessionId };
+      if ((message.type === "session.prompt" || message.type === "occurrence.keys") && message.requestId.startsWith("lane-start-brief")) {
+        briefSubmission = { fromIndex: connection.history().length, sessionId: "sessionId" in message ? message.sessionId : null };
+      }
       connection.send(message);
     } };
     await startSetupPlaneAgent(shared, { ...input, name }, waiting, runtime.inputWaitSignal, runtime.promptStallClock);

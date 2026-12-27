@@ -12,6 +12,7 @@ export {
   type MachineCredentialVerifier,
 } from "./connector-uplink/index.ts";
 export { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./spawn/start-refusal-codes.ts";
+export { startupClassifiers } from "./spawn-relay.ts";
 export {
   attachPane,
   PaneBaselineTimeoutError,
