@@ -283,9 +283,7 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
   const live = new DatabaseSync(livePath, { readOnly: true });
   try {
     const liveVersion = checkedVersion(live, livePath);
-    // Reading an inbox creates it, so only rows count.
-    if (!backedUp) return [...tableDefinitions(live, "main").keys()].find((table) => !Object.hasOwn(EXCLUSIONS[store.name] ?? {}, table)
-      && live.prepare(`SELECT 1 FROM "${table.replaceAll('"', '""')}" LIMIT 1`).get() !== undefined);
+    if (!backedUp) return tableDefinitions(live, "main").keys().next().value;
     const scratchState = join(scratch, "saved");
     const savedPath = store.name === "operator-rulings" ? operatorRulingsPath(scratchState) : join(scratch, store.name);
     // Compare the standalone backup file that the restore will install.
