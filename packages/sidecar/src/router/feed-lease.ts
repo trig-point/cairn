@@ -184,7 +184,7 @@ type SetupRoute = Readonly<{
 type TranscriptReaderPort = Pick<SessionTranscriptReader, "read"> & Partial<Pick<SessionTranscriptReader, "readItem">>;
 
 function isSetupSpawn(message: AgentSpawnMessage): boolean {
-  return (message.kind === "claude" || message.kind === "codex")
+  return (message.kind === "claude" || message.kind === "codex" || message.kind === "gemini")
     && isSetupCheckAgentName(message.name)
     && message.workingDirectory === SETUP_PROBE_DIRECTORY
     && message.parentAgentId === null && message.parentNodeId === undefined
@@ -1379,7 +1379,7 @@ export class FeedLeaseRouterController {
     message: OccurrenceKeysMessage,
     context: RouterHandlerContext,
   ): Promise<void> {
-    const current = () => this.hasMutationCredential(context);
+    const current = () => this.mayUseLease(context, message);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     let initialResponseSent = false;
     let bufferedLatePending: ServerMessage | undefined;
