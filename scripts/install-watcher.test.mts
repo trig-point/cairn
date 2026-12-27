@@ -10,10 +10,14 @@ import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
 import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
 import { RELEASE_DOWNLOADS } from "./archive-names.mts";
+import type { InstallPlatform } from "../packages/journeys/support/install-stage-receipts.mts";
 const build = "b".repeat(40), run = { id: "42", harness: "a".repeat(40) };
 const unavailable = () => Promise.reject(new Error("HTTP 429"));
 const peer = (extra: Partial<Watcher> = {}): Watcher => ({ head: start => Promise.resolve(new Date(start).toISOString().endsWith("T07:00:00.000Z") ? build : run.harness),
-  earlier: () => Promise.resolve([]), published: () => Promise.resolve(true), findRun: () => Promise.resolve(confirmedAbsent), dispatch: () => Promise.resolve(undefined), readRun: unavailable, ...extra });
+  earlier: () => Promise.resolve([]), published: () => Promise.resolve(true), findRun: () => Promise.resolve(confirmedAbsent), dispatch: () => Promise.resolve(undefined), readRun: unavailable,
+  updatePassed: () => Promise.resolve(false), startProof: () => assert.fail("Proof started"), ...extra });
+const installs = (outcomes: Partial<Record<InstallPlatform, "passed" | "failed">> = {}): Partial<Watcher> => ({ findRun: () => Promise.resolve(run), readRun: () => Promise.resolve(platform =>
+  Promise.resolve({ kind: "found", value: outcomes[platform] === "failed" ? { outcome: "failed", stage: "health" } : { outcome: "passed" } })) });
 async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeof watchInstallSlot>, path: string, directory: string) => Promise<void>, date = "2026-11-26") {
   const directory = await mkdtemp(join(tmpdir(), "install-watch-test-"));
   try { await work((time, io) => watchInstallSlot(directory, io, () => Date.parse(`${date}T${time.length === 5 ? `${time}:00` : time}Z`)), join(directory, `${date}.json`), directory); }
@@ -341,4 +345,82 @@ void test("the watcher starts without GH_TOKEN and calls gh api without --hostna
     assert.equal(calls.length, 2);
     assert.ok(calls.every(args => args[0] === "api" && !args.includes("--hostname")), JSON.stringify(calls));
   });
+});
+
+void test("a night whose installs and update try passed starts the proof of its build once", () => slot(async tick => {
+  const asked: unknown[] = [], started: string[] = [];
+  let updated = false;
+  const io = peer({ ...installs(), updatePassed: (...night) => { asked.push(night); return Promise.resolve(updated); },
+    startProof: proven => { started.push(proven); return Promise.resolve(undefined); } });
+  await tick("07:00", io);
+  assert.deepEqual([asked, started], [[["2026-11-26", build]], []]);
+  updated = true;
+  for (const time of ["07:50", "07:55", "12:59"]) await tick(time, io);
+  assert.deepEqual([asked.length, started], [2, [build]]);
+}));
+
+void test("no proof starts for a night that did not pass, cannot be read, or is past 8 AM Eastern time", async () => {
+  const passed = { updatePassed: () => Promise.resolve(true) };
+  for (const [name, time, io, notes, date] of [
+    ["macOS failed", "07:50", { ...installs({ macos: "failed" }), ...passed }, []],
+    ["Windows failed", "07:50", { ...installs({ windows: "failed" }), ...passed }, []],
+    ["no install run", "07:50", passed, []],
+    ["the update try has not passed", "07:50", installs(), []],
+    ["the update try cannot be read", "07:50", { ...installs(), updatePassed: unavailable }, ["PROOF_EVIDENCE_UNAVAILABLE"]],
+    ["too late", "13:00", { ...installs(), ...passed }, []],
+    ["the time ran out and the update try has not passed", "13:00", installs(), ["PROOF_UPDATE_NOT_PASSED"]],
+    ["too late on the day the clocks go forward", "12:00", { ...installs(), ...passed }, [], "2026-03-08"],
+  ] as const) await slot(async tick => {
+    const noted: string[] = [];
+    await tick("07:00", peer(name === "no install run" ? {} : { findRun: () => Promise.resolve(run) }));
+    for (const repeat of time === "13:00" ? [time, "13:05"] : [time]) await tick(repeat, peer({ ...io, note: line => { noted.push(line); } }));
+    assert.deepEqual(noted, notes, name);
+  }, date);
+});
+
+void test("a proof that did not start is reported and tried again on the next tick", async () => {
+  for (const [reply, reported] of [[403, "PROOF_NOT_STARTED HTTP 403"], ["lost", "PROOF_NOT_STARTED"]] as const) await slot(async (tick, _path, directory) => {
+    let calls = 0;
+    const first = peer({ ...installs(), updatePassed: () => Promise.resolve(true),
+      startProof: () => { calls++; return reply === "lost" ? Promise.reject(new Error("DISPATCH_UNCONFIRMED")) : Promise.resolve(reply); } });
+    await tick("07:00", peer(installs()));
+    const lines: string[] = [];
+    assert.equal(await runInstallTick(directory, first, () => Date.parse("2026-11-26T07:50:00Z"), line => { lines.push(line); }), 1);
+    assert.deepEqual([calls, lines], [1, [reported]]);
+    const later = peer({ ...installs(), updatePassed: () => Promise.resolve(true), startProof: () => { calls++; return Promise.resolve(undefined); } });
+    for (const time of ["07:55", "08:00"]) await tick(time, later);
+    assert.equal(calls, 2);
+  });
+});
+
+void test("the watcher reads the night's own update run and starts the proof in the public repository", async () => {
+  const row = { id: 81, run_attempt: 1, status: "completed", conclusion: "success", head_sha: run.harness, display_title: "Nightly proof for Install runs 2026-11-26" };
+  const result = { run: "81", attempt: "1", platform: "windows", build, harness: run.harness, outcome: "passed", updatedFrom: "c".repeat(40) };
+  const calls: string[][] = [];
+  const passes = async (rows: object[], tested: object = result) => {
+    const command = async (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "run") await writeFile(join(args.at(-1)!, "install-result.json"), JSON.stringify(tested));
+      if (args.includes("POST")) return "HTTP/2.0 204 No Content";
+      const [field, listed] = args.at(-1)!.includes("/82/artifacts?") ? ["artifacts", []] : args.at(-1)!.includes("/artifacts?") ? ["artifacts", [{ id: 1, name: "install-check-result-81-1-windows", created_at: "2026-11-26T07:45:00Z" }]] : ["workflow_runs", rows];
+      return JSON.stringify([{ total_count: listed.length, [field]: listed }]);
+    };
+    let answer: boolean | undefined;
+    await slot(async (_tick, _path, directory) => {
+      await runWatcherEntry({ CAIRN_INSTALL_WATCH_STATE: join(directory, "watch-state"), CAIRN_INSTALL_DOWNLOADS: RELEASE_DOWNLOADS }, undefined, async (_directory, io) => {
+        answer = await io.updatePassed("2026-11-26", build);
+        if (answer) assert.equal(await io.startProof(build), undefined);
+        return 0;
+      }, command);
+    });
+    return answer;
+  };
+  for (const other of [{ conclusion: "failure" }, { status: "in_progress", conclusion: null }, { run_attempt: 2 }, { display_title: "Nightly proof for Install runs 2026-11-25" }, { display_title: `Nightly proof ${build}` }])
+    assert.equal(await passes([{ ...row, ...other }]), false, JSON.stringify(other));
+  assert.equal(await passes([row], { ...result, outcome: "not tested", updatedFrom: undefined }), false);
+  await assert.rejects(passes([row], { ...result, build: run.harness }), { message: "UPDATE_RESULT_UNAVAILABLE" });
+  assert.ok(!calls.some(args => args.includes("POST")));
+  assert.equal(await passes([{ ...row, id: 82 }, row]), true, "a newer green run without a result");
+  assert.deepEqual(calls.at(-1), ["api", "--include", "--method", "POST", "repos/trig-point/cairn/actions/workflows/build-proof.yml/dispatches", "-f", "ref=main", "-f", `inputs[commit]=${build}`]);
+  assert.match(await readFile(new URL("../.github/workflows/build-proof.yml", import.meta.url), "utf8"), /\n {2}workflow_dispatch:\n {4}inputs:\n {6}commit:/u);
 });

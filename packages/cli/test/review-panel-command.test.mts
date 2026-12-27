@@ -519,6 +519,54 @@ async function codexSeatOutcomes(context: TestContext, models: readonly string[]
   return outcomes;
 }
 
+// Answers with the prompt it was given, so a case can read what a reviewer was told.
+const echoingCodex = `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("codex-cli 0.179.0");
+else if (args.includes("login")) console.log("Logged in using ChatGPT");
+else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+else require("node:stream/consumers").text(process.stdin).then(prompt => {
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: prompt + "\\nVERDICT: SHIP" }));
+  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
+});
+`;
+
+void test("a panel given --leave-out passes the size check and its reviewer reads no left-out file", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const commit = () => {
+    gitIn(repo, ["add", "-A"]);
+    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
+  };
+  gitIn(repo, ["init", "-q"]);
+  writeFileSync(join(repo, "kept.txt"), "kept row\n");
+  commit();
+  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD"]);
+  writeFileSync(join(repo, "kept.txt"), "changed row\n");
+  writeFileSync(join(repo, "large.txt"), "large row\n".repeat(20_000));
+  commit();
+  const codexHome = process.env.CODEX_HOME;
+  context.after(() => { if (codexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = codexHome; });
+  process.env.CODEX_HOME = join(scratch, "authority");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "fixture", { mode: 0o600 });
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  const output: string[] = [];
+  const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", "leave-out-seat", "--repo", repo,
+    "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol", "--leave-out", "large.txt"], line => output.push(line),
+  { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.equal(exitCode, 0);
+  const review = reviewText((JSON.parse(output[0]!) as PanelEnvelope).seats[0]!.outcome);
+  assert.match(review, /changed row/u);
+  assert.doesNotMatch(review, /large row/u);
+});
+
 const reviewText = (outcome: object | undefined) => (outcome as { text?: string }).text ?? JSON.stringify(outcome);
 
 void test("a Codex seat whose model the CLI does not offer is unavailable by name while Sol runs", posix, async context => {
@@ -1816,6 +1864,30 @@ void test("a pool run with a Codex seat never replays a run recorded while that 
   assert.notEqual(now("codex-gpt-6.2-sol", pool), earlier("codex-gpt-6.2-sol", ["pool"]));
   assert.equal(now("sonnet", pool), earlier("sonnet", ["pool"]));
   assert.equal(now("codex-gpt-6.2-sol", { kind: "own" }), earlier("codex-gpt-6.2-sol", []));
+});
+
+void test("a request without --leave-out keeps the fingerprint of earlier releases, and each set of left-out paths has its own", posix, context => {
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: undefined });
+  const fingerprint = (...more: string[]) => {
+    const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo",
+      "--include", "sonnet", ...more]);
+    assert.ok(options !== "help");
+    return requestFingerprint(options, "Focus", undefined, { gateway: undefined, direct: undefined },
+      { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" });
+  };
+  // Printed by commit a201c5ee's command, which had no --leave-out.
+  const earlier = "1efdbc23ff139962c53b0f55be9afc992b21ad1f048d16d18d1a775d224bcee9";
+  assert.equal(fingerprint(), earlier);
+  const both = fingerprint("--leave-out", "b.txt", "--leave-out", "a.txt");
+  assert.equal(both, fingerprint("--leave-out", "a.txt", "--leave-out", "b.txt", "--leave-out", "a.txt"));
+  assert.equal(new Set([earlier, both, fingerprint("--leave-out", "a.txt")]).size, 3);
+  assert.throws(() => fingerprint("--leave-out="), /--leave-out is empty/u);
+  for (const path of ["/fixture/repo/a.txt", "./a.txt", "folder/../a.txt", ".."]) {
+    assert.throws(() => fingerprint("--leave-out", path), /--leave-out takes a path from the repository root/u, path);
+  }
+  assert.throws(() => parseApproachOptions([...approachArgs("brief.md", "approach-leave-out"), "--leave-out", "a.txt"]), /--leave-out/u);
+  assert.throws(() => calibrationPanelIdentity(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--leave-out", "a.txt"]),
+    /Calibration does not take --leave-out/u);
 });
 
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
