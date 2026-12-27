@@ -7,7 +7,7 @@ import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, m
 import { reviewedAtMergeOf, reviewTokensList } from "../src/tracked-work-review-tokens.ts";
 import type { AssignmentClaim } from "../src/tracked-work-attention.ts";
 import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
-import { outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
+import { decodeOutsideEntries, dueOutsideKeys, encodeOutsideEntries, outsideCategories, type OutsideEntries } from "../src/tracked-work-outside-tickets.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { refKey, requestKey, type ItemEvidence } from "../src/tracked-work-state.ts";
 import type { StoredObservation } from "../src/tracked-work-store.ts";
@@ -1002,7 +1002,8 @@ void test("a blocker outside the project counts as closed once a newer read says
     return { ...owner, evidence: { ...owner.evidence, membership: [{ ...read!, confirmed: { ...read!.confirmed!, readAt: iso(minutes) } }] } };
   };
   const elsewhere = (state: string, minutes: number): StatusSetup => ({ others: [holder(state, minutes)] });
-  const answered = (category: WorkflowCategory, minutes: number): StatusSetup => ({ outsideTickets: () => new Map([["CAI-50", answeredAt(minutes, category).get("PER-1")!]]) });
+  const answered = (category: WorkflowCategory, minutes: number): StatusSetup => ({ outsideTickets: () => new Map([["CAI-50", { failure: null,
+    answer: { readAt: iso(minutes), ticket: { issueId: "CAI-50", key: "CAI-50", url: "https://localhost/issue/CAI-50", statusName: category, category } } }]]) });
   const cases: readonly [string, StatusSetup, string][] = [
     ["a newer read shows it closed", elsewhere("done", 1), "in-progress"],
     ["an older read does", elsewhere("done", -1), "Waits for CAI-50"],
@@ -1363,4 +1364,24 @@ void test("the build tokens count a merged pull request that is the only one of 
     assert.equal(encodeTrackedWorkSummary(built).ok, true, name);
   }
   assert.equal(buildTrackedWorkSummary({ ...input, items: [ten] }).numbers?.buildTokens, undefined, "no machine was ever asked");
+});
+
+void test("a blocker reopened in a newer read by issue ID blocks the project under its current key, and pre-change outside entries are due at once", () => {
+  const closedLink = member("CAI-1", "todo", [{ issueRef: ref("CAI-50"), identifier: "CAI-50", category: "completed", stateName: "Done" }]);
+  const reopenedHolder = (() => {
+    const owner = projectHolding("owner", [{ ...member("CAI-50", "doing"), identifier: "OPS-50" }], "later");
+    const [read] = owner.evidence.membership;
+    return { ...owner, evidence: { ...owner.evidence, membership: [{ ...read!, confirmed: { ...read!.confirmed!, readAt: iso(1) } }] } };
+  })();
+  assert.equal(reasonOf([closedLink], { others: [reopenedHolder] }), "Waits for OPS-50");
+  const reopenedOutside: OutsideEntries = new Map([["OLD-50", { failure: null,
+    answer: { readAt: iso(2), ticket: { issueId: "CAI-50", key: "NEW-50", url: "https://localhost/issue/NEW-50", statusName: "In Progress", category: "started" } } }]]);
+  assert.equal(reasonOf([closedLink], { outsideTickets: () => reopenedOutside }), "Waits for NEW-50");
+  const legacy: OutsideEntries = new Map([
+    ["PER-1", { failure: null, answer: { readAt: iso(0), ticket: { issueId: "u1", key: "PER-1", url: "https://localhost/issue/PER-1", statusName: "Todo", category: "unstarted" } } }],
+    ["PER-2", { failure: null, answer: { readAt: iso(0), ticket: { issueId: "u2", key: "PER-2", url: "https://localhost/issue/PER-2", statusName: "Todo", category: "unstarted", blockedBy: [{ issueId: "b1", identifier: "CAI-9", category: "started" }], descriptionWait: "next release" } } }],
+  ]);
+  const roundTripped = decodeOutsideEntries(encodeOutsideEntries(legacy));
+  assert.deepEqual(roundTripped, legacy);
+  assert.deepEqual(dueOutsideKeys(new Set(["PER-1", "PER-2"]), roundTripped, () => false), ["PER-1"], "legacy entry without blockers and descriptionWait is due at once");
 });

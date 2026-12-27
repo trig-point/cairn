@@ -2,6 +2,7 @@ import type { AgentStateMessage } from "@cairn/contract";
 import type { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import type { ApproachCheck, ReviewRound, StoredSnapshot, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LaneDoubt, PullRequestDoubt } from "./tracked-work-ready-waits.ts";
+import { judgeReadiness, type DescriptionWait, type OpenBlockers } from "./tracked-work-readiness.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
 /** Each step with what its answer never looked at. */
@@ -66,10 +67,11 @@ export const BOARD_STOPS = {
   "open-after-finish": { group: "decision", action: "merge-or-close", unread: false },
   "finished-without-merge": { group: "decision", action: "look-at-ticket", unread: false },
   "not-covered": { group: "decision", action: "judge-ticket", unread: false },
+  "waits-for-description": { group: "waits", action: "take-wait-out-of-ticket", unread: false },
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 1;
+export const BOARD_RULES_VERSION = 2;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
@@ -97,7 +99,7 @@ export type BoardInput = Readonly<{
   /** The issue's reference, which stays when the ticket gets a new key. */
   issue: string;
   key: string;
-  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; urgent: boolean; blockedBy: readonly string[] }>>;
+  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; urgent: boolean; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
   /** Every plan task that names the ticket; null when no plan does and its project has none. */
   plan: Read<readonly PlanTask[] | null>;
   /** "sending" is a start on its way, "held" one that nobody confirmed. */
@@ -273,15 +275,28 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     }
   }
 
-  function notStarted({ category, classLabels, urgent, blockedBy }: Extract<BoardInput["ticket"], { value: unknown }>["value"], tasks: readonly PlanTask[] | null): Judged {
+  function notStarted({ category, classLabels, urgent, blockedBy, descriptionWait }: Extract<BoardInput["ticket"], { value: unknown }>["value"], tasks: readonly PlanTask[] | null): Judged {
     if (tasks?.length === 0 && !urgent) return stop("not-in-plan");
     const holds = (tasks ?? []).flatMap(({ hold }) => hold === null ? [] : [hold]);
-    for (const hold of holds) {
-      if (hold === "not-read") continue;
-      return "event" in hold ? stop("waits-for-event", hold) : stop("waits-for-task", hold);
+    const verdict = judgeReadiness({
+      planTasks: holds.filter((hold): hold is Extract<NonNullable<PlanTask["hold"]>, { task: string }> => hold !== "not-read" && "task" in hold),
+      planEvents: holds.flatMap((hold) => hold !== "not-read" && "event" in hold ? [hold.event] : []),
+      earlierTaskUnread: holds.includes("not-read"),
+      descriptionWait,
+      blockers: blockedBy,
+    });
+    if (verdict.kind === "held") {
+      switch (verdict.by) {
+        case "plan-task": return stop("waits-for-task", { task: verdict.task, ticket: verdict.ticket });
+        case "plan-event": return stop("waits-for-event", { event: verdict.event });
+        case "description": return stop("waits-for-description", { wait: verdict.wait });
+        case "blocker": return stop("waits-for-blocker", { blockers: verdict.blockers });
+      }
     }
-    if (holds.length > 0) return stop("earlier-task-not-read");
-    if (blockedBy.length > 0) return stop("waits-for-blocker", { blockers: blockedBy });
+    if (verdict.kind === "not-read") {
+      return verdict.missing === "earlier-task" ? stop("earlier-task-not-read")
+        : stop("tickets-not-read", {}, { doubt: verdict.missing === "description" ? "description-not-read" : "blockers-not-read" });
+    }
     const byHand = tasks?.find(({ noPr }) => noPr);
     if (byHand !== undefined) return stop("no-pull-request-task", { task: byHand.task });
     if (category === "triage") return stop("not-covered", { category });
@@ -358,8 +373,10 @@ const lanesAreNot = (...states: readonly AgentStateMessage["state"][]): Question
 
 /** One hold hides the others of its task, so none may be left. A started or finished ticket shows none although nobody read the earlier tickets. */
 const isNotHeld: Question = (input) => isNotBegun(input) && tasksOf(input)?.every(({ hold }) => hold === null) === true;
-/** A blocker can get a new key, so none may be left. Without labels the ticket is in no tracked project, and nobody read its blockers. */
-const isNotBlocked: Question = (input) => labelsOf(input) !== null && "value" in input.ticket && input.ticket.value.blockedBy.length === 0;
+/** A blocker can get a new key, so none may be left. Absent blockers were not read and clear nothing. */
+const isNotBlocked: Question = (input) => "value" in input.ticket && input.ticket.value.blockedBy !== undefined && input.ticket.value.blockedBy.length === 0;
+/** Null means the description was read with no leading wait; undefined means not read and clears nothing. */
+const isNoDescriptionWait: Question = (input) => "value" in input.ticket && input.ticket.value.descriptionWait === null;
 
 /** The ticket was read with a class, and neither its labels nor its plan say judgment, so no approach check is asked for. */
 const needsNoApproach: Question = (input) => {
@@ -382,7 +399,7 @@ type Line = Readonly<{ isGone: Question; outlivesTicket?: true }>;
  * ended ends its stops too, except those with `outlivesTicket`, whose fact is not about the ticket's work.
  */
 const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>> = {
-  "tickets-not-read": { isGone: ({ ticket }) => "value" in ticket },
+  "tickets-not-read": { isGone: (input) => "value" in input.ticket && (!isNotBegun(input) || (input.ticket.value.blockedBy !== undefined && input.ticket.value.descriptionWait !== undefined)) },
   "plan-not-read": { isGone: ({ plan }) => "value" in plan, outlivesTicket: true },
   "earlier-task-not-read": { isGone: isNotHeld },
   "questions-not-read": { isGone: ({ questions }) => "value" in questions, outlivesTicket: true },
@@ -431,6 +448,7 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "open-after-finish": { isGone: noneOpen },
   "finished-without-merge": { isGone: (input) => (deliveryOf(input)?.merged ?? null) !== null, outlivesTicket: true },
   "not-covered": { isGone: staysUntilTicketEnds },
+  "waits-for-description": { isGone: isNoDescriptionWait },
 };
 /** A later version may no longer have the type of a stored cause, and then it has no line. */
 const lineOf = (type: string): Line | undefined => Object.hasOwn(STOP_IS_GONE, type) ? (STOP_IS_GONE as Readonly<Record<string, Line>>)[type] : undefined;

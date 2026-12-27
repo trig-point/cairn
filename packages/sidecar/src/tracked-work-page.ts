@@ -43,7 +43,7 @@ import { outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type O
 import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
+import { blockerStateReader, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
 import { buildTokensOf } from "./tracked-work-build-tokens.ts";
 import { medianOf, pullKey, reviewedAtMergeOf, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
@@ -297,7 +297,7 @@ export function buildTrackedWorkSummary(input: PageInput): TrackedWorkSummary {
 function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "selection"> & { selection: Exclude<TrackedWorkPage["selection"], { kind: "project" }> }; selected: Selected | undefined }> {
   const { request, evaluatedAt } = input;
   const joined = [...input.asks ?? []].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareText(left.askId, right.askId));
-  const closedSince = closedSinceReader(input.items, input.outsideTickets);
+  const blockerState = blockerStateReader(input.items, input.outsideTickets);
   const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
   const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
@@ -306,11 +306,11 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
-    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems), closedSince);
+    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems), blockerState);
     // The one set of blocked tickets: an open link, or a confirmed open earlier task in the plan.
     const blocked = new Set([...(attention.work?.blocked ?? []).map(({ issueRef }) => refKey(issueRef)), ...plan.tickets.keys()]).size;
     const status = projectStatus({
-      item, evidence, result, assignments: attention.assignments, blocked, plan, needYou, now: evaluatedAt, staleAfterMs, policy: derive, closedSince,
+      item, evidence, result, assignments: attention.assignments, blocked, plan, needYou, now: evaluatedAt, staleAfterMs, policy: derive, blockerState,
       asked: new Set(asked.asks.map(({ issueRef }) => refKey(issueRef))), fleet: input.fleet, hostStarting: input.hostStarting === true, lostAttempts: input.lostAttempts, pullRequestsOf: input.pullRequestsOf,
     });
     return { item, evidence, result, ...asked, status, planned: plan.tickets };
@@ -344,7 +344,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       ...(input.freeLanes === undefined ? {} : { freeLanes: input.freeLanes }),
       ...(numbers === undefined ? {} : { numbers }),
     },
-    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), closedSince),
+    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), blockerState),
   };
 }
 
@@ -731,12 +731,12 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
 /** "No lane" needs a machine that reports, and no connected machine whose list of lanes is missing or old. */
 const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean => fleetReporting === true && !notReporting.some(({ reason }) => ROSTER_NOT_CURRENT.has(reason));
 
-function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, closedSince: ClosedSince): Selected {
+function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState): Selected {
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
-    keelCheck: keelCheck(derived, input, { closedSince, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+    keelCheck: keelCheck(derived, input, { blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
 /** What a plan's ready tickets and their order are read from. */
@@ -826,7 +826,7 @@ function oneLine(failure: string | null): string | null {
 }
 
 /** The keel notes for an item with a keel source, checked against its connection's stale limit; none without a source. */
-function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "closedSince" | "resolved" | "namedElsewhere">): KeelNote[] {
+function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "blockerState" | "resolved" | "namedElsewhere">): KeelNote[] {
   const keel = keelObservation(item, evidence);
   if (keel === undefined) return [];
   const { staleAfterMs } = policyFor(item.projectRef.connectionId);

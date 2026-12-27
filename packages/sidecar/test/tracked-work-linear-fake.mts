@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 type Fields = Record<string, unknown>;
 export type Call = Readonly<{ url: string; init: RequestInit; name: string; query: string; variables: Fields }>;
-type Detail = Readonly<{ history?: readonly Fields[]; relations?: readonly Fields[]; attachments?: readonly string[] }> | "missing";
+type Detail = Readonly<{ description?: string | null; history?: readonly Fields[]; relations?: readonly Fields[]; attachments?: readonly string[] }> | "missing";
 
 /** The project's UUID, which Linear returns where the tracked ref holds the URL slug. */
 export const PROJECT_UUID = "5b0c2d9e-7a41-4f63-9c1e-2d8f4a6b3e70";
@@ -147,8 +147,8 @@ export function fakeLinear(source: Source) {
     }
     const commentsOf = (id: unknown) => source.comments?.[String(id)] ?? [];
     if (name === "IssueComments") return { data: { issue: { comments: page(commentsOf(variables.id), variables.after, nested) } } };
-    const lists = (detail: Detail) => detail === "missing" ? { history: [], relations: [], attachments: [] }
-      : { history: detail.history ?? [], relations: detail.relations ?? [], attachments: (detail.attachments ?? []).map((url) => ({ url })) };
+    const lists = (detail: Detail) => detail === "missing" ? { description: null, history: [], relations: [], attachments: [] }
+      : { description: detail.description ?? null, history: detail.history ?? [], relations: detail.relations ?? [], attachments: (detail.attachments ?? []).map((url) => ({ url })) };
     if (name === "IssueAttachments") return { data: { issue: { attachments: page(lists(detailOf(variables.id)).attachments, variables.after, Number(variables.first)) } } };
     if (name === "IssueHistory") return { data: { issue: { history: page(lists(detailOf(variables.id)).history, variables.after, nested) } } };
     if (name === "IssueBlockers") return { data: { issue: { inverseRelations: page(lists(detailOf(variables.id)).relations, variables.after, nested) } } };
@@ -156,11 +156,11 @@ export function fakeLinear(source: Source) {
     const missing = aliases.find(([, id]) => detailOf(id) === "missing");
     if (missing !== undefined) return { errors: [notFound(missing[0])], data: null };
     return { data: Object.fromEntries(aliases.map(([alias, id]) => {
-      const { history, relations, attachments } = lists(detailOf(id));
+      const { description, history, relations, attachments } = lists(detailOf(id));
       if (name === "IssueLinks") return [alias, { attachments: page(attachments, null, Number(variables.first)) }];
       if (name === "IssueCommentPages") return [alias, { comments: page(commentsOf(id), null, nested) }];
       if (name === "IssuePlacements") return [alias, source.placements?.[String(id)] ?? { trashed: false, project: { id: "8e1f0a3c-2b5d-4c7e-9f60-1a2b3c4d5e6f" } }];
-      return [alias, { history: page(history, null, nested), inverseRelations: page(relations, null, nested) }];
+      return [alias, { description, history: page(history, null, nested), inverseRelations: page(relations, null, nested) }];
     })) };
   };
   const fetchRequest = (url: string, init: RequestInit): Promise<Response> => {

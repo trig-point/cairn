@@ -418,3 +418,40 @@ void test("the facts of a project read each stored row once", (context) => {
   // 60 link rows, 30 pull requests, and one each of project, membership, keel, reviews, ready waits, outside tickets, requirements and items.
   assert.equal(reads.size, 98);
 });
+
+void test("an outside ticket with unread blockers or a pre-change member without descriptionWait reads as tickets-not-read, while a read outside ticket reports its blockers and description wait", (context) => {
+  const run = host(context, { "CAI-1": "unstarted" }, ["CAI-1", "PER-8"]);
+  run.links("CAI-1");
+  run.descriptionWait = undefined;
+  run.poll();
+  assert.equal(nameOf(run.facts("CAI-1")), "tickets-not-read", "pre-change member without descriptionWait is not ready and not earlier-task-not-read");
+  run.descriptionWait = null;
+  run.poll();
+  run.outside("PER-8", "unstarted", false, { blockedBy: undefined, descriptionWait: undefined });
+  assert.equal(nameOf(run.facts("PER-8")), "tickets-not-read", "pre-change outside entry is not taken as no blockers");
+  run.outside("PER-8", "unstarted", false, { blockedBy: [{ issueId: "id-CAI-9", identifier: "CAI-9", category: "started" }], descriptionWait: null });
+  const blocked = boardStep(run.facts("PER-8"), SETTINGS);
+  assert.ok(blocked.kind === "stop");
+  assert.deepEqual([blocked.type, blocked.facts], ["waits-for-blocker", { blockers: ["CAI-9"] }]);
+  run.outside("PER-8", "unstarted", false, { blockedBy: [], descriptionWait: "after deploy" });
+  const described = boardStep(run.facts("PER-8"), SETTINGS);
+  assert.ok(described.kind === "stop");
+  assert.deepEqual([described.type, described.facts, described.action], ["waits-for-description", { wait: "after deploy" }, "take-wait-out-of-ticket"]);
+  run.outside("PER-8", "unstarted", false, { blockedBy: [], descriptionWait: null });
+  run.links("PER-8");
+  assert.equal(nameOf(run.facts("PER-8")), "class-not-read", "read outside entry with no blockers or description wait passes readiness");
+});
+
+void test("a blocker reopened after the ticket read restores waits-for-blocker by issue ID and names the blocker's current key", (context) => {
+  const run = host(context, { "CAI-1": "unstarted" }, ["CAI-1"]);
+  run.blocker = "CAI-8";
+  run.blockerCategory = "completed";
+  run.poll();
+  run.links("CAI-1");
+  assert.equal(nameOf(run.facts("CAI-1")), "start-build");
+  run.now += MINUTE;
+  run.outside("CAI-8", "started", false, { issueId: "id-CAI-8", key: "OPS-8" });
+  const reopened = boardStep(run.facts("CAI-1"), SETTINGS);
+  assert.ok(reopened.kind === "stop");
+  assert.deepEqual([reopened.type, reopened.facts], ["waits-for-blocker", { blockers: ["OPS-8"] }]);
+});
