@@ -17,7 +17,7 @@ import {
 const ACCEPTED_IMAGES = "image/png,image/jpeg";
 
 /** The text that held the last send back. */
-type InputLineControl = Readonly<{ inputLine: InputLineRows | undefined; setInputLine: (next: InputLineRows | undefined) => void }>;
+type InputLineControl = Readonly<{ inputLine: InputLineRows | undefined; setInputLine: (next: InputLineRows | undefined | ((current: InputLineRows | undefined) => InputLineRows | undefined)) => void }>;
 
 interface PromptAttachmentsControl extends InputLineControl {
   readonly attachments: readonly DraftAttachment[];
@@ -42,9 +42,9 @@ function useHeldSendRestore(
   options: Readonly<{ sendStore: HeldSendStore | undefined; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
 ): Readonly<{ hold: (sent: HeldDraft) => void; refused: readonly RefusedSend[] }> & InputLineControl {
   const [inputLine, setInputLineState] = useState(draft.inputLine);
-  const setInputLine = useCallback((next: InputLineRows | undefined): void => {
-    draft.inputLine = next;
-    setInputLineState(next);
+  const setInputLine = useCallback<InputLineControl["setInputLine"]>((next): void => {
+    draft.inputLine = typeof next === "function" ? next(draft.inputLine) : next;
+    setInputLineState(draft.inputLine);
   }, [draft]);
   const [held, setHeldState] = useState(draft.held);
   const setHeld = useCallback((next: readonly HeldDraft[]): void => {
