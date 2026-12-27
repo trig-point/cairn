@@ -66,9 +66,13 @@ function approvalFixture(
 
 function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
-  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME };
+  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME };
   process.env.XDG_STATE_HOME = scratch;
   process.env.XDG_CONFIG_HOME = scratch;
+  // A Claude seat with no sign-in on record is not set up, so the stand-ins get one, not this machine's.
+  process.env.HOME = join(scratch, "signed-in-home");
+  mkdirSync(join(process.env.HOME, ".claude"), { recursive: true });
+  writeFileSync(join(process.env.HOME, ".claude", ".credentials.json"), "{}", { mode: 0o600 });
   process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   delete process.env.CRITIC_BILLING;
   context.after(() => {
@@ -76,6 +80,7 @@ function requestSandbox(context: TestContext) {
     if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
     if (prior.config === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.config;
     if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
+    if (prior.home === undefined) delete process.env.HOME; else process.env.HOME = prior.home;
     rmSync(scratch, { recursive: true, force: true });
   });
   const prompt = join(scratch, "focus.md");

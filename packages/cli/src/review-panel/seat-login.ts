@@ -30,9 +30,13 @@ export function usesLogin(seat: Readonly<{ kind: string }>): boolean {
 }
 
 // Only a confirmed absence is false: a file that cannot be looked at counts as there.
-function present(path: string, absent: readonly string[] = ["ENOENT"]): boolean {
+function mayExist(error: unknown, absent: readonly string[] = ["ENOENT"]): boolean {
+  return !absent.includes((error as NodeJS.ErrnoException).code ?? "");
+}
+
+function present(path: string, absent?: readonly string[]): boolean {
   try { lstatSync(path); return true; }
-  catch (error) { return !absent.includes((error as NodeJS.ErrnoException).code ?? ""); }
+  catch (error) { return mayExist(error, absent); }
 }
 
 function installed(program: string, path: string | undefined): boolean {
@@ -45,7 +49,7 @@ function claudeAccountHas(file: string, keys: readonly string[]): boolean {
   try {
     const account = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     return keys.some(key => Boolean(account[key]));
-  } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  } catch (error) { return mayExist(error); }
 }
 
 /** `signedIn`: a login is there now. `used`: the program's folders show it may have been signed in once. */
@@ -70,6 +74,13 @@ function cliEvidence(program: "codex" | "claude" | "muse", env: NodeJS.ProcessEn
     used: present(config) || present(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "muse")) };
 }
 
+function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): string | undefined {
+  const settings = kind === "direct" ? ["CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"]
+    : ["CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "YO_PROXY_URL", "YO_PROXY_SECRET"];
+  const what = kind === "direct" ? "direct Google" : "review gateway";
+  return settings.every(name => env[name] === undefined) ? `This machine has no ${what} setting` : undefined;
+}
+
 /**
  * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
  * or when that cannot be told. Reads no key and starts no process.
@@ -79,12 +90,7 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] }>, 
   // A Windows host can never run Neon, whatever the config says.
   if (seat.kind === "neon" && neonHostRefusal() !== undefined) return neonHostRefusal();
   if (login.kind === "unreadable") return undefined;
-  if (seat.kind === "gateway" || seat.kind === "direct") {
-    const settings = seat.kind === "direct" ? ["CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"]
-      : ["CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "YO_PROXY_URL", "YO_PROXY_SECRET"];
-    const what = seat.kind === "direct" ? "direct Google" : "review gateway";
-    return settings.every(name => env[name] === undefined) ? `This machine has no ${what} setting` : undefined;
-  }
+  if (seat.kind === "gateway" || seat.kind === "direct") return routeNotSetUp(seat.kind, env);
   if (seat.kind === "neon") {
     if (login.gemini === undefined) return "This machine's config has no Gemini gateway route";
     return installed("agy", env.PATH) ? undefined : "agy is not installed";
