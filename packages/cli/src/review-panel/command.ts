@@ -19,7 +19,7 @@ import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEn
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -33,7 +33,7 @@ type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
 type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];
-type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome; readonly cannotRunHere?: true };
+type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
 type Checkout = { readonly repo: string; readonly headSha: string; readonly treeClean: boolean };
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
@@ -164,7 +164,7 @@ function mapApiResult(result: ReviewSeatResult, pool: ReviewPool): PanelLaunchRe
 export async function launchSeat(seat: Seat, context: SeatContext, options: PanelOptions, routes: ApiRoutes, profile: ReturnType<typeof reviewPanelProfile>, evidenceDirectory?: string,
   operatorRules?: string, login: SeatLoginRoute = {}): Promise<PanelLaunchResult> {
   if (login.refusal !== undefined) {
-    return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal }, ...(login.cannotRunHere && { cannotRunHere: true as const }) };
+    return { timedOut: false, outcome: { status: "unavailable", reason: login.refusal } };
   }
   // The operator's shared rules are left off the personal account on purpose.
   if (seat.kind === "neon") return launchNeonReviewSeat({ ...context, ...(login.geminiRoute && { geminiRoute: login.geminiRoute }) });
@@ -651,7 +651,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const listing = sharedStep("Gateway model list", abort, () => listedGatewayModels(context !== null, options.seats, routes.gateway, signal,
       preparationGate ?? admitPreparation(), words => { unverifiedDrain(); abort.abort(roundStop(words ? `Gateway model list exit unverified: ${words}` : "Gateway model list exit unverified")); }));
     progress();
-    const logins = openSeatLogins(login, context ? options.seats : [], signal);
+    // Decided before any seat starts, so a seat never set up here opens no listener and raises no bar.
+    const notSetUp = new Map(options.seats.map(seat => [seat.id, seatNotSetUp(seat, login, options.codexCommand)]));
+    const logins = openSeatLogins(login, context ? options.seats.filter(seat => notSetUp.get(seat.id) === undefined) : [], signal);
     const pending = new Set(options.seats.map(seat => seat.id));
     const seatStartedOrFailed = (id: string) => {
       if (pending.delete(id) && pending.size === 0) {
@@ -671,7 +673,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       let unverified = false;
       try {
         const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
-        const seatLogin = await logins.for(seat);
+        const absent = notSetUp.get(seat.id);
+        const seatLogin = absent === undefined ? await logins.for(seat) : { refusal: absent };
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = context === null
           ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
@@ -691,9 +694,9 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         unverifiedDrain();
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
-      const { discarded, cannotRunHere, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
-      // A seat this machine can never run stays named and raises no bar.
-      const outcome: PanelSeatResult = { seat: cannotRunHere ? { ...seat, voteWeight: 0 as const } : seat, route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
+      const { discarded, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
+      const absent = notSetUp.get(seat.id) !== undefined;
+      const outcome: PanelSeatResult = { seat: absent ? { ...seat, voteWeight: 0 as const } : seat, ...(absent && { notSetUp: true as const }), route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
       catch { sidecarErrors.push({ seatId: seat.id, reason: "Seat sidecar could not be written" }); }

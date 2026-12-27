@@ -19,7 +19,7 @@ import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/r
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { openSeatLogins } from "../src/review-panel/seat-login.ts";
+import { openSeatLogins, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
@@ -2612,4 +2612,96 @@ void test("a record failure through the seat gate keeps its words after the refu
   assert.equal(round.reason(panel.signal), "Launch refused for seat gemini-4-neon: outcome record failed");
   assert.deepEqual(exit.stopped({ status: "harness_error", reason: exit.reason() }, panel.signal),
     { status: "harness_error", reason: "Launch refused for seat gemini-4-neon: outcome record failed" });
+});
+
+/** An empty home and the settings that point at it, so that nothing this machine has set up is seen. */
+function emptyMachine(context: TestContext, scratch: string) {
+  const names = ["HOME", "CODEX_HOME", "XDG_DATA_HOME", "MUSE_AUTH_PATH", "CLAUDE_CONFIG_DIR", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"];
+  const prior = names.map(name => [name, process.env[name]] as const);
+  context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  for (const name of names) delete process.env[name];
+  process.env.HOME = join(scratch, "home");
+  process.env.CODEX_HOME = join(scratch, "codex-home");
+  for (const path of [process.env.HOME, process.env.CODEX_HOME]) mkdirSync(path, { recursive: true });
+}
+
+void test("a reviewer never set up here is named and raises no bar, and with none at all the round fails", posix, async context => {
+  const { scratch, prompt } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
+  process.env.PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  const round = async (id: string) => {
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture"],
+      line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+    const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+    const absent = envelope.seats.filter(seat => seat.notSetUp);
+    assert.ok(absent.every(seat => seat.voteWeight === 0 && seat.outcome.status === "unavailable"));
+    return { status: envelope.panelStatus, verdicts: envelope.verdictSeatCount,
+      counted: envelope.seats.filter(seat => !seat.notSetUp).map(seat => seat.id), absent: absent.length, seats: envelope.seats.length };
+  };
+  const claude = await round("only-claude");
+  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions"]]);
+  assert.equal(claude.absent, claude.seats - 2);
+  rmSync(join(bin, "claude"));
+  process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
+  const none = await round("no-reviewer");
+  assert.deepEqual([none.status, none.verdicts, none.counted], ["failed", 0, []]);
+});
+
+void test("only a reviewer that is plainly not set up is called so", posix, context => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-not-set-up-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const own: SeatLogin = { kind: "own" };
+  const gemini: SeatLogin = { kind: "own", gemini: {} as NonNullable<CairnConfig["connector"]> };
+  const unreadable: SeatLogin = { kind: "unreadable", reason: "fixture" };
+  type Row = { name: string; kind: "codex" | "sonnet" | "muse" | "neon" | "gateway"; absent: boolean; login?: SeatLogin;
+    programs?: string[]; files?: Record<string, string>; env?: NodeJS.ProcessEnv };
+  const rows: Row[] = [
+    { name: "codex is not installed", kind: "codex", absent: true },
+    { name: "codex was never signed in", kind: "codex", absent: true, programs: ["codex"] },
+    { name: "codex was signed out", kind: "codex", absent: false, programs: ["codex"], files: { "codex/auth.lock": "" } },
+    { name: "codex has sessions and no login", kind: "codex", absent: false, programs: ["codex"], files: { "codex/sessions/one": "" } },
+    { name: "a signed-in codex is off this PATH", kind: "codex", absent: false, files: { "codex/auth.json": "{}" } },
+    { name: "codex has a folder that is not there", kind: "codex", absent: false, programs: ["codex"], env: { CODEX_HOME: join(scratch, "nowhere") } },
+    { name: "claude was never signed in", kind: "sonnet", absent: true, programs: ["claude"], files: { ".claude.json": '{"userID":"x"}' } },
+    { name: "claude was signed out", kind: "sonnet", absent: false, programs: ["claude"], files: { ".claude/projects/one": "" } },
+    { name: "claude has a signed-in account", kind: "sonnet", absent: false, files: { ".claude.json": '{"oauthAccount":{}}' } },
+    { name: "claude's account file cannot be parsed", kind: "sonnet", absent: false, programs: ["claude"], files: { ".claude.json": "{" } },
+    { name: "a pool claude needs no login here", kind: "sonnet", absent: false, programs: ["claude"],
+      login: { kind: "pool", connector: {} as NonNullable<CairnConfig["connector"]> } },
+    { name: "muse is not installed", kind: "muse", absent: true },
+    { name: "muse is below its floor", kind: "muse", absent: false, programs: ["muse"],
+      files: { "bin/.muse-version": "1.0.0\n", ".config/muse/settings.json": "{}" } },
+    { name: "the config has no Gemini gateway", kind: "neon", absent: true, programs: ["agy"] },
+    { name: "agy is not installed", kind: "neon", absent: true, login: gemini },
+    { name: "the Gemini gateway and agy are there", kind: "neon", absent: false, programs: ["agy"], login: gemini },
+    { name: "the config cannot be read", kind: "neon", absent: false, login: unreadable },
+    { name: "the config cannot be read for codex", kind: "codex", absent: false, login: unreadable },
+    { name: "no gateway setting", kind: "gateway", absent: true },
+    { name: "the config cannot be read for a gateway", kind: "gateway", absent: false, login: unreadable },
+    { name: "a gateway set up and down", kind: "gateway", absent: false,
+      env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: join(scratch, "header") } },
+    { name: "one bad gateway setting", kind: "gateway", absent: false, env: { CAIRN_REVIEW_GATEWAY_BASE_URL: "not a url" } },
+  ];
+  for (const [index, row] of rows.entries()) {
+    const home = join(scratch, String(index));
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, "codex"));
+    for (const program of row.programs ?? []) writeFileSync(join(bin, program), "", { mode: 0o700 });
+    for (const [file, body] of Object.entries(row.files ?? {})) {
+      mkdirSync(dirname(join(home, file)), { recursive: true });
+      writeFileSync(join(home, file), body);
+    }
+    const env = { PATH: bin, CODEX_HOME: join(home, "codex"), ...row.env };
+    assert.equal(seatNotSetUp({ kind: row.kind }, row.login ?? own, undefined, env, home) !== undefined, row.absent, row.name);
+  }
 });

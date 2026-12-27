@@ -1,7 +1,9 @@
-import { rmSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
 import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
 import { createCredentialDirectory, credentialOwnerRoot, neonHostRefusal, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
-  type GeminiGatewayRoute, type SeatProviderRoute } from "@cairn/critic-harness";
+  type GeminiGatewayRoute, type ReviewPanelSeat, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 
 /** Which login this machine's config picks for the panel's Claude and Codex seats, and the Gemini seat's gateway. */
@@ -25,6 +27,74 @@ export function usesGemini(seat: Readonly<{ kind: string }>): boolean {
 
 export function usesLogin(seat: Readonly<{ kind: string }>): boolean {
   return usesClaude(seat) || usesCodex(seat) || usesGemini(seat);
+}
+
+// Only a confirmed absence is false: a file that cannot be looked at counts as there.
+function present(path: string, absent: readonly string[] = ["ENOENT"]): boolean {
+  try { lstatSync(path); return true; }
+  catch (error) { return !absent.includes((error as NodeJS.ErrnoException).code ?? ""); }
+}
+
+function installed(program: string, path: string | undefined): boolean {
+  const names = process.platform === "win32" ? [`${program}.exe`, `${program}.cmd`] : [program];
+  return path === undefined || path.split(delimiter).some(directory =>
+    names.some(name => present(join(directory || ".", name), ["ENOENT", "ENOTDIR"])));
+}
+
+function claudeAccountHas(file: string, keys: readonly string[]): boolean {
+  try {
+    const account = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    return keys.some(key => Boolean(account[key]));
+  } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+}
+
+/** `signedIn`: a login is there now. `used`: the program's folders show it may have been signed in once. */
+function cliEvidence(program: "codex" | "claude" | "muse", env: NodeJS.ProcessEnv, home: string): { signedIn: boolean; used: boolean } {
+  if (program === "codex") {
+    const folder = env.CODEX_HOME ?? join(home, ".codex");
+    // A configured folder that is not there may be a mistyped path, so it shows nothing either way.
+    if (env.CODEX_HOME !== undefined && (!isAbsolute(folder) || !present(folder))) return { signedIn: false, used: true };
+    // A sign-out removes auth.json and leaves the lock files and the login log behind.
+    return { signedIn: present(join(folder, "auth.json")),
+      used: ["auth.lock", "auth.json.lock", "log", "sessions", "archived_sessions", "history.jsonl"].some(name => present(join(folder, name))) };
+  }
+  if (program === "claude") {
+    // The keychain is never asked. Claude Code writes .claude.json before any sign-in, so only these keys count.
+    const account = join(home, ".claude.json");
+    return { signedIn: present(join(home, ".claude", ".credentials.json")) || claudeAccountHas(account, ["oauthAccount"]),
+      used: env.CLAUDE_CONFIG_DIR !== undefined || ["projects", "history.jsonl"].some(name => present(join(home, ".claude", name)))
+        || claudeAccountHas(account, ["knownAccounts", "claudeCodeFirstTokenDate", "hasCompletedOnboarding"]) };
+  }
+  const config = join(env.XDG_CONFIG_HOME || join(home, ".config"), "muse");
+  return { signedIn: env.MUSE_AUTH_PATH !== undefined || present(join(config, "auth.json")),
+    used: present(config) || present(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "muse")) };
+}
+
+/**
+ * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
+ * or when that cannot be told. Reads no key and starts no process.
+ */
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] }>, login: SeatLogin, codexCommand?: string,
+  env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
+  // A Windows host can never run Neon, whatever the config says.
+  if (seat.kind === "neon" && neonHostRefusal() !== undefined) return neonHostRefusal();
+  if (login.kind === "unreadable") return undefined;
+  if (seat.kind === "gateway" || seat.kind === "direct") {
+    const settings = seat.kind === "direct" ? ["CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE"]
+      : ["CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE", "YO_PROXY_URL", "YO_PROXY_SECRET"];
+    const what = seat.kind === "direct" ? "direct Google" : "review gateway";
+    return settings.every(name => env[name] === undefined) ? `This machine has no ${what} setting` : undefined;
+  }
+  if (seat.kind === "neon") {
+    if (login.gemini === undefined) return "This machine's config has no Gemini gateway route";
+    return installed("agy", env.PATH) ? undefined : "agy is not installed";
+  }
+  const program = seat.kind === "codex" || seat.kind === "muse" ? seat.kind : "claude";
+  const { signedIn, used } = cliEvidence(program, env, home);
+  if (signedIn) return undefined;
+  if (!(program === "codex" && codexCommand !== undefined) && !installed(program, env.PATH)) return `${program} is not installed`;
+  // A pool seat signs in through the gateway, so this machine's own login says nothing about it.
+  return used || (login.kind === "pool" && program !== "muse") ? undefined : `Nobody has signed in to ${program} on this machine`;
 }
 
 /** The one read of this machine's config that a round makes. */
