@@ -38,7 +38,8 @@ function atWork(message: AgentStateMessage | undefined): Entry["state"] {
   if (message === undefined || message.state === "unknown") return "unknown";
   if (message.state === "running") return "working";
   if (message.state === "question" || message.state === "blocked") return "blocked";
-  if (message.state === "waiting") return undefined;
+  // A live run-and-notify run wakes the agent again, possibly in the middle of the move.
+  if (message.state === "waiting") return message.activeRun === undefined ? undefined : "working";
   const shown = displayedLiveness({ liveness: message.state, hasWorked: message.hasWorked === true, inputReady: message.inputReady === true });
   return shown === "live" ? "working" : shown === "idle" ? undefined : "unknown";
 }

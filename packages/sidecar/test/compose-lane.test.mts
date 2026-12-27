@@ -2557,13 +2557,15 @@ void test("CAI-7412: before a gateway move the host lists the busy agents, and a
   const agy = moveSnapshot("agy-busy", "agy", "blocked", { gemini_route: "gateway" });
   const unnamedSession = moveSnapshot("codex-no-session", "codex", "working", { ...paid, agent_session: null });
   const swapped = moveSnapshot("codex-swapped", "codex", "working", paid);
-  world.control.send(moveList([claude, codex, agy, unnamedSession, swapped, moveSnapshot("codex-gone", "codex", "blocked", paid),
+  world.control.send(moveList([claude, codex, agy, unnamedSession, swapped, moveSnapshot("codex-gone", "codex", "working", paid),
     moveSnapshot("codex-resumed", "codex", "working", paid), moveSnapshot("claude-background", "claude", "idle", { claude_session_status: "shell" }),
-    moveSnapshot("claude-unread", "claude", "idle"), moveSnapshot("codex-own", "codex", "working")]));
+    moveSnapshot("claude-unread", "claude", "idle"), moveSnapshot("codex-own", "codex", "working"),
+    moveSnapshot("claude-on-run", "claude", "idle", { claude_session_status: "idle", active_run: { label: "build", started_at: "2026-12-27T12:00:00.000Z" } })]));
 
-  const before = await askUntil(lane, "busy", result => named(result.busy).includes("claude-background") && named(result.notKnown).includes("claude-unread"));
-  assert.deepEqual(named(before.busy).toSorted(), ["agy-busy", "claude-background", "claude-busy", "codex-busy", "codex-gone",
-    "codex-resumed", "codex-swapped"]);
+  // A screen is read after its list arrives, so the answer is asked for until every agent at work shows.
+  const atWorkNames = ["agy-busy", "claude-background", "claude-busy", "claude-on-run", "codex-busy", "codex-gone", "codex-resumed", "codex-swapped"];
+  const before = await askUntil(lane, "busy", result => atWorkNames.every(name => named(result.busy).includes(name)) && named(result.notKnown).includes("claude-unread"));
+  assert.deepEqual(named(before.busy).toSorted(), atWorkNames);
   // With no conversation yet Cairn shows a start, not work.
   assert.deepEqual(named(before.notKnown).toSorted(), ["claude-unread", "codex-no-session"]);
   const busyCodex = before.busy.find(row => row.name === "codex-busy")!;
@@ -2575,11 +2577,11 @@ void test("CAI-7412: before a gateway move the host lists the busy agents, and a
   world.control.send(moveList([claude, { ...codex, name: "codex-renamed", agent_status: "idle" }, agy, unnamedSession,
     { ...swapped, agent: "claude", agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "codex-swapped-session" } },
     moveSnapshot("codex-resumed", "codex", "idle", { agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "another-session" } }),
-    moveSnapshot("claude-background", "claude", "idle"), moveSnapshot("claude-unread", "claude", "idle")]));
+    moveSnapshot("claude-background", "claude", "idle"), moveSnapshot("claude-unread", "claude", "idle"), moveSnapshot("claude-on-run", "claude", "idle")]));
   const after = await askUntil(lane, "stopped", result => result.agents.some(row => row.name === "codex-gone" && row.reason === "gone"), earlier);
   assert.deepEqual(Object.fromEntries(after.agents.map(row => [row.name, row.reason])), {
     "claude-busy": "turn-cut", "agy-busy": "not-tried", "codex-gone": "gone", "codex-resumed": "restarted", "codex-no-session": "restarted",
-    "codex-swapped": "restarted", "claude-background": "turn-cut", "claude-unread": "turn-cut", "far": "machine-not-known",
+    "codex-swapped": "restarted", "claude-background": "turn-cut", "claude-unread": "turn-cut", "claude-on-run": "turn-cut", "far": "machine-not-known",
   });
 
   world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable" }));
