@@ -1,38 +1,42 @@
-# Cairn
+# Tidewaiter
 
 **All your coding agents, on all your computers, on one page.**
 
-![The Cairn agent list with one agent asking a question and one blocked, on several computers. Sample data.](docs/images/agent-list.png)
+![The Tidewaiter agent list with one agent asking a question and one blocked, on several computers. Sample data.](docs/images/agent-list.png)
 
-One of your agents has a question. It's running on the desktop in the other room, you're on the couch, and it's been sitting there since you got up. Open Cairn on your phone, read the question, type your answer, and it goes back to work.
+One of your agents has a question. It's running on the desktop in the other room, you're on the couch, and it's been sitting there since you got up. Open Tidewaiter on your phone, read the question, type your answer, and it goes back to work.
 
-Cairn puts the Claude Code, Codex, Gemini and Muse agents from your Macs and Windows PCs into one list in the browser. They run in [Herdr](https://herdr.dev), a terminal that keeps them going when you close the window. From your phone you can start Claude Code, Codex or Gemini on any of those computers, answer Claude Code and Codex when they ask, or watch any agent's terminal live and type into it when you'd rather do it yourself. An agent can also send you a question with buttons to tap, and you can answer that one with a photo.
+Tidewaiter puts the Claude Code, Codex, Gemini and Muse agents from your Macs and Windows PCs into one list in the browser. They run in [Herdr](https://herdr.dev), a terminal that keeps them going when you close the window. From your phone you can start Claude Code, Codex or Gemini on any of those computers, answer Claude Code and Codex when they ask, or watch any agent's terminal live and type into it when you'd rather do it yourself. An agent can also send you a question with buttons to tap, and you can answer that one with a photo.
 
 Then another agent says it's done. Is it?
 
-![The Cairn work board with tickets in review and waiting for an answer. Sample data.](docs/images/work-board.png)
+![The Tidewaiter work board with tickets in review and waiting for an answer. Sample data.](docs/images/work-board.png)
 
-Connect Linear and GitHub, and the board helps you find out. It shows which tickets are blocked or waiting for you, and which ones have failing checks while no agent is working on them. For an open pull request it can also show the last review, and whether that review was for this code or for last night's. When it can't read a review, it says so. The reviews come from Cairn's own review history, which you still have to set up by hand.
+That's what the Readiness Ledger is for. For each thing your app should do, it says what was checked, how and when. If nothing was checked, it says that too, and the work behind it waits. Connect Linear and GitHub, and the board shows which tickets are blocked or waiting for you, and which ones have failing checks while no agent is working on them.
 
-It all runs on your own machines. There's no Cairn cloud: you reach it through your own Cloudflare account, and your agents run on your own accounts.
+You can hand over bigger things too. Say what you want, and an agent turns it into a plan and small tickets in your Linear. Several agents build them at the same time, each in its own copy of the code, and when something is unclear they ask you.
 
-It's early, and I built it for one person: me. You need a Cloudflare account and a domain, it runs on macOS and Windows, and things still change a lot. [Here's how to install it](#install-cairn). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
+Every pull request gets read by models from the companies you have a plan with, on your own computer. They vote. What they find gets repaired and checked again, and the agent that wrote the change never reviews it. If Claude is all you have, one Claude model checks what another one built, and Tidewaiter tells you to add a second company when you can.
 
-## Install Cairn
+It all runs on your own machines, with your own accounts. There's no Tidewaiter cloud. One computer with one Claude account is enough to start. For your phone or a second computer you also need a Cloudflare account and a domain.
 
-Start with the [install guide](docs/wiki/onboarding.md), or go straight to the page for your machine: [macOS](docs/wiki/install/macos.md) or [Windows](docs/wiki/install/windows.md). To have your own agent follow it with you, use [Install Cairn with an agent](docs/install-with-an-agent.md). [Day two](docs/wiki/install/day-two.md) covers upgrades, uninstall and revocation.
+I built it for one person: me. It runs on macOS and Windows. [Here's how to install it](#install-tidewaiter). If something breaks or makes no sense, open an issue, and please open one before you send a pull request too.
 
-You need a Cloudflare account with a domain. Install the coding agents you want to run. Cairn supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs Claude Code, Codex, or both on each machine, and Codex if the host is an Intel Mac. The installer and local corpus don't need a GitHub account.
+## Install Tidewaiter
+
+Start with the [install guide](docs/wiki/onboarding.md), or go straight to the page for your machine: [macOS](docs/wiki/install/macos.md) or [Windows](docs/wiki/install/windows.md). To have your own agent follow it with you, use [Install Tidewaiter with an agent](docs/install-with-an-agent.md). [Day two](docs/wiki/install/day-two.md) covers upgrades, uninstall and revocation.
+
+Install the coding agents you want to run. Tidewaiter supports Claude Code, Codex, Gemini (`agy`) and Muse. Setup needs Claude Code, Codex, or both on each machine, and Codex if the host is an Intel Mac. The installer and local corpus don't need a GitHub account. For your phone or a second computer you need a Cloudflare account with a domain.
 
 ## What runs where
 
-Your browser reaches the host through Cloudflare Access. The host stores the corpus in a local folder, and that is the only copy, so [back it up](docs/wiki/install/backup.md). If you add member machines, they read and write the corpus through their Cairn connection to the host. Keep the host awake when you want to connect.
+On the host itself you open the page directly. From your phone or another computer, your browser reaches it through Cloudflare Access. The host stores the corpus in a local folder, and that is the only copy, so [back it up](docs/wiki/install/backup.md). If you add member machines, they read and write the corpus through their Tidewaiter connection to the host. Keep the host awake when you want to connect.
 
 ```mermaid
 flowchart LR
   browser[Phone or computer browser] -- "Cloudflare Access" --> sidecar
   subgraph host[Host]
-    sidecar[Cairn sidecar]
+    sidecar[Tidewaiter sidecar]
     hconn[Connector, herdr and agents]
     corpus[(Local corpus folder)]
   end
@@ -40,7 +44,7 @@ flowchart LR
     mconn[Connector, herdr and agents]
   end
   hconn --> sidecar
-  mconn -- "Cairn connection" --> sidecar
+  mconn -- "Tidewaiter connection" --> sidecar
   hconn -- "Corpus reads and writes" --> corpus
   sidecar -- "Web corpus reader" --> corpus
 ```
@@ -49,7 +53,7 @@ The [architecture page](docs/wiki/architecture.md) goes further into the package
 
 ## Developer setup
 
-This is the official Cairn repository, trig-point/cairn.
+This is the official Tidewaiter repository, trig-point/cairn.
 
 - The spec is in `openspec/changes/cross-machine-control-plane/`: proposal, design, capability specs and task graph. Where the corpus lives is set by `openspec/changes/host-local-corpus-and-split-setup/`, which wins where the two disagree.
 - Agent instructions are in `AGENTS.md`.
@@ -57,7 +61,7 @@ This is the official Cairn repository, trig-point/cairn.
 
 ## Prerequisites
 
-Install these before you clone or run Cairn for development. For a standard install, follow the [installer prerequisites](docs/wiki/onboarding.md#before-you-start).
+Install these before you clone or run Tidewaiter for development. For a standard install, follow the [installer prerequisites](docs/wiki/onboarding.md#before-you-start).
 
 - Git, current release.
 - Node `22.23.4`, which `.nvmrc` pins.
