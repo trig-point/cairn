@@ -66,7 +66,6 @@ async function absent(path: string): Promise<boolean> {
   }
 }
 
-/** Reads a private file of this machine in a state folder; undefined when there is none. */
 export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
   if (await absent(path)) return undefined;
   let cause: unknown = "not a private file";

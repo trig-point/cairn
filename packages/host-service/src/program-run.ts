@@ -10,8 +10,11 @@ export type ProgramStep = Readonly<{
   run(): Promise<void>;
   /** Takes the effect back, also after a break in the middle of `run`. */
   undo(): Promise<void>;
-  /** Once this step is done, the run only goes forward. */
-  noWayBack?: true;
+  /**
+   * Makes this step the point of no return: whether it has ever worked. That is a fact that lasts, so read it from a mark
+   * saved before the new side takes its first write, never from what runs now. A throw means "can't tell".
+   */
+  noWayBack?(): Promise<boolean>;
 }>;
 
 /** "again": the run is still open and its journal says why; the service that runs the program starts it again. */
@@ -50,7 +53,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
     steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, at: step.state === state ? step.at : new Date().toISOString() } : step),
   });
   const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error)));
-  const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
+  const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack !== undefined && journal.steps[index]!.state === "finished");
 
   async function forward(index: number): Promise<Direction> {
     const step = steps[index]!;
@@ -62,9 +65,13 @@ export async function continueProgramRun({ run, steps, environment = process.env
         if (!await step.isDone()) failure = `${step.name} had no effect.`;
       }
     } catch (error) { failure = text(error); }
-    if (failure !== undefined && step.noWayBack === true) {
-      // The step may have worked although it failed, so its effect decides, and "can't tell" never goes back.
-      try { if (await step.isDone()) failure = undefined; } catch (error) {
+    let isPast = pastNoWayBack();
+    if (failure !== undefined && step.noWayBack !== undefined) {
+      // The step may have worked although it failed, now or before a break, and "can't tell" never goes back.
+      try {
+        isPast = await step.noWayBack();
+        if (isPast && await step.isDone()) failure = undefined;
+      } catch (error) {
         await recordFailure(index, "begun", error);
         return "again";
       }
@@ -73,7 +80,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
       await save(mark(index, "finished"));
       return "on";
     }
-    if (pastNoWayBack()) {
+    if (isPast) {
       await recordFailure(index, "begun", failure);
       return "again";
     }

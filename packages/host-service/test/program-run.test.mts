@@ -57,17 +57,17 @@ class Fleet {
     throw new Error(`${step} failed`);
   }
   steps(): ProgramStep[] {
-    const effects: Record<Name, Readonly<{ isDone: () => boolean; run: () => void; undo: () => void; noWayBack?: true }>> = {
+    const effects: Record<Name, Readonly<{ isDone: () => boolean; run: () => void; undo: () => void; noWayBack?: () => boolean }>> = {
       "let-old-start": { isDone: () => true, run: () => undefined, undo: () => { this.#start("old"); } },
       open: { isDone: () => this.allowed !== "old", run: () => { this.allowed = "none"; }, undo: () => { this.allowed = "old"; } },
       "stop-old": { isDone: () => !this.running.has("old"), run: () => { this.running.delete("old"); }, undo: () => undefined },
       copy: { isDone: () => this.copied, run: () => { this.copied = true; }, undo: () => { this.copied = false; } },
-      started: { isDone: () => this.allowed === "new", run: () => { this.allowed = "new"; }, undo: () => { assert.notEqual(this.allowed, "new", "started was undone"); }, noWayBack: true },
+      started: { isDone: () => this.allowed === "new", run: () => { this.allowed = "new"; }, undo: () => { assert.notEqual(this.allowed, "new", "started was undone"); }, noWayBack: () => this.allowed === "new" },
       "start-new": { isDone: () => this.running.has("new"), run: () => { this.#start("new"); }, undo: () => assert.fail("start-new was undone") },
     };
     return STEPS.map((name) => {
       const { isDone, run, undo, noWayBack } = effects[name];
-      return { name, ...(noWayBack === undefined ? {} : { noWayBack }),
+      return { name, ...(noWayBack === undefined ? {} : { noWayBack: async () => { await this.point(); return noWayBack(); } }),
         isDone: async () => { await this.point(); return isDone(); },
         run: async () => { await this.point(); this.#fails(name, "before"); run(); await this.point(); this.#fails(name, "after"); },
         undo: async () => { await this.point(); this.#fails(name, "undo"); undo(); await this.point(); } };
@@ -159,12 +159,29 @@ void test("when it can't tell whether the point of no return was passed, the run
   const unread = () => readable ? Promise.resolve(allowed) : Promise.reject(new Error("host not reached"));
   const steps: ProgramStep[] = [
     { name: "copy", isDone: () => Promise.resolve(true), run: () => assert.fail("copied twice"), undo: () => assert.fail("went back") },
-    { name: "started", noWayBack: true, isDone: unread, run: () => { allowed = true; return Promise.resolve(); }, undo: () => assert.fail("went back") },
+    { name: "started", noWayBack: unread, isDone: unread, run: () => { allowed = true; return Promise.resolve(); }, undo: () => assert.fail("went back") },
   ];
   assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "again");
   assert.partialDeepStrictEqual(await journal(environment), { direction: "forward", end: null });
   assert.partialDeepStrictEqual((await journal(environment)).steps[1], { state: "begun", reason: "host not reached" });
   readable = true;
+  assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "completed");
+});
+
+void test("a step past the point of no return whose effect is gone at the next start never goes back", async (context) => {
+  const environment = await home(context);
+  await openProgramRun({ run: RUN, id: "host-2", steps: ["copy", "started"] }, environment);
+  // The new machine started and took data; the program was cut before "finished", and the machine is down now.
+  const machine = { hasStarted: true, isUp: false, canStart: false };
+  const steps: ProgramStep[] = [
+    { name: "copy", isDone: () => Promise.resolve(true), run: () => assert.fail("copied twice"), undo: () => assert.fail("went back") },
+    { name: "started", isDone: () => Promise.resolve(machine.isUp), undo: () => assert.fail("went back"), noWayBack: () => Promise.resolve(machine.hasStarted),
+      run: () => { if (!machine.canStart) return Promise.reject(new Error("the machine is down")); machine.isUp = true; return Promise.resolve(); } },
+  ];
+  assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "again");
+  assert.partialDeepStrictEqual(await journal(environment), { direction: "forward", end: null });
+  assert.equal((await journal(environment)).steps[1]?.reason, "the machine is down");
+  machine.canStart = true;
   assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "completed");
 });
 
