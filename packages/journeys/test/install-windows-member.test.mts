@@ -32,7 +32,7 @@ async function preparedGuest(context: TestContext, answers: { install?: { code: 
     steps.push("new shell");
     return { code: 0, output: `${JSON.stringify({ path: answers.found ?? home.toUpperCase().replaceAll("/", "\\") + NEW_CLAUDE, version: "2.1.340 (Claude Code)" })}\r\n` };
   };
-  const prepare = () => prepareWindowsGuestAgents(home, pathFile, run, () => { steps.push("stand-in"); return Promise.resolve(true); });
+  const prepare = () => prepareWindowsGuestAgents({ home, agents: ["claude", "codex"], pathFile }, run, () => { steps.push("stand-in"); return Promise.resolve(true); });
   const text = (name: string) => readFile(join(home, name), "utf8").catch(() => undefined);
   return { home, steps, prepare, text };
 }
@@ -48,7 +48,7 @@ void test("a Windows guest gets the newest Claude Code before its stand-in model
   assert.equal(await guest.text(".claude/.credentials.json"), "saved sign-in");
 });
 
-void test("the Windows member's preflight installs Claude Code before its stand-in model, and is not ready without it", async context => {
+void test("a Windows member that chose Codex alone gets its stand-in model and no Claude Code", async context => {
   const directory = await mkdtemp(join(tmpdir(), "windows-member-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const identity = { account: "GUEST\\tester", computer: "guest-member", session: 1, runnerId: 123, accountSid: "S-1-5-21-100-1001" };
@@ -58,7 +58,6 @@ void test("the Windows member's preflight installs Claude Code before its stand-
     import childProcess from "node:child_process";
     import os from "node:os";
     import { EventEmitter } from "node:events";
-    import { existsSync } from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { PassThrough } from "node:stream";
     const home = ${JSON.stringify(directory)}, identity = ${JSON.stringify(identity)};
@@ -67,31 +66,26 @@ void test("the Windows member's preflight installs Claude Code before its stand-
     os.hostname = () => identity.computer;
     childProcess.spawn = (program, args) => {
       const line = [program, ...args].join(" ");
-      let output = "", code = 0;
+      let output = "";
       if (line.includes("PID eq")) output = '"node.exe","1","Console","1","1 K"';
       else if (line.includes("IMAGENAME eq")) output = '"explorer.exe","2","Console","1","1 K"';
       else if (line.includes("/user")) output = '"' + identity.account + '","' + identity.accountSid + '"';
       else if (line.includes("Get-ScheduledTask")) output = JSON.stringify({ tasks: [], services: [], processes: [{ pid: 1, ppid: 0, command: "fixture" }] });
-      else if (line.includes("| iex")) { console.log("install after stand-in: " + existsSync(home + "/.claude/settings.json")); code = Number(process.env.FIXTURE_INSTALL_EXIT); }
-      else if (line.includes("Get-Command claude")) output = JSON.stringify({ path: home.replaceAll("/", "\\\\") + "\\\\.local\\\\bin\\\\claude.exe", version: "2.1.340 (Claude Code)" });
-      else if (!/gh --version|\\/groups|SetEnvironmentVariable|codex login/.test(line)) throw new Error("Unexpected fixture command");
+      else if (!/gh --version|\\/groups|codex login/.test(line)) throw new Error("Unexpected fixture command");
       const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-      queueMicrotask(() => { child.stdout.end(output); child.stderr.end(); setImmediate(() => child.emit("close", code, null)); });
+      queueMicrotask(() => { child.stdout.end(output); child.stderr.end(); setImmediate(() => child.emit("close", 0, null)); });
       return child;
     };
     syncBuiltinESMExports();
   `;
-  for (const [exit, output] of [["1", undefined], ["0", "ready=true\n"]] as const) {
-    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(new URL("../support/install-windows-member.mts", import.meta.url)), "preflight"], {
-      encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, LOCALAPPDATA: directory, COMPUTERNAME: identity.computer, RUNNER_TEMP: directory,
-        RUNNER_WORKSPACE: join(directory, "work", "repository"), GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_STEP_SUMMARY: join(directory, "summary"), GITHUB_OUTPUT: join(directory, `output-${exit}`),
-        GITHUB_PATH: join(directory, "path"), CAIRN_MEMBER_MACHINE: identity.computer, CAIRN_WINDOWS_MEMBER_INPUT: join(directory, "member.json"), FIXTURE_INSTALL_EXIT: exit },
-    });
-    assert.match(result.stdout, /^install after stand-in: false$/mu, result.stderr);
-    const outputs = await readFile(join(directory, `output-${exit}`), "utf8").catch(() => undefined);
-    if (output !== undefined) assert.equal(outputs, output, result.stderr);
-    else { assert.doesNotMatch(outputs ?? "", /^ready=true$/mu); assert.match(await readFile(join(directory, "summary"), "utf8"), /Claude Code install failed in the guest: exit 1/u); }
-  }
+  const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(new URL("../support/install-windows-member.mts", import.meta.url)), "preflight"], {
+    encoding: "utf8", windowsHide: true, env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, LOCALAPPDATA: directory, COMPUTERNAME: identity.computer, RUNNER_TEMP: directory,
+      RUNNER_WORKSPACE: join(directory, "work", "repository"), GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_STEP_SUMMARY: join(directory, "summary"), GITHUB_OUTPUT: join(directory, "output"),
+      GITHUB_PATH: join(directory, "path"), CAIRN_MEMBER_MACHINE: identity.computer, CAIRN_WINDOWS_MEMBER_INPUT: join(directory, "member.json") },
+  });
+  assert.equal(await readFile(join(directory, "output"), "utf8").catch(() => undefined), "ready=true\n", result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /Claude Code/u);
+  assert.match(await readFile(join(directory, ".codex/config.toml"), "utf8"), /127\.0\.0\.1/u);
 });
 
 void test("a Windows guest never goes on with an old Claude Code", async context => {

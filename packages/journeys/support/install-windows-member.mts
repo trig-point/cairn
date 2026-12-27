@@ -361,7 +361,7 @@ async function memberPreflight(): Promise<void> {
   if (await present(controlDirectory())) throw new Error("Windows member attempt already has a work directory");
   const leftovers = await existingInstall();
   if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
-  await prepareWindowsGuestAgents(home, required("GITHUB_PATH"), command, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
+  await prepareWindowsGuestAgents({ home, agents: input.agents, pathFile: required("GITHUB_PATH") }, command, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
 }
 
 async function runMember(key: Buffer): Promise<void> {

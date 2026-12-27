@@ -169,9 +169,9 @@ async function inventory(): Promise<State> {
   await session(inputs);
   await cleanInventory();
   const run = attempt(), owned = ownedRun({ run });
-  const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
+  const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string; agents: string[] } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
-  await prepareWindowsGuestAgents(home, required("GITHUB_PATH"), guestCommand, () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
+  await prepareWindowsGuestAgents({ home, agents: answers.answers.agents, pathFile: required("GITHUB_PATH") }, guestCommand, () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);

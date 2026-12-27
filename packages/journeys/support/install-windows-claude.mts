@@ -17,8 +17,7 @@ const NEW_SHELL = `$env:Path=[Environment]::GetEnvironmentVariable('Path','Machi
 
 export type GuestCommand = (program: string, args: string[], ceiling: number) => Promise<{ code: number | null; output: string }>;
 
-/** Gives a Windows guest its agents. The stand-in comes last, because the installer may write Claude's own settings. */
-export async function prepareWindowsGuestAgents(home: string, pathFile: string, run: GuestCommand, saveCodexKey: () => Promise<boolean>): Promise<void> {
+async function installClaudeCode(home: string, pathFile: string, run: GuestCommand): Promise<void> {
   const step = async (name: string, source: string) => {
     const { code, output } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${source}`], INSTALL_CEILING_MS)
       .catch((error: Error) => { throw new Error(`${name} failed in the guest: ${error.name === "AbortError" ? "timed out" : error.message}`, { cause: error }); });
@@ -35,5 +34,10 @@ export async function prepareWindowsGuestAgents(home: string, pathFile: string, 
   if (found.path.toLowerCase() !== installed.toLowerCase()) throw new Error(`A new shell finds ${found.path} before the installed ${installed}`);
   // The runner started before the PATH changed, so its later steps need the folder too.
   await appendFile(pathFile, `${directory}\n`);
-  await pointAgentsAtStandIn(home, saveCodexKey);
+}
+
+/** Gives a Windows guest the agents it chose. The stand-in comes last, because the installer may write Claude's own settings. */
+export async function prepareWindowsGuestAgents(guest: { home: string; agents: readonly string[]; pathFile: string }, run: GuestCommand, saveCodexKey: () => Promise<boolean>): Promise<void> {
+  if (guest.agents.includes("claude")) await installClaudeCode(guest.home, guest.pathFile, run);
+  await pointAgentsAtStandIn(guest.home, saveCodexKey);
 }

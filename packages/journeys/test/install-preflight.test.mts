@@ -113,7 +113,7 @@ void test("Windows preflight leaves Claude sign-in to the save stage after stand
   const answersFile = join(directory, "answers.json");
   const inputs = join(directory, "replica.json");
   await writeFile(inputs, JSON.stringify({ ...identity, answersFile, cloudflareTokenFile: join(directory, "api") }));
-  await writeFile(answersFile, JSON.stringify({ answers: { role: "host", nodeId: "guest-host", gatewayKinds: [], cloudflare: { domain: "localhost" }, destination: {} } }));
+  await writeFile(answersFile, JSON.stringify({ answers: { role: "host", nodeId: "guest-host", agents: ["claude", "codex"], gatewayKinds: [], cloudflare: { domain: "localhost" }, destination: {} } }));
   const tokenId = randomUUID();
   const preload = `
     import childProcess from "node:child_process";
