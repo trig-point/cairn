@@ -19,7 +19,7 @@ import { admissionRetained, readRevokeEvidence, unavailableRevokeEvidence, type 
 import { browserFailureEvidence, confirmedInstallCommit, herdrCapture, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "./install-run-files.mts";
 import { HANG_CEILING_MS, installStartMarker } from "./processes.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
-import { proveCorpusRestore } from "./install-corpus-restore.mts";
+import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
 import { isSafeAccessCode } from "./install-helper-diagnostic.mts";
 import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery } from "./install-sidecar-swap.mts";
 import { approveMember, hostJoinAddress, memberHandoffKey } from "./install-member.mts";
@@ -509,11 +509,11 @@ async function reinstall(state: State): Promise<void> {
 /** The paired route of the Install check only reinstalls. */
 async function reinstallAndRestoreCorpus(state: State): Promise<void> {
   await reinstall(state);
-  if (state.paired === true) return;
+  const report = async (line: string) => { console.log(line); await appendFile(required("GITHUB_STEP_SUMMARY"), `${line}\n`); };
+  if (state.paired === true) { await report("corpus restore skipped: paired"); return; }
   await timed("reinstall corpus restore", () => proveCorpusRestore({ drivers: harnessRoot, configPath: join(home, ".config", "cairn", "config.json"), environment: { ...process.env, HOME: home },
-    restore: folder => runInstalledCairn(quote(windowsInstalledLauncher(required("LOCALAPPDATA"))), `corpus restore ${quote(folder)}`, HANG_CEILING_MS),
-    setup: () => reinstall(state),
-    report: async line => { console.log(line); await appendFile(required("GITHUB_STEP_SUMMARY"), `${line}\n`); } }));
+    restore: folder => runInstalledCairn(quote(windowsInstalledLauncher(required("LOCALAPPDATA"))), `corpus restore ${quote(folder)}`, RESTORE_CEILING_MS),
+    setup: () => reinstall(state), report }));
 }
 
 async function publishMemberJoin(state: State): Promise<void> {

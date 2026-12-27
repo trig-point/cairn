@@ -8,6 +8,9 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { CorpusClient } from "./corpus-client.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
 
+/** For one run of `cairn corpus restore`, on both systems. */
+export const RESTORE_CEILING_MS = HANG_CEILING_MS;
+
 type Digests = Readonly<Record<string, string>>;
 export type CorpusRestoreRun = Readonly<{
   /** The folder with the driver bundle, which holds the backup and its digests. */
@@ -88,7 +91,8 @@ async function useCorpus(command: Readonly<{ nodePath: string; serverPath: strin
   let errors = "";
   child.stderr.on("data", (chunk: Buffer) => { errors += chunk.toString(); });
   child.once("error", error => { ended.abort(error); });
-  child.stdin.on("error", error => { ended.abort(error); });
+  // A write fails when the server is gone, so `close` has the reason to report.
+  child.stdin.on("error", () => undefined);
   child.once("close", code => { ended.abort(new Error(`it ended with ${String(code)}`)); });
   try {
     const client = new CorpusClient(child, AbortSignal.any([ended.signal, AbortSignal.timeout(HANG_CEILING_MS)]));
@@ -97,7 +101,8 @@ async function useCorpus(command: Readonly<{ nodePath: string; serverPath: strin
     if (!(await client.call("aidb_search", { query: KNOWN.phrase })).includes(KNOWN.path)) throw new Error("a restored document can't be found");
     await client.call("aidb_write", { relative_path: WRITTEN, content: "# Written after the restore\n" });
     if ((await digestFolder(corpus))[`_inbox/${WRITTEN}`] === undefined) throw new Error("a new document wasn't written");
-  } catch (error) {
-    throw new Error(`Corpus server: ${error instanceof Error ? error.message : String(error)} ${errors.trim().slice(-500)}`.trim(), { cause: error });
+  } catch (caught) {
+    const error: unknown = ended.signal.aborted ? ended.signal.reason : caught;
+    throw new Error(`Corpus server: ${error instanceof Error ? error.message : String(error)} ${errors.trim().slice(-500)}`.trim(), { cause: caught });
   } finally { child.kill("SIGKILL"); await closed; }
 }
