@@ -7,6 +7,9 @@ import type { MachineReport } from "./machine-reports.ts";
 /** One machine's update: the command, and the build that same command installs. */
 export type MachineUpdate = Readonly<{ command: string; build: string; needsPassword?: true }>;
 
+/** Why a machine that has an update command cannot be updated from the page now. */
+export type UpdateBlock = "mac-password" | "no-terminal" | "updating";
+
 export type MachineUpdateOptions = Readonly<{
   hostNodeId: string;
   /** The host's own build, and the address its release was stamped with. */

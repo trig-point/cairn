@@ -9,7 +9,7 @@ import { findUpdate, insertUpdate, latestUpdate, latestUpdates, readUpdateOutput
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
-import type { MachineUpdate } from "./update-command.ts";
+import type { MachineUpdate, UpdateBlock } from "./update-command.ts";
 
 export type MachineUpdateOptions = AskRunOptions & Readonly<{
   /** Undefined for a machine with nothing to update to, the host and Linux included. Read at the click. */
@@ -34,8 +34,6 @@ const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine 
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
 
 const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
-
-export type UpdateBlock = "mac-password" | "no-terminal" | "updating";
 
 const view = (run: UpdateRun): MachineUpdateRun => ({ ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
   ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) });

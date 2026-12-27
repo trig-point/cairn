@@ -26,8 +26,7 @@ import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, UplinkActionName } from "@cairn/contract/fleet";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
-import type { MachineUpdate } from "../update-command.ts";
-import type { UpdateBlock } from "../machine-update.ts";
+import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
 import { recognizeEmptyPrompt, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
   NOT_READ,
