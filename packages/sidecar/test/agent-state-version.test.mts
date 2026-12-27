@@ -220,7 +220,7 @@ void test("the approval epoch is visible only to current operator connections", 
 });
 
 void test("every live operator gets the update command, by Access or by the host's passphrase, and no lane or automation does", () => {
-  const status = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update" } as const;
+  const status = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update", updateBuild: "new", updateBlocked: "updating" } as const;
   const operatorAccess = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER, assertion: "signed" };
   const passphrase = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
   const connections = {
@@ -232,8 +232,9 @@ void test("every live operator gets the update command, by Access or by the host
   const received = Object.entries(connections).map(([name, connection]) => {
     const socket = new FrameSocket();
     router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ...connection });
-    return [name, socket.frames.map((frame) => frame.type === "agent.feed.status" && frame.updateCommand)];
+    return [name, socket.frames.map((frame) => frame.type === "agent.feed.status" && [frame.updateCommand, frame.updateBuild, frame.updateBlocked])];
   });
   router.close();
-  assert.deepEqual(Object.fromEntries(received), { access: ["sh update"], passphrase: ["sh update"], expired: [undefined], automation: [undefined], lane: [undefined], unsigned: [undefined] });
+  const [sent, none] = [["sh update", "new", "updating"], [undefined, undefined, undefined]];
+  assert.deepEqual(Object.fromEntries(received), { access: [sent], passphrase: [sent], expired: [none], automation: [none], lane: [none], unsigned: [none] });
 });

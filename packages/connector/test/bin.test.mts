@@ -7,6 +7,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeF
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { writeHostFault } from "@cairn/contract/host-record";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -2186,16 +2187,18 @@ function impostorCommandLine(argumentsList: readonly string[], entrypoint: strin
 }
 
 /** A sidecar that refuses every upgrade as revoked, which is what the far end of a removal looks like. */
-async function revokingSidecar(): Promise<Readonly<{ server: Server; port: number }>> {
+async function revokingSidecar(until: Promise<void>): Promise<Readonly<{ server: Server; port: number }>> {
   const server = createServer((_request, response) => {
     response.writeHead(404).end();
   });
   server.on("upgrade", (_request, socket) => {
     const rejected = socket as unknown as { write(text: string): void; destroy(): void };
-    rejected.write(
-      `HTTP/1.1 403 Forbidden\r\n${FLEET_REFUSAL_HEADER}: ${FLEET_REFUSAL_REVOKED}\r\nConnection: close\r\n\r\n`,
-    );
-    rejected.destroy();
+    void until.then(() => {
+      rejected.write(
+        `HTTP/1.1 403 Forbidden\r\n${FLEET_REFUSAL_HEADER}: ${FLEET_REFUSAL_REVOKED}\r\nConnection: close\r\n\r\n`,
+      );
+      rejected.destroy();
+    });
   });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve());
@@ -2208,8 +2211,9 @@ async function revokingSidecar(): Promise<Readonly<{ server: Server; port: numbe
 }
 
 void test("a revoked connector exits 3 after printing the typed reason", async () => {
-  const { server, port } = await revokingSidecar();
-  const configHome = await mkdtemp(join(tmpdir(), "cairn-connector-revoked-"));
+  const hostFaultReported = Promise.withResolvers<void>();
+  const { server, port } = await revokingSidecar(hostFaultReported.promise);
+  const configHome = await realpath(await mkdtemp(join(tmpdir(), "cairn-connector-revoked-")));
   try {
     await mkdir(join(configHome, "cairn"), { recursive: true });
     const credentialPath = join(configHome, "machine.json");
@@ -2220,18 +2224,26 @@ void test("a revoked connector exits 3 after printing the typed reason", async (
     );
     await writeFile(
       join(configHome, "cairn", "config.json"),
-      JSON.stringify(connectorConfigInput(port, credentialPath, 20, undefined, configHome)),
+      JSON.stringify({ ...connectorConfigInput(port, credentialPath, 20, undefined, configHome), tunnel: { name: "cairn", uplinkHostname: ["uplink", "example", "invalid"].join(".") } }),
       "utf8",
     );
+    const environment = { ...process.env, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: join(configHome, "state") };
+    await writeHostFault("new-host", 3, environment);
 
     const executable = join(packageRoot, "dist", "bin.js");
-    const failure = await runFile("node", [executable], {
-      env: { ...process.env, XDG_CONFIG_HOME: configHome },
+    const running = runFile("node", [executable], {
+      env: environment,
       // Bounded, because a connector that never learns it was revoked dials forever and would
       // otherwise hold this whole test file open rather than failing.
       timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
       windowsHide: true,
-    }).then(
+    });
+    let reported = "";
+    running.child.stderr?.on("data", (chunk) => {
+      reported += String(chunk);
+      if (reported.includes("hasn't taken the report that this machine stopped as host")) hostFaultReported.resolve();
+    });
+    const failure = await running.then(
       () => undefined,
       (error: unknown) => error as { code?: number; signal?: string | null; stderr?: string },
     );
@@ -2252,6 +2264,7 @@ void test("a revoked connector exits 3 after printing the typed reason", async (
       "a diagnostic line carries the UTC time it was written",
     );
   } finally {
+    hostFaultReported.resolve();
     await rm(configHome, { force: true, recursive: true });
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
