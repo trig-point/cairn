@@ -73,6 +73,14 @@ void test("Claude's immediate brief reply still completes with one marker", SOCK
   assert.equal(plane.received.filter(message => message.type === "transcript.read").length, 2);
 }));
 
+void test("Gemini's immediate brief reply completes with one marker and leaves the agent gone", SOCKET_TEST, async () => withPlane({}, async ({ plane, runtime }) => {
+  const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.cleanup, "gone", result.cleanupReason);
+  assert.equal(markers(plane).length, 1);
+  assert.deepEqual(plane.received.filter(message => message.type === "transcript.read").map(message => message.vendor), ["gemini", "gemini"]);
+}));
+
 for (const [name, briefTranscript, reason] of [
   ["unanswered", { items: [] }, "No exact assistant reply"],
   ["unreadable", "error", "Cannot read this agent's reply"],
@@ -235,6 +243,24 @@ for (const [name, options, started] of [
     });
   });
 }
+
+void test("Gemini without a usable sign-in or gateway refuses immediately without starting", SOCKET_TEST, async () => {
+  for (const spawnError of [
+    { code: "validation-failed" as const, message: `The gemini launch route on machine ${INPUT.machine} is unusable: Model gateway unreachable.` },
+    { code: "spawn-failed" as const, daemonCode: "gemini-signed-out", message: `Gemini is not signed in on ${INPUT.machine}; run agy and sign in` },
+    { code: "spawn-failed" as const, daemonCode: "gemini-never-opened", message: `agy was never opened on ${INPUT.machine}; run agy once` },
+    { code: "spawn-failed" as const, daemonCode: "gemini_refused", message: "Model gateway unreachable." },
+  ]) {
+    await withPlane({ spawnError }, async ({ runtime }) => {
+      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.stage, "start");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(result.cleanupReason, "No agent was started.");
+      assert.equal(result.reason, `${INPUT.machine} gemini start: ${spawnError.message}`);
+    });
+  }
+});
 
 const BLOCK_WAIT = INPUT_READING_WAIT_MILLISECONDS;
 const LIMIT_SCREEN = "You've hit your weekly limit · resets Dec 27, 1am (America/New_York)\nWhat do you want to do?\n";

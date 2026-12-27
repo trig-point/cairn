@@ -329,3 +329,66 @@ void test("a configured admitted member missing from the feed cannot be silently
     assert.deepEqual(result.failure, { machine: "member", kind: "unknown", stage: "start", reason: "Machine is missing from the fleet snapshot." });
   } finally { await plane.close(); }
 });
+
+void test("Gemini is checked when reported and the fleet gateway serves Gemini", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "present", codex: "present", gemini: "present" } })] });
+  const checked: string[] = [];
+  try {
+    await writeFile(host.path, JSON.stringify({ ...host.config,
+      modelRelay: { bindHost: "127.0.0.1", port: 8443, gatewayNodeId: REMOTE_NODE, balancers: ["claude", "codex", "gemini"] },
+      sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
+    }), { mode: 0o600 });
+    const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), {
+      checkAgent: (input, environment, ports) => { checked.push(input.kind); return success(input, environment, ports); },
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(checked, ["claude", "codex", "gemini"]);
+    assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex", "gemini"] }]);
+    assert.equal(result.notices, undefined);
+    assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
+  } finally { await plane.close(); }
+});
+
+void test("Gemini reported without a Gemini gateway prints one notice and does not fail", SOCKET, async context => {
+  for (const modelRelay of [undefined, { bindHost: "127.0.0.1", port: 8443, gatewayNodeId: REMOTE_NODE, balancers: ["claude", "codex"] }]) {
+    const host = await hostFixture();
+    context.after(() => rm(host.root, { recursive: true, force: true }));
+    const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { claude: "present", codex: "present", gemini: "present" } })] });
+    const checked: string[] = [];
+    try {
+      await writeFile(host.path, JSON.stringify({ ...host.config,
+        ...(modelRelay === undefined ? {} : { modelRelay }),
+        sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
+      }), { mode: 0o600 });
+      const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), {
+        checkAgent: (input, environment, ports) => { checked.push(input.kind); return success(input, environment, ports); },
+      });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(checked, ["claude", "codex"]);
+      assert.deepEqual(result.machines, [{ nodeId: REMOTE_NODE, kinds: ["claude", "codex"] }]);
+      assert.deepEqual(result.notices, ["Gemini is not set up on the gateway."]);
+      assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
+    } finally { await plane.close(); }
+  }
+});
+
+void test("a Gemini probe failure names the machine, gemini and the failing stage", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { gemini: "present" } })] });
+  try {
+    await writeFile(host.path, JSON.stringify({ ...host.config,
+      modelRelay: { bindHost: "127.0.0.1", port: 8443, gatewayNodeId: REMOTE_NODE, balancers: ["claude", "codex", "gemini"] },
+      sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
+    }), { mode: 0o600 });
+    const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), {
+      checkAgent: input => Promise.resolve({ ...input, name: "test", ok: false, stage: "reply", cleanup: "gone",
+        reason: `${input.machine} gemini reply: Agent exited before replying.`, evidence: [] }),
+    });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.failure, { machine: REMOTE_NODE, kind: "gemini", stage: "reply", reason: "Agent exited before replying." });
+    assert.deepEqual(parseSetupPlaneReport(result, [REMOTE_NODE]), result);
+  } finally { await plane.close(); }
+});

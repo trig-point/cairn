@@ -14,6 +14,7 @@ import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
+import { GEMINI_REFUSED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
 import {
   SpawnAdapterFailure,
   SpawnHandler,
@@ -1369,6 +1370,8 @@ void test("every Gemini gateway refusal reaches the spawn caller as its sentence
       { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" });
     assert.equal(response.type === "error" ? response.message : response.type,
       neverOpened ? `agy was never opened on ${SPAWN_NODE_ID}; run agy once (request=spawn-request-3)` : sentence, reason);
+    assert.equal(response.type === "error" ? response.daemonCode : undefined,
+      neverOpened ? "gemini-never-opened" : GEMINI_REFUSED_FAILURE, reason);
     assert.equal(harness.dispatcher.actions.at(-1), "pane.close", reason);
   }
 });
@@ -1595,6 +1598,23 @@ void test("browser router accepts direct agent.spawn for gemini without reading 
   const spawn = controller.createDispositionTable()["agent.spawn"];
   assert.equal(spawn.kind, "handler");
   await spawn.handle({ type: "agent.spawn", requestId: "web-gemini", nodeId: SPAWN_NODE_ID, name: "neon-web", kind: "gemini", workingDirectory: WORKING_DIRECTORY, parentAgentId: null }, browser);
+  assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
+});
+
+void test("setup router accepts agent.spawn for gemini without reading a managed profile", async (context) => {
+  const harness = spawnHarness();
+  const setupName = "setup-check-0123456789abcdef0123";
+  harness.dispatcher.onDispatch = (action) => { if (action === "agent.start") harness.records.emit(harness.observation({ agent: "agy", name: setupName, interactive_ready: true }, "occurrence-setup-agy")); };
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")) });
+  context.after(() => { controller.close(); consumer.close(); });
+  const replies: ServerMessage[] = [];
+  const setupClient: RouterHandlerContext = { ownerId: "setup-host", inputOrigin: "operator", setupHostCurrent: () => true, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+  controller.openConnection(setupClient);
+  const spawn = controller.createDispositionTable()["agent.spawn"];
+  assert.equal(spawn.kind, "handler");
+  await spawn.handle({ type: "agent.spawn", requestId: "setup-gemini", nodeId: SPAWN_NODE_ID, name: setupName, kind: "gemini", workingDirectory: ".cairn/setup-check", parentAgentId: null, setupCheck: true }, setupClient);
   assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
 });
 

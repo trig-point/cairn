@@ -17,6 +17,7 @@ import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect }
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
+import type { SetupFinalAgent } from "./setup-final-types.ts";
 import { checkLane, LANE_APPROVAL_CHECKER_MISSING, LaneCheckReason, LaneParentFeedUnavailable, LaneParentNotFound, observeManagedGrouping, ticketedManagedLaneName, readLocalFleetAgents, type FleetAgent } from "./managed-lane-start.ts";
 import { confirmedLaneReusable, confirmLanePlacement, lanePlacement, readLanePlacement, replayedLane, requestLanePlacement, type PlacementRequest } from "./lane-placement.ts";
 import { openLaneStartJournal, type SavedLaneStart } from "./lane-start-journal.ts";
@@ -58,7 +59,7 @@ const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
 type SetupTarget = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 
 export async function startSetupPlaneAgent(plane: PlaneConnection,
-  input: { machine: string; name: string; kind: "claude" | "codex"; workingDirectory: string }, signal: AbortSignal,
+  input: { machine: string; name: string; kind: SetupFinalAgent; workingDirectory: string }, signal: AbortSignal,
   inputWaitSignal = (): AbortSignal => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS), promptStallClock: ToolClock = SYSTEM_TOOL_CLOCK): Promise<void> {
   await awaitFeedSnapshot(plane, { feedId: "lane-start-feed", fenceId: "lane-start-fence", nodeId: input.machine, signal });
   const status = plane.history().findLast(message => message.type === "agent.feed.status" && message.nodeId === input.machine);

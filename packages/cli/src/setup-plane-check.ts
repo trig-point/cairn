@@ -11,13 +11,13 @@ import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupPlaneReport, type SetupPlaneProgress } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { checkPlaneAgent, planeAgentCheckName } from "./setup-plane-agent.ts";
 import { hostPlaneCredentialPath, hostPlaneEndpoint, parsePlaneConfigJson } from "./setup-plane-client.ts";
 import { openPlaneConnection, type PlaneEndpoint, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 
-type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[] };
+type SetupEndpoint = PlaneEndpoint & { expectedMachines?: readonly string[]; gatewayServesGemini?: boolean };
 
 type Runtime = {
   loadEndpoint?: typeof loadSetupHostEndpoint;
@@ -44,7 +44,8 @@ async function loadSetupHostEndpoint(environment: NodeJS.ProcessEnv, machine: st
   const credentialPath = hostPlaneCredentialPath(parsed.data);
   const credentialText = await readProtectedText(credentialPath);
   if (credentialText === undefined) throw new Error("Host fleet credential is unreadable.");
-  return { ...hostPlaneEndpoint(parsed.data, configPath, credentialPath, credentialText), expectedMachines };
+  const gatewayServesGemini = parsed.data.modelRelay?.balancers.includes("gemini") === true;
+  return { ...hostPlaneEndpoint(parsed.data, configPath, credentialPath, credentialText), expectedMachines, gatewayServesGemini };
 }
 
 async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnection, machine: string, signal: AbortSignal): Promise<Map<string, AgentFeedStatusMessage>> {
@@ -66,15 +67,30 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
   return statuses;
 }
 
-function installedKinds(status: AgentFeedStatusMessage): { kinds: ("claude" | "codex")[] } | { kind: "claude" | "codex" | "unknown"; reason: string } {
+const GEMINI_NOT_SET_UP = "Gemini is not set up on the gateway.";
+
+type InstalledInventory =
+  | { kinds: SetupFinalAgent[]; geminiNotSetUp: boolean }
+  | { kind: SetupFinalAgent | "unknown"; reason: string };
+
+function gatewayCoversGemini(status: AgentFeedStatusMessage, gatewayServesGemini: boolean | undefined): boolean {
+  if (gatewayServesGemini !== undefined) return gatewayServesGemini;
+  // Without host config in tests, the machine's own route tells whether the gateway serves Gemini.
+  return status.launchRoutes?.gemini !== undefined && status.launchRoutes.gemini.route !== "none";
+}
+
+function installedKinds(status: AgentFeedStatusMessage, gatewayServesGemini: boolean | undefined): InstalledInventory {
   if (status.agentCliPresence === undefined) return { kind: "unknown", reason: "Installed agent presence is unreported." };
-  const kinds: ("claude" | "codex")[] = [];
-  // Connectors report only the agent kinds chosen during setup.
+  const kinds: SetupFinalAgent[] = [];
   for (const kind of ["claude", "codex"] as const) {
-    const presence = status.agentCliPresence[kind];
-    if (presence === "present") kinds.push(kind);
+    if (status.agentCliPresence[kind] === "present") kinds.push(kind);
   }
-  return kinds.length === 0 ? { kind: "unknown", reason: "No installed agent kinds are reported." } : { kinds };
+  let geminiNotSetUp = false;
+  if (status.agentCliPresence.gemini === "present") {
+    if (gatewayCoversGemini(status, gatewayServesGemini)) kinds.push("gemini");
+    else geminiNotSetUp = true;
+  }
+  return kinds.length === 0 ? { kind: "unknown", reason: "No installed agent kinds are reported." } : { kinds, geminiNotSetUp };
 }
 
 function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonNullable<SetupPlaneReport["failure"]> {
@@ -106,7 +122,8 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
   const report: SetupPlaneReport = { version: 1, ok: false, machines: [], results: [] };
   const { only } = runtime;
   let machine = only ?? expected[0] ?? "unknown";
-  let kind: "claude" | "codex" | "unknown" = "unknown";
+  let kind: SetupFinalAgent | "unknown" = "unknown";
+  let geminiNotSetUp = false;
   try {
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
@@ -115,11 +132,12 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
     for (const [nodeId, status] of targetStatuses(statuses, only, [...expected, ...endpoint.expectedMachines ?? []], node => { machine = node; })) {
       machine = nodeId;
       if (status.status !== "feed-available") throw new Error("Machine feed is unavailable.");
-      const inventory = installedKinds(status);
+      const inventory = installedKinds(status, endpoint.gatewayServesGemini);
       if ("reason" in inventory) { kind = inventory.kind; throw new Error(inventory.reason); }
-      const { kinds } = inventory;
-      report.machines.push({ nodeId, kinds });
+      if (inventory.geminiNotSetUp) geminiNotSetUp = true;
+      report.machines.push({ nodeId, kinds: inventory.kinds });
     }
+    if (geminiNotSetUp) report.notices = [GEMINI_NOT_SET_UP];
     for (const target of report.machines) {
       for (const agentKind of target.kinds) {
         machine = target.nodeId; kind = agentKind;

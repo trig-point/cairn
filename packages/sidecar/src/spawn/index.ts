@@ -1501,9 +1501,10 @@ export class SpawnHandler {
 
   private allowsSpawnKind(kind: AgentSpawnMessage["kind"], requester: SpawnRequester): boolean {
     if (!this.#allowedKinds.has(kind)) return false;
-    return kind !== "muse" && kind !== "gemini"
-      ? true
-      : requester.profileException === kind && requester.profile === null;
+    if (kind === "gemini") {
+      return (requester.profileException === "gemini" || requester.profileException === "setup") && requester.profile === null;
+    }
+    return kind !== "muse" ? true : requester.profileException === kind && requester.profile === null;
   }
 
   private launchArgsFor(requester: SpawnRequester): readonly string[] {
@@ -2266,9 +2267,11 @@ export class SpawnHandler {
     const sentence = failure.replace(` (${dispatch})`, "");
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
     this.#onDiagnostic(`Gemini start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
-    return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+    const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
       ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
+    // Setup checks need the code to tell a clean gateway refusal from an open pane.
+    return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GEMINI_REFUSED_FAILURE } : reply;
   }
 
   /** The connector refused before its daemon write, so the pane is empty and the form gets one line. */

@@ -66,6 +66,16 @@ await test("the probe passes only on a good, saved report, and names the failure
   }
 });
 
+await test("the probe prints one line when Gemini is not set up on the gateway", TEST, async context => {
+  const world = await fixture(context);
+  const noticed: SetupPlaneReport = { ...report(), notices: ["Gemini is not set up on the gateway."] };
+  world.runtime.plane = () => Promise.resolve(noticed);
+  const passed = await runSetupPlaneProbe(world.context, world.options, new AbortController().signal);
+  assert.deepEqual(passed, noticed);
+  assert.equal(world.lines.filter(line => line === "Gemini is not set up on the gateway.").length, 1, world.lines.join("\n"));
+  assert.throws(() => parseSetupPlaneReport({ ...report(), notices: [""] }, ["host"]), /Invalid final check output/u);
+});
+
 await test("plane check progress names each wait, updates elapsed time, and stops on pass, error or cancellation", TEST, async context => {
   for (const outcome of ["pass", "error", "cancel"] as const) {
     const world = await fixture(context);

@@ -4,7 +4,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import { setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
-import { AGENT_CLI_START_REFUSAL_CODES, occurrenceLeaseKey } from "@cairn/sidecar";
+import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
+import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent } from "./lane-start.ts";
 
@@ -15,7 +16,7 @@ type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 type KillProgress = { request?: { id: string; fromIndex: number }; accepted: boolean };
 type BriefSubmission = { fromIndex: number; sessionId: string };
-export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: "claude" | "codex"; workingDirectory: string }>;
+export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string }>;
 export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   ok: boolean;
   name: string;
@@ -63,8 +64,12 @@ function spawnedTarget(plane: PlaneConnection, requestId: string | undefined, in
 function refusedStart(plane: PlaneConnection | undefined, requestId: string | undefined, evidence: ServerMessage[]): string | undefined {
   if (requestId === undefined) return undefined;
   const reply = plane?.history().find((message): message is Extract<ServerMessage, { type: "error" }> => message.type === "error"
-    && message.requestId === requestId && message.code === "spawn-failed"
-    && message.daemonCode !== undefined && AGENT_CLI_START_REFUSAL_CODES.has(message.daemonCode));
+    && message.requestId === requestId && (
+      message.code === "validation-failed"
+      || message.code === "machine-not-connected"
+      || (message.code === "spawn-failed" && message.daemonCode !== undefined
+        && (AGENT_CLI_START_REFUSAL_CODES.has(message.daemonCode) || message.daemonCode === GEMINI_REFUSED_FAILURE))
+    ));
   if (reply !== undefined) evidence.push(reply);
   return reply?.message;
 }
@@ -183,7 +188,7 @@ function requireAgentPresent(plane: PlaneConnection, target: Target): void {
   if (plane.history().some(message => message.type === "agent.gone" && sameTarget(message, target))) throw new Error("Agent exited before replying.");
 }
 
-async function readReply(plane: PlaneConnection, target: Target, kind: "claude" | "codex", marker: string,
+async function readReply(plane: PlaneConnection, target: Target, kind: SetupFinalAgent, marker: string,
   signal: AbortSignal, wait: (signal: AbortSignal) => Promise<void>, evidence: ServerMessage[]): Promise<ServerMessage> {
   if (target.sessionId === null) throw new Error("Agent has no session.");
   let lastError: string | undefined;
@@ -333,7 +338,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   let block: ReturnType<typeof watchForBlock> | undefined;
   try {
     signal.throwIfAborted();
-    if (!input.machine.trim() || !["claude", "codex"].includes(input.kind) || !input.workingDirectory.trim()) throw new Error("Machine, kind and working directory are required.");
+    if (!input.machine.trim() || !(SETUP_FINAL_AGENTS as readonly string[]).includes(input.kind) || !input.workingDirectory.trim()) throw new Error("Machine, kind and working directory are required.");
     const endpoint = await runtime.loadEndpoint(environment);
     plane = await (runtime.openPlane ?? openPlaneConnection)(endpoint, signal);
     const connection = plane;
