@@ -330,7 +330,7 @@ void test("the start-up asks read sends the pane ID, returns the list and says i
 	const ask = {id: "ask-1", title: "lane on alpha needs you", machine: "alpha", body: "Asking to sign in", createdAt: "2026-12-23T10:00:00.000Z"};
 	for (const [reply, text, isError] of [
 		[startups({kind: "open", asks: [ask]}), JSON.stringify([ask]), false],
-		[startups({kind: "open", asks: []}), "No start-up or stopped-host ask is open.", false],
+		[startups({kind: "open", asks: []}), "No start-up, stopped-host or gateway ask is open.", false],
 		[startups({kind: "error", code: "not-the-director"}), "[not-the-director] This session is not the named director.", true],
 		[startups({kind: "error", code: "unavailable"}), "[asks-unavailable] The host could not read its asks.", true],
 		[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}, "[host-too-old] Update Cairn on the host to use this tool.", true],

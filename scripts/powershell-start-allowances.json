@@ -39,6 +39,10 @@
     "count": 5,
     "reason": "measured when this guard was added; not reduced yet"
   },
+  "packages/cli/test/corpus-restore.test.mts": {
+    "count": 63,
+    "reason": "four cases run the real corpus init, which reads the Windows file rights of its config and record each time; two of them also use the native move, and every restore protects the corpus folder"
+  },
   "packages/cli/test/corpus-windows.test.mts": {
     "count": 2,
     "reason": "measured when this guard was added; not reduced yet"
