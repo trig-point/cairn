@@ -27,7 +27,7 @@ import {redactSecrets} from "./redact.ts";
 import {resolveAidbRoot} from "./aidb-root.ts";
 import {assertWriteAuthorized} from "./corpus-write-guard.ts";
 import {isTopicCoverageFailureForSlug, loadTopics} from "./corpus.ts";
-import {formatCorpusCoverageFailures, WriteError} from "./errors.ts";
+import {formatCorpusCoverageFailures, WriteError, type WriteErrorCode} from "./errors.ts";
 import {stampProvenance} from "./frontmatter.ts";
 import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {sanitizeRelativePath} from "./sanitize.ts";
@@ -212,7 +212,7 @@ export async function checkTopicText(root: string, docPath: string, topics: read
 
 /** Records why a topic was not written and words it for the live document's answer. */
 async function topicFailureLine(
-	root: string, slug: string, docPath: string, error: unknown, failed: (slug: string, code: string, cause: string) => void,
+	root: string, slug: string, docPath: string, error: unknown, failed: (slug: string, code: WriteErrorCode, cause: string) => void,
 ): Promise<string> {
 	const code = error instanceof WriteError ? error.code : "IO_ERROR";
 	const cause = redactSecrets(error instanceof Error ? error.message : String(error)).text;
@@ -232,7 +232,7 @@ export async function publishDocumentTopics(
 		admission: DirectPublishAdmission;
 		deadline?: WriteDeadline | undefined;
 		published: (slug: string, topic: PublishedTopic) => void;
-		failed: (slug: string, code: string, cause: string) => void;
+		failed: (slug: string, code: WriteErrorCode, cause: string) => void;
 	},
 	warnings: string[],
 ): Promise<void> {
