@@ -656,6 +656,9 @@ importers:
       '@cairn/critic-harness':
         specifier: workspace:*
         version: link:../critic-harness
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
 
   packages/sidecar:
     dependencies:
