@@ -563,7 +563,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: ROLES,
 		title: "Read the directed crews",
 		description: `Returns as JSON the names of the crews the director directs. ${FOR_WHOM} ` +
-			"Only the operator changes the list, on the Operator asks page.",
+			"The operator changes the list on the Operator asks page; the director adds or takes off its own crews with director_crew_set.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
 	registrar.registerTool("paid_agents_read", {
@@ -677,7 +677,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: `Adds or removes a directed crew, the same as cairn director crew. ${FOR_WHOM} ` +
 			"crew is the orchestrator's exact name. Add needs an orchestrator you started, in a repository on the operator's list. " +
 			"Being on the list lets you send commands to the crew and the agents under it, and get copies of the operator's answers to it " +
-			"and ticket notices about its projects. You can take off only a crew that you added.",
+			"and ticket notices about its projects. You can take off only a crew that the director added.",
 		inputSchema: directorCrewToolInputSchema,
 	}, input => changeCrew(options, input));
 	registrar.registerTool("tracked_work_may_start", {

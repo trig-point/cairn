@@ -732,6 +732,19 @@ void test("director_crew_set sends the caller's pane and the crew's name, and a 
 	assert.deepEqual(await call(request), {text: "Crew added.", isError: false});
 	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1),
 		{type: "director.crew.request", paneId: PANE, operation: {action: "add", crew: "crew-orch"}});
+	const connected = sidecar.connections.length;
 	const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await shared.call(request), {text: "[pane-proof-needed] Run `cairn director crew add crew-orch` instead.", isError: true});
+	assert.equal(sidecar.connections.length, connected);
+});
+
+void test("director_crew_set reports a refusal as an error with its reason, and names an add that changed nothing", async context => {
+	for (const [outcome, reason, text] of [
+		["refused", "the operator took this crew off the list", "refused: the operator took this crew off the list"],
+		["done", "already on the list", "already on the list"],
+	] as const) {
+		const sidecar = await host(context, commandPlane({type: ["director", "crew", "result"].join("."), outcome, reason}, []));
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call({name: "director_crew_set", arguments: {crew: "crew-orch", action: "add"}}), {text, isError: outcome === "refused"});
+	}
 });

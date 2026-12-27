@@ -151,9 +151,10 @@ so under the agent's row and in **Set role**, with the time, and you change it t
   tick or untick each one. Changing it needs your Access sign-in.
 - The director runs `cairn director crew add <name>` (MCP tool `director_crew_set`). The crew must be
   one live orchestrator that the director started, with the role **Orchestrator**, in a listed
-  repository. You can still tick any other crew yourself.
+  repository, on a machine that belongs to no other crew. You can still tick any other crew yourself.
 - A crew on the list takes the director's commands, for itself and the agents under it. The director
-  gets copies of your answers to it and ticket notices about its projects.
+  gets copies of your answers to it and ticket notices about its projects. If another agent takes the
+  name, a crew the director added stops counting until the director adds it again or you tick it.
 - The page shows each crew the director added, with who added it and when. **Take off** removes it,
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
