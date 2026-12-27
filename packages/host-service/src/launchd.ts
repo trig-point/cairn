@@ -329,7 +329,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     return loaded ? await unloadWrongAccount(label) : `launchctl bootstrap returned 0 but ${label} is not loaded`;
   }
 
-  /** The start program belongs to the Cairn account, so launchd must never keep a job that runs it as another one. */
+  /** The start program belongs to the Cairn account, so launchd must never keep a job that runs it as another account. */
   async function unloadWrongAccount(label: string): Promise<string | undefined> {
     if (daemon === undefined) return undefined;
     const fields = serviceBlockFields((await printJob(label, teardownDeadline())).stdout);

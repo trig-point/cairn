@@ -50,7 +50,7 @@ export function startFolderName(definition: string): string {
   return createHash("sha256").update(startScript(definition)).update("\0").update(definition).digest("hex").slice(0, 32);
 }
 
-/** Writes the whole folder aside and tries its start program, so the link can only ever name one that works. */
+/** Writes the whole folder aside and tries its start program, so the link can only name one that works. */
 export async function writeStartFolder(root: string, definition: string, runTool: ServiceToolRunner): Promise<string> {
   const name = startFolderName(definition);
   const next = join(root, `.next-${randomUUID()}`);

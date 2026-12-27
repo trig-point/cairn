@@ -381,6 +381,20 @@ void test("an update never ends a process of another account", { skip: process.p
   assert.equal(jobBehind(path), prior.definitions[0]!.text);
 });
 
+void test("a connector update ends one process and leaves Herdr with its terminals running", { skip: process.platform === "win32" }, async context => {
+  const { allowSudo, bootOptions, connector, denySudo, job, jobs, launchd, prior } = await installedConnector(context, true);
+  allowSudo();
+  assert.equal((await createLaunchdServiceManager(bootOptions(true)).register(job("cairn.herdr"))).outcome, "registered");
+  denySudo();
+  const pids = () => ["connector", "herdr"].map(name => jobs.get(`system/cairn.${name}`)!.pid);
+  const [oldConnector, runningHerdr] = pids();
+  const ended: number[] = [];
+  const updating = createLaunchdServiceManager({ ...bootOptions(), endProcess(pid) { ended.push(pid); launchd.endProcess(pid); } });
+  assert.equal((await updating.replace(nextBuild(connector), undefined, { expectedDefinitions: prior.definitions })).outcome, "replaced");
+  assert.deepEqual(ended, [oldConnector]);
+  assert.equal(pids()[1], runningHerdr);
+});
+
 void test("a process number that changes hands before the signal is read again", { skip: process.platform === "win32" }, async context => {
   const { bootOptions, connector, prior, jobs, launchd } = await installedConnector(context, true);
   const options = bootOptions();
