@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -45,7 +45,8 @@ void test("a stopped host reports until the host takes it, stays silent after a 
   const pauses = await run(["not-host", "not-host", undefined], [() => writeHostFault("new", 3, environment), nothing, nothing, nothing, nothing]);
   assert.deepEqual(pauses, [30_000, 5_000, 10_000, 30_000, 30_000]);
   const [first] = sent;
-  assert.partialDeepStrictEqual(first, { state: "stopped", role: "host", machine: "new", number: 3 });
+  const { at } = JSON.parse(await readFile(resolveHostRecordPaths(environment).faultPath, "utf8")) as { at: string };
+  assert.deepEqual(first, { state: "stopped", role: "host", machine: "new", number: 3, at });
   assert.deepEqual(sent, [first, first, first]);
   assert.deepEqual(lines, ["new hasn't taken the report that this machine stopped as host: not-host", "told new that this machine stopped as host"]);
 

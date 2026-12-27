@@ -59,8 +59,13 @@ void test("one case is one ask through repeats, a restart and the operator closi
   assert.deepEqual(open(), []);
 
   alerts().take("old", { ...report, at: "2027-01-17T09:00:00.000Z" });
+  const [earlier] = open();
   alerts().take("old", { ...report, at: "2027-01-18T09:00:00.000Z" });
+  const [latest] = open();
   assert.equal(open().length, 1, "a later stop replaces the earlier ask");
+  assert.notEqual(latest!.id, earlier!.id);
+  alerts().take("old", report);
+  assert.deepEqual(open(), [latest], "a late repeat of an old case closes nothing");
 });
 
 void test("a report this host can't answer for raises nothing", async (context) => {

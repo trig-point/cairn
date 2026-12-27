@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import type { RoleFaultReply, RoleFaultReport } from "@cairn/contract/fleet";
-import type { RoleFaultAsk, RoleFaultAskPost } from "./operator-asks.ts";
+import type { operatorAskDisposition, RoleFaultAsk } from "./operator-asks.ts";
 
 type Options = Readonly<{
   /** This machine's own standing, from its host record. */
   host: Readonly<{ nodeId: string; number: number; since: string }>;
   asks: Readonly<{
-    postRoleFaultAsk: (post: RoleFaultAskPost) => string | undefined;
+    postRoleFaultAsk: ReturnType<typeof operatorAskDisposition>["postRoleFaultAsk"];
     openRoleFaultAsks: () => readonly RoleFaultAsk[];
     withdrawCommandAsk: (id: string) => void;
   }>;
@@ -46,13 +46,14 @@ export class RoleFaultAlerts {
     if (owner === undefined) return { taken: false, reason: "not-saved" };
     const since = new Date(host.since).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
       timeZoneName: "short", timeZone: this.options.timeZone });
-    const refusal = asks.postRoleFaultAsk({ id, machine: sender, owner, title: `${nameOf(sender)} stopped as host`,
+    const posted = asks.postRoleFaultAsk({ id, machine: sender, owner, title: `${nameOf(sender)} stopped as host`,
       body: `${nameOf(host.nodeId)} is host since ${since} (number ${host.number}).` });
-    if (refusal !== undefined) {
-      this.options.onError(new Error(`Stopped host ask not posted: ${refusal}`));
+    if (typeof posted === "object") {
+      this.options.onError(new Error(`Stopped host ask not posted: ${posted.refusal}`));
       return { taken: false, reason: "not-saved" };
     }
-    this.withdraw((ask) => ask.machine === sender && ask.id !== id);
+    // A repeat of an older case must not close the ask of a newer one.
+    if (posted === "posted") this.withdraw((ask) => ask.machine === sender && ask.id !== id);
     return { taken: true };
   }
 

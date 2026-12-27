@@ -334,8 +334,8 @@ type AskDisposition = AskHandler & {
   postStartupAsk(post: StartupAskPost): string | undefined;
   /** An ask the host itself raises, with a command the operator can run. A refusal comes back as words. */
   postCommandAsk(post: CommandAskPost): string | undefined;
-  /** One ask for a case, whatever became of it: an ID already used changes nothing. A refusal comes back as words. */
-  postRoleFaultAsk(post: RoleFaultAskPost): string | undefined;
+  /** One ask for a case, whatever became of it: an ID already used is "known" and changes nothing. */
+  postRoleFaultAsk(post: RoleFaultAskPost): "posted" | "known" | Readonly<{ refusal: string }>;
   openRoleFaultAsks(): RoleFaultAsk[];
   openAskIds(): string[];
   withdrawCommandAsk(id: string): void;
@@ -640,9 +640,11 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     return commandRefusal(post.command, knowsMachine) ?? insertHostAsk(store(), post, post.command === undefined ? {} : { command: post.command });
   }
 
-  function postRoleFaultAsk({ owner, ...post }: RoleFaultAskPost): string | undefined {
-    if (closed) return "Operator asks unavailable";
-    return hasAsk(store(), post.id) ? undefined : insertHostAsk(store(), { ...post, owner: undefined, crew: undefined }, { roleFaultOwner: owner });
+  function postRoleFaultAsk({ owner, ...post }: RoleFaultAskPost): ReturnType<AskDisposition["postRoleFaultAsk"]> {
+    if (closed) return { refusal: "Operator asks unavailable" };
+    if (hasAsk(store(), post.id)) return "known";
+    const refusal = insertHostAsk(store(), { ...post, owner: undefined, crew: undefined }, { roleFaultOwner: owner });
+    return refusal === undefined ? "posted" : { refusal };
   }
 
   function openRoleFaultAsks(): RoleFaultAsk[] {
