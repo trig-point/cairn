@@ -21,7 +21,7 @@ When a pull request's review panel ends, `cairn review-panel` SHALL send the run
 
 ### Requirement: The host counts a review's result
 
-The host SHALL count the result for one commit from the stored answers, by one rule with a version. That rule starts as the one the review scripts use today (`review-weighted-vote.mts`), also for mixed votes and missing reviewers. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The result with the recorded decisions SHALL be the one that counts. The host SHALL decide from its own list whether a run was a quick or a full review, or neither; that list SHALL name the smallest set of voting reviewers for each, also for a machine that can't start all of them. A HOLD for a commit SHALL stay until it is answered, also when a later run on the same commit passes. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. The count SHALL say which changed files were read, and at which commit, and SHALL NOT decide whether a review of an earlier commit still holds. A changed file nobody has read SHALL count as not reviewed, unless it is a text, plan or generated file by the host's own list of paths. The board and the daily report SHALL read this count.
+The host SHALL count the result for one commit from the stored answers, by one rule with a version. A result SHALL need verdicts from two voting reviewers on two different models, each in a session of its own, and from two companies where reviewers of two or more companies are set up. An installation MAY name a reviewer that must be among them. After that the points and the majority SHALL decide as in the review scripts today (`review-weighted-vote.mts`), and a tie SHALL be a HOLD. What is set up SHALL be judged for the whole installation, never for the computer that ran the review. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The result with the recorded decisions SHALL be the one that counts. The host SHALL decide from its own list whether a run was a quick or a full review, or neither; that list SHALL name the smallest set of voting reviewers for each, also for a machine that can't start all of them. A HOLD for a commit SHALL stay until it is answered, also when a later run on the same commit passes. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. The count SHALL say which changed files were read, and at which commit, and SHALL NOT decide whether a review of an earlier commit still holds. A changed file nobody has read SHALL count as not reviewed, unless it is a text, plan or generated file by the host's own list of paths. The board and the daily report SHALL read this count.
 
 #### Scenario: Every reviewer says HOLD
 
@@ -32,6 +32,16 @@ The host SHALL count the result for one commit from the stored answers, by one r
 
 - **WHEN** the orchestrator declines a reviewer's HOLD with a reason
 - **THEN** the answer shows the reviewers' own count, the result with that decision, and the reason
+
+#### Scenario: Only one company is set up
+
+- **WHEN** Claude is the only login of the installation, and two different Claude models say SHIP
+- **THEN** the result is passed, and the answer says that all reviewers came from one company
+
+#### Scenario: A computer without Codex runs the review
+
+- **WHEN** the installation has reviewers of two companies, and a computer without Codex sends verdicts of one company only
+- **THEN** there is no result, and the answer names what is missing
 
 #### Scenario: One chosen reviewer says SHIP
 
@@ -149,7 +159,7 @@ For one repository, pull request, base branch and commit, the host SHALL answer 
 
 ### Requirement: The review a change needs comes from the review service
 
-The ledger SHALL take the review level of the commit (none, quick, full) from the review service and SHALL check that a review of at least that level is stored for it. Only text and plan files need none by rule. "Could not decide" and a missing level SHALL count as full. The answer SHALL show the level and its reasons.
+The ledger SHALL take the review level of the commit (none, quick, full) from the review service and SHALL check that a review of at least that level is stored for it. Only text and plan files need none by rule. "Could not decide" and a missing level SHALL count as full. Where fewer companies are set up than a full review asks for, a verdict from every reviewer that is set up SHALL count as full, with at least two models among them. The answer SHALL show the level and its reasons.
 
 #### Scenario: The level is unknown
 
@@ -172,7 +182,7 @@ Cairn's own GitHub app SHALL set the answer as one check on the exact commit, fo
 
 ### Requirement: Merges wait while the ledger cannot be read
 
-When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge script is what stops there. The merge script SHALL ask the ledger right before it merges, for the exact commit it merges. When the branch's rule on GitHub requires the ledger's check, it SHALL NOT merge without a "may merge". While the host runs, the page SHALL say so in one line.
+When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge command is what stops there. Cairn's merge command SHALL ask the ledger right before it merges, for the exact commit it merges. Where the stops are on, it SHALL merge only with the answer "may merge"; before that it SHALL merge and say what it would have stopped. Where GitHub can require checks, the branch's rule that requires the ledger's check SHALL be what switches the stops on for merges. Where GitHub's plan can't, the operator SHALL switch them on for that repository in Cairn. There the command SHALL NOT merge when the host gives no answer, because it can't tell whether the stops are on. While the host runs, the page SHALL say so in one line.
 
 #### Scenario: The host is down
 
@@ -181,8 +191,8 @@ When the ledger cannot be read, a repository with the required check SHALL NOT g
 
 #### Scenario: An agent merges a cleared commit while the host is down
 
-- **WHEN** a commit has a green ledger check, the host is down and an agent runs the merge script
-- **THEN** the script does not merge and says that the ledger can't be read
+- **WHEN** a commit has a green ledger check, the host is down and an agent runs the merge command
+- **THEN** the command does not merge and says that the ledger can't be read
 
 #### Scenario: The ledger's store cannot be read
 
@@ -244,3 +254,17 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 
 - **WHEN** the daily planted mistake gets the answer "may merge"
 - **THEN** the page shows the miss and the operator is told
+
+### Requirement: The ledger works on one computer with one Claude login
+
+After setup on one computer with one Claude Code login, and without a gateway, Codex, Gemini, Linear or a second machine, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
+
+#### Scenario: The first pull request after setup
+
+- **WHEN** a person with one Claude login opens a pull request, its required checks pass, two different Claude models say SHIP and an agent has recorded the findings
+- **THEN** the answer is "may merge", and it says that all reviewers came from one company
+
+#### Scenario: GitHub can't require a check
+
+- **WHEN** the repository is private, GitHub's plan has no required checks, and the operator has switched the stops on for it in Cairn
+- **THEN** Cairn's merge command doesn't merge without the answer "may merge", and the page says that only this command stops there
