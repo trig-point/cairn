@@ -521,14 +521,14 @@ function resumePayload(kind: "claude" | "codex" | "muse" | "gemini", extra: Read
   return startPayload(kind, { resumeSessionId: kind === "codex" ? THREAD : SESSION, ...extra });
 }
 
-function tupleOf(kind: "claude" | "codex", value: string) {
+function tupleOf(kind: "claude" | "codex" | "muse", value: string) {
   return { agent: kind, source: `herdr:${kind}`, kind: "id", value };
 }
 
 const previousPane = { launchPaneId: "w0:p1", launchTerminalId: "term-old" };
-function keptIdentity(kind: "claude" | "codex", launch: Partial<AgentIdentityRecord> = {}): AgentIdentityRecord {
+function keptIdentity(kind: "claude" | "codex" | "muse", launch: Partial<AgentIdentityRecord> = {}): AgentIdentityRecord {
   return { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: kind,
-    tuple: tupleOf(kind, kind === "claude" ? SESSION : THREAD), ...launch };
+    tuple: tupleOf(kind, kind === "codex" ? THREAD : SESSION), ...launch };
 }
 
 function restoreTarget(cwd: string) {
@@ -1965,6 +1965,10 @@ void test("a muse resume is refused on macOS while its conversation is held or c
   for (const [held, platform, refused] of [[true, "darwin", true], [undefined, "darwin", true], [false, "darwin", false],
     [true, "linux", false], [true, "win32", false]] as const) {
     const harness = await world(t, { platform, museProof: { held: () => Promise.resolve(held), paneRuns: () => Promise.resolve(false) } });
+    await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w1:p1", launchTerminalId: "term-old",
+      launchId: KEPT_ID, launchedAtMs: 1 }), []);
+    const saved = await harness.records();
+    assert.equal(saved.length, 1);
     harness.receive(resumePayload("muse"));
     await harness.replied();
     const reply = harness.reply();
@@ -1976,7 +1980,7 @@ void test("a muse resume is refused on macOS while its conversation is held or c
     assert.equal(reply.outcome, "refused", what);
     assert.match(JSON.stringify(reply), /session-live/u, what);
     assert.equal(harness.daemon.starts.length, 0, what);
-    assert.deepEqual(await harness.records(), [], what);
+    assert.deepEqual(await harness.records(), saved, what);
   }
 });
 

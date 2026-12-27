@@ -572,3 +572,30 @@ void test("forget closes a pane whose Muse has ended, and reads no processes for
     assert.equal(world.writes.includes("pane.process_info"), false);
   }
 });
+
+async function forgetAfterFailedRead(context: test.TestContext, code: string) {
+  const failed: CapturedStep = { reply: { id: "process-info", error: { code, message: code } } };
+  const gone: CapturedStep = { reply: { id: "close", error: { code: "pane_not_found", message: "pane not found" } } };
+  const world = await forgetWorld({
+    "agent.list": [listStepWithAgentPatch({ name: null, agent: "muse" })],
+    "pane.process_info": [failed],
+    "pane.close": [code === "pane_not_found" ? gone : captured.closePane],
+  }, undefined, {}, { platform: "darwin", museProof: { held: () => Promise.resolve(false), paneRuns: () => Promise.resolve(false) } });
+  context.after(world.cleanup);
+  await writeRoster(world.rosterPath, { [`unnamed agent (${captured.paneId})`]: strandedEntry });
+  world.executor.receive(unnamedForgetRequest("forget-muse"), world.link);
+  return { world, reply: await settledReply(world, "forget-muse") };
+}
+
+void test("forget refuses in its own words when the daemon cannot give a Muse pane's processes", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const { world, reply } = await forgetAfterFailedRead(context, "internal_error");
+  assert.equal(reply.outcome, "refused", JSON.stringify(reply));
+  assert.match(JSON.stringify(reply), /Could not check whether Muse is still running/u);
+  assert.equal(world.writes.includes("pane.close"), false);
+});
+
+void test("forget goes on when the Muse pane is gone before its processes are read", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const { world, reply } = await forgetAfterFailedRead(context, "pane_not_found");
+  assert.equal(forgetKind(reply), "record_dropped", JSON.stringify(reply));
+  assert.equal(world.writes.includes("pane.close"), true);
+});
