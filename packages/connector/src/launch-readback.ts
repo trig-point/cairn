@@ -538,7 +538,7 @@ export class LaunchReadback {
         this.#cache.delete(key);
       }
     }
-    return { event: "agent.list", agents };
+    return { ...event, agents };
   }
 
   #read(key: string, target: ReadTarget, shown: ReadLaunch | undefined, previous?: ReadEntry): void {

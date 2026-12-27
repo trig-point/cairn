@@ -636,6 +636,18 @@ void test("pre-start refusals close the empty pane and return their own error", 
   }
 });
 
+void test("a start refused by an open switch says that a switch is already open", async () => {
+  const harness = spawnHarness();
+  harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "source-held", cause: "A switch is already open" } });
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, parentRoster: () => [{ nodeId: SPAWN_NODE_ID, agentId: "parent-agent",
+      name: "parent-orch", parentAgentId: null, role: "orchestrator" }],
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+  const response = await handler.handleClientMessage(spawnMessage(), SPAWN_REQUESTER);
+  assert.equal(response.type, "error");
+  assert.match(response.message, /: A switch is already open \(/u);
+});
+
 void test("a refused start whose pane did not close carries no refusal code", async () => {
   const harness = spawnHarness();
   harness.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "claude-signed-out" } });

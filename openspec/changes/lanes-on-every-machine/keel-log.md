@@ -87,4 +87,6 @@
 - 2026-12-27 | 12.96 | added | bug | the list showed no mark between a switch and the next turn
 - 2026-12-27 | 12.87 | dependency | bug | a switch into bypass has to show its mark in the list
 - 2026-12-27 | 12.97 | added | bug | an audit counted one machine of five, because no brief said there were more
-- 2026-12-26 | 12.98 | added | operator | A coding lane starts without the skills its machine's settings name outside listed repositories
+- 2026-12-27 | 12.98 | added | split | The host's part of the saved permission switch, without the lane's place, is its own pull request, ahead of 12.87.
+- 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.98.
+- 2026-12-26 | 12.99 | added | operator | A coding lane starts without the skills its machine's settings name outside listed repositories

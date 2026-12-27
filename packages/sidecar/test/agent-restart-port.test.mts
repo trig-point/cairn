@@ -29,7 +29,7 @@ const CALLER: AuthorityCaller = { sessionKey: { nodeId: NODE_ID, sessionId: SESS
 function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; claimLease?: boolean; waitForFence?: boolean; clock?: () => number; offersPaidModel?: true }> = {}) {
   const sentFrames: ConnectorActionRequestFrame[] = [];
   const firstFrame = Promise.withResolvers<ConnectorActionRequestFrame>();
-  const actionLeg = { nodeId: NODE_ID, credentialGeneration: 1, socket: {
+  const actionLeg = { nodeId: NODE_ID, credentialGeneration: 1, terminals: true as const, boundPrompt: true as const, socket: {
     isOpen: () => true,
     send: (serialized: string) => {
       const frame = JSON.parse(serialized) as ConnectorActionRequestFrame;
@@ -45,7 +45,7 @@ function world(options: Readonly<{ capabilities?: readonly UplinkActionName[]; c
     initialTransitAllowanceMs: 1_000,
     maxPendingActions: 8,
   });
-  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list",
+  dispatcher.controlAdmitted(actionLeg, ["pane.occupancy", "pane.read", "pane.input", "pane.keys", "agent.prompt", "agent.start", "agent.sessions.list", "agent.switch",
     ...(options.offersPaidModel === true ? ["agent.paid-model.read" as const] : [])]);
   const startsAsked: unknown[] = [];
   const authority = new MachineAuthorityRegistry({
@@ -299,4 +299,35 @@ void test("the paid model question passes on its machine's answer, and is unread
     target.reply(frame, reply);
     assert.deepEqual(await read, expected);
   }
+});
+
+void test("a switch's end goes out as the operator's own act, and its wrap-up prompt reports what became of it", async () => {
+  const rig = world();
+  const at = { paneId: PANE, terminalId: "terminal", sessionId: "session" };
+  const leg = rig.port.connection(NODE_ID)!;
+  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", leg);
+  const prompt = await rig.firstFrame;
+  // What the machine must find, so that it refuses to type over anything else.
+  assert.partialDeepStrictEqual(prompt.payload,
+    { verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId: "session", terminalId: "terminal" } });
+  rig.reply(prompt, { outcome: "ok", result: { accepted: true, submission: "held" } });
+  assert.deepEqual(await prompted, { kind: "done", submission: "held" });
+  const saved = { id: "switch", permissionMode: "bypass", state: "waiting" } as const;
+  const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" }, leg);
+  assert.equal(rig.sentFrames.length, 2, "the end was sent");
+  rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
+  assert.deepEqual(await ended, { kind: "done", switch: saved });
+  const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at, leg);
+  const keys = await nextFrame(rig, 3);
+  assert.partialDeepStrictEqual(keys, { action: "pane.keys", payload: { expectedTerminalId: "terminal" } });
+  rig.reply(keys, { outcome: "refused", reason: { code: "not-found" } });
+  assert.deepEqual(await escaped, { kind: "refused", code: "not-found" });
+  // A write meant for another connection is not sent over the current one.
+  assert.deepEqual(await rig.port.switchStep(NODE_ID, CALLER, { step: "cancel", switchId: "switch" }, {}),
+    { kind: "refused", code: "stale-daemon-generation" });
+  assert.equal(rig.sentFrames.length, 3);
+  for (const write of [rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", {}), rig.port.escapeQuestion(NODE_ID, CALLER, at, {})]) {
+    assert.deepEqual(await write, { kind: "refused", code: "stale-daemon-generation" });
+  }
+  assert.equal(rig.sentFrames.length, 3);
 });

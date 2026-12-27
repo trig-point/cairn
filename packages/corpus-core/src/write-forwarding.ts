@@ -81,7 +81,13 @@ export function updateSuccessText(result: {
 	return prependTopicWarning(result.topicWarning, successText);
 }
 
-export function topicProposalSuccessText(result: {stagedRelativePath: string; bytesWritten: number; promotesTo: string}): string {
+export function topicProposalSuccessText(result: {
+	stagedRelativePath: string; bytesWritten: number; promotesTo: string; contentSha256: string; topicWarning?: string | undefined;
+}): string {
+	if (result.stagedRelativePath === result.promotesTo) {
+		const warning = result.topicWarning === undefined ? "" : `${result.topicWarning}\n\n`;
+		return `${warning}Published topic to ${result.promotesTo} (${result.bytesWritten} bytes). sha256=${result.contentSha256}.`;
+	}
 	return (
 		`Staged new-topic proposal to ${result.stagedRelativePath} (${result.bytesWritten} bytes). ` +
 		`Promote it in the Inbox to mint ${result.promotesTo} (or discard).`

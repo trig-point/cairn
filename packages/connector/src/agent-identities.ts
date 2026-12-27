@@ -528,11 +528,20 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   hadRecord: boolean): SaveSwitchOutcome | readonly [string, StoredRecord] {
   const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
   if (same?.switch !== undefined) return { kind: "saved", switch: same.switch };
+  // The start after the end would be refused over another switch's pane, so this one is not saved.
+  const { herdrSession, switch: { home } } = candidate;
+  if ([...records.values()].some((record) => record.herdrSession === herdrSession && record.switch !== undefined
+    && switchOpen(record.switch) && record.switch.home.paneId === home.paneId)) return { kind: "another-open" };
   const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
   if (owners.length > 1) return { kind: "session-held-twice" };
   const [owner] = owners;
   if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
   return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
+}
+
+/** Not yet over: a stopped one still holds its pane and conversation until a person decides. */
+export function switchOpen(saved: SavedSwitch): boolean {
+  return saved.state === "waiting" || saved.state === "starting" || saved.state === "stopped";
 }
 
 /** While a start may run, or a sent end may still stop the agent, the switch cannot be taken back. */

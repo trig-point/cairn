@@ -47,7 +47,6 @@ import {readFile, unlink} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {retryWindowsFileReplace} from "@cairn/contract/config-writer";
 import {
-	CORPUS_WRITE_LOCK_BUSY_TIMEOUT_MS,
 	CorpusWriteLockError,
 	frontmatterYamlErrors,
 	parseFrontmatterYaml,
@@ -65,7 +64,7 @@ import {runInboxPromotion} from "./inbox-promotion-queue.ts";
 import {MAX_CONTENT_BYTES, sanitizeRelativePath} from "./sanitize.ts";
 import {scanForSecrets} from "./secret-scan.ts";
 import {auditLog, type StageResult} from "./stage.ts";
-import {assertTimeLeft, publishRetryWait, publishToLive, type PublishOptions, type WriteDeadline} from "./stage-live.ts";
+import {assertTimeLeft, publishRetryWait, publishToLive, type PublishOptions, type WriteDeadline, lockWaitWithin} from "./stage-live.ts";
 import {CONVENTION_VERSION, SERVER_VERSION} from "./write.ts";
 
 /** What the child keeps after its last step to write the reply line and the audit line. */
@@ -370,7 +369,7 @@ async function performCreateHandoff(req: CreateHandoffRequest, now: Date): Promi
 	// CAI-278: ownership starts HERE, before the INDEX read, and ends after `commitChain` commits or
 	// rolls back. Taking it any later leaves the read that decides the relink outside the section,
 	// which is where the lost update begins. INDEX is named because two callers collide on it.
-	const lockWaitMs = chainLockWait(req.deadline);
+	const lockWaitMs = lockWaitWithin(req.deadline, REPLY_MARGIN_MS);
 	try {
 		return await withHandoffChainLock(
 			cleanRel,
@@ -384,13 +383,6 @@ async function performCreateHandoff(req: CreateHandoffRequest, now: Date): Promi
 		}
 		throw error;
 	}
-}
-
-/** The lock wait the deadline allows, or undefined when the usual wait fits. A zero wait still takes a free lock. */
-function chainLockWait(deadline: WriteDeadline | undefined): number | undefined {
-	if (deadline === undefined) return undefined;
-	const allowed = Math.max(0, Math.floor(deadline.remainingMs() - REPLY_MARGIN_MS));
-	return allowed >= CORPUS_WRITE_LOCK_BUSY_TIMEOUT_MS ? undefined : allowed;
 }
 
 /** A forward retry may not sleep into the time rollback needs. */
