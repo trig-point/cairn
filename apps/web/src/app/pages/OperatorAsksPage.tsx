@@ -246,7 +246,7 @@ function CrewRules({ director, submit, pending }: {
       </li>)}
     </ul>}
     <p className="m-0"><strong>Director may add crews from</strong></p>
-    <p className="m-0 text-sm">A listed crew takes the director’s commands and sends it copies of your answers and ticket notices.</p>
+    <p className="m-0 text-sm">Listed crews take the director’s commands and share your answers and ticket notices.</p>
     {crewRepositories.length === 0 && <p className="m-0">No repositories</p>}
     <ul aria-label="Crew repositories" className="m-0 grid max-h-48 list-none gap-2 overflow-y-auto p-0">
       {repositories.map(repository => <li key={repository}>

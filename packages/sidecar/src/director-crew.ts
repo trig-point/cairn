@@ -2,17 +2,11 @@ import { normalizeRepositoryKey } from "@cairn/contract";
 import type { CrewChange, CrewHolders, DirectorCrewStore } from "./directed-crews.ts";
 import { agentRefs } from "./director-role.ts";
 import type { FeedConsumer } from "./feed/index.ts";
-import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
+import { checkNamedDirector, DIRECTOR_REFUSALS } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { toGroupable, type SenderIdentityStore } from "./sender-identity.ts";
 
-const REFUSALS: Readonly<Record<DirectorRefusal, string>> = {
-  "not-signed-in-as-lane": "only an agent can do this",
-  "pane-not-found": "your pane does not hold exactly one agent",
-  "no-director-named": "no director is named on the Operator asks page",
-  "not-the-director": "only the director named on the Operator asks page can do this",
-};
 const TICK = "the operator can still tick the crew";
 
 type Options = Readonly<{
@@ -58,7 +52,7 @@ export function directorCrewDisposition(options: Options): RouterDispositionTabl
 
   function change(context: RouterHandlerContext, paneId: string, action: "add" | "remove", name: string): CrewChange {
     const director = checkNamedDirector(context, paneId, options);
-    if ("refused" in director) return refused(REFUSALS[director.refused]);
+    if ("refused" in director) return refused(DIRECTOR_REFUSALS[director.refused]);
     const store = options.asks.directorCrews();
     if (store === undefined) return refused("the crew list is unavailable");
     return action === "add" ? add(store, name, director.name, director.ref.node) : store.remove(name);
