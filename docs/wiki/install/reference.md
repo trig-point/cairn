@@ -268,14 +268,15 @@ reached, so spawn one agent of each kind to check.
 
 ### Gemini on the gateway
 
-Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
+Gemini on the gateway serves your Gemini (`agy`) agents and small apps. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
 refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
 keeps the route it began on. No default includes Gemini.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
-or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
+or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then sign in with a Google account in Settings, or add a
+Gemini API key on the gateway machine with `cairn model-gateway login gemini`. The gateway takes one of
+the two, not both. Kinds that are already running stay as they are. Upgrades keep it.
 
 To see quotas and settings on the balancer's own page, run this on the gateway machine:
 

@@ -11,7 +11,7 @@ import {
 } from "../../../shared/chromeFormat.js";
 import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../shared/railWidth.js";
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
-import { driftedMachines } from "../../../shared/fleet/harness.ts";
+import { driftedMachines, type DriftBadge } from "../../../shared/fleet/harness.ts";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
 import { fleetGroupExpansionId, groupAgents } from "../rollup.js";
 import {
@@ -748,7 +748,7 @@ function getFeedDescription(machineFeed: MachineFeed): string {
 function renderFeedFoot(
   machineFeeds: readonly MachineFeed[],
   band: RailWidthBand,
-  drifted: ReadonlyMap<string, string>,
+  drifted: ReadonlyMap<string, DriftBadge>,
 ): React.JSX.Element | null {
   // The bottom strip already shows healthy machines, including idle ones.
   const feedsToShow = machineFeeds.filter((machineFeed) => (
@@ -762,13 +762,11 @@ function renderFeedFoot(
     <footer className="fleet-rail__foot" aria-label="Machine feeds">
       {feedsToShow.map((machineFeed) => {
         const remedy = machineRemedyInstruction(machineFeed);
-        const driftSummary = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
+        const badge = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
         return (
           <p className="fleet-rail__foot-line" key={machineFeed.machine}>
-            <span title={driftSummary ?? machineFeed.reason}>
-              {machineFeed.machineName ?? machineFeed.machine}: {driftSummary !== undefined
-                ? "software out of date"
-                : getFeedDescription(machineFeed)}
+            <span title={badge?.summary ?? machineFeed.reason}>
+              {machineFeed.machineName ?? machineFeed.machine}: {badge?.headline ?? getFeedDescription(machineFeed)}
               {machineFeed.feed !== "live"
                   && machineFeed.unavailable !== "never-connected"
                   && band !== "narrow"
