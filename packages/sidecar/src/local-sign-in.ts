@@ -13,6 +13,8 @@ import { bearerMatches, readSettingsJson, replySettings } from "./settings-http.
 
 export const LOCAL_SIGN_IN_CODE_MS = 60_000;
 export const LOCAL_SIGN_IN_IDLE_MS = 30 * 24 * 60 * 60 * 1_000;
+/** A use is written down this often at most; a crash loses no more than this of the 30 days. */
+export const LOCAL_SIGN_IN_USE_SAVE_MS = 60 * 60 * 1_000;
 
 type Stored = { ownerId: string; tokenHash: string; createdAt: number; usedAt: number };
 
@@ -24,7 +26,7 @@ function isStored(value: unknown): value is Stored {
 
 export type LocalSignIn = Readonly<{ ownerId: string; operatorAccess: VerifiedOperatorAccess; revoked: AbortSignal }>;
 
-export type LocalSignInOptions = Readonly<{ path: string; now?: () => number; timer?: FenceReadinessTimer; onDiagnostic?: (message: string) => void }>;
+export type LocalSignInOptions = Readonly<{ path: string; now?: () => number; timer?: FenceReadinessTimer; write?: (path: string, text: string) => Promise<void>; onDiagnostic?: (message: string) => void }>;
 
 export type LocalSignIns = Readonly<{
   find(token: string): LocalSignIn | undefined;
@@ -65,18 +67,20 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   authToken: SecretValue | undefined;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
+  /** Tries again to take localhost; resolves to why not. */
+  claim: () => Promise<string | undefined>;
 }>): Promise<LocalSignIns> {
   const now = options.now ?? Date.now;
   const report = (message: string): void => options.onDiagnostic?.(message);
   const stored = await readStored(options.path);
   if (stored.unreadable !== undefined) report(stored.unreadable);
   const codes = new Map<string, number>();
-  const live = new Map<string, { record: Stored; ended: AbortController; signIn: LocalSignIn }>();
+  const live = new Map<string, { record: Stored; savedUsedAt: number; ended: AbortController; signIn: LocalSignIn }>();
   let writing = Promise.resolve();
 
   const failed = (error: unknown): void => report(`A sign-in change was not saved: ${String(error)}`);
   const save = (): Promise<void> => {
-    const write = writing.then(() => writeOwnerOnly(options.path,
+    const write = writing.then(() => (options.write ?? writeOwnerOnly)(options.path,
       `${JSON.stringify({ version: 1, signIns: [...live.values()].map(entry => entry.record) })}\n`));
     writing = write.catch((error: unknown) => report(`The sign-in file could not be written: ${String(error)}`));
     return write;
@@ -89,7 +93,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       get expiresAt() { return ended.signal.aborted ? 0 : record.usedAt + LOCAL_SIGN_IN_IDLE_MS; },
     };
     const signIn = { ownerId: record.ownerId, operatorAccess, revoked: ended.signal };
-    live.set(record.tokenHash, { record, ended, signIn });
+    live.set(record.tokenHash, { record, savedUsedAt: record.usedAt, ended, signIn });
     // An idle sign-in ends on time, also for an open page that asks for nothing.
     const arm = (): void => {
       const stop = (options.timer ?? unrefTimer)(() => {
@@ -120,8 +124,15 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   };
   const use = (token: string): void => {
     if (find(token) === undefined) return;
-    live.get(digest(token))!.record.usedAt = now();
-    void save().catch(failed);
+    const entry = live.get(digest(token))!;
+    entry.record.usedAt = now();
+    const saved = entry.savedUsedAt;
+    if (entry.record.usedAt - saved < LOCAL_SIGN_IN_USE_SAVE_MS) return;
+    entry.savedUsedAt = entry.record.usedAt;
+    void save().catch((error: unknown) => {
+      entry.savedUsedAt = saved;
+      failed(error);
+    });
   };
   const redeem = async (code: string): Promise<string | undefined> => {
     const expires = codes.get(digest(code));
@@ -137,12 +148,13 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     return typeof value === "string" ? value : "";
   };
 
-  const mint = (request: IncomingMessage, response: ServerResponse): void => {
+  const mint = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const authorized = directLoopbackRequest(request) && (options.authToken === undefined
       || bearerMatches(request.headers.authorization, options.authToken.reveal()));
     if (!authorized) return replySettings(response, 403, { error: "Sign-in code refused" });
+    const reason = await options.claim();
     const origin = options.origin();
-    if (origin === undefined) return replySettings(response, 409, { error: "Another program answers on this port at localhost" });
+    if (origin === undefined) return replySettings(response, 409, { error: reason ?? "Sign-in is unavailable" });
     for (const [hash, expires] of codes) if (now() >= expires) codes.delete(hash);
     const code = secret();
     codes.set(digest(code), now() + LOCAL_SIGN_IN_CODE_MS);

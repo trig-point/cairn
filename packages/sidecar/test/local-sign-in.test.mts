@@ -10,11 +10,11 @@ import {
 } from "@cairn/contract";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { createOperatorList } from "../src/operator-list.ts";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_IDLE_MS } from "../src/local-sign-in.ts";
-import type { SidecarConnection, SidecarHandle } from "../src/sidecar.ts";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
+import { closeWhenEnded, type SidecarConnection, type SidecarHandle } from "../src/sidecar.ts";
 import { closeTestSidecar, openWebSocket, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN, withTestDeadline } from "./helpers.mts";
 
-async function host(context: TestContext, extra: { access?: boolean; port?: number } = {}) {
+async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   const path = join(directory, "local-sign-ins.json");
   // The host's operator checks read the real clock, so the stepped one starts beside it.
@@ -22,13 +22,15 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
   const timers = new Set<{ run: () => void; at: number }>();
   const connections: SidecarConnection[] = [];
   const diagnostics: string[] = [];
+  const writes: string[] = [];
   const handles: SidecarHandle[] = [];
   const start = async (port = extra.port ?? 0) => {
-    const handle = await startHandshakeTestSidecar({ ...sidecarConfig({ authToken: VALID_TOKEN, ...(extra.access === true ? { access: true } : {}) }), port }, {
+    const handle = await startHandshakeTestSidecar({ ...sidecarConfig({ authToken: VALID_TOKEN, ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port }, {
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
       localSignIns: {
         path, now: () => clock.now, onDiagnostic: message => diagnostics.push(message),
+        write: (target, text) => { writes.push(text); return writeFile(target, text, { mode: 0o600 }); },
         timer: (run, delayMs) => { const entry = { run, at: clock.now + delayMs }; timers.add(entry); return () => timers.delete(entry); },
       },
     });
@@ -59,7 +61,7 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
     clock.now += milliseconds;
     for (const entry of [...timers]) if (entry.at <= clock.now && timers.delete(entry)) entry.run();
   };
-  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics };
+  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock };
 }
 
 async function openPage(handle: SidecarHandle, token: string) {
@@ -94,6 +96,7 @@ void test("ending a sign-in closes its open page at once and leaves the others",
   assert.ok(page.hello.peerCapabilities.includes(LOCAL_SIGN_IN_CAPABILITY));
   assert.notEqual(page.hello.ownerId, beside.hello.ownerId);
   assert.equal(world.connections[0]!.operatorAccess?.email, "local operator");
+  assert.equal(world.connections[0]!.browserSocket, true, "a signed-in page was not counted as a page");
   const upgrade = (origin: string) => rawUpgrade(world.handle, { headers: [`Origin: ${origin}`, `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${mine}`] });
   assert.match(await upgrade(world.local), /^HTTP\/1\.1 101/u, "the page's localhost origin was refused");
   assert.equal((await world.check(mine, "POST", LOCAL_SIGN_IN_END_PATH)).status, 200);
@@ -137,15 +140,52 @@ void test("sign-ins are kept owner-only across a restart, without the token, and
   assert.deepEqual(await world.check(token), { status: 401, body: { error: "The sign-in file could not be read (not valid)" } });
 });
 
-void test("no code is given while another program listens on [::1] at the port", async context => {
+void test("no code is given while another program listens on [::1] at the port, and one is once it is gone", async context => {
   const other = createServer();
   await new Promise<void>(resolve => other.listen(0, "::1", resolve));
-  context.after(() => new Promise(resolve => other.close(resolve)));
+  context.after(() => { other.close(); });
   const address = other.address();
   assert.ok(address !== null && typeof address !== "string");
   const world = await host(context, { port: address.port });
   assert.equal((await world.mint()).status, 409);
+  assert.equal((await world.mint()).status, 409);
   assert.equal(world.diagnostics.filter(message => message.startsWith("Local sign-in is off")).length, 1);
+  await new Promise(resolve => other.close(resolve));
+  assert.equal((await world.mint()).status, 200);
+});
+
+void test("a host bound to ::1 signs in too, and one bound elsewhere says why not", async context => {
+  const onSix = await host(context, { bindHost: "::1" });
+  assert.equal((await onSix.mint()).body.origin, onSix.local);
+  assert.ok(await onSix.signIn());
+  const everywhere = await host(context, { bindHost: "0.0.0.0" });
+  assert.deepEqual(await everywhere.mint(), { status: 409, body: { error: "Sign-in needs the host on 127.0.0.1 or ::1" } });
+});
+
+void test("uses inside an hour write nothing, a later one writes once, and a restart keeps that time", async context => {
+  const world = await host(context);
+  const token = await world.signIn();
+  const written = world.writes.length;
+  for (let index = 0; index < 5; index += 1) {
+    world.advance(1_000);
+    await world.check(token, "POST");
+  }
+  assert.equal(world.writes.length, written);
+  world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
+  await world.check(token, "POST");
+  const used = world.clock.now;
+  await world.check(token, "POST");
+  assert.equal(world.writes.length, written + 1);
+  await closeTestSidecar(world.handle);
+  assert.equal((JSON.parse(await readFile(world.path, "utf8")) as { signIns: Array<{ usedAt: number }> }).signIns[0]!.usedAt, used);
+});
+
+void test("a sign-in that already ended closes the socket that still arrives", () => {
+  const ended = new AbortController();
+  ended.abort();
+  const closed: number[] = [];
+  closeWhenEnded({ close: (code: number) => { closed.push(code); }, once: () => undefined } as never, ended.signal);
+  assert.deepEqual(closed, [1008]);
 });
 
 void test("with Cloudflare Access there is no local sign-in", async context => {

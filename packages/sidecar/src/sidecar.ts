@@ -190,8 +190,9 @@ export async function startSidecar(
   const cloudflareVerifier = buildAccessVerifier(validatedConfig, options.accessKeySet);
   const accessConfigured = cloudflareVerifier !== undefined;
   let localOrigin: string | undefined;
+  let claimLocalOrigin = (): Promise<string | undefined> => Promise.resolve("The host is still starting");
   const localSignIns = accessConfigured || options.localSignIns === undefined ? undefined
-    : await openLocalSignIns({ ...options.localSignIns, authToken: configuredToken, origin: () => localOrigin });
+    : await openLocalSignIns({ ...options.localSignIns, authToken: configuredToken, origin: () => localOrigin, claim: () => claimLocalOrigin() });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
@@ -255,7 +256,7 @@ export async function startSidecar(
       railGroupsHosted: options.railGroupsHosted === true,
       sessionCommandsHosted: options.sessionCommandsHosted === true,
       transportDropsHosted: options.transportDropsHosted === true,
-      browserSocket: accessEmail !== undefined || request.headers["sec-fetch-mode"] === "websocket",
+      browserSocket: accessEmail !== undefined || localSignIn !== undefined || request.headers["sec-fetch-mode"] === "websocket",
       inputOrigin: setupHostCurrent === undefined
         ? inputOriginForConnection({ accessConfigured: accessConfigured || localSignIn !== undefined, operator: operatorAccess !== undefined })
         : "automation",
@@ -317,19 +318,31 @@ export async function startSidecar(
   }
 
   let second: Server | undefined;
-  if (localSignIns !== undefined && validatedConfig.bindHost === "127.0.0.1") {
-    // A browser tries [::1] first for localhost, so another program listening there would get the sign-in code.
-    second = createServer(handleRequest);
-    second.on("upgrade", upgrade);
-    try {
-      await listen(second, boundAddress.port, "::1");
-      localOrigin = `http://localhost:${boundAddress.port}`;
-    } catch (error: unknown) {
-      second = undefined;
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") localOrigin = `http://localhost:${boundAddress.port}`;
-      else options.localSignIns?.onDiagnostic?.(`Local sign-in is off: [::1]:${boundAddress.port} is not free (${code ?? "unknown"})`);
-    }
+  if (localSignIns !== undefined) {
+    const port = boundAddress.port;
+    const other = validatedConfig.bindHost === "127.0.0.1" ? "::1" : validatedConfig.bindHost === "::1" ? "127.0.0.1" : undefined;
+    // A browser may try either loopback address for localhost, so another program on the other one would get the sign-in code.
+    const takeOther = async (): Promise<string | undefined> => {
+      if (localOrigin !== undefined) return undefined;
+      if (other === undefined) return "Sign-in needs the host on 127.0.0.1 or ::1";
+      const server = createServer(handleRequest);
+      server.on("upgrade", upgrade);
+      try {
+        await listen(server, port, other);
+        if (closing) server.close();
+        else second = server;
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EADDRINUSE") return "Another program answers on this port at localhost";
+        if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT") return `Sign-in could not listen at localhost (${code ?? "unknown"})`;
+      }
+      localOrigin = `http://localhost:${port}`;
+      return undefined;
+    };
+    let taking: Promise<string | undefined> | undefined;
+    claimLocalOrigin = () => taking ??= takeOther().finally(() => { taking = undefined; });
+    const reason = await claimLocalOrigin();
+    if (reason !== undefined) options.localSignIns?.onDiagnostic?.(`Local sign-in is off: ${reason}`);
   }
 
   let closePromise: Promise<void> | undefined;
@@ -487,8 +500,10 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
 }
 
 /** An ended sign-in stops an open page at once. */
-function closeWhenEnded(webSocket: WebSocket, ended: AbortSignal): void {
+export function closeWhenEnded(webSocket: WebSocket, ended: AbortSignal): void {
   const close = (): void => webSocket.close(1008, "signed-out");
+  // An abort that already happened fires no event.
+  if (ended.aborted) return close();
   ended.addEventListener("abort", close, { once: true });
   webSocket.once("close", () => ended.removeEventListener("abort", close));
 }
