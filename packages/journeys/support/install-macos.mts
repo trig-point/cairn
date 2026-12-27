@@ -25,7 +25,7 @@ import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwap
 import { PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, startFixtureProxy, type FixtureProxy } from "./install-fixture-identity.mts";
 import { pathToFileURL } from "node:url";
 import type { approveMember } from "./install-member.mts";
-import { githubKeys, previousAnswers, previousCommit, previousKeysRemoved, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, savePreviousReceipt, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
+import { previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 
 import type { MacInputs as Inputs } from "./install-inputs.mts";
 type Archive = { volume: string; files: string[]; sha256: string; bytes: number; image: string };
@@ -94,9 +94,9 @@ function bootstrapTimingTable(log: string, elapsedMs: number): string {
   return `${table("Command or stage", rows, `Total of ${rows.length} rows`)}\nBootstrap process: ${seconds(elapsedMs)} s\n${steps.length === 0 ? "" : table("Setup step", steps, `Total of ${wholeSteps.length} setup steps`, wholeSteps)}`;
 }
 
-export function installBootstrapArguments(environment = process.env): string[] {
-  if (previousReleaseMode(environment)) return ["--ref", previousCommit()];
-  const build = environment.CAIRN_INSTALL_BUILD, downloads = environment.CAIRN_INSTALL_DOWNLOADS;
+export function installBootstrapArguments(environment = process.env, previous?: PreviousInstall): string[] {
+  if (previousReleaseMode(environment) && !previous) throw new Error("Previous release is not chosen");
+  const build = previous?.release.commit ?? environment.CAIRN_INSTALL_BUILD, downloads = environment.CAIRN_INSTALL_DOWNLOADS;
   if (!build || !/^[a-f0-9]{40}$/u.test(build)) throw new Error("Published install build is missing or invalid");
   if (!downloads) throw new Error("Public install downloads URL is missing");
   return ["--ref", build, "--downloads", downloads];
@@ -232,12 +232,11 @@ async function runInputs(state: State): Promise<void> {
   await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
   await mkdir(directory, { mode: 0o700 });
   if (previousReleaseMode()) {
-    await validatePreviousArchive(checked);
     state.previous = JSON.parse(required("CAIRN_PREVIOUS_INSTALL")) as PreviousInstall;
     await privateJson(statePath, state);
     await savePreviousReceipt(stateDirectory, state.previous);
   }
-  const answersFile = state.previous ? await previousAnswers(state.inputs.answersFile, directory, join(directory, "answers.json"), state.previous) : await prepareRunAnswers(state.inputs.answersFile, directory);
+  const answersFile = await prepareRunAnswers(state.inputs.answersFile, directory);
   state.inputs = { ...state.inputs, answersFile: await prepareInstalledAccess(stateDirectory, "macos", state.run, answersFile, state.inputs.cloudflareTokenFile!, process.env.CAIRN_MAC_CAPTURE === "1" ? recoverCaptureDns : undefined) };
   await privateJson(statePath, state);
 }
@@ -474,9 +473,9 @@ export async function attachBootstrapFailure(error: unknown, exit: number, path:
 
 async function install(state: State, record?: ReturnType<typeof macStageReceipts>): Promise<void> {
   if (!state.signInsSaved || state.planted === undefined) throw new Error("Install requires a clean start and saved sign-ins");
-  const selection = installBootstrapArguments(), sha = selection[1]!;
-  if (!/^[a-f0-9]{40}$/u.test(sha)) throw new Error("The nightly commit must be a full SHA");
   if (!state.installStarted) await runInputs(state);
+  const selection = installBootstrapArguments(process.env, state.previous), sha = selection[1]!;
+  if (!/^[a-f0-9]{40}$/u.test(sha)) throw new Error("The nightly commit must be a full SHA");
   if (!hasInstalledAccess(stateDirectory) || state.inputs.answersFile !== join(stateDirectory, "access", "answers.json")) throw new AccessFailure("ACCESS_RECORD");
   const args = ["install.sh", ...selection, "--answers", state.inputs.answersFile, "--cloudflare-token-file", state.inputs.cloudflareTokenFile!];
   const bundle = await fetchPublished("bootstrap", publishedBuild(), stateDirectory);
@@ -502,14 +501,6 @@ async function install(state: State, record?: ReturnType<typeof macStageReceipts
   }
   if (receiptFailures.length > 0) throw receiptFailures[0];
   await verifyBootstrapLauncher(sha);
-  if (state.previous) {
-    state.previous.tasks = launchdInventory(await checked("/bin/launchctl", ["list"]));
-    state.previous.keys = await githubKeys(state.previous.repository.repository, checked, `${previousRepositoryOwner()}/setup-test-`);
-    await savePreviousReceipt(stateDirectory, state.previous);
-    await privateJson(statePath, state);
-    requireLegacyTasks(state.previous.tasks, "macos-guest");
-    if (state.previous.keys.length === 0) throw new Error("previous-release-keys: old setup recorded no deploy keys");
-  }
 }
 
 async function verifyBootstrapLauncher(sha: string): Promise<void> {
@@ -727,10 +718,10 @@ async function uninstall(state: State): Promise<void> {
   const launcher = join(home, ".local", "bin", "cairn");
   const argumentsList = ["uninstall", "--yes", "--remove-agent-clis"];
   const record = macStageReceipts();
-  const installedLauncher = !state.previous && existsSync(launcher);
   state.outcomes["product-uninstall"] = "failure";
-  const { result, removed } = await recordMacUninstall(async () => installedLauncher ? command(launcher, argumentsList)
-    : command(process.execPath, [await publishedCli(publishedBuild(), stateDirectory, command), ...argumentsList]), installedLauncher, record);
+  const entry = uninstallEntry(state.previous, launcher);
+  const { result, removed } = await recordMacUninstall(async () => "launcher" in entry ? command(entry.launcher, argumentsList)
+    : command(process.execPath, [await publishedCli(entry.candidate, stateDirectory, command), ...argumentsList]), "launcher" in entry, record);
   state.outcomes["product-uninstall"] = (record ? removed : result.code === 0) ? "success" : "failure";
   await appendFile(summary, `Product uninstall: ${state.outcomes["product-uninstall"]}\n`);
   state.uninstallLog = join(stateDirectory, `uninstall-${state.run}.log`);
@@ -760,7 +751,7 @@ async function verify(state: State): Promise<void> {
     "keys-removed": async () => {
       if (!state.nodeId) throw new Error("Pre-install node record is missing");
       const output = state.uninstallLog === undefined ? "" : await readFile(state.uninstallLog, "utf8");
-      return [...unnamedKeys([...await existingPaths(cairnKeyPaths(required("XDG_STATE_HOME"), home, state.nodeId)), ...keychainLabels(await checked("/usr/bin/security", ["dump-keychain"]))], state.keysBefore, output), ...(state.previous ? await previousKeysRemoved(state.previous, checked, output) : [])];
+      return [...unnamedKeys([...await existingPaths(cairnKeyPaths(required("XDG_STATE_HOME"), home, state.nodeId)), ...keychainLabels(await checked("/usr/bin/security", ["dump-keychain"]))], state.keysBefore, output)];
     },
     "owned-files-unchanged": () => {
       if (!state.planted) throw new Error("Pre-install file record is missing");
