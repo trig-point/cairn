@@ -24,6 +24,8 @@ import { SteppedAdmissionClock, memberFixture, memberRequest, memberUninstallCon
 import { recordingPrivateDirectories } from "./support/windows-member-fixture.mts";
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { GATEWAY_MOVE_STAYING, gatewayMoveFiles } from "../src/gateway-move-items.ts";
+import { GatewayKeyRecords } from "../../connector/src/model-gateway/key-records.ts";
 import { CODEX_LB_HOST_PORT } from "@cairn/contract/install-config";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
@@ -2035,6 +2037,31 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
     await runUninstallCommand(["--yes"], { ...memberUninstallContext(fixture), docker: adapter, print });
     assert.deepEqual([adapter.containers.size, adapter.volumes.size], [0, 0], lines.join("\n"));
     await assert.rejects(readdir(folder), { code: "ENOENT" });
+  } finally { await fixture.close(); }
+});
+
+void test("CAI-7298 every file a gateway writes is on the move's list or named as staying", async () => {
+  const fixture = await memberFixture();
+  try {
+    const adapter = new FakeDockerAdapter();
+    adapter.accountFileExists = false;
+    adapter.codexPresence = { exitCode: 0, stdout: "0\n" };
+    fixture.control.admission = { kind: "admitted", nodeId: "member-node", modelGateway: { mode: "gateway", gatewayNodeId: "member-node", relayUrl: "wss://localhost", balancers: ["claude", "codex"] } };
+    const outcome = await runMemberInstall({ ...memberRequest, modelGateway: true }, { ...fixture.context, print: () => {}, warn: () => {}, stdoutIsTerminal: true, docker: adapter, modelGatewayRuntime: {
+      loginPrompt: () => assert.fail("asked a person"), dashboardBrowser: recordingBrowser([], true), dashboardSessionTransport: () => Promise.resolve(adapter.sessionState) } });
+    assert.equal(outcome.status, "written", JSON.stringify(outcome));
+    const places = { stateDirectory: fixture.paths.cairnState, connectorStateRoot: join(fixture.paths.cairnState, "connector") };
+    // The connector writes the keys, with this class.
+    await new GatewayKeyRecords({ path: join(places.connectorStateRoot, "gateway-keys", "keys.json") }).replace([]);
+    const moved = new Set(gatewayMoveFiles(places).map((file) => file.path));
+    const unlisted: string[] = [];
+    for (const [root, folder, staying] of [[places.stateDirectory, "model-gateway", GATEWAY_MOVE_STAYING.state], [places.connectorStateRoot, "", GATEWAY_MOVE_STAYING.connector]] as const) {
+      for (const entry of await readdir(join(root, folder), { recursive: true, withFileTypes: true })) {
+        const path = join(entry.parentPath, entry.name), name = relative(root, path).replaceAll("\\", "/");
+        if (!entry.isDirectory() && !moved.has(path) && !Object.keys(staying).some((kept) => name === kept || name.startsWith(`${kept}/`))) unlisted.push(name);
+      }
+    }
+    assert.deepEqual(unlisted, []);
   } finally { await fixture.close(); }
 });
 
