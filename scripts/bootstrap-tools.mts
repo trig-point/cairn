@@ -10,9 +10,10 @@ import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
 import { askSetupSelection, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { claudeVersionRefusalLine } from "../packages/contract/src/managed-cli.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
-import { missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
+import { hasCairnConfig, missingPrerequisites, requirePrerequisites } from "../packages/cli/src/setup-prerequisites.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, hostname } from "node:os";
@@ -87,7 +88,7 @@ export async function provisionTools(runtime: Runtime): Promise<void> {
   if (runtime.platform === "win32") await refreshWindowsPath(runtime, process.env.PATH ?? "");
   const platform = runtime.platform as NodeJS.Platform;
   const environment = runtime.platform === "win32" ? { ...runtime.environment, PATH: process.env.PATH } : runtime.environment;
-  requirePrerequisites(await missingPrerequisites({ ...runtime, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
+  requirePrerequisites(await missingPrerequisites({ ...runtime, claudeRefusal: claudeVersionRefusalLine, updating: hasCairnConfig(environment) ? { warn: runtime.say } : undefined, selectDockerBackend: createDockerBackendSelector, selection: { agents: runtime.selection.agents,
     gateway: runtime.selection.nodeId === runtime.selection.modelGatewayMachine },
     resolveAgentCli: createAgentCliResolver(platform, { loginShell: timedLoginShell(runtime.signal, runtime.log), windows: async (program, args, lookupEnvironment) => {
       // The lookup script names bare powershell.exe, which this runner would otherwise find through PATH.

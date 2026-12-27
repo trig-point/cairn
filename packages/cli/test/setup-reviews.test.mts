@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import { installedAdmissionDirectory, provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
+import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import type { SetupAnswers } from "../src/setup-answer-schema.ts";
+import { setupReviewStep } from "../src/setup-reviews.ts";
+import { runSetupSteps } from "../src/setup-runner.ts";
+
+const answers: SetupAnswers = { version: 1, role: "host", nodeId: "home", agents: ["claude"], gatewayKinds: [],
+  destination: { hostNodeId: "home", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "home", modelGatewayMachine: null } };
+
+async function machine(context: TestContext) {
+  const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-reviews-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const directory = installedAdmissionDirectory(home);
+  await mkdir(join(directory, ".."), { recursive: true, mode: 0o700 });
+  const environment: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "data") };
+  const setup = async () => {
+    const lines: string[] = [];
+    const print = (line: string) => { lines.push(line); };
+    const result = await runSetupSteps([setupReviewStep(print)],
+      { answers, environment, platform: process.platform }, { print });
+    return { exitCode: result.exitCode, lines };
+  };
+  return { home, directory, setup };
+}
+
+async function contents(directory: string): Promise<Record<string, string>> {
+  const names = (await readdir(directory)).filter(name => !/-(?:wal|shm)$/u.test(name)).sort();
+  return Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(join(directory, name), "base64")] as const)));
+}
+
+void test("setup leaves reviews that are already in use exactly as they are", async context => {
+  const { directory, setup } = await machine(context);
+  await provisionReviewAdmission("home", directory);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  // The layout an earlier release left, which opening it for a review would upgrade.
+  database.exec(`ALTER TABLE panels DROP COLUMN lock; ALTER TABLE panels DROP COLUMN ends; PRAGMA user_version=2;
+    UPDATE authority SET spacing=7; PRAGMA wal_checkpoint(TRUNCATE)`);
+  database.close();
+  const before = await contents(directory);
+  for (let run = 0; run < 2; run += 1) assert.deepEqual(await setup(), { exitCode: 0, lines: ["review-activation: Checked"] });
+  assert.deepEqual(await contents(directory), before);
+});
+
+void test("a review can start right after the first setup, and a second setup changes nothing", async context => {
+  const { directory, setup } = await machine(context);
+  await assert.rejects(ReviewAdmission.open(directory), /not set up on this machine/u);
+  assert.deepEqual(await setup(), { exitCode: 0, lines: ["review-activation: Checked"] });
+  const admission = await ReviewAdmission.open(directory);
+  assert.equal(admission.node, "home");
+  admission.close();
+  const before = await contents(directory);
+  assert.deepEqual(await setup(), { exitCode: 0, lines: ["review-activation: Checked"] });
+  assert.deepEqual(await contents(directory), before);
+});
+
+void test("setup finishes and says in one line why reviews are not active", async context => {
+  for (const [reason, prepare] of [
+    ["Review authority belongs to node other, not home", ({ directory }: { directory: string }) => provisionReviewAdmission("other", directory)],
+    ["Review runs outside Cairn admission are active or unreadable; let them finish or remove them", async ({ home }: { home: string }) => {
+      const run = join(home, ".local", "state", "cairn", "review-runs", "unfinished");
+      await mkdir(run, { recursive: true });
+      await writeFile(join(run, "run.json"), "{");
+    }],
+  ] as const) {
+    const current = await machine(context);
+    await prepare(current);
+    assert.deepEqual(await current.setup(), { exitCode: 0, lines: [`Reviews are not active: ${reason}`, "review-activation: Checked"] });
+  }
+});
