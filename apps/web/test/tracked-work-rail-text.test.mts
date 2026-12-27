@@ -304,8 +304,8 @@ void test("CAI-7359: a done or abandoned project is not listed as ready with no 
 });
 
 void test("CAI-7359: the summary says once that lanes are not set up, and names a machine that is not connected as the rail does", () => {
-  const page = initiativePage([running()], () => ({ readyWaits: { waiting: 1, cannotTell: 0, judged: "yes", longestSince: "2026-12-01T00:00:00.000Z", notConnected: ["m1"] } }));
-  assert.match(summary(page, "web"), /Ready with no lane\|Project 0\| 1 ticket · [^|]*m1/u);
+  const page = initiativePage([running()], () => ({ readyWaits: { waiting: 1, cannotTell: 0, judged: "yes", longestSince: "2026-12-01T00:00:00.000Z", notConnected: ["laptop"] } }));
+  assert.match(summary(page, "web"), /Ready with no lane\|Project 0\| 1 ticket · [^|]*laptop/u);
   const unset = summary({ ...page, notSetUp: ["lanes"] }, "web");
   assert.match(unset, /\|Lanes not set up\|/u);
   assert.doesNotMatch(unset, /Ready with no lane/u);
