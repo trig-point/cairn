@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { chooseGuestAgent, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -1238,6 +1238,25 @@ void test("a guest gets Cairn's Codex over the one it was provisioned with, then
   assert.match(calls[4]!.command.join(" "), /^\/bin\/zsh -lc .*command -v codex.*codex --version/u);
 });
 
+void test("a run that chooses only Claude overrides the Mac's configuration, and its guest loses Codex after provisioning", async context => {
+  for (const [environment, agent] of [[{}, "codex"], [{ CAIRN_INSTALLED_AGENT: "" }, "codex"], [{ CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "both"],
+    [{ CAIRN_INSTALLED_AGENT: "claude", CAIRN_PRODUCT_BROWSER_FAILURE: "off" }, "claude"]] as const) {
+    const chosen: Parameters<typeof chooseGuestAgent>[0] = { agent: "codex" };
+    chooseGuestAgent(chosen, environment);
+    assert.equal(chosen.agent, agent);
+  }
+  assert.throws(() => chooseGuestAgent({ agent: "both" }, { CAIRN_INSTALLED_AGENT: "codex" }), /only claude, not CAIRN_INSTALLED_AGENT=codex/u);
+  const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
+  process.env.CAIRN_INSTALLED_AGENT = "claude"; process.env.CAIRN_MACOS_GUEST = "1";
+  context.after(() => { delete process.env.CAIRN_INSTALLED_AGENT; delete process.env.CAIRN_MACOS_GUEST; return rm(home, { recursive: true, force: true }); });
+  const { calls, run, left } = guestCommands();
+  await prepareGuestAgents({ home, ...GUEST_AGENTS }, 1, left, run, () => Promise.resolve(calls.length < 3
+    ? { found: true, command: "codex", directory: "/opt/agents/bin", executable: "/opt/agents/bin/codex", environment: {} }
+    : { found: false, command: "codex", absent: true, detail: "absent" }));
+  assert.deepEqual(calls.map(({ command }) => command), [...GUEST_AGENTS.provision, ["npm", "uninstall", "--global", "--prefix", "/opt/agents", "@openai/codex"]]);
+  assert.deepEqual((await readdir(home)).sort(), [".claude", ".claude.json"]);
+});
+
 void test("a guest step that fails, runs out of time or cannot start is named, and nothing runs after it", async context => {
   const home = await mkdtemp(join(tmpdir(), "guest-agents-"));
   context.after(() => rm(home, { recursive: true, force: true }));
@@ -1581,11 +1600,11 @@ void test("published stages survive interruption and cannot be replaced", async 
 });
 
 void test("Mac receipt controller and its descendants exclude action credentials", async () => {
-  const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE) process.exit(4);';
+  const program = 'if (Object.keys(process.env).some(name => /^(ACTIONS_|INPUT_)|TOKEN/i.test(name)) || !process.env.CAIRN_PRODUCT_BROWSER_FAILURE || process.env.CAIRN_INSTALLED_AGENT !== "claude") process.exit(4);';
   const controller = program + 'const child = require("node:child_process").spawnSync(process.execPath, ["-e", process.argv[1]]); process.exit(child.status ?? 5);';
   const credentials = Object.fromEntries(["ACTIONS_RUNTIME_TOKEN", "ACTIONS_RUNTIME_URL", "ACTIONS_RESULTS_URL", "INPUT_GITHUB-TOKEN", "GITHUB_TOKEN", "GH_TOKEN"].map(name => [name, "fixture"]));
   await assert.doesNotReject(launchReceiptController(["-e", controller, program], () => Promise.resolve(undefined),
-    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off" }));
+    { ...credentials, PATH: process.env.PATH, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_INSTALLED_AGENT: "claude" }));
 });
 
 void test("Mac receipts reject a valid health payload in setup.json", async context => {

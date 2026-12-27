@@ -13,6 +13,7 @@ import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
+import { onlyClaude, removeCodex } from "./only-claude.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
@@ -237,6 +238,13 @@ export async function stageLaunchReceipt(folder: string, staging: string): Promi
 }
 
 export const guestAgents = (config: GuestConfig): ("claude" | "codex")[] => config.agent === "both" ? ["claude", "codex"] : [config.agent];
+/** The run's own choice beats the machine's configuration. */
+export function chooseGuestAgent(config: Pick<GuestConfig, "agent">, environment = process.env): void {
+  if (environment.CAIRN_PRODUCT_BROWSER_FAILURE) config.agent = "both";
+  if (!environment.CAIRN_INSTALLED_AGENT) return;
+  if (!onlyClaude(environment)) throw new Error(`A run can choose only claude, not CAIRN_INSTALLED_AGENT=${environment.CAIRN_INSTALLED_AGENT}`);
+  config.agent = "claude";
+}
 export const names = (config: GuestConfig) => ({ base: `${config.namePrefix}base`, guest: `${config.namePrefix}run` });
 const tartEnv = (config: GuestConfig) => ({ ...process.env, CAIRN_TART_ROOT: config.root, TART_HOME: join(config.root, "tart-home"), TMPDIR: join(config.root, "runtime-tmp"),
   TART_NO_AUTO_PRUNE: "1", CAIRN_MAC_GUEST_WORKDIR: config.workDirectory });
@@ -366,7 +374,8 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
 }
 
 /** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
-export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute): Promise<void> {
+export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute,
+  search?: Parameters<typeof removeCodex>[2]): Promise<void> {
   const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
     const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
       (error: Error) => error.cause instanceof Error && error.cause.name === "TimeoutError" ? "timed out" : error.message);
@@ -375,6 +384,11 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "cod
   await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
   // Named by program only: a configured argument may hold a secret.
   for (const [index, command] of config.provision.entries()) await step(`Provisioning command ${index + 1} (${basename(command[0]!)})`, command[0]!, command.slice(1));
+  if (onlyClaude()) {
+    await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search);
+    await pointAgentsAtStandIn(config.home, "no-codex");
+    return;
+  }
   // Loaded here because the sweep runs this file before any workspace package is built.
   const { managedCodexInstall } = await import("./managed-codex.mts");
   const install = managedCodexInstall(dirname(dirname(config.codex)));
@@ -1518,7 +1532,7 @@ if (isEntry(import.meta.url, "install-macos-host-guest") && process.argv[2] === 
       if (process.platform !== "darwin") throw new Error("The Mac guest controller requires macOS");
       const config = await loadConfig("CAIRN_MACOS_GUEST_CONFIG");
       if (process.argv[2] === "run") {
-        if (process.env.CAIRN_PRODUCT_BROWSER_FAILURE) config.agent = "both";
+        chooseGuestAgent(config);
         const id = identity();
         await runLeg(config, id).catch(async (error: unknown) => { await launchFailed(jobFolder(config, id), error); throw error; });
       }
