@@ -1,6 +1,6 @@
 import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiRoute } from "@cairn/connector";
+import { neonHostRefusal, type ClaudeGatewayRoute, type CodexGatewayRoute, type GeminiGatewayRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
-import type { ClaudeGatewayRoute, CodexGatewayRoute, GeminiGatewayRoute } from "@cairn/critic-harness";
 
 /** Which login this machine's config picks for the panel's Claude and Codex seats, and the Gemini seat's gateway. */
 export type SeatLogin =
@@ -64,22 +64,19 @@ export type SeatLogins = Readonly<{
 }>;
 
 /** One listener for the round's Claude seats, one for its Codex seat and one for its Gemini seat. Each seat waits only for its own. */
-export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal,
-  geminiHostRefusal: () => Promise<string | undefined> = () => Promise.resolve(undefined)): SeatLogins {
+export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind: string }>[], signal: AbortSignal): SeatLogins {
   const pool = login.kind === "pool" ? login.connector : undefined;
-  // Asked first: its Git blocks, which no open listener may wait on.
-  const hostRefusal = seats.some(usesGemini) ? geminiHostRefusal() : undefined;
+  const geminiRefusal = neonHostRefusal();
   const claude = pool && seats.some(usesClaude) ? openReviewClaudeRoute(pool, { signal }) : undefined;
   const codex = pool && seats.some(usesCodex) ? openReviewCodexRoute(pool, { signal }) : undefined;
   const geminiConnector = login.kind === "unreadable" ? undefined : login.gemini;
-  const gemini = geminiConnector && hostRefusal
-    ? hostRefusal.then(reason => reason === undefined ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined) : undefined;
+  const gemini = geminiConnector && geminiRefusal === undefined && seats.some(usesGemini)
+    ? openReviewGeminiRoute(geminiConnector, { signal }) : undefined;
   return {
-    listens: claude !== undefined || codex !== undefined || (gemini !== undefined && process.platform !== "win32"),
+    listens: claude !== undefined || codex !== undefined || gemini !== undefined,
     async for(seat) {
       if (!usesLogin(seat)) return {};
-      const cannot = usesGemini(seat) ? await hostRefusal : undefined;
-      if (cannot !== undefined) return { refusal: cannot, cannotRunHere: true };
+      if (usesGemini(seat) && geminiRefusal !== undefined) return { refusal: geminiRefusal, cannotRunHere: true };
       if (login.kind === "unreadable") return { refusal: login.reason };
       if (usesGemini(seat)) {
         const opened = await gemini;
