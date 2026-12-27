@@ -572,6 +572,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
 - [ ] 12.96 CAI-7364 A Claude agent switched or restarted into bypass shows its Bypass mark in the list before its next turn
 - [ ] 12.97 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
 - [ ] 12.98 CAI-7280 The host saves a permission switch, wraps the agent up and asks for the end, and an open switch holds the pane and the conversation; nothing calls it yet (depends on: 12.89, 12.90, 12.93, 12.94)
+- [ ] 12.99 CAI-7510 A refusal for a missing GitHub token gives the address of the host's Settings, in the same words from git and gh
 
 ## Keel
 
@@ -837,7 +838,8 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.95", "ticket": "CAI-7279", "noPr": null, "dependsOn": ["12.93", "12.94"], "complexity": "judgment", "gate": "none" },
     { "task": "12.96", "ticket": "CAI-7364", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.97", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "12.98", "ticket": "CAI-7280", "noPr": null, "dependsOn": ["12.89", "12.90", "12.93", "12.94"], "complexity": "judgment", "gate": "none" }
+    { "task": "12.98", "ticket": "CAI-7280", "noPr": null, "dependsOn": ["12.89", "12.90", "12.93", "12.94"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.99", "ticket": "CAI-7510", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
