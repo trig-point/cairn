@@ -20,7 +20,7 @@ const STORE = JSON.stringify({ version: "1.0.0", revisions: ["r1"] });
 /** Volumes are one string each, which is also what `tar` reads and writes. */
 function engine(contents: Readonly<Record<string, string>> = {}) {
   const volumes = new Map(Object.entries(contents).map(([name, content]) => [name, { content, label: "" }]));
-  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0 };
+  const state = { startedAt: STARTED, status: "exited", certificate: "kept", image: STORE, loading: 0, unread: "", stores: [] as string[], damaged: [] as string[], started: () => {} };
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
   const adapter: ModelGatewayDockerAdapter = {
     run: async (args) => {
@@ -29,6 +29,12 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       if (args[0] === "container" && args[1] === "inspect") {
         const format = args[3]!, id = args[4]!;
         return answer(format.includes("StartedAt") ? `0|${state.startedAt}` : `${id}|/held|no|${state.status}|0|false|`);
+      }
+      if (line.startsWith("volume inspect") && last === state.unread) return answer("", 1, "Cannot connect to the Docker daemon");
+      if (line.includes("quick_check")) {
+        const named = args.slice(args.findIndex((argument) => argument.includes("quick_check")) + 1);
+        state.stores.push(...named);
+        return answer("", named.some((store) => state.damaged.includes(store)) ? 1 : 0);
       }
       if (line.startsWith("volume inspect")) {
         const found = volumes.get(last);
@@ -53,6 +59,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
         return { output, result: Promise.resolve(done) };
       }
       state.loading += 1;
+      state.started();
       const result = buffer(input).then((content) => { volume.content = String(content); state.loading -= 1; output.end(); return done; });
       return { output, result };
     },
@@ -231,5 +238,38 @@ void test("another codex-lb version or store revision is refused before anything
     to.state.image = JSON.stringify(image);
     await assert.rejects(unpack(stream(whole)), /not the version that wrote the store/u);
   }
+  assert.deepEqual(left(), []);
+});
+
+void test("only the stores a gateway opens have to be sound", async (t) => {
+  const { to, pack, unpack, left } = await machines(t);
+  const whole = await bytes(pack());
+  // A damaged copy beside the live store is in no list, so nothing opens it.
+  to.state.damaged = ["store.db.corrupt"];
+  await unpack(stream(whole));
+  assert.deepEqual(to.state.stores.sort(), ["store.db", "teamclaude.usage.db"]);
+  const next = await machines(t);
+  next.to.state.damaged = ["store.db"];
+  await assert.rejects(next.unpack(await next.pack()), /A store in volume codex-volume is damaged/u);
+  assert.deepEqual([next.left(), left()], [[], ["claude-volume", "codex-volume"]]);
+});
+
+void test("a volume that cannot be read is named as one that stays", async (t) => {
+  const { to, pack, unpack, saved, left } = await machines(t);
+  await unpack(await pack());
+  to.state.unread = "codex-volume";
+  assert.deepEqual((await removeUnpacked(to.adapter, saved[0]!)).map((refusal) => refusal.message), ["Could not read volume codex-volume."]);
+  assert.deepEqual([left(), await removeUnpacked(to.adapter, { volumes: [{ name: "absent", containerId: OLD_ID.claude }], files: [] })], [["codex-volume"], []]);
+});
+
+void test("a stop ends the reading of a volume that never ends, and cleans up", async (t) => {
+  const { to, pack, unpack, left } = await machines(t);
+  const whole = await bytes(pack());
+  const input = new PassThrough();
+  input.write(whole.subarray(0, whole.indexOf("claude data") + 4));
+  const stopped = new AbortController();
+  // One turn later the reader has used what is there and waits for bytes that never come.
+  to.state.started = () => { setImmediate(() => stopped.abort()); };
+  await assert.rejects(unpack(input, { signal: stopped.signal }), /Unpacking was stopped/u);
   assert.deepEqual(left(), []);
 });

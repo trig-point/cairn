@@ -1,5 +1,6 @@
 /** What runs in a throwaway container of a gateway's own image to read a volume. Nothing here writes into one. */
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { GATEWAY_STORES } from "./gateway-move-items.ts";
 import { PackProblem } from "./gateway-move-stream.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
@@ -37,46 +38,52 @@ export async function listVolume(adapter: ModelGatewayDockerAdapter, image: stri
   return { files: lines.filter((line) => !line.startsWith(socket)), sockets: lines.flatMap((line) => line.startsWith(socket) ? [line.slice(socket.length)] : []) };
 }
 
-// A store is checked on a copy: SQLite would write beside a WAL store, and this mount takes no write.
-const PYTHON_STORES = `
-import os, shutil, sqlite3, tempfile
-for folder, _, names in os.walk("/v"):
-    for name in names:
-        path = os.path.join(folder, name)
-        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        with open(path, "rb") as store:
-            if store.read(15) != b"SQLite format 3":
-                continue
-        with tempfile.TemporaryDirectory() as work:
-            copy = os.path.join(work, "store")
-            for suffix in ("", "-wal", "-journal"):
-                if os.path.exists(path + suffix):
-                    shutil.copyfile(path + suffix, copy + suffix)
-            if sqlite3.connect(copy).execute("pragma quick_check").fetchall() != [("ok",)]:
-                raise SystemExit(1)
+/**
+ * Opened in place where SQLite can do so without writing. A store with a WAL or journal that holds something is opened on
+ * a copy: in place, SQLite would skip those rows or write beside the store, and this mount takes no write.
+ */
+const PYTHON_OPEN = `
+import os, pathlib, shutil, sqlite3, sys, tempfile
+def opened(path):
+    if not any(os.path.exists(path + suffix) and os.path.getsize(path + suffix) for suffix in ("-wal", "-journal")):
+        return sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=ro&immutable=1", uri=True)
+    copy = os.path.join(tempfile.mkdtemp(), "store")
+    for suffix in ("", "-wal", "-journal"):
+        if os.path.exists(path + suffix):
+            shutil.copyfile(path + suffix, copy + suffix)
+    return sqlite3.connect(copy)
+`;
+const PYTHON_STORES = `${PYTHON_OPEN}
+for name in sys.argv[1:]:
+    path = "/v/" + name
+    if os.path.exists(path) and opened(path).execute("pragma quick_check").fetchall() != [("ok",)]:
+        raise SystemExit(1)
 `;
 const NODE_STORES = String.raw`
-const fs = require("node:fs"), path = require("node:path"), { DatabaseSync } = require("node:sqlite");
-for (const entry of fs.readdirSync("/v", { recursive: true, withFileTypes: true })) {
-  if (!entry.isFile()) continue;
-  const file = path.join(entry.parentPath, entry.name), head = Buffer.alloc(15), handle = fs.openSync(file, "r");
-  fs.readSync(handle, head, 0, 15, 0);
-  fs.closeSync(handle);
-  if (head.toString() !== "SQLite format 3") continue;
-  const copy = path.join(fs.mkdtempSync("/tmp/store-"), "store");
-  for (const suffix of ["", "-wal", "-journal"]) if (fs.existsSync(file + suffix)) fs.copyFileSync(file + suffix, copy + suffix);
-  const rows = new DatabaseSync(copy).prepare("pragma quick_check").all();
+const fs = require("node:fs"), path = require("node:path"), { pathToFileURL } = require("node:url"), { DatabaseSync } = require("node:sqlite");
+for (const name of process.argv.slice(1)) {
+  const file = "/v/" + name;
+  if (!fs.existsSync(file)) continue;
+  let store;
+  if (["-wal", "-journal"].some((suffix) => fs.existsSync(file + suffix) && fs.statSync(file + suffix).size > 0)) {
+    const copy = path.join(fs.mkdtempSync("/tmp/store-"), "store");
+    for (const suffix of ["", "-wal", "-journal"]) if (fs.existsSync(file + suffix)) fs.copyFileSync(file + suffix, copy + suffix);
+    store = new DatabaseSync(copy);
+  } else {
+    const address = pathToFileURL(file);
+    address.search = "?mode=ro&immutable=1";
+    store = new DatabaseSync(address, { readOnly: true });
+  }
+  const rows = store.prepare("pragma quick_check").all();
   if (rows.length !== 1 || rows[0].quick_check !== "ok") process.exit(1);
 }
 `;
-/** CLIProxyAPI's image has nothing that reads SQLite, and it keeps no store; one that appears is refused. */
-const NO_STORES = `for file do [ "$(head -c 15 "$file" | tr -d '\\000')" != "SQLite format 3" ] || exit 1; done`;
 
 export async function checkStores(adapter: ModelGatewayDockerAdapter, kind: ModelBalancerId, image: string, volume: string, signal: AbortSignal): Promise<void> {
-  const [entrypoint, ...rest] = kind === "claude" ? ["node", "-e", NODE_STORES] : kind === "codex" ? ["python3", "-c", PYTHON_STORES]
-    : ["find", "/v", "-type", "f", "-exec", "sh", "-c", `${NO_STORES}`, "sh", "{}", "+"];
-  await helperOutput(adapter, [...helperArguments(image, volume, entrypoint!, true), ...rest], `A store in volume ${volume} is damaged.`, signal);
+  const stores = GATEWAY_STORES[kind];
+  if (stores.length === 0) return;
+  const [entrypoint, ...script] = kind === "claude" ? ["node", "-e", NODE_STORES] : ["python3", "-c", PYTHON_STORES];
+  await helperOutput(adapter, [...helperArguments(image, volume, entrypoint!, true), ...script, ...stores], `A store in volume ${volume} is damaged.`, signal);
 }
 
 export type CodexStore = Readonly<{ version: string; revisions: readonly string[] }>;
@@ -86,14 +93,9 @@ import json, os, app
 from alembic.script import ScriptDirectory
 print(json.dumps({"version": app.__version__, "revisions": sorted(ScriptDirectory(os.path.join(os.path.dirname(app.__file__), "db", "alembic")).get_heads())}))
 `;
-const CODEX_STORE_SCRIPT = `
-import json, os, shutil, sqlite3, tempfile, app
-with tempfile.TemporaryDirectory() as work:
-    copy = os.path.join(work, "store")
-    for suffix in ("", "-wal", "-journal"):
-        if os.path.exists("/v/store.db" + suffix):
-            shutil.copyfile("/v/store.db" + suffix, copy + suffix)
-    rows = sqlite3.connect(copy).execute("select version_num from alembic_version").fetchall()
+const CODEX_STORE_SCRIPT = `${PYTHON_OPEN}
+import json, app
+rows = opened("/v/store.db").execute("select version_num from alembic_version").fetchall()
 print(json.dumps({"version": app.__version__, "revisions": sorted(row[0] for row in rows)}))
 `;
 

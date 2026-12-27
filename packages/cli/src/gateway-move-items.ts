@@ -1,7 +1,14 @@
 /** The one list of what a gateway move takes to the new machine, and of what stays. */
 import { join } from "node:path";
-import type { CairnConfigInput } from "@cairn/contract/config";
+import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
+
+/** The stores each gateway itself opens, by their place in its volume. Only these are checked; every other file just moves. */
+export const GATEWAY_STORES: Readonly<Record<ModelBalancerId, readonly string[]>> = {
+  claude: ["teamclaude.usage.db"],
+  codex: ["store.db"],
+  gemini: [],
+};
 
 export type GatewayMoveFileName = "keys" | "codexLogins" | "codexOperator" | "codexGuest";
 export type GatewayMoveFile = Readonly<{ name: GatewayMoveFileName; path: string; required: boolean }>;

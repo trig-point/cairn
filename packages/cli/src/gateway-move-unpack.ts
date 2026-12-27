@@ -1,5 +1,5 @@
 /** Unpacks a packed gateway into fresh volumes and files, and takes away again what it made. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -84,7 +84,12 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
 export async function removeUnpacked(adapter: ModelGatewayDockerAdapter, made: UnpackedGateway): Promise<readonly GatewayMoveRefusal[]> {
   const refusals: GatewayMoveRefusal[] = [];
   for (const { name, containerId } of made.volumes) {
-    if (await gatewayMoveOwns(adapter, "volume", name, containerId)) await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
+    // An unread volume may well be ours, so it is named as one that stays.
+    const read = await (adapter.runCleanup ?? adapter.run)(["volume", "inspect", "--format", "{{.Name}}", name], "capture").catch(() => undefined);
+    if (read !== undefined && read.exitCode !== 0 && /\bno such volume\b/iu.test(read.stderr ?? "")) continue;
+    const owns = read?.exitCode === 0 ? await gatewayMoveOwns(adapter, "volume", name, containerId).catch(() => undefined) : undefined;
+    if (owns === undefined) refusals.push({ code: "cleanup-failed", message: `Could not read volume ${name}.` });
+    else if (owns) await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
   }
   for (const path of made.files) await rm(path, { force: true }).catch(() => refusals.push({ code: "cleanup-failed", message: `Could not remove ${path}.` }));
   return refusals;
@@ -96,11 +101,12 @@ type ItemEnd = Readonly<{ sha256: string; files?: readonly string[] }>;
 const damaged = (what: string) => new PackProblem(`${what} did not arrive as it was.`);
 
 /** Hands each data frame of one item to `take`, and answers with the item's end. */
-async function readItem(read: ReadFrame, expected: string, take: (bytes: Buffer) => Promise<void> | void): Promise<ItemEnd & Readonly<{ received: string }>> {
+async function readItem(read: ReadFrame, signal: AbortSignal, expected: string, take: (bytes: Buffer) => Promise<void> | void): Promise<ItemEnd & Readonly<{ received: string }>> {
   const item = parseFrame<Readonly<{ volume?: string; file?: string }>>(await read(FRAME.item));
   if ((item.volume ?? item.file) !== expected) throw damaged(expected);
   const hash = createHash("sha256");
   for (;;) {
+    signal.throwIfAborted();
     const next = await read();
     if (next.kind === FRAME.itemEnd) return { ...parseFrame<ItemEnd>(next), received: hash.digest("hex") };
     if (next.kind !== FRAME.data) throw damaged(expected);
@@ -113,11 +119,14 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
   const { adapter, signal } = inputs;
   if ((await adapter.run(create, "capture", signal)).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be made.`);
   const input = new PassThrough();
-  const loading = adapter.stream!([...helperArguments(image, volume, "tar", false, true), "-C", "/v", "--numeric-owner", "-xpf", "-"], input, signal)
+  // Named, because a stop ends the Docker client and can leave the container holding the volume.
+  const helper = `cairn-move-load-${randomUUID()}`;
+  const [verb, ...options] = helperArguments(image, volume, "tar", false, true);
+  const loading = adapter.stream!([verb!, "--name", helper, ...options, "-C", "/v", "--numeric-owner", "-xpf", "-"], input, signal)
     .then(async ({ output, result }) => { output.resume(); return await result; });
   let end: Awaited<ReturnType<typeof readItem>>;
   try {
-    end = await readItem(read, volume, async (bytes) => {
+    end = await readItem(read, signal, volume, async (bytes) => {
       // A program that ended early takes no more; its exit code says so below.
       if (!input.destroyed && !input.write(bytes)) await Promise.race([once(input, "drain"), once(input, "close"), loading]);
     });
@@ -125,6 +134,7 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
     // The program holds the volume until it ends, so it ends before anything is refused or removed.
     input.end();
     await loading.catch(() => undefined);
+    if (signal.aborted) await removeThrowaway(adapter, ["rm", "--force", helper], `container ${helper}`, []);
   }
   if ((await loading).exitCode !== 0 || end.received !== end.sha256) throw damaged(`Volume ${volume}`);
   // busybox tar leaves a link with root as its owner.
@@ -139,7 +149,7 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
 
 async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, name: string, path: string): Promise<void> {
   const parts: Buffer[] = [];
-  const end = await readItem(read, name, (bytes) => { parts.push(bytes); });
+  const end = await readItem(read, inputs.signal, name, (bytes) => { parts.push(bytes); });
   const bytes = Buffer.concat(parts);
   const windows = inputs.platform === "win32";
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -156,7 +166,11 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, name: st
 export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readonly<{ made: UnpackedGateway; values: GatewayMoveValues }>> {
   const { adapter, signal, progress = () => undefined } = inputs;
   if (adapter.stream === undefined) throw new PackProblem("This Docker connection cannot stream.");
+  signal.throwIfAborted();
   const read = frameReader(inputs.input);
+  // Ends a wait for bytes that may never come.
+  const stop = () => inputs.input.destroy();
+  signal.addEventListener("abort", stop, { once: true });
   try {
     const manifest = parseFrame<PackedManifest>(await read(FRAME.manifest));
     const volumes = targets(inputs);
@@ -181,13 +195,15 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
       }
       for (const { name, path } of files) await unpackFile(inputs, read, name, path);
       await read(FRAME.end);
-    } catch (error) {
+    } catch (failure) {
+      const error = signal.aborted ? new PackProblem("Unpacking was stopped.") : failure;
       const stays = await removeUnpacked(adapter, made);
       if (stays.length === 0) throw error;
       throw new PackProblem(`${(error as Error).message} ${stays.map((refusal) => refusal.message).join(" ")}`);
     }
     return { made, values: manifest.values };
   } finally {
+    signal.removeEventListener("abort", stop);
     // A source that nobody reads would keep the old machine sending.
     inputs.input.destroy();
   }
