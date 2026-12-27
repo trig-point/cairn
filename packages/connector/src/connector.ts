@@ -814,7 +814,7 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
-          ...(process.platform !== "darwin" ? {} : { museProof: this.museProof() }),
+          ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
@@ -1925,14 +1925,15 @@ export class FleetConnector {
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 
-  private museProof(): NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["museProof"]> {
+  private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
+    if (process.platform !== "darwin") return {};
     const options = { onDiagnostic: this.onDiagnostic };
-    return {
+    return { museProof: {
       held: async (conversation) => await readMuseConversationHeld(conversation, options),
       paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
         ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
         : await this.readPosixPaneTable(this.options.processTable), options),
-    };
+    } };
   }
 
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {

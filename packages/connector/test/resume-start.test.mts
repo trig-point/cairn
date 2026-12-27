@@ -254,6 +254,11 @@ function switchRouteOption(switchRoute: ConstructorParameters<typeof ActionExecu
   return switchRoute === undefined ? {} : { switchRoute };
 }
 
+function givenMachine({ platform, museProof }: Readonly<{ platform?: NodeJS.Platform | undefined;
+  museProof?: ConstructorParameters<typeof ActionExecutor>[0]["museProof"] }>) {
+  return { ...(platform === undefined ? {} : { platform }), ...(museProof === undefined ? {} : { museProof }) };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -419,8 +424,7 @@ async function world(t: test.TestContext, options: Readonly<{
           : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
       }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
-    ...(options.platform === undefined ? {} : { platform: options.platform }),
-    ...(options.museProof === undefined ? {} : { museProof: options.museProof }),
+    ...givenMachine(options),
     githubLaneReady: options.githubLaneReady,
     readGithubWithoutRepository: options.readGithubWithoutRepository,
     ...options.windowsLane?.(laneBin),

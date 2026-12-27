@@ -398,6 +398,13 @@ function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMo
   };
 }
 
+async function assertMuseFree(request: ResumeIdentityRequest, live: () => Error): Promise<void> {
+  if (request.kind !== "muse" || request.museHeld === undefined) return;
+  const held = await request.museHeld(request.sessionId);
+  if (held === true) throw live();
+  if (held === undefined) throw request.refuse("session-live", MUSE_UNCHECKED_REFUSALS.resume);
+}
+
 /**
  * The identity of a resume. A conversation already running is refused. One with a record keeps its
  * Cairn agent ID and the record moves to this launch; any other conversation records the minted ID.
@@ -420,11 +427,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   if (launches.some((launch) => launch.tuple !== undefined && sameTuple(launch.tuple, tuple))) {
     throw live();
   }
-  if (request.kind === "muse" && request.museHeld !== undefined) {
-    const held = await request.museHeld(request.sessionId);
-    if (held === true) throw live();
-    if (held === undefined) throw request.refuse("session-live", MUSE_UNCHECKED_REFUSALS.resume);
-  }
+  await assertMuseFree(request, live);
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     assertPriorLaunch(request.priorLaunch, undefined, live);
     verifyPin(undefined);
