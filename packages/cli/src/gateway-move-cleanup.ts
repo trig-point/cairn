@@ -9,6 +9,11 @@ export function failedStep(what: string, error: unknown, signal: AbortSignal | u
   return refusal("docker-failed", `${what} failed: ${error instanceof Error ? error.message : String(error)}`);
 }
 
+/** A stop can arrive during the last cleaning, and the answer must not read as a finished step. */
+export function noteStop(what: string, signal: AbortSignal | undefined, refusals: GatewayMoveRefusal[]): void {
+  if (signal?.aborted && !refusals.some((entry) => entry.code === "stopped")) refusals.push(failedStep(what, undefined, signal));
+}
+
 /** Removes one throwaway thing, also after the operator stopped the run. What stays is named in a refusal. */
 export async function removeThrowaway(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], what: string, refusals: GatewayMoveRefusal[]): Promise<void> {
   try {

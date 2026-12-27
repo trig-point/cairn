@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CAIRN_CREATED_LABEL, gatewayName } from "./model-gateway-record.ts";
 import { gatewayMoveOwns } from "./gateway-move-plan.ts";
-import { failedStep, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
 import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, type GatewayMoveContainer, type GatewayMoveSource, type PortProblem } from "./gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -55,6 +55,7 @@ export async function checkNewMachine(inputs: CheckNewMachineInputs): Promise<Ga
     .reduce((sum, container) => sum + container.imageBytes + 2 * container.volumeBytes, GATEWAY_MOVE_HEADROOM_BYTES) };
   try { await checkInto(inputs, found); }
   catch (error) { found.refusals.push(failedStep("The check of the new machine", error, inputs.signal)); }
+  noteStop("The check of the new machine", inputs.signal, found.refusals);
   return found;
 }
 

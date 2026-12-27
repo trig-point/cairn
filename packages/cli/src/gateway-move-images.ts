@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
-import { failedStep, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
 import { dockerText, type GatewayMoveContainer, type GatewayMoveSource } from "./gateway-move-source.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -55,6 +55,7 @@ export async function prepareImages(inputs: PrepareImagesInputs): Promise<Prepar
   } catch (error) {
     refusals.push(failedStep("Bringing the images", error, inputs.signal));
   }
+  noteStop("Bringing the images", inputs.signal, refusals);
   return { refusals, images };
 }
 
@@ -76,16 +77,24 @@ async function prepareImage(inputs: PrepareImagesInputs, container: GatewayMoveC
     return;
   }
   progress(`Pulling ${plan.name}'s image`);
-  // The installer checks a container's image by the reference it was made from.
-  // Docker cannot tag a name that holds a digest; the pull already answers to it.
-  if (!await succeeds(["pull", transfer.pull]) || !image.includes("@") && !await succeeds(["tag", transfer.pull, image])) {
-    refusals.push(refusal("image-pull", `The new machine could not pull ${plan.name}'s image.`));
+  const found = await adapter.run(["image", "inspect", "--format", "{{.Id}}", transfer.pull], "capture", signal);
+  const absent = found.exitCode !== 0 && /\bNo such image\b/iu.test(found.stderr ?? "");
+  const failed = refusal("image-pull", `The new machine could not pull ${plan.name}'s image.`);
+  if (!await succeeds(["pull", transfer.pull])) {
+    refusals.push(failed);
     return;
   }
   // An image can be pinned to one processor type, and its pull succeeds on any.
   const architecture = await dockerText(adapter, ["image", "inspect", "--format", "{{.Architecture}}", transfer.pull], "read the pulled image", signal);
   const machine = await machineArchitecture(adapter, signal);
-  if (builtFor(architecture) !== machine) refusals.push(cannotRun(plan.name, architecture, machine));
+  if (builtFor(architecture) !== machine) {
+    refusals.push(cannotRun(plan.name, architecture, machine));
+    if (absent) await removeThrowaway(adapter, ["image", "rm", transfer.pull], `image ${transfer.pull}`, refusals);
+    return;
+  }
+  // The installer checks a container's image by the reference it was made from.
+  // Docker cannot tag a name that holds a digest; the pull already answers to it.
+  if (!image.includes("@") && !await succeeds(["tag", transfer.pull, image])) refusals.push(failed);
 }
 
 const machineArchitecture = (adapter: ModelGatewayDockerAdapter, signal: AbortSignal | undefined) =>

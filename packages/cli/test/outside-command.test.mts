@@ -348,6 +348,9 @@ void test("a value given with --env stands in no log line and no error", async (
   const given: readonly (readonly [string, string])[] = [["run", "run"],
     ["--env", "--env"], ["a.b-c=first-made-up-value", "a.b-c=[redacted]"],
     ["-e", "-e"], ["SHORT=made-up", "SHORT=[redacted]"],
+    // A script keeps its text, and "$&" in a name must not bring the value back.
+    ["-e", "-e"], ["const answer = 1", "const answer = 1"],
+    ["--env", "--env"], ["$&=dollar-made-up", "$&=[redacted]"],
     ["--env=LONG=made-up-and-longer", "--env=LONG=[redacted]"],
     ["--env", "--env"], ["PIN=482", "PIN=[redacted]"],
     ["--env", "--env"], ["PASSED_THROUGH", "PASSED_THROUGH"]];

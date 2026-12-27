@@ -174,8 +174,10 @@ function commandRedactor(argumentsList: readonly string[]): (text: string) => st
   const secrets = new Map<string, string>();
   const cover = (secret: string | undefined) => { if (secret !== undefined && secret !== "") secrets.set(secret, "[redacted]"); };
   for (const [index, argument] of argumentsList.entries()) {
-    // Whatever is given as an environment variable is covered from its first "=" on, however its name is spelled.
-    const given = argument.startsWith("--env=") ? argument.slice(6) : /^(?:--env|-e)$/u.test(argumentsList[index - 1] ?? "") ? argument : "";
+    // An `--env` value is covered whatever its name. Scripts follow `-e` too, so there only a plain name and "=" counts.
+    const flag = argumentsList[index - 1];
+    const given = argument.startsWith("--env=") ? argument.slice(6)
+      : flag === "--env" || flag === "-e" && /^[A-Za-z_]\w*=/u.test(argument) ? argument : "";
     const at = given.indexOf("=");
     const value = at < 0 ? "" : given.slice(at + 1);
     if (value !== "") {
@@ -190,7 +192,7 @@ function commandRedactor(argumentsList: readonly string[]): (text: string) => st
   const ordered = [...secrets].sort(([left], [right]) => right.length - left.length);
   return (text) => {
     let safe = text;
-    for (const [secret, shown] of ordered) safe = safe.replaceAll(secret, shown);
+    for (const [secret, shown] of ordered) safe = safe.replaceAll(secret, () => shown);
     return redactCommandText(safe);
   };
 }
