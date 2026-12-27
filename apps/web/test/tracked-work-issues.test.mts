@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { Page } from "playwright";
 import { decodeTrackedWorkSummary, type BoardList, type PageMember, type ProjectDetail, type RowState, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
@@ -520,13 +521,13 @@ void test("CAI-7088: an address without a project marks the rail's first row whi
 void test("CAI-7358: removing an initiative keeps a selected project that stays on the board in the address", ceiling, async () => {
   await withBrowser(async (browser) => {
     const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work" });
-    await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill("https://linear.app/cairn/initiative/launch-a1b2c3d4e5f6");
+    await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
     await page.getByRole("button", { name: "Track", exact: true }).click();
     await page.locator("[data-project=tare-web]").click();
     await page.getByRole("button", { name: "Remove Tare 1.0" }).click();
     await page.getByRole("group", { name: "Remove Tare 1.0" }).getByRole("button", { name: "Remove" }).click();
     await page.locator("[data-project=tare-core]").waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => new URLSearchParams(window.dashboardHistory!.location.search).get("project")), "tare-web");
+    assert.equal(new URLSearchParams(await urlSearch(page)).get("project"), "tare-web");
     await closeDashboardPage(page);
   });
 });
