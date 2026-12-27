@@ -1,0 +1,4 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-27T04:37:48.821Z","sessionId":"00000000-0000-4000-8000-00000000abcd","content":"[cairn-sender: operator id=00000000000000000000000000000001]\nQUEUED5 first waiting message"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-27T04:37:51.847Z","sessionId":"00000000-0000-4000-8000-00000000abcd","content":"[cairn-sender: operator id=00000000000000000000000000000002]\nQUEUED6 second waiting message"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-27T04:37:53.573Z","sessionId":"00000000-0000-4000-8000-00000000abcd","content":"[cairn-sender: operator id=00000000000000000000000000000001]\nQUEUED5 first waiting message"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-12-27T04:37:53.573Z","sessionId":"00000000-0000-4000-8000-00000000abcd","content":"[cairn-sender: operator id=00000000000000000000000000000002]\nQUEUED6 second waiting message"}

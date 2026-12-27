@@ -6,6 +6,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {
 	CORPUS_CONFIG_ENV,
 	CORPUS_CONFIG_RELATIVE_PATH,
+	assertDestinationAuthorized,
 	assertWriteAuthorized,
 	corpusConfigPath,
 	parseCorpusConfig,
@@ -143,6 +144,49 @@ describe("assertWriteAuthorized", () => {
 		const err = await refusal(() => assertWriteAuthorized(authoringRoot));
 		expect(err.reason).toBe("SNAPSHOT_MARKER_PRESENT");
 		expect(err.message).toContain("remove it if this tree is really the authoring tree");
+	});
+});
+
+describe("a machine the operator's record or a fault says is not the host", () => {
+	const at = "2027-01-15T18:30:00.000Z";
+	const entry = (number: number, machine: string, outcome: "open" | "started" | "done" = "done") =>
+		({role: "host", number, machine, previousMachine: null, at, by: "operator", how: "button", outcome});
+	const own = [entry(3, "this")];
+
+	it.each([
+		{name: "a fault", record: {version: 1, entries: own}, fault: {version: 1, machine: "other", number: 3, at}, says: "other answers as host (number 3)"},
+		{name: "an open move", record: {version: 1, entries: [...own, entry(4, "other", "open")]}, says: "Moving host to other"},
+		{name: "another machine", record: {version: 1, entries: [...own, entry(4, "other")]}, says: "other is host (number 4)"},
+		{name: "a damaged record", record: "{", says: "Can't read"},
+	])("refuses every corpus write on $name", async ({record, fault, says}) => {
+		const home = await realpath(await mkdtemp(join(tmpdir(), "cairn-stopped-host-")));
+		vi.stubEnv("XDG_CONFIG_HOME", join(home, "config"));
+		vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
+		try {
+			const state = join(home, "state", "cairn");
+			await mkdir(state, {recursive: true, mode: 0o700});
+			await mkdir(join(home, "config", "cairn"), {recursive: true});
+			await writeFile(join(home, "config", "cairn", "config.json"), JSON.stringify({daemon: {nodeId: "this"}}));
+			await writeFile(join(state, "host-record.json"), JSON.stringify({version: 1, entries: [entry(3, "this", "started")]}), {mode: 0o600});
+			await expect(assertWriteAuthorized(authoringRoot)).resolves.toBe(await realpath(authoringRoot));
+
+			await writeFile(join(state, "host-record.json"), typeof record === "string" ? record : JSON.stringify(record), {mode: 0o600});
+			if (fault !== undefined) await writeFile(join(state, "host-fault.json"), JSON.stringify(fault), {mode: 0o600});
+			const before = await listTree(authoringRoot);
+			for (const write of [
+				() => stageToInbox("_global/personal/proj/new.md", "# new\n", authoringRoot),
+				() => publishToLive("_global/personal/proj/handoffs/2026-09-14-x-handoff.md", "body", authoringRoot),
+				() => assertDestinationAuthorized(join(authoringRoot, "_inbox")),
+			]) {
+				const err = await refusal(write);
+				expect(err.reason).toBe("HOST_STOPPED");
+				expect(err.message).toContain(says);
+			}
+			expect(await listTree(authoringRoot)).toStrictEqual(before);
+		} finally {
+			vi.unstubAllEnvs();
+			await rm(home, {recursive: true, force: true});
+		}
 	});
 });
 

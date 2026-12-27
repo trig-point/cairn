@@ -71,7 +71,7 @@ To change a saved choice, omit this flag.
 
 ## Bootstrap commit selector
 
-To install another public build, give both the base and `--ref`:
+To install another public build, give `--ref`; `--downloads` is optional:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads <https-base-url> --ref <full-commit-SHA>
@@ -268,14 +268,15 @@ reached, so spawn one agent of each kind to check.
 
 ### Gemini on the gateway
 
-Gemini on the gateway serves your Gemini (`agy`) agents, small apps and the review judge. Once
+Gemini on the gateway serves your Gemini (`agy`) agents and small apps. Once
 the gateway serves Gemini, a new Gemini agent on a machine connected to it goes through it, and is
 refused with the reason if the gateway cannot take it. Without a Gemini gateway, each machine uses its own sign-in. A conversation
 keeps the route it began on. No default includes Gemini.
 
 To add it, rerun setup on the host and name it at [the gateway question](setup-questions.md#model-gateway),
-or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then add a Google API key on the gateway machine with
-`cairn model-gateway login gemini`. Kinds that are already running stay as they are. Upgrades keep it.
+or rerun the host install with `gemini` in `--model-gateway-kinds` beside the kinds you have. Then sign in with a Google account in Settings, or add a
+Gemini API key on the gateway machine with `cairn model-gateway login gemini`. The gateway takes one of
+the two, not both. Kinds that are already running stay as they are. Upgrades keep it.
 
 To see quotas and settings on the balancer's own page, run this on the gateway machine:
 
@@ -658,6 +659,8 @@ before the upgrade.
 A release that keeps why each of the board's next steps ended moves the store to version 16. An older release refuses a
 version 16 store, so tracked work reads stay off until you restore the backup above. What the board recorded after that
 backup is then gone.
+
+A release that reads leading "Waits for:" and "Trigger:" lines from ticket descriptions stores them on each tracked member and outside ticket on its next reads, with no store migration. An older release then fails every project's page and summary with `Could not read tracked work` until you upgrade again, which loses nothing, or restore the backup taken before the upgrade.
 
 ## Uninstall details
 

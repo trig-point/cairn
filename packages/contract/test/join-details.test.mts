@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchJoinDestination, hostJoinDestination, JOIN_DETAILS_PATH, MAX_JOIN_DETAILS_BYTES, type JoinDetailsFetch } from "../src/fleet/join-details.ts";
+import { fetchJoinDestination, fetchJoinDetails, hostJoinDestination, joinDetailsBody, JOIN_DETAILS_PATH, MAX_JOIN_DETAILS_BYTES, type JoinDetailsFetch } from "../src/fleet/join-details.ts";
 
 const HOST = ["uplink", "example", "test"].join(".");
 const DESTINATION = { hostNodeId: "host", browserOrigin: `https://${["cairn", "example", "test"].join(".")}`, uplinkUrl: `wss://${HOST}/connector`, reviewResearchHost: "host", modelGatewayMachine: null };
@@ -47,6 +47,12 @@ void test("a served destination carries the review data host only as a node ID b
   }
 });
 
+void test("the page carries the host's number beside the destination, and a host without one reads as no number", async () => {
+  assert.deepEqual(JSON.parse(joinDetailsBody(DESTINATION, 4)), { version: 1, number: 4, destination: DESTINATION });
+  assert.deepEqual(await fetchJoinDetails(HOST, { fetch: serving(joinDetailsBody(DESTINATION, 4)).fetch }), { destination: DESTINATION, number: 4 });
+  assert.deepEqual(await fetchJoinDetails(HOST, { fetch: serving(joinDetailsBody(DESTINATION)).fetch }), { destination: DESTINATION, number: undefined });
+});
+
 void test("a join line is not an address and is never fetched", async () => {
   const line = `${Buffer.from(JSON.stringify({ version: 1, destination: DESTINATION })).toString("base64url")}.${"a".repeat(64)}`;
   for (const value of [line, [192, 0, 2, 5].join(".")]) assert.equal(await fetchJoinDestination(value, { fetch: () => assert.fail(`${value} must not be fetched`) }), undefined);
@@ -67,6 +73,7 @@ void test("a wrong, unreachable, malformed or oversized reply is refused with a 
     { name: "not JSON", fetch: serving("<html>").fetch, message: unreadable },
     { name: "not UTF-8", fetch: serving(new Uint8Array([0xff, 0xfe])).fetch, message: unreadable },
     { name: "unknown field", fetch: serving(JSON.stringify({ version: 1, destination: DESTINATION, token: "x" })).fetch, message: unreadable },
+    { name: "number zero", fetch: serving(JSON.stringify({ version: 1, number: 0, destination: DESTINATION })).fetch, message: unreadable },
     { name: "other version", fetch: serving(JSON.stringify({ version: 2, destination: DESTINATION })).fetch, message: unreadable },
     { name: "another uplink host", fetch: serving(JSON.stringify({ version: 1, destination: { ...DESTINATION, uplinkUrl: `wss://${["elsewhere", "example", "test"].join(".")}/connector` } })).fetch,
       message: `Join details from ${HOST} name another uplink address.` },

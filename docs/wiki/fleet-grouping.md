@@ -15,8 +15,8 @@ An agent is an orchestrator when its name has `orch` as a whole word, split off 
 Every other agent is a lane. A row with no parent that has lanes under it heads a group too.
 
 A director sits one level above orchestrators. The operator picks one live agent as the director on
-the Operator asks page, and orchestrators started under it group beneath it. The agent page's
-identity line reads `director` for it.
+the Operator asks page, and orchestrators started under it group beneath it. A crown before its
+name marks it, on the agent's page too.
 
 ## Where the parent comes from
 
@@ -105,11 +105,27 @@ until the next connector startup, when the connector takes over cleanup.
 
 ## Reading a group in the rail
 
-Select a group's header to collapse or expand it. A collapsed orchestrator row shows a summary of
-its lanes, such as how many are live, idle, asking, blocked, starting or stale. An idle
-orchestrator with lanes still busy reads `N lanes working` instead of `idle`. A director's row is
-labelled `Director`. A `frozen` tag marks a group whose orchestrator's machine isn't reporting,
-or that has a stale lane, so what it shows may be old.
+Select the arrow beside an orchestrator to open or close its lanes. The card's first line is the
+orchestrator: its name and, on a wide rail, its own word and permission. A narrower rail shows a dot
+in the word's colour in place of the word, and no permission. The word is about the orchestrator
+alone: `working` while a turn or a shell of its own runs, `idle` otherwise. When a long word would cut the name, the permission leaves
+first, then the word becomes its dot.
+
+The second line is about its lanes, open or closed, each counted once by the word its own row shows:
+`4 lanes: 2 live · 1 idle · 1 in PR`. A lane that is `waiting on run` counts as `live`. `question`,
+`blocked`, `stale` and the unknown states (`input unknown`, `checking the screen`) never leave the line. When the line is too long, `4 lanes:` goes first, then words from the end. If what must
+stay still doesn't fit, the line continues in a second row. Only a name ever ends in `...`; a lane's
+time that has no room is left out whole. A director's line counts every lane below it, and on a closed
+director a count ahead of `lanes:` is about orchestrators below that ask, are blocked or stale, or
+need you to read an unknown state. A card without
+lanes shows its own word and age there. The hover of an agent link elsewhere in the app says
+`N lanes working` instead.
+
+`Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
+conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
+line; hover for the whole note. A crown before the name marks a director and a shield marks an
+orchestrator; a lane has neither. The same symbols stand on the Fleet page's cards, on the agent's
+page and, beside their words, in the **Set role** menu. Hover a symbol for its word.
 
 Right-click a row (long-press on a touch screen) for **Rename**, **Assign to orchestrator**, the group items
 below, and **Permissions**, which restarts the agent with **Switch to bypass permissions** or

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { findInstallRun, findSlotBuilds, readInstallEvidence, readPublisherListing, buildRepository, runRepository } from "../ci/install-watch-evidence.mts";
 import { BACKUP_GITHUB_HTTPS_ORIGIN } from "../packages/contract/src/config.ts";
-import { buildPublication, newestBuildsLimit, runInstallTick, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
+import { buildPublication, newestBuildsLimit, runInstallTick, runWatcherEntry, unpublishedBuildFile, watchInstallSlot, type Watcher } from "../ci/install-watcher.mts";
 import { confirmedAbsent, outside } from "../ci/outside-read.mts";
 import { publisherState } from "../packages/journeys/support/install-build.mts";
 import { RELEASE_ASSET_HOSTS } from "../packages/journeys/support/install-download.mts";
@@ -20,7 +20,7 @@ async function slot(work: (tick: (time: string, io: Watcher) => ReturnType<typeo
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 void test("pin and deadline outcomes distinguish absence from unavailable evidence", async () => {
-  const published = async () => (await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "", downloads: RELEASE_DOWNLOADS },
+  const published = async () => (await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", downloads: RELEASE_DOWNLOADS },
     AbortSignal.abort(), fetch, endpoint => readPublisherListing(args => Promise.resolve(JSON.stringify(args.at(-1)?.includes("/jobs?")
       ? [{ total_count: 0, jobs: [] }] : [{ total_count: 1, workflow_runs: [
         { id: 42, status: "invalid", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 },
@@ -57,7 +57,7 @@ void test("the downloads base picks the build-archive job that proves publicatio
       ? [{ total_count: 2, jobs: [{ id: 1, name: "release", status: "completed", conclusion, completed_at: completed },
         { id: 2, name: "publish", status: "completed", conclusion: "skipped", completed_at: onTime }] }]
       : [{ total_count: 1, workflow_runs: [{ id: 42, status: "completed", head_sha: build, head_branch: "main", event: "push", run_attempt: 1 }] }]));
-    const state = await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", token: "", downloads },
+    const state = await publisherState(build, { repository: buildRepository, apiUrl: "http://127.0.0.1", downloads },
       AbortSignal.abort(), fetch, endpoint => readPublisherListing(command, endpoint, deadline)).catch((error: unknown) => (error as Error).message);
     assert.equal(state, expected, name);
   }
@@ -318,5 +318,27 @@ void test("nothing published beside an unread commit or listing is unavailable e
   ] as const) await slot(async tick => {
     assert.deepEqual((await tick("07:00", peer(io)))?.results, {}, name);
     assert.equal((await tick("07:30", peer(io)))?.results.macos?.cause, "EVIDENCE_UNAVAILABLE", name);
+  });
+});
+
+void test("the watcher starts without GH_TOKEN and calls gh api without --hostname", async () => {
+  const calls: string[][] = [];
+  const command = (args: string[]) => {
+    calls.push(args);
+    if (args[1]?.includes("/commits?")) return Promise.resolve(`${build}\t2026-11-26T06:00:00Z\n`);
+    return Promise.resolve(JSON.stringify([{ total_count: 0, workflow_runs: [] }]));
+  };
+  await slot(async (_tick, _path, directory) => {
+    const state = join(directory, "watch-state");
+    await assert.rejects(runWatcherEntry({ CAIRN_INSTALL_DOWNLOADS: RELEASE_DOWNLOADS }, undefined, runInstallTick, command), { message: "WATCH_CONFIG_MISSING" });
+    await assert.rejects(runWatcherEntry({ CAIRN_INSTALL_WATCH_STATE: state }, undefined, runInstallTick, command), { message: "WATCH_CONFIG_MISSING" });
+    const exit = await runWatcherEntry({ CAIRN_INSTALL_WATCH_STATE: state, CAIRN_INSTALL_DOWNLOADS: RELEASE_DOWNLOADS }, undefined, async (_dir, io) => {
+      await io.head(Date.parse("2026-11-26T07:00:00Z"));
+      await io.findRun("2026-11-26", Infinity);
+      return 0;
+    }, command);
+    assert.equal(exit, 0);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(args => args[0] === "api" && !args.includes("--hostname")), JSON.stringify(calls));
   });
 });

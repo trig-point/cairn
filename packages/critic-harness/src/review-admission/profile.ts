@@ -53,16 +53,15 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
     { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default" }),
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
-  // Its answer is recorded and does not vote; dropping voteWeight gives it a vote.
   { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
-    pool: null, metered: false, voteWeight: 0 },
+    pool: null, metered: false },
 ];
 
 /** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
-const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw", "neon-agy"]);
+const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
 
 /** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
-export const pausedSeatIds: readonly string[] = ["gemini-4-neon", "gemini-neon"];
+export const pausedSeatIds: readonly string[] = ["gemini-4-neon"];
 
 /** Throws before any seat starts when a caller names a paused seat. */
 export function refusePausedSeats(requested: Iterable<string>, paused: readonly string[] = pausedSeatIds): void {
@@ -129,8 +128,8 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
       case "sonnet": return sonnet?.digest !== undefined;
       case "conventions": return conventions?.digest !== undefined;
       case "muse": return muse?.digest !== undefined;
-      // Outside the vote, so never part of a measured roster.
-      case "neon": return false;
+      // agy carries no launcher identity to measure.
+      case "neon": return true;
     }
   });
   const identity = (resolved: ReturnType<typeof launcher> | undefined) =>

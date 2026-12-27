@@ -172,6 +172,11 @@ function withoutSentIds(item: UncheckedTranscriptItem): TranscriptPageMessage["i
   return checked;
 }
 
+/** A canceled message is only for the operator who sent it: an agent must not read it as said. */
+function mayLeave(item: UncheckedTranscriptItem): boolean {
+  return item.kind !== "you" || item.canceled !== true || item.sends !== undefined;
+}
+
 function responseForSettlement(
   request: TranscriptReadMessage,
   settlement: DispatchedSettlement<"transcript.read">,
@@ -203,7 +208,7 @@ function responseForSettlement(
     requestId: request.requestId,
     nodeId: request.nodeId,
     sessionId: request.sessionId,
-    items: items.map(withoutSentIds),
+    items: items.filter(mayLeave).map(withoutSentIds),
     cursor: settlement.result.cursor,
     reachedEnd: settlement.result.reachedEnd,
   };

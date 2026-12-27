@@ -13,14 +13,15 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
-import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { HOST_RECORD_FILE_NAME, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
 } from "@cairn/contract/install-config";
 import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
 import { fleetModeRecordPath, readFleetModeRecord, writeFleetModeRecord } from "@cairn/sidecar/registry-install";
-import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
+import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install-launchd.ts";
 import { pathRulesFor, restoredRelease } from "./release-paths.ts";
 import { definitionRoot, releaseLinkRefusal, type ReleaseLinkPaths } from "./definition-root.ts";
@@ -76,7 +77,7 @@ import { launcherKey, withLauncherLock } from "./launcher-source.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 export type { HostInstallRequest } from "./install-types.ts";
 
-function hostServiceManager(context: HostInstallContext, paths: HostPaths, resolver: NonNullable<HostInstallContext["resolveCli"]>, launchDaemon?: boolean): ServiceManager {
+export function hostServiceManager(context: HostInstallContext, paths: HostPaths, resolver: NonNullable<HostInstallContext["resolveCli"]>, launchDaemon?: boolean): ServiceManager {
   if (context.manager !== undefined) return context.manager;
   const commandOptions = context.runTool === undefined ? {} : { runTool: context.runTool };
   return context.platform === "win32"
@@ -123,6 +124,8 @@ export async function runHostInstall(parsed: ParsedHostInstallRequest | "finaliz
   const resolver = preliminary.resolveCli ?? (preliminary.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
   const paths = resolveHostInstallPaths(preliminary.environment, request.nodeId);
   const writeOperations = hostWriteOperations(preliminary);
+  const recordRefusal = await hostRecordRefusal(preliminary.environment, preliminary.platform, request.nodeId);
+  if (recordRefusal !== undefined) return { status: "refused", reason: recordRefusal };
   const existing = await inspectExistingConfigFile(paths.configPath, writeOperations).catch(catchHostConfigFailure);
   if (existing.status === "refused") return existing;
   if (existing.status === "present" && existing.namesRetiredAgentCredentials) return { status: "refused", reason: `config ${paths.configPath} names ${RETIRED_AGENT_CREDENTIALS_KEY}` };
@@ -377,11 +380,20 @@ async function timedHostAdmission(context: HostInstallContext, paths: HostPaths,
   }, () => ` stage=${stage} path=${path} result=${result}`);
 }
 
-function installAdmissionOptions(context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Pick<HostInstallContext, "hostAdmission"> {
+export function installAdmissionOptions(context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Pick<HostInstallContext, "hostAdmission"> {
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
 }
 
-function hostWriteOperations(context: Pick<HostInstallContext, "platform" | "writeOperations">): HostInstallContext["writeOperations"] {
+/** Why this machine's host record or a fault refuses a host install, asked before anything is written. */
+export async function hostRecordRefusal(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<string | undefined> {
+  // An unsafe state folder makes the record unreadable too; planning names its mode and the fix.
+  const unsafeFolders: string[] = [];
+  if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders);
+  const refusal = unsafeFolders.length > 0 ? undefined : await readHostRefusal(environment, nodeId);
+  return refusal === undefined ? undefined : `${refusal}; nothing was written`;
+}
+
+export function hostWriteOperations(context: Pick<HostInstallContext, "platform" | "writeOperations">): HostInstallContext["writeOperations"] {
   return context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
 }
 
@@ -619,6 +631,8 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       saveRestartMarks();
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }, nextStep => { step = nextStep; });
+    step = "host record write";
+    await saveFirstHost(request.nodeId, context);
     await finishWindowsHostPublication(paths, configPlan, currentTunnel, context, record, saveRestartMarks, nextStep => { step = nextStep; });
     linked.setReleaseRoot(configPlan.releaseRoot);
     configPlan.movedLines.forEach(context.print ?? (() => undefined));
@@ -738,11 +752,21 @@ async function recordHostFolders(site: ReturnType<typeof receiptSite>, folders: 
 }
 
 function hostInstallFailureCause(error: unknown): string {
-  return error instanceof HostServiceFailure || error instanceof ConfigPublicationError || error instanceof FleetModePublicationError || error instanceof TunnelStrayRefusal || error instanceof ServiceReplacementBlocked
+  return error instanceof HostServiceFailure || error instanceof ConfigPublicationError || error instanceof FleetModePublicationError || error instanceof HostRecordFailure || error instanceof TunnelStrayRefusal || error instanceof ServiceReplacementBlocked
     ? `: ${error.message}` : "; details redacted";
 }
 
 class FleetModePublicationError extends Error {}
+class HostRecordFailure extends Error {}
+
+/** The record holds no secret, so its failure is reported in full: this step decides whether the host starts. */
+async function saveFirstHost(nodeId: string, context: HostInstallContext): Promise<void> {
+  try { await recordFirstHost(nodeId, context.environment, context.writeOperations); }
+  catch (error) {
+    if (error instanceof ConfigPublicationError) throw error;
+    throw new HostRecordFailure(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
 
 function requireHostFleetMode(config: CairnConfig, mode: InstallRecord["fleetModelGateway"]): void {
   const problem = saveHostFleetMode(config, mode);
@@ -942,12 +966,12 @@ async function checkedHostDirectories(paths: HostPaths, context: HostInstallCont
   return undefined;
 }
 
-async function finishHostReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, config: ReturnType<typeof configSchema.parse>, plans: ServicePlan[], record: import("./host-install-record.ts").InstallRecord, tunnelText: string | undefined, outage: HostOutage): Promise<InstallOutcome> {
-  const agentKinds = record.agentKinds;
-  if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
+/** Whether the host's services came up: the sidecar answers and its feed reads, and the connector can spawn. */
+export async function waitForHostServices(context: HostInstallContext, config: ReturnType<typeof configSchema.parse>, manager: ServiceManager,
+  agentKinds: NonNullable<InstallRecord["agentKinds"]>, services: readonly ServiceSpec[], paths: HostPaths, relayMustResolve = false, onHttpReady: () => void = () => undefined) {
   const clock = context.clock ?? admissionClock;
-  let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
-    relayMustResolve: context.guidedSetup === true && request.tunnelId !== undefined, onHttpReady: () => outage.answered(), print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
+  let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services, logDirectory: paths.logDirectory, clock,
+    relayMustResolve, onHttpReady, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
   if (ready.ready && context.readiness === undefined) {
     ready = await installWait(context, "checking connector spawn readiness", clock, async (): Promise<SpawnReadiness> => {
       const connector = config.connector;
@@ -961,6 +985,15 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
       }
     }, (result) => result.ready);
   }
+  return ready;
+}
+
+async function finishHostReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, config: ReturnType<typeof configSchema.parse>, plans: ServicePlan[], record: import("./host-install-record.ts").InstallRecord, tunnelText: string | undefined, outage: HostOutage): Promise<InstallOutcome> {
+  const agentKinds = record.agentKinds;
+  if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
+  const clock = context.clock ?? admissionClock;
+  const ready = await waitForHostServices(context, config, manager, agentKinds, plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), paths,
+    context.guidedSetup === true && request.tunnelId !== undefined, () => outage.answered());
   const notificationName = context.platform === "win32" ? `${context.servicePrefix}notify`.toLowerCase() : `${context.servicePrefix}notify`;
   if (ready.ready) {
     await verifyPlannedAntigravity(manager, plans, record, { clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line) });
@@ -1008,7 +1041,7 @@ async function checkedHostServicePlans(request: HostInstallRequest, context: Hos
   return { plans, notificationPlanningFailed };
 }
 
-async function confirmSidecarRestart(manager: ServiceManager, plan: ServicePlan, record: import("./host-install-record.ts").InstallRecord, configPath: string, context: HostInstallContext): Promise<(() => Promise<boolean>) | undefined> {
+export async function confirmSidecarRestart(manager: ServiceManager, plan: ServicePlan, record: import("./host-install-record.ts").InstallRecord, configPath: string, context: HostInstallContext): Promise<(() => Promise<boolean>) | undefined> {
   const name = serviceName(plan.spec.target);
   const saved = record.services[name];
   if (!name.endsWith(".sidecar") || plan.operation !== "replace" || saved?.recorded === null || saved?.recorded === undefined) return undefined;
@@ -1075,7 +1108,7 @@ async function saveVerifiedHostRecord(paths: HostPaths, plan: ConfigPlan, tunnel
 }
 
 async function sweepPosixHostStages(paths: HostPaths, backupPath: string, platform: NodeJS.Platform): Promise<void> {
-  if (platform !== "win32") await sweepWriterTemps([paths.configPath, backupPath, paths.publisherConfigPath, paths.credentialPath, paths.tunnelConfigPath, paths.recordPath]);
+  if (platform !== "win32") await sweepWriterTemps([paths.configPath, backupPath, paths.publisherConfigPath, paths.credentialPath, paths.tunnelConfigPath, paths.recordPath, join(paths.cairnState, HOST_RECORD_FILE_NAME)]);
 }
 
 async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext): Promise<void> {
@@ -1083,7 +1116,7 @@ async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallCont
   const clock = context.clock ?? admissionClock;
   await installWait(context, "checking staged configuration", clock, () => sweepWindowsPublicationTemps([
     paths.configPath, `${paths.configPath}.pre-upgrade`, paths.publisherConfigPath, paths.recordPath,
-    paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath,
+    paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath, join(paths.cairnState, HOST_RECORD_FILE_NAME),
   ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) }));
 }
 

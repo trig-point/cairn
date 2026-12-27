@@ -1,14 +1,21 @@
-import { useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { createElement, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
 import { PROMPT_SENDER_ROLE_LABELS } from "@cairn/chat-view/sender";
 import type { RailRowSubmenu } from "../../features/fleet/index.ts";
 import { AgentRolesContext, agentRoleRefs, storedRoleEntry, type AgentRoleRef, type AgentRolesView, type StoredAgentRole } from "../../shared/fleet/agent-roles.ts";
+import { markedRole } from "../../shared/fleet/roleMarks.ts";
+import { RoleSymbol } from "../../shared/ui/RoleMark.tsx";
 import type { AgentRow } from "../../shared/fleet/model.ts";
 
 const ROLE_CHOICES: readonly (readonly [string, StoredAgentRole | null])[] = [
   ...(["director", "orchestrator", "lane"] as const).map((role) => [PROMPT_SENDER_ROLE_LABELS[role], role] as const),
   ["Use name", null],
 ];
+function roleChoiceSymbol(role: StoredAgentRole | null): React.ReactNode {
+  const marked = markedRole(role);
+  return marked === undefined ? null : createElement(RoleSymbol, { role: marked });
+}
+
 const UNAVAILABLE: AgentRolesView = { kind: "unavailable" };
 const unavailable = (): AgentRolesView => UNAVAILABLE;
 
@@ -59,6 +66,7 @@ export function useRoleMenu(row: AgentRow): Readonly<{ submenu: RailRowSubmenu; 
       ...(blockedBy === undefined ? {} : { title: blockedBy }),
       items: ROLE_CHOICES.map(([label, role]) => ({
         label,
+        symbol: roleChoiceSymbol(role),
         checked: (current?.role ?? null) === role,
         onSelect: () => choose(role),
       })),

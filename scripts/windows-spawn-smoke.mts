@@ -65,16 +65,33 @@ $output=(& $cli lane start ${literal(name)} ${flags} --cwd $cwd --standalone --b
 Emit ([pscustomobject]@{exitCode=$LASTEXITCODE;output=$output})`;
 }
 
-/** Closes the pane through the Herdr the product's launcher names, then lists agents until this lane is gone or 20 s pass. */
+/**
+ * Herdr saves 5 s after a change, and a restart before that brings a closed agent back, so its saved session must name the agent
+ * before the close and no longer after it. Herdr removes the file with its last workspace; "gone" takes two looks.
+ * Each wait ends after 20 s. A JSON error's own text can quote the file, so it is never passed on.
+ */
 function stopScript(name: string, pane: string): string {
   return String.raw`$launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)
 function Pick($patterns){ foreach($pattern in $patterns){ $found=[regex]::Match($launcher,$pattern,'Multiline'); if($found.Success){ return $found.Groups[1].Value.Replace("''","'") } }; '' }
 $env:HERDR_SOCKET_PATH=Pick @(${LAUNCHER_SOCKET.map(literal).join(",")})
 $herdr=Pick @(${LAUNCHER_HERDR.map(literal).join(",")})
 $ErrorActionPreference='Continue'
+$file=Join-Path (Split-Path $env:HERDR_SOCKET_PATH) 'session.json'; $why=''; $missing=0; $clock=[Diagnostics.Stopwatch]::StartNew()
+function Wait($seconds,$look){ $until=$clock.Elapsed.TotalSeconds+$seconds; while(-not (& $look) -and $clock.Elapsed.TotalSeconds -lt $until){ Start-Sleep -Seconds 1 } }
+function Look {
+  if(-not (Test-Path -LiteralPath $file)){ $script:missing++; $script:why='the file is missing'; if($missing -ge 2){ return 'gone' }; return 'unreadable' }
+  $script:missing=0
+  try { $text=[IO.File]::ReadAllText($file) } catch { $script:why=$_.Exception.GetBaseException().Message; return 'unreadable' }
+  try { $spaces=($text | ConvertFrom-Json).workspaces } catch { $script:why='not valid JSON'; return 'unreadable' }
+  if($null -eq $spaces){ $script:why='it lists no workspaces'; return 'unreadable' }
+  $names=@($spaces | % { $_.tabs } | % { $_.panes.PSObject.Properties } | % { $_.Value.agent_name })
+  if($names -ccontains ${literal(name)}){ 'yes' } else { 'no' } }
+Wait 20 { $script:saved=Look; $saved -eq 'yes' }
+$named=$saved -eq 'yes'; $missing=0
 $closed=(& $herdr pane close ${literal(pane)} 2>&1 | Out-String); $closeExit=$LASTEXITCODE
-for($round=0;$round -lt 20;$round++){ $agents=(& $herdr agent list | Out-String); if(-not $agents.Contains(${literal(name)})){ break }; Start-Sleep -Seconds 1 }
-Emit ([pscustomobject]@{closeExit=$closeExit;closed=$closed;agents=$agents})`;
+Wait 20 { $script:agents=(& $herdr agent list | Out-String); -not $agents.Contains(${literal(name)}) }
+Wait $(if($named){ 20 } else { 0 }) { $script:saved=Look; $saved -eq 'no' -or $saved -eq 'gone' }
+Emit ([pscustomobject]@{closeExit=$closeExit;closed=$closed;agents=$agents;named=$named;saved=$saved;why=$why})`;
 }
 
 type Selected = { node: string; endpoint: string; archiveSha256: string } | { problem: string };
@@ -100,7 +117,10 @@ function stop(io: SmokeIo, name: string, pane: string, record: (entry: unknown) 
     const stopped = io.host("spawn-smoke-stop", stopScript(name, pane));
     record({ stop: stopped });
     const left = parseAgents(String(stopped.agents)).filter((agent) => agent.name === name || agent.pane === pane);
-    return left.length === 0 ? undefined : `${name} is still listed in pane ${pane} after the stop`;
+    if (left.length > 0) return `${name} is still listed in pane ${pane} after the stop`;
+    if (!["yes", "no", "gone"].includes(String(stopped.saved))) return `Herdr's saved session can't be read: ${typeof stopped.why === "string" ? stopped.why : "no answer"}`;
+    if (stopped.named !== true) return `Herdr's saved session never named ${name} before the close`;
+    return stopped.saved === "yes" ? `Herdr's saved session still names ${name}` : undefined;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }

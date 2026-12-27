@@ -18,7 +18,7 @@ function pageOf(row: AgentRow): string | undefined {
   return target === null ? undefined : agentsViewHref(target);
 }
 
-// The words of the agent's Fleet row: its state, then its run, its lanes or its age.
+// What an agent link's hover says the agent is doing: its state, then its run, its lanes or its age.
 function doingOf(row: AgentRow, lanes: readonly AgentRow[]): string {
   const status = statusWord(row);
   const lanesStatus = workingLanesStatus(row, lanes);
