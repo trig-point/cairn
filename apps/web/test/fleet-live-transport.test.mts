@@ -1860,11 +1860,11 @@ void test("CAI-5482: from an empty page, a project URL is sent by its slug, says
   assert.equal(shown.kind === "ready" && shown.page.request.project, "muse");
 });
 
-void test("CAI-5732: an initiative URL is sent as an initiative and the page is read again with no project selected, and removing it drops its projects from the shown page", async (context) => {
+void test("CAI-5732: an initiative URL is sent as an initiative and the page is read again with no project selected, and removing it drops the projects the host deleted and ungroups the one that stays", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();
   const sample = trackedWorkSamplePage();
-  const grouped = { ...sample, rail: sample.rail.map((entry, index) => (index < 2 ? { ...entry, initiative: { id: "tare", name: "Tare 1.0" } } : entry)) };
+  const grouped = { ...sample, initiatives: [{ id: "tare", name: "Tare 1.0" }], rail: sample.rail.map((entry, index) => (index < 2 ? { ...entry, initiative: { id: "tare", name: "Tare 1.0" } } : entry)) };
   tracked.deliver(trackedReply(tracked.requestId(), grouped));
   const outcome = tracked.reader.register("https://linear.app/cairn/initiative/Tare-1-0-A1B2C3D4E5F6/overview");
   const message = lastSent(tracked.sent, "tracked-work.register");
@@ -1874,10 +1874,10 @@ void test("CAI-5732: an initiative URL is sent as an initiative and the page is 
   assert.deepEqual(JSON.parse(lastSent(tracked.sent, "tracked-work.page.get").request), select(null), "an initiative has no page to select");
   tracked.deliver(trackedReply(tracked.requestId(), grouped));
   const removal = tracked.reader.remove("tare");
-  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true }));
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true, itemIds: [sample.rail[0]!.itemId] }));
   assert.equal(await removal, true);
   const shown = tracked.reader.read();
-  assert.deepEqual(shown.kind === "ready" && shown.page.rail.map((entry) => entry.itemId), sample.rail.slice(2).map((entry) => entry.itemId));
+  assert.deepEqual(shown.kind === "ready" && [shown.page.rail.map((entry) => [entry.itemId, entry.initiative]), shown.page.initiatives], [sample.rail.slice(1).map((entry) => [entry.itemId, undefined]), []]);
 });
 
 void test("CAI-5729: a registration carries only the project, never a keel source, and a repeat says nothing changed", async (context) => {
@@ -2177,7 +2177,7 @@ void test("CAI-7088: a request without a project shows what is kept of the rail'
   assert.equal(shownOf(tracked.reader.read())?.project, first);
   tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
   const removal = tracked.reader.remove(first);
-  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true }));
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(tracked.sent, "tracked-work.remove").requestId, removed: true, itemIds: [first] }));
   await removal;
   assert.equal(shownOf(tracked.reader.read())?.project, second);
 });
@@ -2232,7 +2232,7 @@ void test("CAI-7088: a kept project is forgotten once it leaves the rail or is r
   assert.equal(keeps(unlisted), false, "it left the rail");
   const removed = visit();
   const removal = removed.reader.remove("tracker");
-  removed.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(removed.sent, "tracked-work.remove").requestId, removed: true }));
+  removed.deliver(JSON.stringify({ type: "tracked-work.removed", requestId: lastSent(removed.sent, "tracked-work.remove").requestId, removed: true, itemIds: ["tracker"] }));
   await removal;
   assert.equal(keeps(removed), false, "it was removed");
   const otherHost = visit();

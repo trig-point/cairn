@@ -222,7 +222,8 @@ function resolveRegistration(items: readonly TrackedItem[], fields: Record<strin
   if (!named && typeof workspace === "string" && access.connections.some((connection) => connection.workspace !== undefined)) {
     return withConnection(fields, workspace, access);
   }
-  const stored = items.filter((item) => item.projectRef.externalId === projectRef.externalId && (!named || item.projectRef.connectionId === projectRef.connectionId));
+  const asked = typeof projectRef.externalId === "string" ? [projectRef.externalId] : [];
+  const stored = items.filter((item) => sameLinearProject([item.projectRef.externalId, item.canonicalProjectId], asked) && (!named || item.projectRef.connectionId === projectRef.connectionId));
   if (stored.length > 1) return { refused: "registration.projectRef.connectionId", message: "projectRef.connectionId: tracked on more than one connection" };
   if (stored[0] === undefined) return withConnection(fields, workspace, access);
   return named ? { registration: fields } : { repeat: stored[0].itemId };
@@ -456,6 +457,7 @@ export function createTrackedWorkDispositions(
       claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
       linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
       lostAttempts: store.lostAttempts(),
+      initiatives: store.listInitiatives(),
       outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
       ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
@@ -585,7 +587,7 @@ export function createTrackedWorkDispositions(
       const result = store.remove(itemId);
       if (result.kind === "busy") return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing removed. Try again.");
       for (const removedId of result.itemIds) access.cancelItem(removedId);
-      return { type: "tracked-work.removed", requestId, removed: result.found };
+      return { type: "tracked-work.removed", requestId, removed: result.found, itemIds: [...result.itemIds] };
     } catch (error) {
       diagnostics(`Tracked work removal failed: ${error instanceof Error ? error.message : String(error)}`);
       return refuse(requestId, "internal", "Removal failed");
@@ -628,21 +630,37 @@ export function createTrackedWorkDispositions(
     }
   }
 
-  /** A tracked project is left alone: a repeat never reaches the store's conflict branch, which would free it from its initiative. */
+  /** A tracked project is left alone: a repeat never reaches the store, which would mark it tracked on its own. */
   function directorAdd(store: TrackedWorkStore, access: TrackedWorkAccess, url: string, { ref, name }: NamedDirector): DirectorResult {
     const target = parseLinearTarget(url);
-    if (target?.kind !== "project" || target.workspace === undefined) return refuseDirector("invalid-project-address");
+    if (target?.workspace === undefined) return refuseDirector("invalid-project-address");
+    if (target.kind === "initiative") return directorAddInitiative(store, access, target.slug, target.workspace, { kind: "director", ref, name });
     const { workspace, ...fields } = projectRegistrationInput(target);
     const items = store.listItems();
     const resolved = resolveRegistration(items, fields, workspace, access);
     if ("refused" in resolved) return refuseDirector("workspace-not-connected");
     if ("repeat" in resolved) return { kind: "already-tracked", itemId: resolved.repeat };
     const registration = registrationSchema.parse(resolved.registration);
-    const stored = items.find(({ projectRef }) => refKey(projectRef) === refKey(registration.projectRef));
+    const stored = items.find((item) => item.projectRef.connectionId === registration.projectRef.connectionId
+      && sameLinearProject([item.projectRef.externalId, item.canonicalProjectId], [registration.projectRef.externalId]));
     if (stored !== undefined) return { kind: "already-tracked", itemId: stored.itemId };
     const result = storeProject(store, access, registration, { kind: "director", ref, name });
     switch (result.kind) {
       case "registered": return { kind: "added", itemId: result.itemId, linear: "not-read-yet" };
+      case "busy": return refuseDirector("busy");
+      case "invalid": return refuseDirector("invalid-project-address");
+    }
+  }
+
+  function directorAddInitiative(store: TrackedWorkStore, access: TrackedWorkAccess, externalId: string, workspace: string, director: TrackedActor): DirectorResult {
+    const chosen = chooseConnection(access.connections, { externalId }, workspace);
+    if ("refused" in chosen) return refuseDirector("workspace-not-connected");
+    const result = store.registerInitiative({ initiativeRef: { externalId, connectionId: chosen.connectionId }, tier: "now" }, director);
+    switch (result.kind) {
+      case "registered":
+        if (!result.created) return { kind: "initiative-already-tracked", initiativeId: result.initiativeId };
+        access.refreshInitiative(result.initiativeId);
+        return { kind: "initiative-added", initiativeId: result.initiativeId };
       case "busy": return refuseDirector("busy");
       case "invalid": return refuseDirector("invalid-project-address");
     }
@@ -732,7 +750,7 @@ export function createTrackedWorkDispositions(
     }
     const chosen = chooseConnection(access.connections, initiativeRef, workspace);
     if ("refused" in chosen) return refuse(requestId, "validation-failed", chosen.message, chosen.refused);
-    const result = store.registerInitiative({ initiativeRef: { ...initiativeRef, connectionId: chosen.connectionId }, tier: fields.tier });
+    const result = store.registerInitiative({ initiativeRef: { ...initiativeRef, connectionId: chosen.connectionId }, tier: fields.tier }, OPERATOR);
     switch (result.kind) {
       case "invalid": return refuseInvalid(requestId, result.message);
       case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing stored. Try again.");
@@ -764,6 +782,12 @@ export function createTrackedWorkDispositions(
       return refuse(requestId, "validation-failed", "tier: must be now, next or later", "registration.tier");
     }
     if (namesInitiative(fields)) return registerInitiative(requestId, fields, workspace, store, access);
+    // Checked before anything is written, so a refused repeat leaves the project as it was.
+    const keelChange = itemPatchSchema.safeParse({ keelSource: fields.keelSource });
+    if (fields.keelSource !== undefined && !keelChange.success) {
+      const [issue] = keelChange.error.issues;
+      return refuseInvalid(requestId, `${issue?.path.map(String).join(".")}: ${issue?.message}`);
+    }
     let result: RegisterResult;
     try {
       const resolved = resolveRegistration(store.listItems(), fields, workspace, access);

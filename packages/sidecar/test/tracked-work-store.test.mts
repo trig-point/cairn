@@ -10,7 +10,7 @@ import { BOARD_RECORD_KEEP_MS, type BoardEnd, type BoardFinding, type BoardPass,
 import type { BoardAnswer } from "../src/tracked-work-board-step.ts";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
-import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
+import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type ListedProject, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 
 const ref = (externalId: string, connectionId = "linear-work"): ExternalRef => ({ connectionId, externalId });
 const at = (minute: number): string => `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -696,24 +696,30 @@ void test("CAI-5426: a keel read is kept per source, a failed attempt keeps the 
 });
 
 const initiativeRegistration = { initiativeRef: ref("a1b2c3d4e5f6"), tier: "now" };
+const listedProject = (slugId: string, changes: Partial<ListedProject> = {}): ListedProject => ({ slugId, id: slugId, finished: false, ...changes });
+const sync = (store: TrackedWorkStore, initiativeId: string, ...projects: (string | ListedProject)[]) =>
+  store.syncInitiative(initiativeId, { name: "Tare 1.0", projects: projects.map((entry) => (typeof entry === "string" ? listedProject(entry) : entry)) });
+function addInitiative(store: TrackedWorkStore, externalId = "a1b2c3d4e5f6"): string {
+  const registered = store.registerInitiative({ initiativeRef: ref(externalId), tier: "now" }, { kind: "operator" });
+  return registered.kind === "registered" ? registered.initiativeId : assert.fail(registered.kind);
+}
 
-void test("CAI-5732: syncing an initiative adds a listed project, drops a delisted one with its reads, leaves a project tracked on its own, and removing the initiative removes its projects", (context) => {
+void test("CAI-5732: syncing an initiative adds a listed project, drops a delisted one with its reads, takes in a project tracked on its own, and removing the initiative leaves that one", (context) => {
   const store = openStore(scratch(context));
   const own = itemId(store.register(registration("cccccccccccc")));
   const registered = store.registerInitiative(initiativeRegistration);
   const initiativeId = registered.kind === "registered" ? registered.initiativeId : assert.fail(registered.kind);
   assert.deepEqual(store.registerInitiative(initiativeRegistration), { kind: "registered", initiativeId, created: false });
 
-  const first = store.syncInitiative(initiativeId, { name: "Tare 1.0", projectIds: ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"] });
+  const first = sync(store, initiativeId, "aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc");
   assert.deepEqual(first.kind === "synced" && [first.added.length, first.removed], [2, []]);
   const grouped = store.listItems().filter((item) => item.initiative !== undefined);
-  assert.deepEqual(grouped.map((item) => item.projectRef.externalId).sort(), ["aaaaaaaaaaaa", "bbbbbbbbbbbb"]);
+  assert.deepEqual(grouped.map((item) => item.projectRef.externalId).sort(), ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"]);
   assert.deepEqual(grouped.map((item) => [item.tier, item.initiative]), grouped.map(() => ["now", { initiativeId, name: "Tare 1.0" }]));
-  assert.equal(store.item(own)?.initiative, undefined, "a project tracked on its own is not claimed by the initiative");
 
   const delisted = ref("bbbbbbbbbbbb");
   assert.equal(store.commitRefresh(begin(store, delisted, { role: "project" }), read(project)).kind, "accepted");
-  const second = store.syncInitiative(initiativeId, { name: "Tare 1.0 renamed", projectIds: ["aaaaaaaaaaaa"] });
+  const second = store.syncInitiative(initiativeId, { name: "Tare 1.0 renamed", projects: [listedProject("aaaaaaaaaaaa")] });
   const [dropped] = second.kind === "synced" ? second.removed : assert.fail(second.kind);
   assert.deepEqual(second.kind === "synced" && second.added, []);
   assert.deepEqual([store.item(dropped!), store.listObservations("project", delisted).length], [undefined, 0]);
@@ -899,16 +905,17 @@ void test("the checkpoint column table maps each mirror field to its own mirrors
   assert.deepEqual(Object.values(expected).filter((column) => !columns.has(column)), []);
 });
 
-void test("CAI-5732: a project the operator registers after its initiative added it stays tracked when the initiative drops it or is removed", (context) => {
+void test("CAI-5732: a project the operator registers after its initiative added it keeps its group and stays tracked when the initiative drops it or is removed", (context) => {
   const store = openStore(scratch(context));
   const registered = store.registerInitiative(initiativeRegistration);
   const initiativeId = registered.kind === "registered" ? registered.initiativeId : assert.fail(registered.kind);
-  const synced = store.syncInitiative(initiativeId, { name: "Tare 1.0", projectIds: ["aaaaaaaaaaaa"] });
+  const synced = sync(store, initiativeId, "aaaaaaaaaaaa");
   const [added] = synced.kind === "synced" ? synced.added : assert.fail(synced.kind);
   assert.deepEqual(store.register(registration("aaaaaaaaaaaa")), { kind: "registered", itemId: added, created: false });
-  assert.equal(store.item(added!)?.initiative, undefined);
+  assert.equal(store.item(added!)?.initiative?.initiativeId, initiativeId);
   assert.equal(store.commitRefresh(begin(store, ref("aaaaaaaaaaaa"), { role: "project" }), read(project)).kind, "accepted");
-  assert.deepEqual(store.syncInitiative(initiativeId, { name: "Tare 1.0", projectIds: [] }), { kind: "synced", added: [], removed: [] });
+  assert.deepEqual(sync(store, initiativeId), { kind: "synced", added: [], removed: [] });
+  assert.equal(store.item(added!)?.initiative, undefined);
   assert.deepEqual(store.remove(initiativeId), { kind: "removed", found: true, itemIds: [] });
   assert.deepEqual([store.item(added!)?.itemId, store.listObservations("project", ref("aaaaaaaaaaaa")).length], [added, 1]);
   store.close();
@@ -1683,4 +1690,98 @@ void test("the board list and the setting name a listed project that left the bo
   assert.deepEqual([list.projects.map(({ itemId }) => itemId), list.skipped], [[first], [second]]);
   assert.partialDeepStrictEqual(boardSetting(store), { projects: [first], skipped: [second], listed: [first, second] });
   store.close();
+});
+
+/** Every table's rows, without the group when it is left out. */
+function tables(path: string, withoutGroup = false): Record<string, string[]> {
+  const raw = new DatabaseSync(path);
+  try {
+    const names = raw.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all().map((row) => String(row.name));
+    return Object.fromEntries(names.map((name) => [name, raw.prepare(`SELECT * FROM "${name}"`).all()
+      .map((row) => JSON.stringify(withoutGroup ? { ...row, initiative_id: undefined } : row)).sort()]));
+  } finally {
+    raw.close();
+  }
+}
+
+const slug = (index: number): string => index.toString(16).padStart(12, "0");
+
+void test("CAI-7358: adding an initiative to a board of 26 projects changes only their group, and removing it gives back every table as it was", (context) => {
+  const path = scratch(context);
+  const store = openStore(path);
+  const director = { kind: "director", ref: { name: "director", node: "node" }, name: "director" } as const;
+  const ids = Array.from({ length: 26 }, (_, index) => itemId(store.register(registration(slug(index)), director)));
+  for (const index of [0, 1, 2]) assert.equal(store.setOrchestratorName(ids[index]!, "build-orch", { kind: "operator" }).kind, "saved");
+  assert.equal(store.updateInputs(ids[3]!, 1, { keelSource }).kind, "updated");
+  assert.equal(store.changeBoardSetting({ projects: [ids[0], ids[4]] }, { kind: "host-command" }).kind, "saved");
+  assert.equal(store.commitRefresh(begin(store, ref(slug(5)), { role: "project" }), read(project)).kind, "accepted");
+  const before = tables(path);
+
+  const initiativeId = addInitiative(store);
+  const listed = [...ids.map((_, index) => listedProject(slug(index), { finished: index === 6 })), listedProject(slug(40), { finished: true })];
+  assert.deepEqual(sync(store, initiativeId, ...listed), { kind: "synced", added: [], removed: [] }, "nothing new: the finished one that is not tracked stays out");
+  const { tracked_initiatives: _added, ...after } = tables(path, true);
+  const { tracked_initiatives: _none, ...expected } = Object.fromEntries(Object.entries(before).map(([name, rows]) => [name, rows.map((row) => JSON.stringify({ ...JSON.parse(row), initiative_id: undefined })).sort()]));
+  assert.deepEqual(after, expected);
+  assert.deepEqual(store.listItems().map((item) => item.initiative?.initiativeId), ids.map(() => initiativeId), "the finished one that is tracked is grouped");
+
+  const second = addInitiative(store, "0f0f0f0f0f0f");
+  assert.equal(sync(store, second, slug(7)).kind, "synced");
+  assert.equal(store.item(ids[7]!)?.initiative?.initiativeId, initiativeId, "the initiative that has it keeps it");
+  assert.deepEqual(store.remove(initiativeId), { kind: "removed", found: true, itemIds: [] });
+  sync(store, second, slug(7));
+  assert.equal(store.item(ids[7]!)?.initiative?.initiativeId, second, "the other takes it at its next read");
+  assert.deepEqual(store.remove(second), { kind: "removed", found: true, itemIds: [] });
+  assert.deepEqual(tables(path), before);
+  store.close();
+});
+
+void test("CAI-7358: a project that leaves an initiative is kept when a person set something on it, and deleted when nobody did", (context) => {
+  const store = openStore(scratch(context));
+  const initiativeId = addInitiative(store);
+  const slugs = [0, 1, 2, 3, 4].map(slug);
+  const added = sync(store, initiativeId, ...slugs);
+  assert.ok(added.kind === "synced" && added.added.length === 5);
+  const [named, planned, updated, listedInSetting, untouched] = store.listItems().sort((left, right) => (left.projectRef.externalId < right.projectRef.externalId ? -1 : 1)).map((item) => item.itemId);
+  store.setOrchestratorName(named!, "build-orch", { kind: "operator" });
+  assert.equal(store.updateInputs(planned!, 1, { keelSource }).kind, "updated");
+  assert.equal(store.updateInputs(updated!, 1, { words: "Changed words" }).kind, "updated");
+  assert.equal(store.changeBoardSetting({ projects: [listedInSetting] }, { kind: "host-command" }).kind, "saved");
+  assert.deepEqual(sync(store, initiativeId), { kind: "synced", added: [], removed: [untouched] });
+  assert.deepEqual(store.listItems().map((item) => item.itemId).sort(), [named, planned, updated, listedInSetting].sort());
+  // Kept once, it is tracked on its own: clearing the name later does not let a removal delete it.
+  sync(store, initiativeId, ...slugs.slice(0, 1));
+  store.setOrchestratorName(named!, null, { kind: "operator" });
+  assert.deepEqual(store.remove(initiativeId), { kind: "removed", found: true, itemIds: [] });
+  assert.equal(store.item(named!)?.initiative, undefined);
+  store.close();
+});
+
+void test("CAI-7358: a project is one project by its slug ID, its UUID or its stored canonical ID, in a take-in, a drop and a registration", (context) => {
+  const store = openStore(scratch(context));
+  const byUuid = itemId(store.register(registration(LINEAR_UUID)));
+  const bySlug = itemId(store.register(registration(slug(1))));
+  assert.equal(commitProject(store, bySlug, slug(1), OTHER_UUID).kind, "accepted");
+  const initiativeId = addInitiative(store);
+  const listed = [listedProject(slug(0), { id: LINEAR_UUID }), listedProject(slug(1), { id: OTHER_UUID })];
+  assert.deepEqual(sync(store, initiativeId, ...listed), { kind: "synced", added: [], removed: [] });
+  assert.deepEqual(store.listItems().map((item) => item.initiative?.initiativeId), [initiativeId, initiativeId]);
+  assert.deepEqual(store.register(registration(OTHER_UUID.toUpperCase())), { kind: "registered", itemId: bySlug, created: false });
+  assert.deepEqual(store.register(registration(LINEAR_UUID.toUpperCase())), { kind: "registered", itemId: byUuid, created: false });
+  assert.equal(store.listItems().length, 2);
+  store.close();
+});
+
+void test("CAI-7358: an update from the store version before marks the projects outside an initiative as tracked on their own, and no others", (context) => {
+  const path = versionOneCopy(context, MIGRATIONS.length);
+  const raw = new DatabaseSync(path);
+  raw.exec("INSERT INTO tracked_initiatives VALUES ('initiative-1', 'linear-work', 'a1b2c3d4e5f6', 'Tare 1.0', 'now', '2026-12-05T10:00:00.000Z'); UPDATE tracked_items SET initiative_id = 'initiative-1' WHERE item_id = 'item-2'");
+  raw.close();
+  const store = openStore(path);
+  assert.deepEqual(store.remove("initiative-1"), { kind: "removed", found: true, itemIds: ["item-2"] });
+  assert.deepEqual(store.listItems().map((item) => item.itemId), ["item-1"]);
+  store.close();
+  const upgraded = new DatabaseSync(path);
+  assert.deepEqual(upgraded.prepare("SELECT on_own FROM tracked_items").all().map((row) => row.on_own), [1]);
+  upgraded.close();
 });

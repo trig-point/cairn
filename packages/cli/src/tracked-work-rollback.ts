@@ -34,6 +34,8 @@ export const TRACKED_WORK_REFRESH_EXCLUSIONS: Readonly<Record<string, string>> =
   ready_waits: "Refresh records when each ready ticket first had nobody on it through ReadyWaits (tracked-work-ready-waits.ts). A restore puts back the backup's times, and the next pass continues from them.",
   refresh_counter: "Refresh advances its sequence through #begin (tracked-work-refresh.ts) and beginRefresh (tracked-work-store.ts).",
   ticket_requirements: "Refresh asks Linear again for the ticket descriptions it judges in #askTicketRequirements (tracked-work-refresh.ts), and this table holds only those answers.",
+  "tracked_initiatives.name": "Each initiative read sets the name through syncInitiative (tracked-work-store.ts).",
+  "tracked_items.initiative_id": "Each initiative read groups the listed projects through syncInitiative (tracked-work-store.ts), and the next read groups them again.",
   "tracked_items.canonical_project_id": "The project read fills the cached Linear ID through #readMembership (tracked-work-refresh.ts) and commitRefresh (tracked-work-store.ts).",
 });
 

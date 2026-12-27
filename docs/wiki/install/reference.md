@@ -599,6 +599,9 @@ When you roll the host back, stop the sidecar and delete every `<statePath>.turn
 If a member config contains `agentRuntimeCredentials`, leave it in place for rollback.
 Install preserves it and ignores its value; the release you roll back to may need it.
 
+A release from before tracked initiatives took in projects already on the board refuses
+the newer tracked work store in the same way.
+
 A release from before the version 2 tracked work store refuses it, so tracked work reads
 stay off. Before installing a newer release, stop the sidecar and run
 `cairn tracked-work backup <new absolute folder>`. It copies the tracked work store and the

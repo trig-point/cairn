@@ -102,8 +102,8 @@ export type Source = Readonly<{
   /** The key's own workspace: its address name and team keys, `nestedPage` to a page. */
   workspace?: Readonly<{ urlKey: string; teams: readonly string[] }>;
   nestedPage?: number;
-  /** The tracked initiative as Linear lists it: its name and the slug IDs of its projects, or "missing" for Linear's not-found. */
-  initiative?: Readonly<{ name: string; projects: readonly string[] }> | "missing";
+  /** The tracked initiative as Linear lists it: its projects by slug ID, or with their other fields; "missing" is Linear's not-found. */
+  initiative?: Readonly<{ name: string; projects: readonly (string | Readonly<{ slugId: string } & Fields>)[] }> | "missing";
   respond?: (call: Call, count: number) => unknown;
   mirror?: MirrorSource;
   webhooks?: WebhookSource;
@@ -135,7 +135,7 @@ export function fakeLinear(source: Source) {
     if (name === "InitiativeProjects") {
       const { initiative } = source;
       return initiative === undefined || initiative === "missing" ? { errors: [notFound("initiative", "Initiative")], data: null }
-        : { data: { initiative: { id: "initiative-uuid", name: initiative.name, projects: page(initiative.projects.map((slugId) => ({ slugId })), variables.after, nested) } } };
+        : { data: { initiative: { id: "initiative-uuid", name: initiative.name, projects: page(initiative.projects.map((project) => ({ id: `uuid-${typeof project === "string" ? project : project.slugId}`, archivedAt: null, trashed: null, status: { type: "started" }, ...(typeof project === "string" ? { slugId: project } : project) })), variables.after, nested) } } };
     }
     if (name === "WorkspaceStates") {
       const states = Object.entries(source.teamStates ?? {}).flatMap(([team, ids]) => ids.map((id) => ({ id, team: { id: team } })));

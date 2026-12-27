@@ -44,7 +44,7 @@ import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./t
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { closedSinceReader, planHolds, projectStatus, type ClosedSince, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
-import type { LostAttempt, StoredObservation } from "./tracked-work-store.ts";
+import type { LostAttempt, StoredInitiative, StoredObservation } from "./tracked-work-store.ts";
 import { buildTokensOf } from "./tracked-work-build-tokens.ts";
 import { medianOf, pullKey, reviewedAtMergeOf, reviewTokensOf, type MergedPull, type MergedWindow } from "./tracked-work-review-tokens.ts";
 
@@ -75,6 +75,8 @@ export type PageInput = Readonly<{
   evaluatedAt: number;
   items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[];
   startedPrReads?: StartedPrReads;
+  /** Every tracked initiative, one with no project on the board included. */
+  initiatives?: readonly StoredInitiative[];
   /** The stored review rounds, one row for the whole board; unread when absent. */
   reviews?: Observation<"reviews">;
   /** The stored status read of any pull request: a merge it saw outranks an older merge read. */
@@ -338,6 +340,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       tiers,
       rail: inScope.map((entry) => ({ ...railEntry(entry, input.fleet), ...readyWaitsCount(input.readyWaits?.get(entry.item.itemId)) })),
       selection: { kind: request.project === null ? "none" : "missing" },
+      ...(request.directors.scope === "director" || (input.initiatives?.length ?? 0) === 0 ? {} : { initiatives: input.initiatives!.map(pageInitiative) }),
       notSetUp: request.directors.scope === "director" ? [...waiting, "directors"] : waiting,
       ...(input.notReporting === undefined || input.notReporting.length === 0 ? {} : { notReporting: [...input.notReporting].sort((left, right) => compareText(left.machine, right.machine)) }),
       ...(input.linearUpdatesPaused === undefined || input.linearUpdatesPaused.length === 0 ? {} : { linearUpdatesPaused: [...input.linearUpdatesPaused].sort(compareText) }),
@@ -602,6 +605,11 @@ function orchestratorFields(name: string | undefined, guess: RailEntry["orchestr
   if (name === undefined) return { orchestrator: guess };
   const found = findOrchestrator(name, fleet);
   return { orchestrator: found.state === "running" ? found.ref : null, namedOrchestrator: { name, state: found.state } };
+}
+
+function pageInitiative({ initiativeId, name, addedBy }: StoredInitiative): NonNullable<TrackedWorkPage["initiatives"]>[number] {
+  const by = addedBy?.kind === "director" ? { kind: addedBy.kind, name: addedBy.name } : addedBy;
+  return { id: initiativeId, name, ...(by === undefined ? {} : { addedBy: by }) };
 }
 
 function railEntry({ item, evidence, attention, status }: Derived, fleet: FleetReading | undefined): RailEntry {

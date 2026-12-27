@@ -42,7 +42,7 @@ import {
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
-import { linearUuid, requestKey } from "./tracked-work-keys.ts";
+import { linearUuid, requestKey, sameLinearProject } from "./tracked-work-keys.ts";
 import { decodeOutsideEntries, encodeOutsideEntries, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { decodeRequirementsEntries, encodeRequirementsEntries, type RequirementsEntries } from "./tracked-work-ticket-requirements.ts";
 
@@ -65,7 +65,9 @@ type Invalid = Readonly<{ kind: "invalid"; message: string }>;
 export type OpenResult = Readonly<{ kind: "opened"; store: TrackedWorkStore; created: boolean }> | Busy;
 export type RegisterResult = Readonly<{ kind: "registered"; itemId: string; created: boolean }> | Invalid | Busy;
 export type InitiativeRegisterResult = Readonly<{ kind: "registered"; initiativeId: string; created: boolean }> | Invalid | Busy;
-export type StoredInitiative = Readonly<{ initiativeId: string; ref: ExternalRef; name: string | null; tier: string }>;
+export type StoredInitiative = Readonly<{ initiativeId: string; ref: ExternalRef; name: string | null; tier: string; addedBy?: TrackedActor }>;
+/** A project as its initiative's list gives it; a finished one is never newly tracked. */
+export type ListedProject = Readonly<{ slugId: string; id: string; finished: boolean }>;
 export type SyncResult = Readonly<{ kind: "synced"; added: readonly string[]; removed: readonly string[] }> | Readonly<{ kind: "not-found" }> | Busy;
 export type UpdateResult =
   | Readonly<{ kind: "updated" | "conflict"; item: TrackedItem }>
@@ -224,6 +226,10 @@ export const MIGRATIONS = [
   `CREATE TABLE board_settings (sequence INTEGER PRIMARY KEY, projects TEXT NOT NULL, project_limit INTEGER NOT NULL,
     operator_from_round INTEGER NOT NULL, set_at TEXT NOT NULL, set_by TEXT NOT NULL) STRICT`,
   BOARD_EVIDENCE_TABLES,
+  // Every project outside an initiative was tracked by itself.
+  `ALTER TABLE tracked_items ADD COLUMN on_own INTEGER NOT NULL DEFAULT 0;
+    UPDATE tracked_items SET on_own = 1 WHERE initiative_id IS NULL;
+    ALTER TABLE tracked_initiatives ADD COLUMN added_by TEXT`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -339,22 +345,27 @@ export class TrackedWorkStore {
     });
   }
 
-  /** One item per project ref: a repeat or concurrent registration returns the existing item ID and changes nothing but its owner (see `keepItem`). Without `addedBy`, who added it reads as not recorded. */
+  /** One item per project: a repeat or concurrent registration returns the existing item ID and changes nothing but that it is now tracked on its own. Without `addedBy`, who added it reads as not recorded. */
   public register(input: unknown, addedBy: TrackedActor | null = null): RegisterResult {
     const parsed = registrationSchema.safeParse(input);
     if (!parsed.success) return invalid(parsed.error.issues);
     const { projectRef, words, tier, doneCheck, keelSource } = parsed.data;
     const registeredAt = this.#now().toISOString();
     return writeTransaction(this.#database, () => {
+      const repeated = this.#projectRows(projectRef.connectionId).find((row) => sameLinearProject(row.ids, [projectRef.externalId]));
+      if (repeated !== undefined) {
+        this.#trackOnOwn(repeated.itemId);
+        return { kind: "registered", itemId: repeated.itemId, created: false };
+      }
       const inserted = this.#database.prepare(`INSERT INTO tracked_items
-        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, keel_source, added_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
+        (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, keel_source, added_by, on_own)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 1) ON CONFLICT (connection_id, external_id) DO NOTHING`)
         .run(this.#newItemId(), projectRef.connectionId, projectRef.externalId, words, tier, JSON.stringify(doneCheck), registeredAt,
           keelSource ? JSON.stringify(keelSource) : null, actorColumn(addedBy));
       const row = this.#database.prepare("SELECT item_id FROM tracked_items WHERE connection_id = ? AND external_id = ?")
         .get(projectRef.connectionId, projectRef.externalId);
       const itemId = text(row?.item_id);
-      if (inserted.changes !== 1) this.#releaseFromInitiative(itemId);
+      if (inserted.changes !== 1) this.#trackOnOwn(itemId);
       return { kind: "registered", itemId, created: inserted.changes === 1 };
     });
   }
@@ -362,24 +373,29 @@ export class TrackedWorkStore {
   /** A repeat registration keeps the project on its own, so leaving its initiative, or the initiative's removal, no longer deletes it. */
   public keepItem(itemId: string): Busy | Readonly<{ kind: "registered"; itemId: string; created: false }> {
     return writeTransaction(this.#database, () => {
-      this.#releaseFromInitiative(itemId);
+      this.#trackOnOwn(itemId);
       return { kind: "registered", itemId, created: false } as const;
     });
   }
 
-  #releaseFromInitiative(itemId: string): void {
-    this.#database.prepare("UPDATE tracked_items SET initiative_id = NULL WHERE item_id = ?").run(itemId);
+  #trackOnOwn(itemId: string): void {
+    this.#database.prepare("UPDATE tracked_items SET on_own = 1 WHERE item_id = ?").run(itemId);
+  }
+
+  #projectRows(connectionId: string) {
+    return this.#database.prepare("SELECT item_id, external_id, canonical_project_id, initiative_id FROM tracked_items WHERE connection_id = ?").all(connectionId)
+      .map((row) => ({ itemId: text(row.item_id), ids: [text(row.external_id), nullableText(row.canonical_project_id)], initiativeId: nullableText(row.initiative_id) }));
   }
 
   /** One tracked initiative per Linear initiative: a repeat returns the existing ID. Its projects arrive with `syncInitiative`. */
-  public registerInitiative(input: unknown): InitiativeRegisterResult {
+  public registerInitiative(input: unknown, addedBy: TrackedActor | null = null): InitiativeRegisterResult {
     const parsed = initiativeRegistrationSchema.safeParse(input);
     if (!parsed.success) return invalid(parsed.error.issues);
     const { initiativeRef, tier } = parsed.data;
     return writeTransaction(this.#database, () => {
-      const inserted = this.#database.prepare(`INSERT INTO tracked_initiatives (initiative_id, connection_id, external_id, tier, registered_at)
-        VALUES (?, ?, ?, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
-        .run(this.#newItemId(), initiativeRef.connectionId, initiativeRef.externalId, tier, this.#now().toISOString());
+      const inserted = this.#database.prepare(`INSERT INTO tracked_initiatives (initiative_id, connection_id, external_id, tier, registered_at, added_by)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING`)
+        .run(this.#newItemId(), initiativeRef.connectionId, initiativeRef.externalId, tier, this.#now().toISOString(), actorColumn(addedBy));
       const row = this.#database.prepare("SELECT initiative_id FROM tracked_initiatives WHERE connection_id = ? AND external_id = ?")
         .get(initiativeRef.connectionId, initiativeRef.externalId);
       return { kind: "registered", initiativeId: text(row?.initiative_id), created: inserted.changes === 1 };
@@ -387,7 +403,7 @@ export class TrackedWorkStore {
   }
 
   public listInitiatives(): readonly StoredInitiative[] {
-    return this.#database.prepare("SELECT * FROM tracked_initiatives ORDER BY initiative_id").all().map(readInitiative);
+    return this.#database.prepare("SELECT * FROM tracked_initiatives ORDER BY registered_at, rowid").all().map(readInitiative);
   }
 
   public initiative(initiativeId: string): StoredInitiative | undefined {
@@ -395,44 +411,73 @@ export class TrackedWorkStore {
     return row === undefined ? undefined : readInitiative(row);
   }
 
-  /** Makes the initiative's items match Linear's project list; a project tracked on its own is left as it is. Returns the item IDs changed. */
-  public syncInitiative(initiativeId: string, read: Readonly<{ name: string; projectIds: readonly string[] }>): SyncResult {
+  /**
+   * Takes the listed projects into the initiative and lets go of the ones it no longer lists. A project that another
+   * initiative holds stays there. Returns the item IDs added and deleted.
+   */
+  public syncInitiative(initiativeId: string, read: Readonly<{ name: string; projects: readonly ListedProject[] }>): SyncResult {
     const synced = writeTransaction(this.#database, (): SyncResult => {
       const initiative = this.initiative(initiativeId);
       if (initiative === undefined) return { kind: "not-found" };
       this.#database.prepare("UPDATE tracked_initiatives SET name = ? WHERE initiative_id = ?").run(read.name, initiativeId);
-      const listed = new Set(read.projectIds);
-      const removed = this.#database.prepare("SELECT item_id, external_id FROM tracked_items WHERE initiative_id = ?").all(initiativeId)
-        .filter((row) => !listed.has(text(row.external_id))).map((row) => text(row.item_id)).filter((itemId) => this.#dropItem(itemId));
+      const rows = this.#projectRows(initiative.ref.connectionId);
+      const listed = new Set<string>();
+      const added: string[] = [];
+      const take = this.#database.prepare("UPDATE tracked_items SET initiative_id = ? WHERE item_id = ? AND initiative_id IS NULL");
       const insert = this.#database.prepare(`INSERT INTO tracked_items
         (item_id, connection_id, external_id, words, tier, done_check, registered_at, version, initiative_id, added_by)
         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (connection_id, external_id) DO NOTHING RETURNING item_id`);
       const registeredAt = this.#now().toISOString();
-      const added = [...listed].sort().flatMap((projectId) => {
-        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, projectId, projectId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId, actorColumn({ kind: "initiative" }));
-        return row === undefined ? [] : [text(row.item_id)];
-      });
-      return { kind: "synced", added, removed };
+      for (const project of [...read.projects].sort((left, right) => (left.slugId < right.slugId ? -1 : 1))) {
+        const tracked = rows.filter((row) => sameLinearProject(row.ids, [project.slugId, project.id]));
+        for (const { itemId } of tracked) {
+          listed.add(itemId);
+          take.run(initiativeId, itemId);
+        }
+        if (tracked.length > 0 || project.finished) continue;
+        const row = insert.get(this.#newItemId(), initiative.ref.connectionId, project.slugId, project.slugId, initiative.tier, JSON.stringify({ kind: "merged-prs" }), registeredAt, initiativeId, actorColumn({ kind: "initiative" }));
+        if (row !== undefined) added.push(text(row.item_id));
+      }
+      const dropped = rows.filter((row) => row.initiativeId === initiativeId && !listed.has(row.itemId)).map((row) => row.itemId);
+      return { kind: "synced", added, removed: this.#leaveInitiative(dropped) };
     });
     if (synced.kind === "synced") this.#forgetLost(synced.removed);
     return synced;
   }
 
   /**
-   * Deletes the item, or the initiative and all its items, with their project, membership and keel reads across every scope in one
-   * transaction. Links and merge reads carry no owner and are unreachable without a membership row, so they stay. Returns whether it existed.
+   * Removes a project with its project, membership and keel reads across every scope, or an initiative, whose projects
+   * leave it as `#leaveInitiative` says. Links and merge reads carry no owner and are unreachable without a membership
+   * row, so they stay. Returns whether it existed and the item IDs deleted.
    */
   public remove(id: string): Busy | Readonly<{ kind: "removed"; found: boolean; itemIds: readonly string[] }> {
     const removed = writeTransaction(this.#database, (): Readonly<{ kind: "removed"; found: boolean; itemIds: readonly string[] }> => {
-      const initiative = this.initiative(id);
-      const itemIds = initiative === undefined ? [id] : this.#database.prepare("SELECT item_id FROM tracked_items WHERE initiative_id = ?").all(id).map((row) => text(row.item_id));
-      // The items go first: an item reads its initiative's name through the initiative row.
-      const dropped = itemIds.filter((itemId) => this.#dropItem(itemId));
-      if (initiative !== undefined) this.#database.prepare("DELETE FROM tracked_initiatives WHERE initiative_id = ?").run(id);
-      return { kind: "removed", found: initiative !== undefined || dropped.length > 0, itemIds: dropped };
+      if (this.initiative(id) === undefined) {
+        const found = this.#dropItem(id);
+        return { kind: "removed", found, itemIds: found ? [id] : [] };
+      }
+      const members = this.#database.prepare("SELECT item_id FROM tracked_items WHERE initiative_id = ?").all(id).map((row) => text(row.item_id));
+      // The projects leave first: an item reads its initiative's name through the initiative row.
+      const itemIds = this.#leaveInitiative(members);
+      this.#database.prepare("DELETE FROM tracked_initiatives WHERE initiative_id = ?").run(id);
+      return { kind: "removed", found: true, itemIds };
     });
     if (removed.kind === "removed") this.#forgetLost(removed.itemIds);
     return removed;
+  }
+
+  /**
+   * Inside a write transaction. A project tracked on its own, or one a person set something on, only loses its group and
+   * is tracked on its own from then on; every other is deleted. Returns the deleted item IDs.
+   */
+  #leaveInitiative(itemIds: readonly string[]): string[] {
+    if (itemIds.length === 0) return [];
+    const setting = this.#readBoardSetting();
+    // An unreadable list may name any of them.
+    const inSetting = (itemId: string) => setting.unreadable.includes("projects") || (setting.previous !== null && "listed" in setting && setting.listed.includes(itemId));
+    const keep = this.#database.prepare(`UPDATE tracked_items SET initiative_id = NULL, on_own = 1 WHERE item_id = ?
+      AND (on_own = 1 OR orchestrator_name IS NOT NULL OR keel_source IS NOT NULL OR version > 1 OR ?)`);
+    return itemIds.filter((itemId) => keep.run(itemId, inSetting(itemId) ? 1 : 0).changes === 0 && this.#dropItem(itemId));
   }
 
   #forgetLost(itemIds: readonly string[]): void {
@@ -1165,6 +1210,7 @@ function readInitiative(row: Row): StoredInitiative {
     ref: externalRefSchema.parse({ connectionId: row.connection_id, externalId: row.external_id }),
     name: nullableText(row.name),
     tier: text(row.tier),
+    ...(row.added_by === null ? {} : { addedBy: storedActor(row.added_by) }),
   };
 }
 

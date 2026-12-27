@@ -963,6 +963,8 @@ const pageShape = <Detail extends zod.ZodType>(detail: Detail) => ({
   /** Tiers in display order; the rail lists projects tier by tier in this order. */
   tiers: zod.array(zod.object({ tier: registrationSchema.shape.tier, label: label(64) }).strict()),
   rail: zod.array(railEntrySchema),
+  /** The tracked initiatives, first added first; the name is null before the first read. Absent when there are none. */
+  initiatives: zod.array(zod.object({ id: itemIdSchema, name: label(500).nullable(), addedBy: pageActorSchema.optional() }).strict()).optional(),
   selection: zod.discriminatedUnion("kind", [
     zod.object({ kind: zod.literal("project"), detail }).strict(),
     zod.object({ kind: zod.literal("missing") }).strict(),

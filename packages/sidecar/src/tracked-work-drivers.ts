@@ -19,9 +19,9 @@ export type MembershipBaseline = Readonly<{ members: StoredSnapshot<"membership"
 /** One links result per asked issue ID, keyed by that ID; a member's failure never takes its siblings' results with it. */
 export type LinkReads = ReadonlyMap<string, RefreshResult<"links">> & Readonly<{ cost: ReadCost }>;
 
-/** An initiative's name and the slug IDs of every project under it. `absent` is Linear's own not-found for the initiative. */
+/** An initiative's name and every project under it, child initiatives' and archived ones included. `absent` is Linear's own not-found for the initiative. */
 export type InitiativeRead = Readonly<{ cost: ReadCost }> & (
-  | Readonly<{ outcome: "read"; name: string; projectIds: readonly string[] }>
+  | Readonly<{ outcome: "read"; name: string; projects: readonly ListedProject[] }>
   | Readonly<{ outcome: "absent" }>
   | Readonly<{ outcome: "failed"; failure: string }>
 );

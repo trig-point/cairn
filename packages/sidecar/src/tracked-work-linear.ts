@@ -14,6 +14,7 @@ import type { KeelLink, ProjectLinkReads, TicketRead } from "./linear-ticket-loo
 import type { OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
 import type { DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
+import type { ListedProject } from "./tracked-work-store.ts";
 import { isOpen } from "./tracked-work-state.ts";
 
 /** A connection's settings without where its key comes from; the key source answers that. */
@@ -64,7 +65,8 @@ const PROJECT_QUERY = `query ProjectIssues($id: String!, $first: Int!, $after: S
   project(id: $id) { id name url updatedAt externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt) {
     nodes { id identifier title url priority updatedAt completedAt team { id } state { id type name } labelIds } ${PAGE_INFO} } } }`;
 const INITIATIVE_QUERY = `query InitiativeProjects($id: String!, $first: Int!, $after: String) {
-  initiative(id: $id) { id name projects(first: $first, after: $after) { nodes { slugId } ${PAGE_INFO} } } }`;
+  initiative(id: $id) { id name projects(first: $first, after: $after, includeArchived: true, includeSubInitiatives: true) {
+    nodes { id slugId archivedAt trashed status { type } } ${PAGE_INFO} } } }`;
 const WORKSPACE_STATES_QUERY = `query WorkspaceStates($after: String) {
   workflowStates(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id team { id } } ${PAGE_INFO} } }`;
 const HISTORY_QUERY = `query IssueHistory($id: String!, $after: String) {
@@ -475,7 +477,7 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /** The initiative's name and its projects' slug IDs, the form a pasted project URL registers under, so no project is tracked twice. */
+  /** The initiative's name and its projects: each one's slug ID (the form a pasted project URL registers under), UUID and whether it is finished. */
   async readInitiative(initiativeId: string, signal: AbortSignal): Promise<InitiativeRead> {
     let opened: Session | undefined;
     try {
@@ -488,8 +490,13 @@ export class LinearDriver implements TrackerDriver {
         name ??= text(root.name);
         return root.projects;
       });
-      const projectIds = [...new Set(projects.map((project) => text(project.slugId)))].sort(compareText);
-      return { outcome: "read", name: name ?? malformed(), projectIds, cost: costOf(session) };
+      const listed = new Map(projects.map((project): [string, ListedProject] => {
+        const slugId = text(project.slugId);
+        const { type } = fields(project.status);
+        const finished = type === "completed" || type === "canceled" || project.archivedAt != null || project.trashed === true;
+        return [slugId, { slugId, id: text(project.id), finished }];
+      }));
+      return { outcome: "read", name: name ?? malformed(), projects: [...listed.values()].sort((left, right) => compareText(left.slugId, right.slugId)), cost: costOf(session) };
     } catch (error) {
       if (error instanceof RootMissing) return { outcome: "absent", cost: costOf(opened) };
       const failure = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";

@@ -621,11 +621,22 @@ void test("CAI-5729: a project reply with no or null links keeps the project rea
   }
 });
 
+void test("CAI-7358: an initiative read asks for archived and child initiatives' projects, and a completed, canceled, archived or trashed one reads as finished", async () => {
+  const projects = [
+    { slugId: "a", status: { type: "planned" } }, { slugId: "b", status: { type: "completed" } }, { slugId: "c", status: { type: "canceled" } },
+    { slugId: "d", archivedAt: "2026-12-01T00:00:00.000Z" }, { slugId: "e", trashed: true },
+  ];
+  const { initiative, calls } = linear({ issues: [], initiative: { name: "Tare 1.0", projects } });
+  const read = await initiative();
+  assert.deepEqual(read.outcome === "read" && read.projects.map(({ slugId, id, finished }) => [slugId, id, finished]), [["a", "uuid-a", false], ["b", "uuid-b", true], ["c", "uuid-c", true], ["d", "uuid-d", true], ["e", "uuid-e", true]]);
+  assert.match(calls[0]!.query, /includeArchived: true, includeSubInitiatives: true\)/u);
+});
+
 void test("CAI-5732: an initiative read pages through every project and gives the name and sorted slug IDs, a missing initiative is absent and never an empty list, and a failed read is not a short one", async () => {
   const projects = ["eeeeeeeeeeee", "aaaaaaaaaaaa", "dddddddddddd", "bbbbbbbbbbbb", "cccccccccccc", "aaaaaaaaaaaa"];
   const { initiative, calls } = linear({ issues: [], nestedPage: 2, initiative: { name: "Tare 1.0", projects } });
   const read = await initiative();
-  assert.deepEqual(read.outcome === "read" && [read.name, read.projectIds], ["Tare 1.0", ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd", "eeeeeeeeeeee"]]);
+  assert.deepEqual(read.outcome === "read" && [read.name, read.projects.map((project) => project.slugId)], ["Tare 1.0", ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd", "eeeeeeeeeeee"]]);
   assert.equal(calls.filter((call) => call.name === "InitiativeProjects").length, 3, "one request per page of two");
   assert.deepEqual([(await linear({ issues: [], initiative: "missing" }).initiative()).outcome, (await linear({ issues: [], initiative: { name: "Tare 1.0", projects: [] } }).initiative()).outcome], ["absent", "read"]);
   const broken = await linear({ issues: [], nestedPage: 2, initiative: { name: "Tare 1.0", projects }, respond: (call, count) => (call.name === "InitiativeProjects" && count === 2 ? { errors: [{ message: "boom" }], data: null } : undefined) }).initiative();
