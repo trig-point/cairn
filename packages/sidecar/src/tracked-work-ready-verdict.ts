@@ -1,9 +1,9 @@
 import type { StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
 import { outsideMemberOf, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { askedAs, type ResolvedPlan, type ResolvedTask, type TicketName } from "./tracked-work-plan-reading.ts";
 import { descriptionWaitOf, judgeReadiness, openBlockers, outsideBlockerSnapshots, type BlockerSnapshot, type BlockerState, type DescriptionWait, type OpenBlockers, type PlanTaskHold, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 
-type KeelTask = StoredSnapshot<"keel">["tasks"][number];
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type Holder = Readonly<{ item: TrackedItem; member: Member; membership: ItemEvidence["membership"][number] | Readonly<{ outcome: "unread" }> }>;
 
@@ -11,7 +11,7 @@ export type VerdictInput<Held extends Holder> = Readonly<{
   item: TrackedItem;
   evidence: Pick<ItemEvidence, "membership">;
   /** The plan and the project's members, both from a current read. */
-  keel: StoredSnapshot<"keel">;
+  keel: ResolvedPlan;
   present: readonly Member[];
   placed: Readonly<{ tracked: ReadonlyMap<string, Held>; outside: ReadonlySet<string> }>;
   planned: ReadonlyMap<string, Readonly<{ state: string }>>;
@@ -29,36 +29,40 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
   const ownByRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const ownReadAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
   const tasks = new Map(keel.tasks.map((task) => [task.task, task]));
-  const isCurrent = (ticket: string | null): boolean => {
-    if (ticket === null) return true;
-    const key = ticket.toUpperCase();
-    const holder = placed.tracked.get(key);
-    return own.has(key) || (holder === undefined ? answered.has(key) && outside.get(key)?.failure === null : holderIsCurrent(holder.item));
+  const isCurrent = (ticket: TicketName): boolean => {
+    const key = askedAs(ticket);
+    if (key === null) return true;
+    if (ticket.key !== null && own.has(ticket.key)) return true;
+    const holder = ticket.key === null ? undefined : placed.tracked.get(ticket.key);
+    return holder === undefined ? answered.has(key) && outside.get(key)?.failure === null : holderIsCurrent(holder.item);
   };
   const unheld = new Map([...placed.outside].flatMap((planKey) => {
     const found = outsideMemberOf(outside, item.projectRef.connectionId, planKey);
     return found === undefined ? [] : [[planKey, { ...found, planKey }] as const];
   }));
-  const memberOf = ({ ticket }: KeelTask) => ticket === null ? undefined
-    : own.get(ticket.toUpperCase()) ?? placed.tracked.get(ticket.toUpperCase())?.member ?? unheld.get(ticket.toUpperCase());
-  const planTasksOf = (task: KeelTask): PlanTaskHold[] =>
-    earlierTasks(task, tasks).filter((earlier) => planned.get(earlier.task)!.state === "open" && isCurrent(earlier.ticket))
-      .map(({ task: taskId, ticket }) => ({ task: taskId, ticket }));
-  const planEventsOf = (task: KeelTask): string[] => task.waitsFor === undefined ? [] : [task.waitsFor];
-  const earlierUnreadOf = (task: KeelTask): boolean => {
+  const memberOf = (task: ResolvedTask) => {
+    const tracked = task.key === null ? undefined : own.get(task.key) ?? placed.tracked.get(task.key)?.member;
+    const asked = askedAs(task);
+    return tracked ?? (asked === null ? undefined : unheld.get(asked));
+  };
+  const planTasksOf = (task: ResolvedTask): PlanTaskHold[] =>
+    earlierTasks(task, tasks).filter((earlier) => planned.get(earlier.task)!.state === "open" && isCurrent(earlier))
+      .map(({ task: taskId, name }) => ({ task: taskId, ticket: name }));
+  const planEventsOf = (task: ResolvedTask): string[] => task.waitsFor === undefined ? [] : [task.waitsFor];
+  const earlierUnreadOf = (task: ResolvedTask): boolean => {
     const before = earlierTasks(task, tasks);
-    return !before.every((earlier) => isCurrent(earlier.ticket)) || before.some((earlier) => planned.get(earlier.task)!.state === "unknown");
+    return !before.every((earlier) => isCurrent(earlier)) || before.some((earlier) => planned.get(earlier.task)!.state === "unknown");
   };
   const holderMembers = new Map<string, ReadonlyMap<string, BlockerSnapshot>>();
-  const ticketFactsOf = (ticket: string | null): Readonly<{ descriptionWait: DescriptionWait; blockers: OpenBlockers }> => {
-    if (ticket === null || !isCurrent(ticket)) return { descriptionWait: undefined, blockers: undefined };
-    const key = ticket.toUpperCase();
-    const ownMember = own.get(key);
+  const ticketFactsOf = (ticket: TicketName): Readonly<{ descriptionWait: DescriptionWait; blockers: OpenBlockers }> => {
+    const key = askedAs(ticket);
+    if (key === null || !isCurrent(ticket)) return { descriptionWait: undefined, blockers: undefined };
+    const ownMember = ticket.key === null ? undefined : own.get(ticket.key);
     if (ownMember !== undefined) {
       const from = newest?.get(refKey(ownMember.issueRef));
       return { descriptionWait: descriptionWaitOf(ownMember.descriptionWait), blockers: openBlockers(ownMember.blockedBy, from?.byRef ?? ownByRef, blockerState, from?.readAt ?? ownReadAt) };
     }
-    const holder = placed.tracked.get(key);
+    const holder = ticket.key === null ? undefined : placed.tracked.get(ticket.key);
     if (holder !== undefined) {
       const confirmed = "latest" in holder.membership && holder.membership.confirmed?.outcome === "read" ? holder.membership.confirmed : null;
       if (confirmed === null) return { descriptionWait: undefined, blockers: undefined };
@@ -84,13 +88,13 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
     return { descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait), blockers };
   };
   /** The first ticket without a current read: the row's own, else one of an earlier task. */
-  const unreadTicketOf = (ticket: string, task: KeelTask): string | undefined =>
-    [ticket, ...earlierTasks(task, tasks).map((earlier) => earlier.ticket)].find((key): key is string => key !== null && !isCurrent(key));
+  const unreadTicketOf = (ticket: TicketName, task: ResolvedTask): TicketName | undefined =>
+    [ticket, ...earlierTasks(task, tasks)].find((read) => !isCurrent(read));
   /**
    * `placed.tracked` holds only tickets that the plan names, so a ticket of another project that no task names answers
    * "not read".
    */
-  const verdictOf = (ticket: string | null, task?: KeelTask): ReadinessVerdict => judgeReadiness({
+  const verdictOf = (ticket: TicketName, task?: ResolvedTask): ReadinessVerdict => judgeReadiness({
     planTasks: task === undefined ? [] : planTasksOf(task),
     planEvents: task === undefined ? [] : planEventsOf(task),
     earlierTaskUnread: !isCurrent(ticket) || (task !== undefined && (earlierUnreadOf(task) || planned.get(task.task)!.state === "unknown")),
@@ -99,7 +103,7 @@ export function ticketVerdicts<Held extends Holder>({ item, evidence, keel, pres
   return { verdictOf, unreadTicketOf, isCurrent, memberOf, planTasksOf, planEventsOf, earlierUnreadOf, unheld };
 }
 
-function earlierTasks(task: KeelTask, tasks: ReadonlyMap<string, KeelTask>): KeelTask[] {
+function earlierTasks(task: ResolvedTask, tasks: ReadonlyMap<string, ResolvedTask>): ResolvedTask[] {
   const found = new Set(task.dependsOn);
   for (const id of found) for (const earlier of tasks.get(id)!.dependsOn) found.add(earlier);
   return [...found].map((id) => tasks.get(id)!);

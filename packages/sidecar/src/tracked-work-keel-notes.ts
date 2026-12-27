@@ -1,6 +1,7 @@
 import { earlierTasks } from "@cairn/contract/keel";
 import { KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { ResolvePlan, ResolvedTask } from "./tracked-work-plan-reading.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
 type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
@@ -42,6 +43,7 @@ export type KeelCheckInput = Readonly<{
   resolved?: ReadonlyMap<string, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
   /** Uppercase member keys named by another project's keel. */
   namedElsewhere?: ReadonlySet<string>;
+  resolve: ResolvePlan;
 }>;
 
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
@@ -53,7 +55,7 @@ type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
  */
 export function checkKeel(input: KeelCheckInput): KeelNote[] {
   const reads = currentKeelReads(input);
-  return reads.kind === "current" ? compare(reads.keel.tasks, reads.present, input) : [...reads.notes];
+  return reads.kind === "current" ? compare(input.resolve(reads.keel, reads.present).tasks, reads.present, input) : [...reads.notes];
 }
 
 export type CurrentKeelReads =
@@ -106,14 +108,16 @@ function unavailableRead(read: Unavailable["read"], observation: Observation<"ke
   return null;
 }
 
-type KeelTask = StoredSnapshot<"keel">["tasks"][number];
-
 /** Task notes in file order, then open members the keel never names, in membership order. */
-function compare(tasks: readonly KeelTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
+function compare(tasks: readonly ResolvedTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
   const { resolved, namedElsewhere } = input;
   const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
-  const taskOf = new Map(tasks.flatMap(({ task, ticket }) => ticket === null ? [] : [[ticket.toUpperCase(), task] as const]));
+  const taskOf = new Map(tasks.flatMap(({ task, key }) => key === null ? [] : [[key, task] as const]));
+  // Two tasks may name one issue, so a dependency on any of them counts.
+  const tasksOfIssue = Map.groupBy(tasks.filter(({ issue }) => issue !== null), ({ issue }) => refKey(issue!));
+  // A plan name nobody has asked Linear for yet may still be the one a blocker carries.
+  const unresolved = new Map(tasks.flatMap(({ task, name, issue }) => name === null || issue !== null ? [] : [[name.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
   const readAt = (membership: Observation<"membership">) => Date.parse(confirmedRead(membership)!.readAt);
   const ownReadAt = readAt(input.membership);
@@ -125,17 +129,18 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], input:
       // The newest read that knows the blocker decides whether it is open and what key it has now.
       const own = ownReadAt >= linkReadAt ? byRef.get(refKey(link.issueRef)) : undefined;
       const state = input.blockerState(own ?? link, own === undefined ? linkReadAt : ownReadAt);
-      const blocker = taskOf.get(state.identifier.toUpperCase()) ?? taskOf.get(link.identifier.toUpperCase());
-      if (blocker === undefined || !state.open || dependsOn(task, blocker)) return [];
+      const named = tasksOfIssue.get(refKey(link.issueRef))?.map((entry) => entry.task);
+      const blockers = named ?? [unresolved.get(state.identifier.toUpperCase()) ?? unresolved.get(link.identifier.toUpperCase())].flatMap((entry) => entry ?? []);
+      const [blocker] = blockers;
+      if (blocker === undefined || !state.open || blockers.some((earlier) => dependsOn(task, earlier))) return [];
       return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: state.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };
   const notes = tasks.flatMap((task): KeelNote[] => {
-    if (task.ticket === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
-    const key = task.ticket.toUpperCase();
-    const member = byIdentifier.get(key);
-    const held = resolved?.get(key);
-    if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.ticket }] : dependencyNotes(task.task, held.member, held.membership);
+    if (task.name === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
+    const member = task.key === null ? undefined : byIdentifier.get(task.key);
+    const held = task.key === null ? undefined : resolved?.get(task.key);
+    if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }] : dependencyNotes(task.task, held.member, held.membership);
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...dependencyNotes(task.task, member, input.membership)];
   });
@@ -145,7 +150,7 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], input:
 }
 
 /** A ticked task agrees only with a Done ticket and an open task only with an open one; a canceled ticket never agrees. */
-function stateDisagrees(task: KeelTask, member: Present): boolean {
+function stateDisagrees(task: ResolvedTask, member: Present): boolean {
   return member.category === "canceled" || task.checked !== (member.category === "completed");
 }
 

@@ -44,7 +44,7 @@ import { openBlockers } from "./tracked-work-readiness.ts";
 import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { asNewestRead, countedFor, newestReads, NOT_STARTED, planNames, type NewestRead } from "./tracked-work-plan-reading.ts";
+import { asNewestRead, countedFor, newestReads, NOT_STARTED, askedAs, planNames, planResolver, type ResolvedPlan, type ResolvedTask, type ResolvePlan, type NewestRead } from "./tracked-work-plan-reading.ts";
 import { ticketVerdicts } from "./tracked-work-ready-verdict.ts";
 import type { ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { blockerStateReader, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
@@ -145,7 +145,8 @@ type UnreadTicket = Readonly<{ state: "not-found" }> | Readonly<{ state: "not-re
 /** For a key `outsideCategories` leaves out. `teamRead` is false when the connection is gone, or its team list is read and lacks the key's team. */
 function unreadTicket(entry: OutsideEntry | undefined, teamRead: boolean, now: number, staleAfterMs: number | null): UnreadTicket {
   const answer = entry?.answer ?? null;
-  if (answer?.ticket === null && !tooOld(answer.readAt, now, staleAfterMs)) return { state: "not-found" };
+  // Linear also finds nothing under a renamed team's old key, so "not found" counts only for a team that exists.
+  if (teamRead && answer?.ticket === null && !tooOld(answer.readAt, now, staleAfterMs)) return { state: "not-found" };
   const notRead = (reason: KeelNotReadReason) => ({ state: "not-read", notRead: reason }) as const;
   if (!teamRead) return notRead("no-connection");
   const failure = entry?.failure ?? null;
@@ -218,28 +219,28 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
 }
 
 /** Until the project's own members are read, none of its plan's tickets counts as outside. */
-export function placeTickets(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, tickets: KeelTickets | undefined): PlacedTickets {
+export function placeTickets(snapshot: ResolvedPlan, present: readonly PresentMember[] | null, tickets: KeelTickets | undefined): PlacedTickets {
   const tracked = new Map<string, TicketHolder>();
   const outside = new Set<string>();
-  for (const { ticket } of snapshot.tasks) {
-    const place = ticket === null ? undefined : tickets?.place(ticket);
-    if (place?.where === "tracked") tracked.set(ticket!.toUpperCase(), place.holder);
-    if (place?.where === "outside" && present !== null) outside.add(ticket!.toUpperCase());
+  for (const task of snapshot.tasks) {
+    const asked = askedAs(task);
+    const place = asked === null ? undefined : tickets?.place(asked);
+    if (place?.where === "tracked" && task.key !== null) tracked.set(task.key, place.holder);
+    if (place?.where === "outside" && present !== null) outside.add(asked!);
   }
   return { tracked, outside };
 }
 
-/** Every key the plans name, and those that no tracked project holds, by uppercase key. The items share one connection. */
+/** Every key the plans name, and those that no tracked ticket has now or had, by uppercase key. The items share one connection. */
 export function plannedTickets(items: readonly KeelItem[]): Readonly<{ named: ReadonlySet<string>; outside: ReadonlySet<string> }> {
-  const ticketsOf = buildKeelTicketResolver(items, 0, () => null);
-  const plans = items.flatMap(({ item, evidence }) => {
-    const snapshot = keelSnapshot(item, evidence);
-    return snapshot === null ? [] : [{ snapshot, placed: placeTickets(snapshot, confirmedMembers(evidence), ticketsOf(item)) }];
-  });
-  return {
-    named: new Set(plans.flatMap(({ snapshot }) => snapshot.tasks.flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]))),
-    outside: new Set(plans.flatMap(({ placed }) => [...placed.outside])),
-  };
+  const tracked = new Set(items.flatMap(({ evidence }) => (confirmedMembers(evidence) ?? [])
+    .flatMap(({ identifier, previousIdentifiers = [] }) => [identifier, ...previousIdentifiers].map((key) => key.toUpperCase()))));
+  // The names a plan is judged by, which a broken link does not drop.
+  const plans = items.map(({ item, evidence }) => ({ read: confirmedMembers(evidence) !== null,
+    keys: (planNames(item, evidence).snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]) }));
+  return { named: new Set(plans.flatMap(({ keys }) => keys)),
+    // Until the project's own members are read, none of its plan's tickets counts as outside.
+    outside: new Set(plans.flatMap(({ read, keys }) => read ? keys.filter((key) => !tracked.has(key)) : [])) };
 }
 
 type KeelTaskState = PageKeel["tasks"][number]["state"];
@@ -249,27 +250,50 @@ const latestHolders = (placed: PlacedTickets, newest: ReadonlyMap<string, Newest
   tracked: new Map([...placed.tracked].map(([key, holder]) => [key, { ...holder, member: newest.get(refKey(holder.member.issueRef))?.member ?? holder.member }])) });
 
 /** The one rule for a task's state, "ready" included: the page shows it and the refresher reads by it. */
-export function planTaskStates(snapshot: StoredSnapshot<"keel">, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories, unread = NO_ANSWERS.unread) {
+export function planTaskStates(snapshot: ResolvedPlan, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories, unread = NO_ANSWERS.unread) {
   const elsewhere = [...[...placed.tracked.values()].map(({ member: { identifier, category } }) => ({ identifier, category })),
     ...[...placed.outside].flatMap((identifier) => { const category = answered.get(identifier); return category === undefined ? [] : [{ identifier, category }]; })];
-  const plan = planKeelTasks(snapshot.tasks, present, elsewhere);
+  const listed = new Set((present ?? []).map(({ identifier }) => identifier.toUpperCase()));
+  // The planner matches by key. A name without one issue keeps its name for the outside answers, but must match no member.
+  const plan = planKeelTasks(snapshot.tasks.map((task) => ({ ...task,
+    ticket: task.key ?? (task.name !== null && listed.has(task.name.toUpperCase()) ? `?${task.name}` : task.name) })), present, elsewhere);
   const planned = new Map(plan.tasks.map((entry) => [entry.task, entry]));
   const ready = new Set(plan.ready);
   const started = new Set([...(present ?? []), ...elsewhere].filter(({ category }) => category === "started").map(({ identifier }) => identifier.toUpperCase()));
   // A key the host never asks for belongs to a project on the board, so that project's read must settle it.
-  const gaps = new Map(snapshot.tasks.flatMap(({ task, ticket }): [string, UnreadTicket & { ticket: string }][] => {
-    if (ticket === null || planned.get(task)!.state !== "unknown") return [];
-    const key = ticket.toUpperCase();
-    return [[task, { ticket, ...placed.outside.has(key) ? unread(key) : { state: "not-read", notRead: "project-not-read" } as const }]];
+  const gaps = new Map(snapshot.tasks.flatMap((entry): [string, UnreadTicket & { ticket: string }][] => {
+    const key = askedAs(entry);
+    if (key === null || planned.get(entry.task)!.state !== "unknown") return [];
+    return [[entry.task, { ticket: entry.name!, ...placed.outside.has(key) ? unread(key) : { state: "not-read", notRead: "project-not-read" } as const }]];
   }));
-  const states = new Map(snapshot.tasks.map(({ task, ticket }): [string, KeelTaskState] => {
+  const states = new Map(snapshot.tasks.map(({ task, key }): [string, KeelTaskState] => {
     const gap = gaps.get(task);
     if (gap !== undefined) return [task, gap.state];
     if (planned.get(task)!.state === "finished") return [task, "done"];
-    if (ticket !== null && started.has(ticket.toUpperCase())) return [task, "in-flight"];
+    if (key !== null && started.has(key)) return [task, "in-flight"];
     return [task, ready.has(task) ? "ready" : "waiting"];
   }));
   return { plan, planned, states, gaps };
+}
+
+type PlanHeld = Readonly<{ planned: ReturnType<typeof planTaskStates>["planned"]; placed: PlacedTickets; byIdentifier: ReadonlyMap<string, PresentMember>;
+  answers: Categories; outside: () => OutsideEntries; connectionId: string }>;
+
+/** Adds the issues one plan holds to `held`, and hands on the outside tickets whose links a ready task needs. */
+function holdByPlan(plan: ResolvedPlan, { planned, placed, byIdentifier, answers, outside, connectionId }: PlanHeld, held: Set<string>, onOutside: (key: string) => void): void {
+  for (const entry of plan.tasks) {
+    const { task, waitsFor } = entry;
+    const key = askedAs(entry);
+    if (key === null) continue;
+    const member = entry.key === null ? undefined : byIdentifier.get(entry.key) ?? placed.tracked.get(entry.key)?.member;
+    if (waitsFor !== undefined || earlierTasks(plan.tasks, task).some((earlier) => planned.get(earlier.task)!.state === "open")) {
+      // A moved ticket is still named by its old key, which only Linear's answer resolves.
+      const issueRef = member?.issueRef ?? outsideMemberOf(outside(), connectionId, key)?.issueRef;
+      if (issueRef !== undefined) held.add(refKey(issueRef));
+    } else if (member === undefined && placed.outside.has(key) && planned.get(task)!.state === "open" && NOT_STARTED.has(answers.get(key) ?? "backlog")) {
+      onOutside(key);
+    }
+  }
 }
 
 /**
@@ -285,6 +309,7 @@ export function readyTickets(items: readonly KeelItem[], answersOf: (connectionI
   const blockerState = blockerStateReader(countedFor(ordered), outsideOf);
   const newest = newestReads(ordered);
   const planHeld = new Set<string>();
+  const resolverOf = planResolver(ordered, outsideOf);
   for (const { item, evidence } of ordered) {
     // The names a failed read or a broken link keeps also keep their holds.
     const { snapshot } = planNames(item, evidence);
@@ -292,22 +317,12 @@ export function readyTickets(items: readonly KeelItem[], answersOf: (connectionI
     const { connectionId } = item.projectRef;
     const confirmed = confirmedMembers(evidence);
     const present = confirmed === null ? null : asNewestRead(confirmed, newest);
-    const placed = placeTickets(snapshot, present, ticketsOf(item));
+    const resolved = resolverOf(item)(snapshot, present);
+    const placed = placeTickets(resolved, present, ticketsOf(item));
     const answers = answersOf(connectionId);
-    const { planned } = planTaskStates(snapshot, present, placed, answers);
+    const { planned } = planTaskStates(resolved, present, placed, answers);
     const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
-    for (const { task, ticket, waitsFor } of snapshot.tasks) {
-      if (ticket === null) continue;
-      const key = ticket.toUpperCase();
-      const member = byIdentifier.get(key) ?? placed.tracked.get(key)?.member;
-      if (waitsFor !== undefined || earlierTasks(snapshot.tasks, task).some((earlier) => planned.get(earlier.task)!.state === "open")) {
-        // A moved ticket is still named by its old key, which only Linear's answer resolves.
-        const issueRef = member?.issueRef ?? outsideMemberOf(outsideOf(connectionId), connectionId, key)?.issueRef;
-        if (issueRef !== undefined) planHeld.add(refKey(issueRef));
-      } else if (member === undefined && placed.outside.has(key) && planned.get(task)!.state === "open" && NOT_STARTED.has(answers.get(key) ?? "backlog")) {
-        onOutside(item, key);
-      }
-    }
+    holdByPlan(resolved, { planned, placed, byIdentifier, answers, outside: () => outsideOf(connectionId), connectionId }, planHeld, (key) => onOutside(item, key));
   }
   return new Set([...newest].flatMap(([ref, { member, byRef, readAt }]) => NOT_STARTED.has(member.category) && !planHeld.has(ref)
     && member.descriptionWait == null && openBlockers(member.blockedBy, byRef, blockerState, readAt).length === 0 ? [ref] : []));
@@ -332,6 +347,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   // A project the operator gave up counts only where it is the one shown.
   const blockerStateOf = (item: TrackedItem) => item.abandonment === null ? counted : blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets);
   const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
+  const resolverOf = planResolver(input.items, input.outsideTickets);
   const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
     const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
@@ -340,7 +356,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims, blockerState });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
-    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems), blockerState);
+    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems, resolverOf(item)), blockerState);
     // The one set of blocked tickets: an open link, or a confirmed open earlier task in the plan.
     const blocked = new Set([...(attention.work?.blocked ?? []).map(({ issueRef }) => refKey(issueRef)), ...plan.tickets.keys()]).size;
     const status = projectStatus({
@@ -593,10 +609,11 @@ function onlyTime(times: readonly (string | null)[]): number | null {
 const answersFor = ({ outsideTickets, evaluatedAt, policyFor }: PageInput, connectionId: string): Categories =>
   outsideCategories(outsideTickets?.(connectionId) ?? new Map(), evaluatedAt, policyFor(connectionId).staleAfterMs);
 
-function planReading(item: TrackedItem, evidence: ItemEvidence, input: PageInput, tickets: KeelTickets, currentItems: ReadonlySet<string>): PlanReading | null {
-  const snapshot = keelSnapshot(item, evidence);
-  if (snapshot === null) return null;
+function planReading(item: TrackedItem, evidence: ItemEvidence, input: PageInput, tickets: KeelTickets, currentItems: ReadonlySet<string>, resolve: ResolvePlan): PlanReading | null {
+  const stored = keelSnapshot(item, evidence);
+  if (stored === null) return null;
   const present = confirmedMembers(evidence);
+  const snapshot = resolve(stored, present);
   const placed = placeTickets(snapshot, present, tickets);
   return { snapshot, tracked: placed.tracked, isCurrent: ({ itemId }) => currentItems.has(itemId), ...planTaskStates(snapshot, present, placed, answersFor(input, item.projectRef.connectionId)) };
 }
@@ -732,15 +749,16 @@ type Selection = Readonly<{
 type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerState; readAt: number; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<string> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
-function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, tickets?: KeelTickets,
+function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, tickets?: KeelTickets,
   statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map()): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
   const delivery = (present ?? []).map((member) => memberDelivery(member, links, merges, roundOf));
-  const snapshot = keelSnapshot(item, evidence);
+  const stored = keelSnapshot(item, evidence);
   // The plan's rows are judged by the newest read of each ticket; the project's own lists show its own read.
   const judged = present === null ? null : asNewestRead(present, newest);
+  const snapshot = stored === null ? null : resolve(stored, judged);
   const placed = latestHolders(snapshot === null ? { tracked: new Map(), outside: new Set() } : placeTickets(snapshot, judged, tickets), newest);
   const openPullRequests = delivery.flatMap(({ pullRequests }) => pullRequests.filter(({ merge }) => merge?.state === "open").map(({ issueRef }) => issueRef));
   const planRepository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
@@ -775,13 +793,14 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
 const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean => fleetReporting === true && !notReporting.some(({ reason }) => ROSTER_NOT_CURRENT.has(reason));
 
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState): Selected {
-  const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
+  const resolve = planResolver(input.items, input.outsideTickets)(derived.item);
+  const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
     rowReads(input, derived.item.projectRef.connectionId, blockerState), newestReads(railOrder(input.items), derived.item.itemId));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
-    keelCheck: keelCheck(derived, input, { blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
 /** What a row's verdict is read from, beside its project's own evidence. */
@@ -791,7 +810,7 @@ const rowReads = (input: PlanInput, connectionId: string, blockerState: BlockerS
   entries: input.outsideTickets?.(connectionId) ?? new Map(), now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId).staleAfterMs, blockerState });
 
 /** The verdict a ticket's row shows, asked with its task when the plan has one, and why a row that could not be judged was not. */
-function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: StoredSnapshot<"keel"> | null, present: readonly PresentMember[] | null,
+function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: ResolvedPlan | null, present: readonly PresentMember[] | null,
   placed: PlacedTickets, answers: OutsideAnswers, from: RowReads | undefined, newest: ReadonlyMap<string, NewestRead>) {
   const notCurrent = (why: KeelNotReadReason) => ({ verdictOf: (): ReadinessVerdict => ({ kind: "not-read", missing: "description" }), whyUnread: (): KeelNotReadReason => why });
   // A list slice shows no plan row, so it brings nothing to judge one from.
@@ -810,9 +829,10 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Stored
     .some((held) => held.item.itemId === holder.itemId && isCurrentRead(held.membership, now, staleAfterMs));
   const { verdictOf, unreadTicketOf } = ticketVerdicts({ item, evidence, keel: snapshot, present, placed, planned, answered: answers.categories, outside: entries, blockerState, holderIsCurrent, newest });
   /** The reason of the ticket that could not be read, the row's own or an earlier task's; with none, its own content was never read. */
-  const whyUnread = (ticket: string, task: StoredSnapshot<"keel">["tasks"][number]): KeelNotReadReason => {
-    const key = unreadTicketOf(ticket, task)?.toUpperCase();
-    if (key === undefined) return "never-read";
+  const whyUnread = (task: ResolvedTask): KeelNotReadReason => {
+    const unread = unreadTicketOf(task, task);
+    const key = unread === undefined ? null : askedAs(unread);
+    if (key === null) return "never-read";
     const membership = placed.tracked.get(key)?.membership;
     if (membership !== undefined) {
       if (!("latest" in membership)) return "never-read";
@@ -862,7 +882,7 @@ const hasNoPlan = (item: TrackedItem, evidence: KeelEvidence): boolean => !hasPl
 /** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
 export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
   const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs)(item);
-  const selection = selectProject(item, evidence, undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
+  const selection = selectProject(item, evidence, planResolver(input.items, input.outsideTickets)(item), undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
     rowReads(input, item.projectRef.connectionId, blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets)), newestReads(railOrder(input.items), item.itemId));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
@@ -931,7 +951,7 @@ function oneLine(failure: string | null): string | null {
 }
 
 /** The keel notes for an item with a keel source, checked against its connection's stale limit; none without a source. */
-function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "blockerState" | "resolved" | "namedElsewhere">): KeelNote[] {
+function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "resolve" | "blockerState" | "resolved" | "namedElsewhere">): KeelNote[] {
   const keel = keelObservation(item, evidence);
   if (keel === undefined) return [];
   const { staleAfterMs } = policyFor(item.projectRef.connectionId);
@@ -966,13 +986,13 @@ const wholeKeys = (keys: readonly string[]): string => {
  * Local lane and PR claims can only warn about local members. A resolved prerequisite can still change whether a
  * task has an open-prerequisite warning.
  */
-function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly PresentMember[] | null, freeLanes: number | null, worked: ReadonlySet<string> | null,
+function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember[] | null, freeLanes: number | null, worked: ReadonlySet<string> | null,
   placed: PlacedTickets, answers: OutsideAnswers, rows: ReturnType<typeof rowVerdicts>, namedElsewhere?: ReadonlySet<string>): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
   if (snapshot === null) return { keel: null, taskMapping: [], notInKeel: [] };
   const { plan, planned, states, gaps } = planTaskStates(snapshot, present, placed, answers.categories, answers.unread);
   const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
-  const taskMapping = snapshot.tasks.flatMap(({ task, ticket }) => {
-    const member = ticket === null ? undefined : byIdentifier.get(ticket.toUpperCase());
+  const taskMapping = snapshot.tasks.flatMap(({ task, key }) => {
+    const member = key === null ? undefined : byIdentifier.get(key);
     return member === undefined ? [] : [{ task, issueRef: member.issueRef }];
   });
   // The plan's order alone calls a ticket ready; its blockers and description can still hold it or be unread.
@@ -980,28 +1000,31 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
   const unreadWhy = new Map<string, KeelNotReadReason>();
   const shown = new Map(snapshot.tasks.map((entry): [string, KeelTaskState] => {
     const planState = states.get(entry.task)!;
-    if (planState !== "ready" || entry.ticket === null) return [entry.task, planState];
-    const verdict = rows.verdictOf(entry.ticket, entry);
-    if (verdict.kind === "not-read") unreadWhy.set(entry.task, rows.whyUnread(entry.ticket, entry));
+    if (planState !== "ready" || entry.name === null) return [entry.task, planState];
+    const verdict = rows.verdictOf(entry, entry);
+    if (verdict.kind === "not-read") unreadWhy.set(entry.task, rows.whyUnread(entry));
     if (verdict.kind !== "held") return [entry.task, verdict.kind];
     if (verdict.by === "description") holds.set(entry.task, verdict.wait);
     if (verdict.by === "blocker") holds.set(entry.task, wholeKeys(verdict.blockers));
     return [entry.task, "waiting"];
   }));
-  const state = ({ task }: StoredSnapshot<"keel">["tasks"][number]) => shown.get(task)!;
+  const state = ({ task }: ResolvedTask) => shown.get(task)!;
   // Linear can show a ticket as started when nothing is working on it, or when its prerequisite is still open; the task stays in flight with a warning.
-  const warning = ({ dependsOn, ticket }: StoredSnapshot<"keel">["tasks"][number]): Pick<PageKeel["tasks"][number], "warning"> => {
+  const warning = ({ dependsOn, key }: ResolvedTask): Pick<PageKeel["tasks"][number], "warning"> => {
     const open = dependsOn.filter((dependency) => planned.get(dependency)?.state === "open");
     if (open.length > 0) return { warning: { reason: "open-prerequisite", tasks: open } };
-    const member = ticket === null ? undefined : byIdentifier.get(ticket.toUpperCase());
+    const member = key === null ? undefined : byIdentifier.get(key);
     return member === undefined || worked === null || worked.has(refKey(member.issueRef)) ? {} : { warning: { reason: "no-lane-or-pr" } };
   };
-  const ticketOf = (identifier: string | null): Pick<PageKeel["tasks"][number], "ticket"> => {
+  const ticketOf = (task: ResolvedTask): Pick<PageKeel["tasks"][number], "ticket"> => {
+    const { name: identifier } = task;
     if (identifier === null) return { ticket: null };
-    const key = identifier.toUpperCase();
-    if (byIdentifier.has(key)) return { ticket: { identifier, where: "here" } };
-    const holder = placed.tracked.get(key);
+    // An own ticket shows the key it has now, also where the plan still writes an earlier one.
+    const own = task.key === null ? undefined : byIdentifier.get(task.key);
+    if (own !== undefined) return { ticket: { identifier: own.identifier.toUpperCase() === identifier.toUpperCase() ? identifier : own.identifier, where: "here" } };
+    const holder = task.key === null ? undefined : placed.tracked.get(task.key);
     if (holder === undefined) {
+      const key = askedAs(task)!;
       const url = placed.outside.has(key) ? answers.urlOf(key) : undefined;
       return present === null ? {} : { ticket: { identifier, where: "external", ...(url === undefined ? {} : { url }) } };
     }
@@ -1028,7 +1051,7 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
     ...(entry.waitsFor === undefined || state(entry) === "done" ? {} : { waitsFor: entry.waitsFor }),
     ...(holds.has(entry.task) ? { waitsFor: holds.get(entry.task)! } : {}),
-    ...ticketOf(entry.ticket),
+    ...ticketOf(entry),
     ...notRead(entry.task),
     ...afterUnread(entry.task),
     ...(state(entry) === "in-flight" ? warning(entry) : {}),
@@ -1048,10 +1071,10 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
 }
 
 /** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
-function membersOutsideKeel(tasks: StoredSnapshot<"keel">["tasks"], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<string> | undefined): PresentMember[] {
+function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<string> | undefined): PresentMember[] {
   const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
-  const mapped = new Set(tasks.flatMap(({ ticket }) => {
-    const member = ticket === null ? undefined : byIdentifier.get(ticket.toUpperCase());
+  const mapped = new Set(tasks.flatMap(({ key }) => {
+    const member = key === null ? undefined : byIdentifier.get(key);
     return member === undefined ? [] : [refKey(member.issueRef)];
   }));
   const candidates = present.filter((member) => !mapped.has(refKey(member.issueRef)) && isOpen(member.category));
@@ -1069,14 +1092,14 @@ export type OutsideKeel =
  * The project's open tickets outside its keel, as the board counts them, only when the keel and membership reads are
  * current. `no-keel` needs a confirmed project read naming no source and no unreadable Keel link, unless the item stores its own.
  */
-export function outsideKeel(item: TrackedItem, evidence: ItemEvidence, now: number, staleAfterMs: number | null, namedElsewhere?: () => ReadonlySet<string>): OutsideKeel {
+export function outsideKeel(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, now: number, staleAfterMs: number | null, namedElsewhere?: () => ReadonlySet<string>): OutsideKeel {
   const project = newestConfirmed(evidence.project);
   const source = keelSourceOf(item, project);
   if (!source) return project === null || keelLinkUnreadable(item, project) ? { kind: "unconfirmed" } : { kind: "no-keel" };
   const keel = keelObservation(item, evidence) ?? { outcome: "unread" };
   const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
   if (reads.kind !== "current" || project?.outcome !== "read") return { kind: "unconfirmed" };
-  const members = membersOutsideKeel(reads.keel.tasks, reads.present, namedElsewhere)
+  const members = membersOutsideKeel(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere)
     .map(({ issueRef, identifier, title, category }) => ({ issueRef, key: identifier, title, category }));
   return { kind: "confirmed", source, projectName: project.snapshot.name, members };
 }
@@ -1252,7 +1275,7 @@ export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, pr
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
-  const selection = selectProject(found.item, found.evidence, undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf));
+  const selection = selectProject(found.item, found.evidence, planResolver([found])(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
   const binding = (index: number) => digest([found.item.itemId, request.directors, request.list, request.revision, rows[index]!.key]);

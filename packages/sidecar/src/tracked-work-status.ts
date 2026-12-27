@@ -7,6 +7,7 @@ import { PR_STATUS_MAX_AGE_MS } from "./tracked-work-limits.ts";
 import type { OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { confirmedPrStatus, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import type { ResolvedPlan, ResolvedTask } from "./tracked-work-plan-reading.ts";
 import { isOpen, isReviewState, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { BlockerSnapshot, BlockerState } from "./tracked-work-readiness.ts";
 import type { LostAttempt } from "./tracked-work-store.ts";
@@ -23,7 +24,7 @@ export type { BlockerState };
 type Plan = StoredSnapshot<"keel">;
 /** A project's last accepted plan with the state of each task, as `planTaskStates` gives them. */
 export type PlanReading = Readonly<{
-  snapshot: Plan;
+  snapshot: ResolvedPlan;
   planned: ReadonlyMap<string, Readonly<{ state: "finished" | "open" | "unknown" }>>;
   states: ReadonlyMap<string, NonNullable<ProjectDetail["keel"]>["tasks"][number]["state"]>;
   /** The tickets another tracked project holds, by uppercase key. */
@@ -37,6 +38,8 @@ type EarlierTask = Wait & Readonly<{ task: string; ticket: string | null }>;
 /** What the plan holds. An old plan holds nothing, but a task without a ticket that is ready there can still move. */
 export type PlanHolds = Readonly<{
   readyTask: boolean;
+  /** The outside event each named ticket waits for, by `refKey`; the first task that has one. */
+  events: ReadonlyMap<string, string>;
   /** The confirmed open earlier tasks of each ticket that is not started, by `refKey`. */
   tickets: ReadonlyMap<string, readonly EarlierTask[]>;
   /** The waiting tasks that have no ticket. */
@@ -138,22 +141,22 @@ const taskKey = (task: string): string => `task:${task}`;
 
 /** The plan's holds, from the given task states. An earlier task in an unknown state holds nothing. */
 export function planHolds(input: FreshInput, reading: PlanReading | null, blockerState: BlockerState): PlanHolds {
-  if (reading === null) return { readyTask: false, tickets: new Map(), tasks: [] };
+  if (reading === null) return { readyTask: false, tickets: new Map(), tasks: [], events: new Map() };
   const { snapshot, planned, states, tracked, isCurrent } = reading;
-  const readyTask = snapshot.tasks.some(({ task, ticket }) => ticket === null && states.get(task) === "ready");
-  if (freshPlan(input) === null) return { readyTask, tickets: new Map(), tasks: [] };
+  const readyTask = snapshot.tasks.some(({ task, name }) => name === null && states.get(task) === "ready");
+  if (freshPlan(input) === null) return { readyTask, tickets: new Map(), tasks: [], events: new Map() };
   const members = new Map((confirmedMembers(input.evidence) ?? []).map((member) => [member.identifier.toUpperCase(), member]));
   const byTask = new Map(snapshot.tasks.map((entry) => [entry.task, entry]));
-  const earlierOf = ({ task, ticket, title }: Plan["tasks"][number]): EarlierTask[] => {
+  const earlierOf = ({ task, name: ticket, key: matched, title }: ResolvedTask): EarlierTask[] => {
     if (ticket === null) return [{ task, ticket, key: taskKey(task), name: `task ${task} (${Array.from(title).slice(0, TASK_TITLE_SHOWN).join("")})` }];
-    const key = ticket.toUpperCase();
-    const holder = members.has(key) ? undefined : tracked.get(key);
+    const key = matched ?? ticket.toUpperCase();
+    const holder = matched === null || members.has(matched) ? undefined : tracked.get(matched);
     if (holder !== undefined && (!isCurrent(holder.item) || !blockerState(holder.member, -Infinity).open)) return [];
-    const issueRef = (members.get(key) ?? holder?.member)?.issueRef;
+    const issueRef = (matched === null ? undefined : members.get(matched) ?? holder?.member)?.issueRef;
     return [{ task, ticket, key: issueRef === undefined ? key : refKey(issueRef), name: ticket }];
   };
   // A finished task that itself waits for an open one leaves later tasks waiting too, so the open task behind it is the one to name.
-  const openBefore = (from: Plan["tasks"][number]): EarlierTask[] => {
+  const openBefore = (from: ResolvedTask): EarlierTask[] => {
     const queue = new Set(from.dependsOn);
     for (const task of queue) if (planned.get(task)?.state === "finished") for (const before of byTask.get(task)!.dependsOn) queue.add(before);
     return [...queue].filter((task) => planned.get(task)?.state === "open").flatMap((task) => earlierOf(byTask.get(task)!));
@@ -161,11 +164,16 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
   const waiting = snapshot.tasks.filter(({ task }) => states.get(task) === "waiting").map((entry) => ({ entry, earlier: openBefore(entry) }));
   return {
     readyTask,
-    tickets: new Map(waiting.flatMap(({ entry: { ticket }, earlier }) => {
-      const member = ticket === null ? undefined : members.get(ticket.toUpperCase());
-      return member === undefined || earlier.length === 0 ? [] : [[refKey(member.issueRef), earlier] as const];
-    })),
-    tasks: waiting.flatMap(({ entry: { task, ticket, waitsFor }, earlier }) => (ticket === null ? [{ key: taskKey(task), earlier, event: waitsFor }] : [])),
+    // Two tasks may name one ticket, so what holds either of them holds it.
+    events: snapshot.tasks.reduce((events, { key, waitsFor }) => {
+      const member = key === null ? undefined : members.get(key);
+      return member === undefined || waitsFor === undefined || events.has(refKey(member.issueRef)) ? events : events.set(refKey(member.issueRef), waitsFor);
+    }, new Map<string, string>()),
+    tickets: waiting.reduce((held, { entry: { key }, earlier }) => {
+      const member = key === null ? undefined : members.get(key);
+      return member === undefined || earlier.length === 0 ? held : held.set(refKey(member.issueRef), [...held.get(refKey(member.issueRef)) ?? [], ...earlier]);
+    }, new Map<string, EarlierTask[]>()),
+    tasks: waiting.flatMap(({ entry: { task, name, waitsFor }, earlier }) => (name === null ? [{ key: taskKey(task), earlier, event: waitsFor }] : [])),
   };
 }
 
@@ -214,7 +222,6 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
   const moving = new Set(assignments.filter(({ claim: { rowState } }) => rowState === "working" || rowState === "waiting-on-run" || rowState === "unknown").map(({ issueRef }) => refKey(issueRef)));
   const members = new Map((confirmedMembers(evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const readAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
-  const events = new Map((freshPlan(input)?.tasks ?? []).flatMap(({ ticket, waitsFor }) => (ticket === null || waitsFor === undefined ? [] : [[ticket.toUpperCase(), waitsFor] as const])));
   // Only a started ticket's pull requests are always read, so there an old answer means a failing read, not a forgotten one.
   const counts = ({ category }: Member, status: ReturnType<typeof confirmedPrStatus>) =>
     status?.snapshot.state === "open" && (category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS);
@@ -230,7 +237,7 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
       return state.open ? [{ key: refKey(blocker.issueRef), name: state.identifier }] : [];
     });
     const blockers = [...linked, ...plan.tickets.get(key) ?? []];
-    return holdFrom(blockers, member.category === "started" ? undefined : events.get(member.identifier.toUpperCase()));
+    return holdFrom(blockers, member.category === "started" ? undefined : plan.events.get(key));
   };
 }
 

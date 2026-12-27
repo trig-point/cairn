@@ -62,7 +62,7 @@ const MAX_PAGE_SIZE = 250;
 const KEEL_LINK_PATH = new RegExp(`^/([^/]+)/([^/]+)/tree/(.+)/${KEEL_CHANGES_PATH}/([^/]+)/?$`, "u");
 const PULL_REQUEST_PATH = /^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})(?:\/.*)?$/u;
 const earlierKeysOf = (keys: unknown): Readonly<{ previousIdentifiers?: string[] }> => {
-  if (keys === undefined || Array.isArray(keys) && keys.length === 0) return {};
+  if (keys === undefined) return {};
   if (!Array.isArray(keys)) throw new ReadFailure("malformed-response");
   return { previousIdentifiers: keys.map(text) };
 };
@@ -305,8 +305,8 @@ function completion(moves: readonly Move[], pageCompletedAt: string | null): Rea
  */
 function unchanged(issue: Fields, prior: StoredMember, states: ReadonlySet<string>, classes: ReadonlyMap<string, TicketClass>): boolean {
   const state = fields(issue.state);
-  // A label edit may leave updatedAt alone. Rows stored before class history or transition state names are read once.
-  return prior.classLabels !== undefined && classesOf(issue.labelIds, classes).join() === prior.classLabels.join() && issue.updatedAt === prior.sourceChangedAt && issue.identifier === prior.identifier && issue.title === prior.title
+  // A label edit may leave updatedAt alone. Rows stored before class history, earlier keys or transition state names are read once.
+  return prior.classLabels !== undefined && prior.previousIdentifiers !== undefined && classesOf(issue.labelIds, classes).join() === prior.classLabels.join() && issue.updatedAt === prior.sourceChangedAt && issue.identifier === prior.identifier && issue.title === prior.title
     && issue.url === prior.url && fields(issue.team).id === prior.teamId && state.id === prior.workflowStateId
     && state.name === prior.workflowStateName && categoryOf(state.type) === prior.category && priorityRank(issue.priority) === prior.priorityRank
     && prior.transitions.every((move) => move.fromStateName !== undefined && move.toStateName !== undefined

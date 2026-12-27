@@ -583,7 +583,7 @@ function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; stat
 }
 
 type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[] };
-const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`,
+const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`, previousIdentifiers: [],
   title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
   blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
@@ -2074,19 +2074,19 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   planOf(run, [...OUTSIDE_PLAN, { task: "1.3", ticket: "NOBODY-9" }]);
   run.outside.tickets.set("PER-1", "unstarted");
   await run.pass(0);
-  assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"]], ["ready", "waiting", "not-read"]], "two plans name the key, and no connection reads NOBODY");
-  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 1 plan tickets outside every tracked project: 1 answered, 0 refused, 0 failed, 1 requests, 1 points."));
+  assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"], ["NOBODY-9"]], ["ready", "waiting", "not-found"]], "two plans name the key; a key of no team is asked alone and last, for it may be a renamed team's");
+  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 plan tickets outside every tracked project: 2 answered, 0 refused, 0 failed, 2 requests, 2 points."));
   await run.pass(15);
-  assert.equal(run.outside.asked.length, 1);
+  assert.equal(run.outside.asked.length, 2);
   run.outside.tickets.set("PER-1", "completed");
   await run.pass(30);
-  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], [["1"], ["uuid-PER-1"]]], "the open outside ticket was ready");
+  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [4, ["done", "ready", "not-found"], [["1"], ["uuid-PER-1"]]], "the open outside ticket was ready");
   const asked = run.linksAsked.length;
   run.fireDue(32);
   await run.refresher.idle();
   assert.deepEqual(run.linksAsked.slice(asked), [["1"]], "the finished outside ticket is not read again");
   await run.pass(60);
-  assert.equal(run.outside.asked.length, 3, "a finished one is asked again too");
+  assert.equal(run.outside.asked.length, 6, "a finished one is asked again too");
   planOf(run, OUTSIDE_PLAN.slice(1).map((row) => ({ ...row, dependsOn: [] })));
   await run.pass(61);
   assert.equal(run.store.outsideTickets("linear-work").size, 0, "an entry no plan names goes");

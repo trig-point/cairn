@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, SourceSnapshot, WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { NotReportingMachine } from "@cairn/contract/tracked-work-page";
+import { planResolver } from "../src/tracked-work-plan-reading.ts";
 import type { TicketAskState } from "../src/operator-asks.ts";
 import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { TrackerDriver } from "../src/tracked-work-drivers.ts";
@@ -667,7 +668,7 @@ void test("CAI-6167: the board's outside-keel count equals the notifier's confir
     return page.selection.detail;
   };
   const item = store.item(itemId)!;
-  const outside = outsideKeel(item, loadItemEvidence(store, item), READY, POLICY.staleAfterMs);
+  const outside = outsideKeel(item, loadItemEvidence(store, item), planResolver([{ item, evidence: loadItemEvidence(store, item) }])(item), READY, POLICY.staleAfterMs);
   assert.ok(outside.kind === "confirmed");
   assert.deepEqual(outside.members.map(({ issueRef }) => issueRef), readPage().keelNotes.notInKeel);
   assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-3", "CAI-5"]);
@@ -1265,12 +1266,12 @@ void test("CAI-5281: ready tickets and those outside the plan share one message,
     const copy = board.run.sent.find(({ target }) => target === DIRECTOR)!.text;
     assert.ok(copy.endsWith(` Its orchestrator providers-orch was told at least a day ago.${ENDS.replace("A ticket", "A ticket outside the keel")}${READY_ENDS}`), copy);
   });
-  await context.test("a ticket that counts as both during a move", (inner) => {
+  await context.test("a plan that still has a moved ticket's old key keeps it inside the keel, and tells it once as ready", (inner) => {
     const board = readyBoard(inner, { reads: MOVED });
     leftProject(board.store);
     for (const hours of [0, 6, 7, 8, 30, 31, 60]) board.hour(hours);
     assert.deepEqual(board.run.waits.answer(board.store.item(board.itemId)!, null).waits.length, 1);
-    assert.deepEqual(board.run.sent.map(({ target, text }) => [target === DIRECTOR, text.includes("is outside its keel: WEB-4"), text.includes("ready ticket")]), [[false, true, false], [false, true, false], [true, true, false]]);
+    assert.deepEqual(board.run.sent.map(({ target, text }) => [target === DIRECTOR, text.includes("is outside its keel: WEB-4"), text.includes("ready ticket")]), [[false, false, true], [false, false, true], [true, false, true]]);
   });
   await context.test("the hour after a ready ticket, across a restart", (inner) => {
     const board = readyBoard(inner);

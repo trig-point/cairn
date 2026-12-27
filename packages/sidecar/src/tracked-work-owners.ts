@@ -106,21 +106,27 @@ export function fleetReader(
 }
 
 /** Finds the one issue a ticket key names across every tracked project, or undefined when none or several do. */
-export type TicketIndex = (key: string) => ExternalRef | undefined;
+export type TicketIndex = ((key: string) => ExternalRef | undefined) & Readonly<{ keyOf?: (issueRef: ExternalRef) => string | undefined }>;
 
-/** Keys every present member across the tracked projects; the same issue in two projects is one match. */
+/** Keys every present member across the tracked projects, a present key before an earlier one; the same issue in two projects is one match. */
 export function ticketIndex(items: readonly Readonly<{ evidence: ItemEvidence }>[]): TicketIndex {
   const issues = new Map<string, Map<string, ExternalRef>>();
+  const earlier = new Map<string, Map<string, ExternalRef>>();
+  const keys = new Map<string, string>();
+  const record = (index: typeof issues, name: string, issueRef: ExternalRef) =>
+    index.set(name.toUpperCase(), (index.get(name.toUpperCase()) ?? new Map<string, ExternalRef>()).set(refKey(issueRef), issueRef));
   for (const { evidence } of items) {
-    for (const { identifier, issueRef } of confirmedMembers(evidence) ?? []) {
-      const key = identifier.toUpperCase();
-      issues.set(key, (issues.get(key) ?? new Map<string, ExternalRef>()).set(refKey(issueRef), issueRef));
+    for (const { identifier, previousIdentifiers = [], issueRef } of confirmedMembers(evidence) ?? []) {
+      record(issues, identifier, issueRef);
+      keys.set(refKey(issueRef), identifier);
+      for (const name of previousIdentifiers) record(earlier, name, issueRef);
     }
   }
-  return (key) => {
-    const [issue, ...others] = [...(issues.get(key.toUpperCase())?.values() ?? [])];
+  const issueOf = (key: string) => {
+    const [issue, ...others] = [...((issues.get(key.toUpperCase()) ?? earlier.get(key.toUpperCase()))?.values() ?? [])];
     return others.length > 0 ? undefined : issue;
   };
+  return Object.assign(issueOf, { keyOf: (issueRef: ExternalRef) => keys.get(refKey(issueRef)) });
 }
 
 /**
@@ -140,7 +146,7 @@ export function claimsFromRoster(roster: readonly AttributedAgentStateMessage[],
     const issue = issueOf(ticket.key);
     const lane = agentRef(nodeId, message);
     if (issue === undefined || !usable(lane)) return [];
-    return [{ lane, orchestrator: orchestratorOf(agents, agents[index]!), connectionId: issue.connectionId, ticketKey: ticket.key, live: true, startedAt: null, rowState: rowStateOf(message) }];
+    return [{ lane, orchestrator: orchestratorOf(agents, agents[index]!), connectionId: issue.connectionId, ticketKey: issueOf.keyOf?.(issue) ?? ticket.key, live: true, startedAt: null, rowState: rowStateOf(message) }];
   });
 }
 

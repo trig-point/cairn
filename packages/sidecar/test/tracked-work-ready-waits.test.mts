@@ -298,7 +298,13 @@ void test("each reason the lanes or the pull requests cannot be judged is named,
     ["no machine names its lanes' tickets", "lanes-not-read", lane(fleetOf([], { [DEFAULT_NODE]: "host-not-set-up" }))],
     ["a machine sent no list", "machine-list-not-current", lane(fleetOf([], { other: "roster-not-sent" }))],
     ["a machine sent an old list", "machine-list-not-current", lane(fleetOf([], { other: "roster-stale" }))],
-    ["a lane's ticket key names two issues", "lane-ticket-not-read", (run) => { run.register("twin", false); run.membership("twin", { "cai-1": "unstarted" }); run.state.fleet = fleetOf([LANE]); }],
+    ["a lane's ticket key names two issues", "lane-ticket-not-read", (run) => {
+      for (const [name, key] of [["board", "CAI-1"], ["twin", "CAI-5"]] as const) {
+        if (name === "twin") run.register(name, false);
+        run.membership(name, { [key]: "unstarted" }, {}, { [key]: { previousIdentifiers: ["OLD-1"] } });
+      }
+      run.state.fleet = fleetOf([agent({ id: "lane-a", ticket: "OLD-1" })]);
+    }],
     ["the links were refused", "pull-requests-refused", (run) => run.commit(issue("CAI-1"), { role: "open-links" }, { outcome: "failed", failure: "request-budget" })],
     ["the links failed", "pull-requests-failed", (run) => run.commit(issue("CAI-1"), { role: "open-links" }, failed)],
     ["the pull request was not read", "pull-requests-not-read", (run) => run.links("CAI-1", [PR])],

@@ -1169,7 +1169,7 @@ void test("CAI-7389: a ticket without a plan task is judged by its own blockers 
   const rows = evidence(members);
   const { verdictOf } = ticketVerdicts({ item: keeled, evidence: rows, keel: KEEL_SNAPSHOT, present: members, placed: { tracked: new Map(), outside: new Set() },
     planned: new Map(), answered: new Map(), outside: new Map(), blockerState: blockerStateReader([{ evidence: rows }], undefined), holderIsCurrent: () => true });
-  assert.deepEqual(["CAI-1", "CAI-2", "PER-7"].map((ticket) => verdictOf(ticket).kind), ["ready", "held", "not-read"]);
+  assert.deepEqual(["CAI-1", "CAI-2", "PER-7"].map((ticket) => verdictOf({ name: ticket, key: ticket }).kind), ["ready", "held", "not-read"]);
 });
 
 void test("CAI-7389: a failed or limited read of the plan or the tickets is the reason its ready row gives", () => {

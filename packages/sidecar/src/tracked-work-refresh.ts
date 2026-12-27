@@ -1159,10 +1159,19 @@ export class TrackedWorkRefresher {
     const wanted = dueOutsideKeys(outside, stored, (readAt) => this.#aged(readAt, OUTSIDE_TICKET_MS, Math.min(driver.refreshIntervalMs, OUTSIDE_TICKET_MS)));
     // No key can be asked before the connection's first team list arrives, so wait for the read the pass started.
     if (wanted.length > 0 && teamKeys.list([connectionId]).unread && readsTeamKeys(driver)) await teamKeys.read(connectionId, driver, this.#shutdown.signal);
-    if (signal.aborted) return;
-    const due = wanted.filter((key) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-"))));
-    const { reads, cost }: OutsideReads = due.length === 0 ? { reads: new Map(), cost: NO_COST } : await driver.readTickets(due, signal);
     if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
+    // A renamed team's old key has a prefix no team has now. It may still resolve, so it is asked, each alone and last.
+    const hasTeam = (key: string) => teamKeys.holds(connectionId, key.slice(0, key.lastIndexOf("-")));
+    const due = teamKeys.list([connectionId]).unread ? [] : wanted;
+    const reads = new Map<string, NonNullable<ReturnType<OutsideReads["reads"]["get"]>>>();
+    let cost = NO_COST;
+    for (const batch of [due.filter(hasTeam), ...due.filter((key) => !hasTeam(key)).map((key) => [key])]) {
+      if (batch.length === 0) continue;
+      const answered = await driver.readTickets(batch, signal);
+      if (signal.aborted || this.#driverOf(connectionId) === undefined) return;
+      for (const [key, read] of answered.reads) reads.set(key, read);
+      cost = addCost(cost, answered.cost);
+    }
     const next = withOutsideReads(stored, named, reads, startedAt);
     if ((reads.size > 0 || next.size !== stored.size) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
       this.#diagnostics(`Tracked work: the plan tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);

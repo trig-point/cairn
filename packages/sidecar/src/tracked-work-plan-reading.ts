@@ -12,7 +12,7 @@ type Present = Extract<StoredSnapshot<"membership">["members"][number], { presen
 type PlanEntry = Readonly<{ item: TrackedItem; evidence: Pick<ItemEvidence, "project" | "keel"> }>;
 type TicketEntry = Readonly<{ item: TrackedItem; evidence: Pick<ItemEvidence, "membership"> }>;
 
-export const NO_PLAN: StoredSnapshot<"keel"> = { sections: [], tasks: [] };
+export const NO_PLAN = { sections: [], tasks: [], unknown: [] } as unknown as ResolvedPlan;
 export const NOT_STARTED: ReadonlySet<string> = new Set(["backlog", "unstarted"]);
 
 /**
@@ -45,25 +45,41 @@ export type TicketNaming = Readonly<{
   named: (name: string) => Named;
   /** Every name the issue is known by, for the readers that only answer for keys: present, earlier, asked of Linear, then `also`. */
   namesOf: (issueRef: ExternalRef, also?: readonly string[]) => readonly string[];
+  /** The key a tracked member has now. */
+  memberKeyOf: (issueRef: ExternalRef) => string | undefined;
   /** Whether `name` may mean this issue, also where it may mean another one too. */
   isNameOf: (issueRef: ExternalRef, name: string) => boolean;
-  /** The key a member has now. A name only Linear answers keeps itself, which is what its answer is filed under. */
-  memberKeyOf: (issueRef: ExternalRef) => string | undefined;
 }>;
 
 declare const resolved: unique symbol;
-/** A plan whose every name that is known to be an issue reads as that issue's present key. Only `resolvePlan` makes one. */
-export type ResolvedPlan = StoredSnapshot<"keel"> & Readonly<{ [resolved]: true; unknown: readonly string[] }>;
+/**
+ * A task's ticket as the plan writes it (`name`, for texts and the outside answers filed under it), the issue it stands
+ * for, and `key`, the only one of them to match with. A name without one issue has no key.
+ */
+export type ResolvedTask = Omit<StoredSnapshot<"keel">["tasks"][number], "ticket"> & Readonly<{ name: string | null; issue: ExternalRef | null; key: string | null }>;
+/** Has no `ticket` field, so a reader that decides by the plan's own name does not compile. Only `resolvePlan` makes one. */
+export type ResolvedPlan = Omit<StoredSnapshot<"keel">, "tasks"> & Readonly<{ [resolved]: true; tasks: readonly ResolvedTask[]; unknown: readonly string[] }>;
 
-/** `unknown` lists the plan's names that stand for no known issue and are not known to stand for none. */
-export function resolvePlan(snapshot: StoredSnapshot<"keel">, naming: TicketNaming): ResolvedPlan {
+/** A ticket as a reader holds it: a plan's task, or a member standing without one. */
+export type TicketName = Readonly<{ name: string | null; key: string | null }>;
+/** What outside answers are filed under, and what a name without a key is still shown and asked by. */
+export const askedAs = ({ name, key }: TicketName): string | null => key ?? name?.toUpperCase() ?? null;
+/** A tracked member's own name. */
+export const ownName = (identifier: string): TicketName => ({ name: identifier, key: identifier.toUpperCase() });
+
+/**
+ * `listed` is the member list the reader matches against, the asking project's own: two projects may hold reads of
+ * different age, so the key is the one in that list, else in another tracked list, else the plan's own name.
+ * `unknown` lists the names that stand for no known issue and are not known to stand for none.
+ */
+export function resolvePlan(snapshot: StoredSnapshot<"keel">, naming: TicketNaming, listed: readonly Readonly<{ issueRef: ExternalRef; identifier: string }>[] = []): ResolvedPlan {
+  const own = new Map(listed.map(({ issueRef, identifier }) => [refKey(issueRef), identifier]));
   const unknown: string[] = [];
-  const tasks = snapshot.tasks.map((task) => {
-    if (task.ticket === null) return task;
-    const named = naming.named(task.ticket);
-    if (named.kind === "not-known") unknown.push(task.ticket);
-    const key = named.kind === "issue" ? naming.memberKeyOf(named.issueRef) : undefined;
-    return key === undefined ? task : { ...task, ticket: key };
+  const tasks = snapshot.tasks.map(({ ticket, ...task }): ResolvedTask => {
+    const named = ticket === null ? undefined : naming.named(ticket);
+    if (named?.kind === "not-known") unknown.push(ticket!);
+    const issue = named?.kind === "issue" ? named.issueRef : null;
+    return { ...task, name: ticket, issue, key: issue === null ? null : (own.get(refKey(issue)) ?? naming.memberKeyOf(issue) ?? ticket!).toUpperCase() };
   });
   return { ...snapshot, tasks, unknown } as unknown as ResolvedPlan;
 }
@@ -79,10 +95,7 @@ export function planNaming(item: TrackedItem, entries: readonly PlanEntry[], nam
     .map((entry) => ({ itemId: entry.item.itemId, ...planNames(entry.item, entry.evidence) }))
     .map((plan) => {
       const resolvedPlan = plan.snapshot === null ? null : resolvePlan(plan.snapshot, naming);
-      const refs = new Set((plan.snapshot?.tasks ?? []).flatMap(({ ticket }) => {
-        const named = ticket === null ? undefined : naming.named(ticket);
-        return named?.kind === "issue" ? [refKey(named.issueRef)] : [];
-      }));
+      const refs = new Set((resolvedPlan?.tasks ?? []).flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
       return { ...plan, resolved: resolvedPlan, names: (issueRef: ExternalRef) => refs.has(refKey(issueRef)) };
     });
   return {
@@ -176,3 +189,19 @@ export function newestReads(entries: readonly TicketEntry[], asking?: string): R
 /** A project's members as the newest read of each has them. One that another project lists by now keeps its place here, with that read's state. */
 export const asNewestRead = (present: readonly Present[], newest: ReadonlyMap<string, NewestRead>): readonly Present[] =>
   present.map((member) => newest.get(refKey(member.issueRef))?.member ?? member);
+
+/** Resolves a plan against the member list its reader matches with. */
+export type ResolvePlan = (snapshot: StoredSnapshot<"keel">, listed: readonly Readonly<{ issueRef: ExternalRef; identifier: string }>[] | null) => ResolvedPlan;
+
+/**
+ * The entrance for the readers of a plan outside the ready passes: one naming per connection, made of these items' lists
+ * and the outside answers. Which issue an answer is about does not age, so none is too old here.
+ */
+export function planResolver(entries: readonly TicketEntry[], outsideOf: (connectionId: string) => OutsideEntries = () => new Map()): (item: TrackedItem) => ResolvePlan {
+  const namings = new Map<string, TicketNaming>();
+  return ({ projectRef: { connectionId } }) => (snapshot, listed) => {
+    const naming = namings.get(connectionId) ?? namings.set(connectionId,
+      ticketNaming(entries, connectionId, outsideOf(connectionId), { now: 0, staleAfterMs: null, hasTeam: () => false })).get(connectionId)!;
+    return resolvePlan(snapshot, naming, listed ?? []);
+  };
+}

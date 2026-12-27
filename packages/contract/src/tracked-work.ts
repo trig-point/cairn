@@ -225,8 +225,8 @@ const presentMemberShape = {
   issueRef: externalRefSchema,
   presence: zod.literal("present"),
   identifier: label(200),
-  /** Keys the issue had before, which plans, lanes and sessions may still use; absent with none and on rows stored before it. */
-  previousIdentifiers: zod.array(label(200)).min(1).optional(),
+  /** Keys the issue had before, which plans, lanes and sessions may still use; absent on rows stored before it, which are read again. */
+  previousIdentifiers: zod.array(label(200)).optional(),
   title: label(1000),
   url: sourceUrl,
   teamId: label(200),
