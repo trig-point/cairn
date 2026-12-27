@@ -308,6 +308,22 @@
       "arguments": "launch",
       "reason": "runKeyTool: a parameter reaches captureLoggedToolProcess"
     },
+    "packages/cli/src/host-state-command.ts#runHostStateCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runHostStateCommand: a parameter reaches saveHostState"
+    },
+    "packages/cli/src/host-state.ts#saveHostState": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "saveHostState: a parameter reaches a PowerShell launch"
+    },
     "packages/cli/src/install-host.ts#confirmSidecarRestart": {
       "value": [
         ""
@@ -588,7 +604,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "openSeatLogins: a parameter reaches openReviewClaudeRoute"
+      "reason": "openSeatLogins: a parameter reaches openGeminiSeatRoute"
     },
     "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
       "value": [
@@ -1598,6 +1614,14 @@
       "arguments": "launch",
       "reason": "openReviewCodexRoute: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openReviewGeminiKey: a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy": {
       "value": [
         ""
@@ -2051,6 +2075,14 @@
       ],
       "arguments": "launch",
       "reason": "prepares a file-backed PowerShell invocation and returns its owned cleanup"
+    },
+    "packages/host-service/src/windows-powershell.ts#readTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "reads the exported definitions of named scheduled tasks through a PowerShell script"
     },
     "packages/host-service/src/windows-powershell.ts#runInSharedPowerShell": {
       "value": [
@@ -2825,6 +2857,7 @@
     "packages/connector/src/index.ts#manageCodexProfile": "packages/connector/src/codex-profile.ts#manageCodexProfile",
     "packages/connector/src/index.ts#openReviewClaudeRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewClaudeRoute",
     "packages/connector/src/index.ts#openReviewCodexRoute": "packages/connector/src/model-gateway/launch-route.ts#openReviewCodexRoute",
+    "packages/connector/src/index.ts#openReviewGeminiKey": "packages/connector/src/model-gateway/launch-route.ts#openReviewGeminiKey",
     "packages/connector/src/index.ts#powershellPrivacy": "packages/connector/src/model-gateway/windows-privacy.ts#powershellPrivacy",
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
@@ -2853,6 +2886,7 @@
     "packages/host-service/src/index.ts#readConsoleMode": "packages/host-service/src/windows-console-mode.ts#readConsoleMode",
     "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
     "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
+    "packages/host-service/src/index.ts#readTaskXml": "packages/host-service/src/windows-powershell.ts#readTaskXml",
     "packages/host-service/src/index.ts#readWindowsFileDescriptor": "packages/host-service/src/windows-key-acl.ts#readWindowsFileDescriptor",
     "packages/host-service/src/index.ts#runJobScriptInvocation": "packages/host-service/src/windows-run-job.ts#runJobScriptInvocation",
     "packages/host-service/src/index.ts#runLauncherInvocation": "packages/host-service/src/windows-run-job.ts#runLauncherInvocation",
@@ -2944,8 +2978,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 38,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCorpusCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 39,
+      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runCorpusCommand in runCli; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -2998,6 +3032,14 @@
     "packages/cli/src/host-install-materials.ts": {
       "count": 1,
       "reason": "captureLoggedToolProcess in runKeyTool"
+    },
+    "packages/cli/src/host-state-command.ts": {
+      "count": 5,
+      "reason": "readTaskXml in readTasks; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (2); windowsUserEnvironment in windowsSystem"
+    },
+    "packages/cli/src/host-state.ts": {
+      "count": 1,
+      "reason": "securePrivateDirectory in saveHostState"
     },
     "packages/cli/src/install-host.ts": {
       "count": 115,
@@ -3092,8 +3134,8 @@
       "reason": "openSeatLogins in runReservedPanel; prepareStart in runPanel; runPanel in runCalibrationPanel; runPanel in runReviewPanelCommand (2); runReservedApproach in run; runReservedPanel in run"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
-      "count": 2,
-      "reason": "openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins"
+      "count": 4,
+      "reason": "openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3416,8 +3458,8 @@
       "reason": "durableReplaceFile in #replace; inspectNativeFile in #privateFile; inspectNativeFile in #qualifyDirectory; withNativeFileHelper in read; withNativeFileHelper in write"
     },
     "packages/connector/src/model-gateway/launch-route.ts": {
-      "count": 2,
-      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute"
+      "count": 3,
+      "reason": "powershellPrivacy in openReviewClaudeRoute; powershellPrivacy in openReviewCodexRoute; powershellPrivacy in openReviewGeminiKey"
     },
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 5,

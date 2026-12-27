@@ -1,6 +1,7 @@
 import { earlierTasks } from "@cairn/contract/keel";
 import { scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
-import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, type ItemEvidence } from "./tracked-work-state.ts";
+import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { BlockerState } from "./tracked-work-readiness.ts";
 
 type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
 
@@ -31,8 +32,8 @@ export type KeelCheckInput = Readonly<{
   now: number;
   /** The connection's stale limit for both reads; null never makes them stale. */
   staleAfterMs: number | null;
-  /** Whether a read newer than `since` (epoch milliseconds) shows a link's blocker as closed. */
-  closedSince: (blocker: Present["blockedBy"][number], since: number) => boolean;
+  /** Whether the newest read that knows a link's blocker (by issue ID) shows it open, and its current key. */
+  blockerState: BlockerState;
   /** The plan's tickets that another tracked project holds, by uppercase key, each with that project's membership read. */
   resolved?: ReadonlyMap<string, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
   /** Uppercase member keys named by another project's keel. */
@@ -97,6 +98,7 @@ type KeelTask = StoredSnapshot<"keel">["tasks"][number];
 function compare(tasks: readonly KeelTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
   const { resolved, namedElsewhere } = input;
   const byIdentifier = new Map(present.map((member) => [member.identifier.toUpperCase(), member]));
+  const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const taskOf = new Map(tasks.flatMap(({ task, ticket }) => ticket === null ? [] : [[ticket.toUpperCase(), task] as const]));
   const dependsOn = (later: string, earlier: string) => earlierTasks(tasks, later).some(({ task }) => task === earlier);
   const readAt = (membership: Observation<"membership">) => Date.parse(confirmedRead(membership)!.readAt);
@@ -106,13 +108,12 @@ function compare(tasks: readonly KeelTask[], present: readonly Present[], input:
     if (!isOpen(member.category) || unavailableRead("membership", membership, input) !== null) return [];
     const linkReadAt = readAt(membership);
     return member.blockedBy.flatMap((link): KeelNote[] => {
-      const key = link.identifier.toUpperCase();
-      const blocker = taskOf.get(key);
-      // The newest read that knows the blocker decides whether it is open.
-      const own = ownReadAt >= linkReadAt ? byIdentifier.get(key) : undefined;
-      const open = isOpen((own ?? link).category) && !input.closedSince(link, own === undefined ? linkReadAt : ownReadAt);
-      if (blocker === undefined || !open || dependsOn(task, blocker)) return [];
-      return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: link.identifier, planHasReverse: dependsOn(blocker, task) }];
+      // The newest read that knows the blocker decides whether it is open and what key it has now.
+      const own = ownReadAt >= linkReadAt ? byRef.get(refKey(link.issueRef)) : undefined;
+      const state = input.blockerState(own ?? link, own === undefined ? linkReadAt : ownReadAt);
+      const blocker = taskOf.get(state.identifier.toUpperCase()) ?? taskOf.get(link.identifier.toUpperCase());
+      if (blocker === undefined || !state.open || dependsOn(task, blocker)) return [];
+      return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: state.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };
   const notes = tasks.flatMap((task): KeelNote[] => {

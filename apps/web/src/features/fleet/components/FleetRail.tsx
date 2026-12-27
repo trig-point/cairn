@@ -1,6 +1,6 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
-import { livePermissionLabel } from "../../../shared/fleet/permissionMode.ts";
+import { permissionLabel } from "../../../shared/fleet/permissionMode.ts";
 import { waitingOnRun } from "@cairn/contract";
 import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
 
@@ -201,8 +201,7 @@ function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.
 }
 
 function renderBypassMark(row: AgentRow): React.JSX.Element | null {
-  // A launch flag cannot prove the mode after an agent changes it.
-  const label = livePermissionLabel(row);
+  const label = permissionLabel(row);
   return label === null ? null : <span className="fleet-rail__bypass-mark" data-drop="0">{label}</span>;
 }
 
@@ -502,7 +501,7 @@ function renderGroupRow(
     .join(" ");
   const orchestrator = group.orchestrator === null || group.orchestrator.isParentStub === true ? null : group.orchestrator;
   const own = orchestrator === null ? null : ownWord(orchestrator);
-  const permission = orchestrator === null ? null : livePermissionLabel(orchestrator);
+  const permission = orchestrator === null ? null : permissionLabel(orchestrator);
   const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
   // The symbol is in the gap, outside the button's own hover, so the hover says the word too.
   const role = markedRole(orchestrator?.role);
@@ -581,8 +580,8 @@ function renderLaneRow(lane: AgentRow, context: RailRenderContext, topLevel = fa
         {renderStatus(lane)}
         {!topLevel && context.band !== "narrow" ? renderBypassMark(lane) : null}
         {renderGroupingCaution(lane)}
-        {livePermissionLabel(lane) !== null && (context.band === "narrow" || (topLevel && context.band !== "full"))
-          ? <span className="fleet-rail__hidden-text" title={livePermissionLabel(lane) ?? undefined}>{livePermissionLabel(lane)}</span>
+        {permissionLabel(lane) !== null && (context.band === "narrow" || (topLevel && context.band !== "full"))
+          ? <span className="fleet-rail__hidden-text" title={permissionLabel(lane) ?? undefined}>{permissionLabel(lane)}</span>
           : null}
         {disabled ? <span className="fleet-rail__hidden-text">{hover.details}</span> : null}
         {renderStuckSentence(lane)}

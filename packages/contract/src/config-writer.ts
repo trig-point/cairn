@@ -125,6 +125,8 @@ export interface ConfigWriteOperations {
   readSnapshot?(path: string, decode: (bytes: Buffer) => string | undefined): Promise<ConfigFileSnapshot>;
   inspectPublishedFile?(path: string, baseline?: Exclude<ConfigFileBaseline, null>): Promise<{ strict: boolean; links: number }>;
   removeFile(filePath: string): Promise<void>;
+  /** Flushes a folder, so a file just moved into it is still there after a power cut. Used only when a write asks for it. */
+  flushFolder?(folder: string): Promise<void>;
 }
 
 /**
@@ -180,6 +182,16 @@ export function createReplacingCommit(options: ReplacingCommitOptions = {}): Con
   }, {...options, platform});
 }
 
+/** A folder that can't be opened for reading, or a file system that can't flush one. The write itself stands. */
+const FOLDER_FLUSH_UNSUPPORTED_CODES: ReadonlySet<string> = new Set(["EACCES", "EPERM", "EINVAL", "ENOTSUP"]);
+
+async function flushFolder(folder: string): Promise<void> {
+  // Node can't flush a folder on Windows, where NTFS journals the rename itself.
+  if (process.platform === "win32") return;
+  const handle = await open(folder, "r");
+  try { await handle.sync(); } finally { await handle.close(); }
+}
+
 export const nodeConfigWriteOperations: ConfigWriteOperations = {
   async writeNewFile(filePath, text) {
     const handle = await open(filePath, "wx", CONFIG_FILE_MODE);
@@ -199,6 +211,7 @@ export const nodeConfigWriteOperations: ConfigWriteOperations = {
   async removeFile(filePath) {
     await unlink(filePath);
   },
+  flushFolder,
 };
 
 export class ConfigFileExistsError extends Error {
@@ -214,11 +227,12 @@ export class ConfigFileExistsError extends Error {
 /**
  * Writes the text to a temporary file beside the target, then moves it into place, so the target
  * is either absent, the old file or the whole new file. An unconfirmed move leaves staging for recovery.
+ * With `flushFolder` a failed flush is "unconfirmed" too, with the new file in place; the caller must not read it as "not written".
  */
 export async function writeConfigFileAtomically(
   configPath: string,
   text: string,
-  options: Readonly<{ replaceExisting: boolean; baseline?: ConfigFileBaseline }>,
+  options: Readonly<{ replaceExisting: boolean; baseline?: ConfigFileBaseline; flushFolder?: true }>,
   operations: ConfigWriteOperations = nodeConfigWriteOperations,
 ): Promise<void> {
   await mkdir(dirname(configPath), { recursive: true, mode: CONFIG_DIRECTORY_MODE });
@@ -234,6 +248,15 @@ export async function writeConfigFileAtomically(
       throw new ConfigFileExistsError(configPath);
     }
     throw error;
+  }
+  if (options.flushFolder === true) await confirmConfigFileSurvives(configPath, operations);
+}
+
+/** Flushes the folder of a file that is already in place; also for a retry after an "unconfirmed" write. */
+export async function confirmConfigFileSurvives(configPath: string, operations: ConfigWriteOperations = nodeConfigWriteOperations): Promise<void> {
+  try { await (operations.flushFolder ?? flushFolder)(dirname(configPath)); } catch (error: unknown) {
+    if (FOLDER_FLUSH_UNSUPPORTED_CODES.has((error as NodeJS.ErrnoException).code ?? "")) return;
+    throw new ConfigPublicationError("unconfirmed", `${configPath} is written, but may not survive a power cut`, { cause: error });
   }
 }
 

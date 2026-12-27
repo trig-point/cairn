@@ -86,6 +86,11 @@ export function readReleaseLink(releases: string, fs: ReleaseLinkFileSystem = no
   return { kind: "link", target, canonical: canonicalRelease(releases, target, fs) };
 }
 
+/** A switch that stopped halfway leaves the earlier link only as the aside one, or, when it was the first, the new one only as the next one. */
+export function releaseLinkStopped(releases: string, fs: ReleaseLinkFileSystem = nodeReleaseLinkFileSystem): boolean {
+  return readReleaseLink(releases, fs).kind === "missing" && [ASIDE_LINK, NEXT_LINK].some((name) => fs.lstat(win32.join(releases, name)) !== undefined);
+}
+
 function canonicalRelease(releases: string, release: string, fs: ReleaseLinkFileSystem): boolean {
   if (!samePath(win32.dirname(release), releases) || !RELEASE_FOLDER_NAME.test(win32.basename(release))) return false;
   const entry = fs.lstat(release);
