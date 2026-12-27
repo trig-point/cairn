@@ -25,7 +25,6 @@ import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
-import { runsAsSystemService } from "./system-service.ts";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
 import { gatewayHealthBinding } from "./fleet-gateway-follower.ts";
@@ -292,6 +291,8 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveTimeoutMs?: number;
   keepaliveTimer?: UplinkTimer;
   readPushChecks?: ReadPushChecks;
+  /** Read once at start: the update that changes the answer also restarts the connector. */
+  updateNeedsPassword?: boolean;
   /**
    * Only the canonical connector has one (CAI-2069): it runs while the connector runs, and every
    * heartbeat carries its latest sample.
@@ -2171,7 +2172,7 @@ export class FleetConnector {
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
-      ...(runsAsSystemService() ? { updateNeedsPassword: true as const } : {}),
+      ...(this.options.updateNeedsPassword === true ? { updateNeedsPassword: true as const } : {}),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

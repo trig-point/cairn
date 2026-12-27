@@ -127,6 +127,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { updateNeedsPassword } from "./system-service.ts";
 import {
   clearDispatchRosterParent,
   forgetDispatchRosterAgent,
@@ -650,6 +651,7 @@ export async function buildConnector(
       (options) => openReviewClaudeRoute(connectorConfig, options), config.reviewHistory, admissionService,
       onDiagnostic, (signal) => readPlaneUsage(environment, signal)),
     readPushChecks: (signal) => readLocalPushChecks(releaseRoot, signal, environment),
+    updateNeedsPassword: await updateNeedsPassword(onDiagnostic),
     shutdown,
     slashCommands,
     stopReviewGateway,

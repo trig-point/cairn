@@ -69,7 +69,7 @@ you stopped the installer with Ctrl-C.
 
 If the update fails, the line shows why and the installer's output, and you can click **Update** again.
 If the member is offline or can't open a terminal, click **Copy update command** and run the command in
-a terminal on that member, on Windows in PowerShell. A Mac whose Cairn runs as system services shows the
+a terminal on that member, on Windows in PowerShell. A Mac whose services are still the older system services shows the
 command too, and it asks for the Mac password. The buttons appear only when Cairn itself is
 behind. On Linux, update the member with the steps above. The same warning about the old Cairn folder applies.
 

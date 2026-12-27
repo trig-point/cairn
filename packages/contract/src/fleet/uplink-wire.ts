@@ -5889,7 +5889,7 @@ function parentSetHelloFlag(value: unknown): true {
   return true;
 }
 
-/** A Mac whose Cairn runs as system services, so that an update there needs the Mac password. */
+/** A Mac where an update needs the Mac password. */
 function updateNeedsPasswordField(value: unknown): Readonly<{ updateNeedsPassword?: true }> {
   return value === true ? { updateNeedsPassword: true } : {};
 }
