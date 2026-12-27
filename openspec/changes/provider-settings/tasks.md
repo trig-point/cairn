@@ -294,6 +294,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Cairn ships the pinned page and turns it on with the next setup or update, without a restart. The gateway's end of a relay stream passes only model traffic: named Gemini paths, and for Claude only a tunnel to Anthropic. `cairn model-gateway open gemini` copies the management key, and `close gemini` turns the page off before an older Cairn is installed.
 
+- [ ] 4.63 Before a gateway move, the new machine is checked and its images are ready (CAI-7296)
+
+  Functions for the move program, with no new command. They read the old machine, refuse by name and change nothing where the move cannot succeed, bring the same images to the new machine while the old gateways run, and plan each new container stopped.
+
 - [ ] 4.64 Two machines swap the gateway role, and every changed file can be put back exactly (CAI-7297)
 
   Functions the move program calls on each machine, with no command of their own. Each machine checks its planned files before it writes, keeps the old bytes, and restarts its sidecar, relay and connector through their supervisors.
@@ -717,6 +721,7 @@ Their numbers are not used again.
     { "task": "4.59", "ticket": "CAI-7122", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is finished.", "complexity": "judgment", "gate": "none" },
     { "task": "4.60", "ticket": "CAI-7147", "noPr": "OPS", "dependsOn": [], "waitsFor": "The repair of jetragon's WSL is done.", "complexity": "judgment", "gate": "none" },
     { "task": "4.61", "ticket": "CAI-7184", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.63", "ticket": "CAI-7296", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.64", "ticket": "CAI-7297", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },

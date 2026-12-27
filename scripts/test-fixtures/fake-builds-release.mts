@@ -55,7 +55,7 @@ export const addBuild = (fake: ReturnType<typeof fakeGitHub>, index: number, day
 
 export function proofOf(index: number, change: Partial<BuildProof> = {}): BuildProof {
   const [archive, , bootstrap] = buildFileNames(commit(index)).map(name => digest(Buffer.from(name)));
-  return { schemaVersion: BUILD_PROOF_VERSION, commit: commit(index), archiveSha256: archive!, bootstrapSha256: bootstrap!,
+  return { schemaVersion: BUILD_PROOF_VERSION, commit: commit(index), commitCount: 7000 + index, archiveSha256: archive!, bootstrapSha256: bootstrap!,
     runs: { ci: { id: 1000 + index, attempt: 1 }, install: { id: 2000 + index, attempt: 1 }, startAndUpdate: { id: 3000 + index, attempt: 1 } },
     provenAt: "2026-12-01T08:00:00.000Z", needs: { node: "22.23.4", herdr: "0.9.5", connectorProtocolMin: 58, reviewHistorySchema: 5 }, ...change };
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { buildFileNames, buildsToDelete, cleanBuilds, heldCommits, publishBuild, publishProof } from "./release-builds.mts";
+import { buildFileNames, buildsToDelete, cleanBuilds, downloadBuildArchive, heldCommits, publishBuild, publishProof } from "./release-builds.mts";
 import { BOT, addBuild, addProof, commit, digest, fakeGitHub, proofOf } from "./test-fixtures/fake-builds-release.mts";
 
 function savedBuild(context: TestContext, sha: string) {
@@ -132,7 +132,8 @@ void test("an old proven build stays with its proof while an unproven build of t
 void test("only the 10 newest proven builds are held: an older one loses its proof, and its build too once it is past the newest builds", async context => {
   context.mock.method(console, "log", () => undefined);
   const fake = fakeGitHub();
-  for (let index = 1; index <= 12; index += 1) { addBuild(fake, index, index); addProof(fake, index); }
+  // Build 2 is uploaded last, but its commit stays the second oldest on main.
+  for (let index = 1; index <= 12; index += 1) { addBuild(fake, index, index === 2 ? 13 : index); addProof(fake, index); }
   await cleanBuilds(fake.github, 11);
   assert.deepEqual(Array.from({ length: 12 }, (_, index) => left(fake, index + 1)), [0, 4, ...Array.from({ length: 10 }, () => 5)]);
   const deleted = fake.state.calls.filter(call => call.startsWith("DELETE")).map(call => Number(call.split("/").at(-1)));
@@ -144,6 +145,9 @@ void test("the clean-up deletes nothing when a proof cannot be read or does not 
   const cases: [string, unknown, RegExp][] = [
     ["a field is missing", { ...proofOf(1), needs: undefined }, /proof\.json: it is not a valid proof/u],
     ["a run has no attempt", { ...proofOf(1), runs: { ...proofOf(1).runs, install: { id: 5 } } }, /it is not a valid proof/u],
+    ["the build's number is missing", { ...proofOf(1), commitCount: undefined }, /it is not a valid proof/u],
+    ["the build's number is 0", { ...proofOf(1), commitCount: 0 }, /it is not a valid proof/u],
+    ["the build's number is a text", { ...proofOf(1), commitCount: "7001" }, /it is not a valid proof/u],
     ["a later schema", { ...proofOf(1), schemaVersion: 2 }, /it is not a valid proof/u],
     ["another commit", proofOf(2), /does not match the build's files/u],
     ["other archive bytes", { ...proofOf(1), archiveSha256: "a".repeat(64) }, /does not match the build's files/u],
@@ -161,6 +165,24 @@ void test("the clean-up deletes nothing when a proof cannot be read or does not 
   addProof(gone, 1);
   await assert.rejects(cleanBuilds(gone.github, 1), /Public download failed after 10 tries: .*proof\.json: HTTP 503/u);
   assert.equal(gone.state.files.length, 13);
+});
+
+void test("a list that misses a file of a proven build stops the clean-up, which names the file and deletes nothing", async () => {
+  for (const missing of buildFileNames(commit(1))) {
+    const fake = fakeGitHub({ intercept: (method, path) => method === "GET" && path.includes("/assets?")
+      ? new Response(JSON.stringify(fake.state.files.filter(file => file.name !== missing))) : undefined });
+    for (let index = 1; index <= 3; index += 1) addBuild(fake, index, index);
+    addProof(fake, 1);
+    await assert.rejects(cleanBuilds(fake.github, 2), { message: `Cannot check cairn-${commit(1)}.proof.json: not in the list: ${missing}` });
+    assert.equal(fake.state.files.length, 13, missing);
+  }
+});
+
+void test("a refused archive says whether it is not in the list or its bytes differ", async () => {
+  const fake = fakeGitHub(), files = addBuild(fake, 1, 1);
+  assert.deepEqual(await downloadBuildArchive(fake.github, files, commit(1)), files[0]!.bytes);
+  await assert.rejects(downloadBuildArchive(fake.github, files.slice(1), commit(1)), /not in the list of release builds/u);
+  await assert.rejects(downloadBuildArchive(fake.github, [{ ...files[0]!, digest: `sha256:${"a".repeat(64)}` }], commit(1)), /the public bytes differ from GitHub's digest/u);
 });
 
 void test("a proof from another uploader holds no build", async context => {
