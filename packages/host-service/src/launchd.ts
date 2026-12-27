@@ -75,13 +75,32 @@ type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: stri
 type EndedProcess = Readonly<{ pid?: number; runs?: number }>;
 /** A job launchd has just loaded: every start it counts is one of the new release. */
 const NEVER_STARTED: EndedProcess = { runs: 0 };
-type StepFailure = Readonly<{ step: string; message: string }>;
+type StepFailure = Readonly<{ step: string; message: string; unread?: UnreadableJob }>;
+
+/** launchctl or ps gave no usable answer, so nothing is known about the job. */
+class UnreadableJob extends Error {}
+
+/** Reads again until there is an answer. When the time is up "could not read" is the result, never a yes or a no. */
+async function untilRead<Reading>(options: LaunchdServiceOptions, what: string, read: (signal: AbortSignal) => Promise<Reading>): Promise<Reading> {
+  const now = options.now ?? (() => performance.now());
+  const signal = (options.deadline ?? AbortSignal.timeout)(BOOTOUT_DEADLINE_MILLISECONDS);
+  let last = "no answer in time";
+  for (const limit = now() + BOOTOUT_DEADLINE_MILLISECONDS; !signal.aborted && now() <= limit;) {
+    try { return await read(signal); }
+    catch (error) {
+      if (error instanceof UnreadableJob) last = error.message;
+      else if (!signal.aborted) throw error;
+    }
+    await (options.pauseBetweenChecks?.() ?? pause(CHECK_SPACING_MILLISECONDS, undefined, { signal })).catch((error: unknown) => { if (!signal.aborted) throw error; });
+  }
+  throw new UnreadableJob(`Could not read ${what}: ${last}`);
+}
 type DefinitionState = Readonly<{ text: string | undefined; loaded: boolean }>;
 type StopMode = "stop" | "stop owned replacement" | "observe";
 type RestoreMode = StopMode | "confirmed gone";
 type TeardownResult = { gone: true; stopped: boolean; interrupted: string | undefined }
   | { gone: false; stopped: boolean; detail: string; running: boolean; refusal?: "status" | "ownership" };
-type RestoreResult = Readonly<{ state: PreviousJobState; note: string; refusal?: string;
+type RestoreResult = Readonly<{ state: PreviousJobState; note: string; refusal?: string; previousRelease?: string;
   recovery?: "definition write failed" | "definition restored, not running" | "definition restored, activation unconfirmed" }>;
 type PublicationProgress = { published: boolean; bootstrapAttempted: boolean; cleanupWarning?: string };
 type MigrationProgress = {
@@ -162,9 +181,14 @@ export function createLaunchdServiceManager(options: LaunchdServiceOptions = {})
       const definition = definitions.find(({ path }) => path === system.definitionPath(name));
       if (definition === undefined) return undefined;
       if (scope.current !== daemon) return system.authorize();
-      // launchd starts a loaded job again by itself.
-      if (operation !== "replace") return scope.inspection?.status === "present" && scope.inspection.loaded ? undefined : system.authorize();
-      return await daemon.keepsServiceFile(name, definition.text) ? undefined : system.authorize(UPDATE_NEEDS_SUDO);
+      switch (operation) {
+        // launchd starts a loaded job again by itself.
+        case "start": return scope.inspection?.status === "present" && scope.inspection.loaded ? undefined : system.authorize();
+        case "replace":
+          try { return await daemon.keepsServiceFile(name, definition.text) ? undefined : await system.authorize(UPDATE_NEEDS_SUDO); }
+          catch (error) { return errorText(error); }
+        default: return system.authorize();
+      }
     },
     async register(spec, apply) {
       const scope = await select(spec.target);
@@ -207,8 +231,7 @@ export async function launchdDaemonRestartInvocation(label: string, options: Lau
   }
   if (isStartProgram(launchdProgramArguments(actual.definitions[0].text)?.[0], label)) throw new Error(`The start program of ${label} is gone. Rerun cairn install.`);
   if (actual.pid === undefined) throw new Error(`${label} is not running yet. launchd is about to start it.`);
-  const running = await readProcess(options.runTool ?? runToolProcess, actual.pid);
-  if (running === undefined) throw new Error(`Cannot read process ${String(actual.pid)} of ${label}.`);
+  const running = await readProcess(options, label, actual.pid);
   if (running.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(actual.pid)} of ${label} belongs to another account.`);
   // The daemon's KeepAlive starts it again, so the account needs no sudo to restart its own process.
   return { executable: "/bin/kill", arguments: ["-TERM", String(actual.pid)] };
@@ -217,7 +240,7 @@ export async function launchdDaemonRestartInvocation(label: string, options: Lau
 type PriorLaunchdDomain = Readonly<{
   definitionPathFor(label: string): string;
   readReplacedDefinition(spec: ServiceSpec, job: PreparedJob): Promise<string | undefined | ServiceResult>;
-  readJob(label: string, signal: AbortSignal, expectedPath?: string): Promise<Exclude<ReturnType<typeof launchdInspectionState>, string>>;
+  readBefore(job: PreparedJob, expectedPath?: string): Promise<Exclude<ReturnType<typeof launchdInspectionState>, string>>;
   guardDefinition(job: PreparedJob, expected: readonly ServiceDefinition[]): Promise<DefinitionState>;
   bootOut(label: string, expectedPath?: string): Promise<TeardownResult>;
   restorePrevious(label: string, previous: string | undefined, wasLoaded: boolean, guardedJob?: PreparedJob,
@@ -267,21 +290,29 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   const changeLaunchctl = (args: readonly string[], signal?: AbortSignal) =>
     daemon === undefined ? runTool(launchctl, args, signal) : daemon.elevated(SYSTEM_LAUNCHCTL, args, signal);
   const missingGui = daemon === undefined && options.boot !== undefined;
-  const isLoaded = async (label: string): Promise<boolean> =>
-    (await runTool(launchctl, ["print", `${domain()}/${label}`])).exitCode === 0;
+  const readJobAgain = (label: string, expectedPath?: string) => untilRead(options, `${label} from launchd`, signal => readJob(label, signal, expectedPath));
+  const readBefore = (job: PreparedJob, expectedPath?: string) =>
+    job.start === undefined ? readJob(job.label, teardownDeadline(), expectedPath) : readJobAgain(job.label, expectedPath);
+  const readLoaded = (label: string, expectedPath?: string) => untilRead(options, `${label} from launchd`, signal => readState(label, signal, expectedPath));
+  const isLoaded = async (label: string): Promise<boolean> => (await readLoaded(label)).loaded;
 
   const teardownDeadline = () => (options.deadline ?? AbortSignal.timeout)(BOOTOUT_DEADLINE_MILLISECONDS);
   const pauseCheck = (signal: AbortSignal) => options.pauseBetweenChecks?.() ?? pause(CHECK_SPACING_MILLISECONDS, undefined, { signal });
 
-  async function readJob(label: string, signal: AbortSignal, expectedPath?: string) {
+  async function readState(label: string, signal: AbortSignal, expectedPath?: string) {
     signal.throwIfAborted();
     const printed = await printJob(label, signal);
     signal.throwIfAborted();
     const job = launchdInspectionState(printed, true, missingGui);
-    if (typeof job === "string") throw new Error(job);
+    if (typeof job === "string") throw new UnreadableJob(job);
     if (!job.loaded) return job;
     if (expectedPath !== undefined && job.path !== expectedPath) throw new Error(`${label} is loaded from a different definition`);
-    if (job.running && job.pid === undefined) throw new Error(`launchctl print missing PID for ${label}`);
+    return job;
+  }
+
+  async function readJob(label: string, signal: AbortSignal, expectedPath?: string) {
+    const job = await readState(label, signal, expectedPath);
+    if (job.loaded && job.running && job.pid === undefined) throw new UnreadableJob(`launchctl print missing PID for ${label}`);
     return job;
   }
 
@@ -334,19 +365,16 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     if (bootstrap.exitCode !== 0) {
       return `launchctl bootstrap exited ${String(bootstrap.exitCode)}: ${bootstrap.stderr.trim()}`;
     }
-    const loaded = guarded ? (await readJob(label, teardownDeadline(), definitionPathFor(label))).loaded : await isLoaded(label);
-    return loaded ? await unloadWrongAccount(label) : `launchctl bootstrap returned 0 but ${label} is not loaded`;
+    const job = await readLoaded(label, guarded ? definitionPathFor(label) : undefined);
+    return job.loaded ? await unloadWrongAccount(label, job.username) : `launchctl bootstrap returned 0 but ${label} is not loaded`;
   }
 
   /** The start program belongs to the Cairn account, so launchd must never keep a job that runs it as another account. */
-  async function unloadWrongAccount(label: string): Promise<string | undefined> {
-    if (daemon === undefined) return undefined;
-    const fields = serviceBlockFields((await printJob(label, teardownDeadline())).stdout);
-    const username = typeof fields === "string" ? undefined : fields.get("username")?.[0];
-    if (username === daemon.username()) return undefined;
+  async function unloadWrongAccount(label: string, username: string | undefined): Promise<string | undefined> {
+    if (daemon === undefined || username === daemon.username()) return undefined;
     const account = username ?? "root";
     const teardown = await bootOut(label);
-    if (!teardown.gone) return `launchd runs ${label} as ${account} and did not unload it (${teardown.detail}). Run sudo launchctl bootout ${domain()}/${label}`;
+    if (!teardown.gone) return `launchd would run ${label} as ${account}, and Cairn could not confirm that it is unloaded (${teardown.detail}). Run sudo launchctl bootout ${domain()}/${label}`;
     return `launchd would run ${label} as ${account}, so it was unloaded`;
   }
 
@@ -425,7 +453,16 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (job.pair !== undefined || clear || job.agentWinners !== undefined) await confirmEnvironment(job);
       if (replaces) await confirmStartFolder(job.start.root, startFolderName(job.plist));
       return undefined;
-    } catch (error) { return { step: "verify", message: errorText(error) }; }
+    } catch (error) { return { step: "verify", message: errorText(error), ...(error instanceof UnreadableJob ? { unread: error } : {}) }; }
+  }
+
+  /** The new job was loaded and could not be read: it is left alone, and launchd's next start takes the confirmed release. */
+  async function leaveUnread(job: PreparedJob, unread: UnreadableJob, beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
+    try {
+      const confirmed = job.start === undefined ? undefined : await readConfirmedStart(job.start.root);
+      if (confirmed !== undefined) return await linkBack(job, confirmed, {}, unread, beforeRestore);
+    } catch (error) { return linkResult("lost", "the job was left as it is", undefined, error); }
+    return linkResult("lost", "the job was left as it is");
   }
 
   // Runs after the running job was booted out, so it must leave launchd in a stated state.
@@ -608,11 +645,14 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
 
   async function confirmEnvironment(job: PreparedJob): Promise<void> {
     const signal = (options.deadline ?? AbortSignal.timeout)(INSPECT_DEADLINE_MILLISECONDS);
+    let unread: string | undefined;
     for (let check = 0; check < START_CHECK_LIMIT; check += 1) {
       signal.throwIfAborted();
       const printed = await printJob(job.label, signal);
       const state = launchdInspectionState(printed);
-      if (typeof state === "string" || !state.loaded || state.path !== job.definitionPath
+      unread = typeof state === "string" ? state : undefined;
+      if (typeof state === "string") { await pauseCheck(signal); continue; }
+      if (!state.loaded || state.path !== job.definitionPath
         || !await environmentApplied(job.label, printed, state.program, job.environment.PATH, job.pair?.paths)) break;
       confirmAgentWinners(job);
       if (job.pair === undefined) return;
@@ -622,6 +662,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       }
       await pauseCheck(signal);
     }
+    if (unread !== undefined) throw new UnreadableJob(`Could not read ${job.label} from launchd: ${unread}`);
     throw new Error(job.pair === undefined ? "launchd did not confirm the applied PATH" : "launchd did not confirm the applied Antigravity environment");
   }
 
@@ -648,7 +689,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
 
   async function guardDefinition(job: PreparedJob, expected: readonly ServiceDefinition[]): Promise<DefinitionState> {
     const text = await readOwnedDefinition(job, expected);
-    const { loaded } = await readJob(job.label, teardownDeadline(), job.definitionPath);
+    const { loaded } = await readJobAgain(job.label, job.definitionPath);
     if (loaded && text === undefined) throw new Error("Loaded job has no owned service definition");
     return { text, loaded };
   }
@@ -731,12 +772,13 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   }
 
   async function applyReplacement(job: PreparedJob, stagedPath: string, guarded: boolean, wasPaired: boolean,
-    restore: (mode: RestoreMode) => Promise<RestoreResult>): Promise<ServiceResult> {
+    restore: (mode: RestoreMode) => Promise<RestoreResult>, beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<ServiceResult> {
     const progress: PublicationProgress = { published: false, bootstrapAttempted: false };
     const failure = await install(job, stagedPath, guarded, wasPaired && job.pair === undefined, progress);
     if (progress.cleanupWarning !== undefined) process.emitWarning(progress.cleanupWarning);
     if (failure === undefined) return appliedResult(job, "replaced");
     if (!guarded) await files.remove(stagedPath).catch(() => undefined);
+    if (failure.unread !== undefined && job.start !== undefined) return replacementFailure(job.label, failure, await leaveUnread(job, failure.unread, beforeRestore));
     return replacementFailure(job.label, failure, await restore(progress.bootstrapAttempted ? "stop owned replacement" : "observe"));
   }
 
@@ -753,7 +795,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const bootout = `/usr/bin/sudo ${SYSTEM_LAUNCHCTL} bootout ${target}`;
     try {
       const expected = await ownDefinitions(job);
-      gone = !(await readJob(job.label, teardownDeadline(), job.definitionPath)).loaded;
+      gone = !(await readJobAgain(job.label, job.definitionPath)).loaded;
       const owned = await readOwnedDefinition(job, expected, true);
       if (!gone) {
         if (!progress.bootstrapAttempted) throw new Error("LaunchDaemon loaded before Cairn attempted bootstrap");
@@ -847,6 +889,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     }
     await files.remove(stagedPath).catch(() => undefined);
     if (progress.stop === "not attempted" && !progress.plistRemoved) return failed(job.label, failure, undefined, "untouched");
+    if (failure.unread !== undefined) return replacementFailure(job.label, failure, await leaveUnread(job, failure.unread, beforeRestore));
     const cleanup = await cleanUpMigratedDaemon(job, progress.daemon);
     const restored = await origin.restoreMigratedAgent(prior, previous, progress, cleanup.gone, beforeRestore);
     const warnings = [progress.daemon.cleanupWarning, cleanup.warning].filter(warning => warning !== undefined).join(" ");
@@ -856,36 +899,37 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
 
   /** Ends the job's current process and no other: launchd names it for this label, and it is read twice before the signal. */
   async function endOwnProcess(job: PreparedJob): Promise<EndedProcess> {
-    const signal = teardownDeadline();
-    const readRunning = async () => {
-      const state = await readJob(job.label, signal, job.definitionPath);
-      if (!state.loaded) throw new Error(`${job.label} is no longer loaded`);
-      const running = state.pid === undefined ? undefined : await readProcess(runTool, state.pid, signal);
-      return { state, running };
-    };
-    for (;;) {
+    const own = await untilRead(options, `the process of ${job.label}`, async signal => {
+      const readRunning = async () => {
+        const state = await readJob(job.label, signal, job.definitionPath);
+        if (!state.loaded) throw new Error(`${job.label} is no longer loaded`);
+        return { ...(state.runs === undefined ? {} : { runs: state.runs }),
+          ...(state.pid === undefined ? {} : { pid: state.pid, ...await readProcessOnce(runTool, state.pid, signal) }) };
+      };
       const first = await readRunning();
-      const { pid, runs } = first.state;
-      const counted = runs === undefined ? {} : { runs };
-      if (pid === undefined) return counted;
+      if (first.pid === undefined) return first;
       const second = await readRunning();
-      if (first.running !== undefined && second.state.pid === pid && second.running?.identity === first.running.identity) {
-        if (first.running.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(pid)} of ${job.label} belongs to another account`);
-        try { endProcess(pid); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-        return { pid, ...counted };
-      }
-      await pauseCheck(signal);
-    }
+      if (second.pid !== first.pid || second.identity !== first.identity) throw new UnreadableJob("it changed between two readings");
+      return second;
+    });
+    const { pid, runs, userId } = own;
+    const counted = runs === undefined ? {} : { runs };
+    if (pid === undefined) return counted;
+    if (userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(pid)} of ${job.label} belongs to another account`);
+    try { endProcess(pid); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    return { pid, ...counted };
   }
+
+  const notStarted = (label: string, pid: number | undefined, ended: EndedProcess) =>
+    pid !== undefined && pid === ended.pid ? `Process ${String(pid)} of ${label} did not end` : `${label} did not start`;
 
   /** Waits for launchd's next process of this job and until it has run long enough to count as started. */
   async function confirmStarted(job: PreparedJob, ended: EndedProcess): Promise<void> {
     const limit = now() + RELEASE_START_MILLISECONDS;
     let started: Readonly<{ pid: number; at: number }> | undefined;
     for (;;) {
-      const signal = teardownDeadline();
-      const state = await readJob(job.label, signal, job.definitionPath);
+      const state = await readJobAgain(job.label, job.definitionPath);
       if (!state.loaded) throw new Error(`${job.label} is no longer loaded`);
       const pid = state.running && state.pid !== ended.pid ? state.pid : undefined;
       // launchd counts a start that ended between two readings. With a process number the start is still under way.
@@ -893,17 +937,16 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (endedAtOnce || (started !== undefined && pid !== started.pid)) throw new Error(`${job.label} ended right after it started`);
       if (started === undefined && pid !== undefined) started = { pid, at: now() };
       if (started !== undefined && now() - started.at >= PROVEN_RUN_MILLISECONDS) return;
-      if (started === undefined && now() > limit) throw new Error(`${job.label} did not start`);
-      await pauseCheck(signal);
+      if (started === undefined && now() > limit) throw new Error(notStarted(job.label, state.pid, ended));
+      await pauseCheck(teardownDeadline());
     }
   }
 
   async function confirmRunning(label: string, path: string): Promise<void> {
     for (const limit = now() + RELEASE_START_MILLISECONDS; now() <= limit;) {
-      const signal = teardownDeadline();
-      const state = await readJob(label, signal, path);
+      const state = await readJobAgain(label, path);
       if (state.loaded && state.running) return;
-      await pauseCheck(signal);
+      await pauseCheck(teardownDeadline());
     }
     throw new Error(`${label} did not start`);
   }
@@ -924,7 +967,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     if (blocked !== undefined) return refused(job.label, "replacement-blocked", blocked);
     let ended: EndedProcess | undefined;
     try {
-      // A Mac with one link has never moved it, so what it names is what ran.
+      // With one link nothing better is known than the release it names, whether it ever ran or not.
       await confirmStartFolder(root, folder);
       await moveStartLink(root, next);
       ended = await endOwnProcess(job);
@@ -932,7 +975,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       await confirmEnvironment(job);
       await confirmStartFolder(root, next);
     } catch (error) {
-      return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, start, ended, hooks.beforeRestore));
+      return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, start, ended, error, hooks.beforeRestore));
     }
     await pruneStartFolders(root, [next, folder]).catch((error: unknown) => { process.emitWarning(`Could not remove old start folders: ${errorText(error)}`); });
     return appliedResult(job, "replaced");
@@ -946,20 +989,27 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       await confirmStarted(job, NEVER_STARTED);
       await confirmStartFolder(confirmed.root, startFolderName(job.plist));
       return undefined;
-    } catch (error) { return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, confirmed, NEVER_STARTED)); }
+    } catch (error) { return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, confirmed, NEVER_STARTED, error)); }
   }
 
-  async function linkBack(job: PreparedJob, { root, folder, definition }: InstalledStart, ended: EndedProcess | undefined, beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
+  /** The link always goes back. The process only ends when the cause was seen: an unreadable job may be running well. */
+  async function linkBack(job: PreparedJob, { root, folder, definition }: InstalledStart, ended: EndedProcess | undefined, cause: unknown,
+    beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
     try {
       const refusal = ended === undefined ? undefined : await beforeRestore?.([{ path: job.definitionPath, text: definition }]);
       if (refusal !== undefined) return { state: "lost", note: refusal, refusal };
       await moveStartLink(root, folder);
-      if (ended === undefined) return { state: "untouched", note: "the previous release still runs" };
-      await confirmStarted(job, await endOwnProcess(job));
-      return { state: "restored", note: "the previous release runs again" };
     } catch (error) {
-      if (ended === undefined) return { state: "untouched", note: `the previous release still runs, but the link could not be put back: ${errorText(error)}` };
-      return { state: "lost", note: `the previous release does not run: ${errorText(error)}`, recovery: "definition restored, not running" };
+      const said = "the link could not be put back to the previous release";
+      return ended === undefined ? linkResult("untouched", said, undefined, error) : linkResult("lost", said, "definition write failed", error);
+    }
+    if (ended === undefined) return linkResult("untouched", "the previous release was not stopped");
+    if (cause instanceof UnreadableJob) return linkResult("lost", "launchd starts the previous release next time", "definition restored, activation unconfirmed");
+    try {
+      await confirmStarted(job, await endOwnProcess(job));
+      return linkResult("restored", "the previous release runs again");
+    } catch (error) {
+      return linkResult("lost", "could not confirm that the previous release runs", "definition restored, activation unconfirmed", error);
     }
   }
 
@@ -979,7 +1029,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     return denied === undefined ? undefined : refused(job.label, "replacement-blocked", denied);
   }
 
-  const currentDomain = { definitionPathFor, readReplacedDefinition, readJob, bootOut, guardDefinition, restorePrevious,
+  const currentDomain = { definitionPathFor, readReplacedDefinition, readBefore, bootOut, guardDefinition, restorePrevious,
     restoreMigratedAgent } satisfies PriorLaunchdDomain;
   async function replace(spec: ServiceSpec, beforeStop?: Parameters<ServiceManager["replace"]>[1], apply?: Parameters<ServiceManager["replace"]>[2],
       beforeRestore?: Parameters<ServiceManager["replace"]>[3], origin: PriorLaunchdDomain = currentDomain): Promise<ServiceResult> {
@@ -994,7 +1044,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     const guarded = daemon !== undefined || apply !== undefined || job.pair !== undefined || wasPaired;
     const expectedPath = guarded ? priorJob.definitionPath : undefined;
     let wasLoaded: boolean;
-    try { ({ loaded: wasLoaded } = await origin.readJob(job.label, teardownDeadline(), expectedPath)); }
+    try { ({ loaded: wasLoaded } = await origin.readBefore(job, expectedPath)); }
     catch (error) { return failed(job.label, { step: "bootout", message: errorText(error) }, undefined, guarded ? "untouched" : "lost"); }
     if (!wasLoaded && previous === undefined) return refused(job.label, "not-registered", `${job.label} is not registered; use register`);
     const accepted = apply?.expectedDefinitions;
@@ -1024,7 +1074,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     if (stopFailure !== undefined) return stopFailure;
     const ownershipFailure = await replacementOwnershipFailure(priorJob, stagedPath, accepted, teardown.stopped, restore, origin.guardDefinition);
     if (ownershipFailure !== undefined) return ownershipFailure;
-    return applyReplacement(job, stagedPath, guarded, wasPaired, restore);
+    return applyReplacement(job, stagedPath, guarded, wasPaired, restore, beforeRestore);
   }
 
   async function finishRemoval(name: string, path: string, guard: () => Promise<void> | undefined, existing: string | undefined): Promise<ServiceResult> {
@@ -1064,7 +1114,10 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if ("outcome" in job) return job;
       const existing = await readDefinition(job.label);
       if (typeof existing === "object") return failed(job.label, existing);
-      if (existing !== undefined || (await isLoaded(job.label))) {
+      let loaded: boolean;
+      try { loaded = existing !== undefined || await isLoaded(job.label); }
+      catch (error) { return failed(job.label, { step: "read", message: errorText(error) }); }
+      if (loaded) {
         return refused(job.label, "already-registered", `${job.label} already exists; use replace`);
       }
       const denied = await daemon?.authorize();
@@ -1086,6 +1139,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       }
       const installFailure = await install(job, stagedPath, guarded, false, undefined, daemon !== undefined);
       if (installFailure === undefined) return await confirmReturned(job) ?? appliedResult(job, "registered");
+      if (installFailure.unread !== undefined && job.start !== undefined) return failed(job.label, installFailure, (await leaveUnread(job, installFailure.unread)).note);
       const cleanup = await restorePrevious(job.label, undefined, false, guarded ? job : undefined);
       return failed(job.label, installFailure, cleanup.note);
     },
@@ -1101,7 +1155,9 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (denied !== undefined) return refused(name, "replacement-blocked", denied);
       const existing = await readDefinition(name);
       if (typeof existing === "object") return failed(name, existing);
-      let loaded = expected === undefined && await isLoaded(name);
+      let loaded: boolean;
+      try { loaded = expected === undefined && await isLoaded(name); }
+      catch (error) { return failed(name, { step: "read", message: errorText(error) }); }
       const path = definitionPathFor(name);
       const guard = () => expected === undefined ? undefined
         : verifyInstalled(path, existing, expected);
@@ -1137,7 +1193,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         return failed(name, { step: "ownership", message: `${path} differs from the expected definition` });
       }
       try {
-        const job = await readJob(name, teardownDeadline());
+        const job = await readJobAgain(name);
         if (job.loaded && job.path !== path) return failed(name, { step: "ownership", message: `${name} is loaded from ${job.path}, expected ${path}` });
         // The running process goes on: only the folder launchd starts from next time was gone.
         if (missing) {
@@ -1210,11 +1266,15 @@ function programBehind(program: string, label: string, definition: string): stri
 }
 
 /** One process as `ps` names it. The start time tells it apart from a later one with the same number. */
-async function readProcess(runTool: ServiceToolRunner, pid: number, signal?: AbortSignal): Promise<Readonly<{ userId: number; identity: string }> | undefined> {
+async function readProcessOnce(runTool: ServiceToolRunner, pid: number, signal: AbortSignal): Promise<Readonly<{ userId: number; identity: string }>> {
   const listed = await runTool("/bin/ps", ["-o", "uid=,lstart=", "-p", String(pid)], signal);
   const identity = listed.stdout.trim();
-  return listed.exitCode === 0 && /^\d+\s+\S/u.test(identity) ? { userId: Number.parseInt(identity, 10), identity } : undefined;
+  if (listed.exitCode !== 0 || !/^\d+\s+\S/u.test(identity)) throw new UnreadableJob(`ps gave nothing for process ${String(pid)}`);
+  return { userId: Number.parseInt(identity, 10), identity };
 }
+
+const readProcess = (options: LaunchdServiceOptions, label: string, pid: number) =>
+  untilRead(options, `process ${String(pid)} of ${label}`, signal => readProcessOnce(options.runTool ?? runToolProcess, pid, signal));
 
 function appliedResult(job: PreparedJob, outcome: "registered" | "replaced"): ServiceResult {
   return { outcome, name: job.label, definitionPath: job.definitionPath, path: job.environment.PATH,
@@ -1243,7 +1303,7 @@ function rememberPid(pids: Set<number>, job: Readonly<{ loaded: boolean; pid?: n
   if (job.loaded && job.pid !== undefined) pids.add(job.pid);
 }
 
-function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGui = false): Readonly<{ loaded: false; running: false }> | Readonly<{ loaded: true; running: boolean; path: string; pid?: number; program?: string; runs?: number }> | string {
+function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGui = false): Readonly<{ loaded: false; running: false }> | Readonly<{ loaded: true; running: boolean; path: string; pid?: number; program?: string; username?: string; runs?: number }> | string {
   if (printed.exitCode !== 0) return missingLaunchdService(printed, missingGui)
     ? { loaded: false, running: false }
     : `launchctl print exited ${String(printed.exitCode)}: ${printed.stderr.trim()}`;
@@ -1266,7 +1326,8 @@ function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGu
   const inactive = ["waiting", "exited", "not running", "spawn scheduled", "xpcproxy", "SIGTERMed"].includes(state);
   const program = programs[0];
   const runs = Number(fields.get("runs")?.[0]);
-  const job = { loaded: true, running, path, ...(program === undefined ? {} : { program }), ...(Number.isSafeInteger(runs) ? { runs } : {}) } as const;
+  const username = fields.get("username")?.[0];
+  const job = { loaded: true, running, path, ...(program === undefined ? {} : { program }), ...(username === undefined ? {} : { username }), ...(Number.isSafeInteger(runs) ? { runs } : {}) } as const;
   if (running || (inactive && readAllPids)) {
     const pids = fields.get("pid") ?? [];
     if (pids.length > 1) return "launchctl print reported multiple service-level pid entries";
@@ -1390,8 +1451,13 @@ function refused(
 
 function replacementFailure(label: string, failure: StepFailure, restore: RestoreResult): ServiceResult {
   if (restore.refusal !== undefined) return failed(label, { step: "rollback", message: restore.refusal }, undefined, restore.state);
-  const result = failed(label, failure, restore.note, restore.state);
-  return restore.recovery === undefined ? result : { ...result, recovery: restore.recovery };
+  return { ...failed(label, failure, restore.note, restore.state), ...(restore.recovery === undefined ? {} : { recovery: restore.recovery }),
+    ...(restore.previousRelease === undefined ? {} : { previousRelease: restore.previousRelease }) };
+}
+
+/** The fixed sentence goes to the person on its own; `detail` can hold a tool's words and stays in the note. */
+function linkResult(state: PreviousJobState, previousRelease: string, recovery?: NonNullable<RestoreResult["recovery"]>, detail?: unknown): RestoreResult {
+  return { state, previousRelease, note: detail === undefined ? previousRelease : `${previousRelease}: ${errorText(detail)}`, ...(recovery === undefined ? {} : { recovery }) };
 }
 
 function appendRestoreWarning(restore: RestoreResult, warning: string): RestoreResult {

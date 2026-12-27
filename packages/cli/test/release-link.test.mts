@@ -601,12 +601,14 @@ void test("upgrade prune: a Mac keeps what its start links and system services n
   }
   mkdirSync(launchDaemons);
   writeFileSync(join(launchDaemons, "cairn.herdr.plist"), daemon);
-  symlinkSync("gone", join(services, "current"));
   const upgrade = () => run(psLine(1, "node unrelated.mjs"), { platform: "darwin", launchDaemons });
-  assert.deepEqual(await upgrade(), [`Kept old releases: ${join(services, "current")} leads to no service`]);
-  assert.equal(existsSync(unused), true);
-  rmSync(join(services, "current"));
-  symlinkSync("now", join(services, "current"));
+  for (const [link, folder] of [["current", "now"], ["confirmed", "before"]] as const) {
+    symlinkSync("gone", join(services, link));
+    assert.deepEqual(await upgrade(), [`Kept old releases: ${join(services, link)} leads to no service`]);
+    assert.equal(existsSync(unused), true);
+    rmSync(join(services, link));
+    symlinkSync(folder, join(services, link));
+  }
   assert.deepEqual(await upgrade(), []);
   assert.deepEqual([first, running, daemon, second, unused].map((release) => existsSync(release)), [true, true, true, true, false]);
 });

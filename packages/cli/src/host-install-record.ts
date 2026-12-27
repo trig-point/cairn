@@ -733,7 +733,7 @@ function unconfirmedPosixReplacement(plan: ServicePlan, inspection: ServiceInspe
   const previousJob = result.previousJob ?? "untouched";
   const recovery = result.recovery ?? (previousJob === "lost" ? "failed" : previousJob === "restored" ? "restored" : "not attempted");
   const refusal = result.step === "rollback" && (result.message === ROLLBACK_INPUTS_UNVERIFIED || result.message === ROLLBACK_TARGET_INCOMPATIBLE)
-    ? result.message : "";
+    ? result.message : result.previousRelease;
   return posixReplacementFailure(plan, inspection, result.step, previousJob, recovery, refusal);
 }
 

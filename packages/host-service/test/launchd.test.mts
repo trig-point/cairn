@@ -36,7 +36,7 @@ import {
   type ToolRun,
 } from "../src/index.ts";
 import { runToolProcess } from "../src/launchd.ts";
-import { launchdStart } from "../src/launchd-start.ts";
+import { launchdStart, readInstalledStart } from "../src/launchd-start.ts";
 
 const LABEL = "test.cairn.host-service";
 const USER_ID = 501;
@@ -321,7 +321,7 @@ void test("restarting a daemon ends the account's own process without sudo", { s
   await assert.rejects(launchdDaemonRestartInvocation("cairn.connector", { ...bootOptions(), userId: USER_ID + 1 }), /belongs to another account/u);
   const { runTool } = bootOptions();
   await assert.rejects(launchdDaemonRestartInvocation("cairn.connector", { ...bootOptions(),
-    runTool: (program, args) => program === "/bin/ps" ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "" }) : runTool(program, args) }), /Cannot read process \d+ of cairn\.connector/u);
+    runTool: (program, args) => program === "/bin/ps" ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "" }) : runTool(program, args) }), /Could not read process \d+ of cairn\.connector/u);
 });
 
 const bothKinds = [["LaunchAgent", `gui/${USER_ID}/cairn.connector`], ["LaunchDaemon", "system/cairn.connector"]] as const;
@@ -420,6 +420,22 @@ for (const [kind, key] of bothKinds) {
     assert.equal(jobs.has(key), false);
   });
 }
+
+void test("a daemon that lost only its current link is updated without a password", { skip: process.platform === "win32" }, async context => {
+  const { root, connector, manager, path, update } = await installedConnector(context, true);
+  assert.equal((await update(connector)).outcome, "replaced");
+  await rm(join(root, ".local", "state", "cairn", "services", "cairn.connector", "current"));
+  const file = await readFile(path, "utf8");
+  assert.notEqual(await readInstalledStart(file, "cairn.connector"), undefined);
+  const next = nextBuild(connector);
+  const [live, planned] = [await manager.inspect(connector.target), await manager.render(next)];
+  assert.ok(live.status === "present" && planned.status === "rendered");
+  assert.equal(await manager.preflight?.(next.target, planned.definitions, "replace"), undefined);
+  const result = await manager.replace(next, undefined, { expectedDefinitions: live.definitions });
+  assert.equal(result.outcome, "replaced", JSON.stringify(result));
+  assert.equal(await readFile(path, "utf8"), file);
+  assert.ok(jobBehind(path).includes("/opt/cairn-next"));
+});
 
 void test("starting Herdr puts its missing start folder back and leaves its process alone", { skip: process.platform === "win32" }, async context => {
   const { root, manager, job, jobs, launchd } = await bootServices(context);
@@ -559,10 +575,100 @@ void test("a waiting Herdr daemon is started again without a password", { skip: 
     const result = await options.runTool(program, args, signal, input);
     return waits === 0 ? result : { ...result, stdout: result.stdout.replace("state = running", "state = spawn scheduled").replace(/\tpid = \d+\n/u, "") };
   }, pauseBetweenChecks: () => { waits -= 1; return options.pauseBetweenChecks(); } });
-  assert.equal(await waiting.preflight?.(herdr.target, definitions), undefined);
+  assert.equal(await waiting.preflight?.(herdr.target, definitions, "start"), undefined);
   assert.equal((await waiting.start(herdr.target, definitions)).outcome, "started");
   assert.equal(waits, 0);
   assert.deepEqual(sudoCalls, []);
+});
+
+void test("without sudo the removal of a loaded daemon is refused before anything changes", { skip: process.platform === "win32" }, async context => {
+  const { jobs, manager, path, prior } = await installedConnector(context, true);
+  const { pid } = jobs.get("system/cairn.connector")!;
+  assert.match(await manager.preflight?.({ kind: "launchd", label: "cairn.connector" }, prior.definitions) ?? "allowed", /Run sudo -v as the Cairn user/u);
+  assert.equal(jobs.get("system/cairn.connector")!.pid, pid);
+  assert.equal(jobBehind(path), prior.definitions[0]!.text);
+});
+
+const UNREADABLE = { exitCode: 0, stdout: "system/cairn.connector = {\n\tstate", stderr: "" };
+
+for (const [kind, key] of bothKinds) for (const form of ["linked", "old"] as const) for (const until of ["a moment", "the time is up"] as const) {
+  void test(`a ${kind} in the ${form} form whose new job cannot be read until ${until} is never stopped for it`, { skip: process.platform === "win32" }, async context => {
+    const services = await installedConnector(context, kind === "LaunchDaemon");
+    const { connector, jobs, launchd, path, bootOptions, prior, allowSudo } = services;
+    allowSudo();
+    const first = form === "old" ? await services.oldForm(path, key) : prior.definitions[0]!.text;
+    const options = bootOptions();
+    const stopped: string[] = [];
+    const isNext = () => jobBehind(path).includes("/opt/cairn-next") && jobs.has(key) && jobs.get(key)!.runs === (form === "old" ? 1 : 2);
+    // The clock allows about ten readings, so forty outlast it.
+    let unread = until === "a moment" ? 3 : 40;
+    const manager = createLaunchdServiceManager({ ...options, endProcess(pid) { if (isNext()) stopped.push("signal"); launchd.endProcess(pid); }, async runTool(program, args, signal, input) {
+      if (args.includes("bootout") && isNext()) stopped.push("bootout");
+      if (args[0] === "print" && isNext() && unread > 0) { unread -= 1; return UNREADABLE; }
+      return options.runTool(program, args, signal, input);
+    } });
+    const result = await manager.replace(nextBuild(connector), undefined, { expectedDefinitions: [{ path, text: first }] });
+    assert.deepEqual(stopped, []);
+    assert.ok(jobs.get(key)?.pid !== undefined);
+    if (until === "a moment") {
+      assert.equal(result.outcome, "replaced", JSON.stringify(result));
+      return;
+    }
+    assert.ok(result.outcome === "failed" && result.previousJob === "lost", JSON.stringify(result));
+    assert.match(result.message, /^Could not read cairn\.connector from launchd: .*; launchd starts the previous release next time$/u);
+    assert.equal(jobBehind(path), first);
+  });
+}
+
+void test("a switch to starting with the machine whose new job cannot be read leaves the daemon and its way back", { skip: process.platform === "win32" }, async context => {
+  const { bootOptions, connector, jobs, launchd, directory, prior, allowSudo } = await installedConnector(context, false);
+  allowSudo();
+  const options = bootOptions(true);
+  const path = join(directory, "cairn.connector.plist");
+  const manager = createLaunchdServiceManager({ ...options, runTool: async (program, args, signal, input) =>
+    args[0] === "print" && args[1]!.startsWith("system/") && jobs.has("system/cairn.connector") ? UNREADABLE : await options.runTool(program, args, signal, input) });
+  launchd.calls.length = 0;
+  const result = await manager.replace(nextBuild(connector), undefined, { expectedDefinitions: prior.definitions });
+  assert.ok(result.outcome === "failed" && result.previousJob === "lost", JSON.stringify(result));
+  assert.match(result.message, /^Could not read cairn\.connector from launchd: .*; launchd starts the previous release next time$/u);
+  assert.deepEqual(launchd.calls.filter(([, verb]) => verb === "bootout").map(([, , target]) => target), [`gui/${USER_ID}/cairn.connector`]);
+  assert.ok(jobs.get("system/cairn.connector")?.pid !== undefined);
+  assert.equal(jobBehind(path), prior.definitions[0]!.text);
+});
+
+void test("a first install and a removal that cannot read the job say so and delete nothing", { skip: process.platform === "win32" }, async context => {
+  const { bootOptions, job, jobs, directory } = await bootServices(context);
+  const options = bootOptions(true);
+  let unread = false;
+  const manager = createLaunchdServiceManager({ ...options, runTool: async (program, args, signal, input) => {
+    if (args.includes("bootstrap")) unread = true;
+    return args[0] === "print" && unread && args[1]!.startsWith("system/") ? UNREADABLE : await options.runTool(program, args, signal, input);
+  } });
+  const connector = job("cairn.connector");
+  const installed = await manager.register(connector);
+  assert.ok(installed.outcome === "failed" && /^Could not read cairn\.connector from launchd: .*; the job was left as it is$/u.test(installed.message), JSON.stringify(installed));
+  const removed = await createLaunchdServiceManager({ platform: "darwin", userId: USER_ID, now: options.now, pauseBetweenChecks: options.pauseBetweenChecks, agentsDirectory: directory, runTool: (program, args) =>
+    args[0] === "print" ? Promise.resolve(UNREADABLE) : options.runTool(program, args) }).remove(connector.target);
+  assert.ok(removed.outcome === "failed" && removed.message.startsWith("Could not read cairn.connector from launchd"), JSON.stringify(removed));
+  assert.equal(jobs.size, 1);
+  assert.ok(existsSync(join(directory, "cairn.connector.plist")));
+});
+
+void test("a failed update says only what was seen of the previous release", { skip: process.platform === "win32" }, async context => {
+  for (const [cause, expected] of [
+    ["the old process ignores the signal", /^Process \d+ of cairn\.connector did not end; could not confirm that the previous release runs: Process \d+ of cairn\.connector did not end$/u],
+    ["the signal fails", /^kill EPERM; the previous release was not stopped$/u],
+  ] as const) {
+    const { bootOptions, connector, jobs, path, prior } = await installedConnector(context, true);
+    const { pid } = jobs.get("system/cairn.connector")!;
+    const manager = createLaunchdServiceManager({ ...bootOptions(), endProcess() { if (cause === "the signal fails") throw Object.assign(new Error("kill EPERM"), { code: "EPERM" }); } });
+    const result = await manager.replace(nextBuild(connector), undefined, { expectedDefinitions: prior.definitions });
+    assert.ok(result.outcome === "failed", JSON.stringify(result));
+    assert.match(result.message, expected);
+    assert.match(result.previousRelease ?? "", /^(?:could not confirm that the previous release runs|the previous release was not stopped)$/u);
+    assert.equal(jobBehind(path), prior.definitions[0]!.text);
+    assert.equal(jobs.get("system/cairn.connector")!.pid, pid);
+  }
 });
 
 void test("an old daemon changes over once with sudo and refuses first without it", { skip: process.platform === "win32" }, async context => {
@@ -623,7 +729,7 @@ void test("a daemon that runs as another account and stays loaded is named with 
   } });
   const result = await manager.register(job("cairn.connector"));
   assert.ok(result.outcome === "failed", JSON.stringify(result));
-  assert.match(result.message, /runs cairn\.connector as root and did not unload it \(launchctl bootout exited 5: Boot-out failed: 5: Input\/output error\)\. Run sudo launchctl bootout system\/cairn\.connector/u);
+  assert.match(result.message, /would run cairn\.connector as root, and Cairn could not confirm that it is unloaded \(launchctl bootout exited 5: Boot-out failed: 5: Input\/output error\)\. Run sudo launchctl bootout system\/cairn\.connector/u);
   assert.equal(jobs.size, 1);
 });
 

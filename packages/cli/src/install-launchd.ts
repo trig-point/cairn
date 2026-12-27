@@ -10,7 +10,7 @@ export async function checkLaunchdServiceChanges(manager: ServiceManager, plans:
   if (manager.preflight === undefined) return undefined;
   for (const { operation, spec, definitions } of plans) {
     if (operation === "skip") continue;
-    const problem = await manager.preflight(spec.target, definitions, operation === "replace" ? operation : undefined);
+    const problem = await manager.preflight(spec.target, definitions, operation);
     if (problem !== undefined) return problem;
   }
   return undefined;

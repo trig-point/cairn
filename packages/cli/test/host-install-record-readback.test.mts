@@ -252,6 +252,27 @@ async function launchdRestoreDiagnostic(context: TestContext, restore: "no PID" 
   assert.equal(diagnostic, `step=bootstrap; previousJob=lost; recovery=${reason}`);
 }
 
+void test("a failed launchd update prints what became of the previous release and no supervisor text", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-previous-release-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const target = { kind: "launchd", label: "cairn.connector" } as const;
+  const plan: ServicePlan = { operation: "replace", adopted: false, digest: "a".repeat(64), definitions: [{ path: "/fixture/cairn.connector.plist", text: "proposed" }],
+    spec: { target, program: "/fixture/node", arguments: [], workingDirectory: "/fixture", environment: {}, agentCommands: [], run: { kind: "always" } } };
+  const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
+  markApplicationPending(record, [plan]);
+  const said = "could not confirm that the previous release runs";
+  const unexpected = () => assert.fail("unexpected call");
+  const manager: ServiceManager = { render: unexpected, register: unexpected, remove: unexpected, start: unexpected,
+    replace: () => Promise.resolve({ outcome: "failed", name: target.label, step: "start", message: `did not start; ${said}: Private supervisor detail`, previousRelease: said,
+      previousJob: "lost", recovery: "definition restored, activation unconfirmed" }),
+    inspect: () => Promise.resolve({ status: "absent", name: target.label }) };
+  await assert.rejects(applyServicePlan(manager, plan, record, join(directory, "record.json")), (error: unknown) => {
+    assert.ok(error instanceof HostServiceFailure);
+    assert.equal(error.diagnostic, `${said}; step=start; previousJob=lost; recovery=definition restored, activation unconfirmed`);
+    return true;
+  });
+});
+
 void test("launchd replacement distinguishes a restored definition from a failed write", async context => {
   await launchdRestoreDiagnostic(context, "no PID");
   await launchdRestoreDiagnostic(context, "write fails");
