@@ -98,7 +98,7 @@ function fakeHost(answers: Answers): { host: SmokeHost; calls: string[] } {
 }
 
 const facts = { computer: "WIN-TEST-1", served: target, endpoint: pipeEndpoint, node: "win-test-node" };
-const closed = { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }), savedBefore: true, saved: "no" };
+const closed = { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }), named: true, saved: "no", why: "" };
 const startedOutput = (name: string) => `started ${name} on win-test-node in w1:p3 standalone\nCairn agent ID agent-7\nbrief submitted\n`;
 const runOptions = (directory: string) => ({
   target, machine: "win-test", expectComputerName: "win-test-1", kind: "claude", model: "claude-haiku-4-5", effort: "low", evidenceDirectory: directory,
@@ -203,9 +203,10 @@ void test("a saved session that Herdr removed after the close counts as a stop",
 
 const savedRows: [string, Record<string, unknown>, (name: string) => string][] = [
   ["still names the agent", { saved: "yes" }, (name) => `Herdr's saved session still names ${name}`],
-  ["is unreadable", { saved: "unreadable" }, () => "Herdr's saved session can't be read"],
-  ["was missing before the close too", { savedBefore: false, saved: "gone" }, () => "Herdr's saved session can't be read"],
-  ["got no answer", { savedBefore: undefined, saved: undefined }, () => "Herdr's saved session can't be read"],
+  ["is unreadable", { saved: "unreadable", why: "not valid JSON" }, () => "Herdr's saved session can't be read: not valid JSON"],
+  ["was missing before the close too", { named: false, saved: "unreadable", why: "the file is missing" }, () => "Herdr's saved session can't be read: the file is missing"],
+  ["never named the agent", { named: false, saved: "no" }, (name) => `Herdr's saved session never named ${name} before the close`],
+  ["got no answer", { named: undefined, saved: undefined, why: undefined }, () => "Herdr's saved session can't be read: no answer"],
 ];
 for (const [title, answer, detail] of savedRows) {
   void test(`a stop whose saved session ${title} writes no receipt`, () => {
