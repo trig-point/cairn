@@ -169,14 +169,21 @@ void test("the hover card shows the combined state and counts where GitHub refus
   // Built from GitHub's words for a private repository: every node null, each with its own refusal.
   const refusal = { type: "FORBIDDEN", message: "Resource not accessible by personal access token",
     path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] };
-  const rows: readonly (readonly [string, readonly Fields[], unknown])[] = [
-    ["only refusals", [refusal], { state: "passed", counts: { passed: 22, failed: 0, skipped: 5, running: 0 } }],
+  const counted = { state: "passed", counts: { passed: 22, failed: 0, skipped: 5, running: 0 } };
+  const rows: readonly (readonly [string, readonly Fields[], unknown, ((contexts: Fields) => void)?])[] = [
+    ["only refusals", [refusal], counted],
     ["another error beside them", [refusal, { type: "INTERNAL", path: refusal.path.slice(0, 7) }], { state: "unknown" }],
+    ["another error type at the same path", [{ ...refusal, type: "INTERNAL" }], { state: "unknown" }],
+    ["a refusal of the whole combined result", [{ ...refusal, path: refusal.path.slice(0, 7) }], { state: "unknown" }],
+    ["counts that do not add up", [refusal], { state: "passed" }, (contexts) => { contexts.totalCount = 28; }],
+    ["no counts", [refusal], { state: "passed" }, (contexts) => { delete contexts.checkRunCountsByState; }],
+    ["an unknown count state", [refusal], { state: "unknown" }, (contexts) => { contexts.statusContextCountsByState = [{ state: "SOMETHING_NEW", count: 0 }]; }],
   ];
   const got = [];
-  for (const [name, errors] of rows) {
+  for (const [name, errors, , change] of rows) {
     const facts = await factsOf(changed((reply) => {
       rollupOf(reply).contexts.nodes = nodesOf(reply).map(() => null);
+      change?.(rollupOf(reply).contexts);
       reply.errors = [...errors];
     }));
     got.push([name, typeof facts === "string" ? facts : facts.checks]);
