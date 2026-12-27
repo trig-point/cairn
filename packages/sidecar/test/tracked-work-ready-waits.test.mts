@@ -698,11 +698,15 @@ void test("a ticket name is an issue by a present key, then an earlier one, then
     { "CAI-1": { previousIdentifiers: ["OLD-1", "CAI-2"] }, "CAI-3": { previousIdentifiers: ["OLD-1"] }, "CAI-2": { previousIdentifiers: ["OLD-2"] } });
   const answer = (readAt: number, category: WorkflowCategory | null, failure: OutsideEntry["failure"] = null): OutsideEntry => ({ failure, answer: { readAt: at(readAt),
     ticket: category === null ? null : { issueId: "uuid-9", key: "NEW-9", url: `${LINEAR}/cai/issue/NEW-9`, statusName: category, category } } });
-  const old = NOW - STALE_MS - MINUTE;
+  const old = NOW - 100 * STALE_MS;
   const outside = new Map([["PER-1", answer(NOW, "unstarted")], ["PER-2", answer(NOW, null)], ["PER-3", answer(NOW, "unstarted", { at: at(NOW), reason: "offline" })],
     ["PER-4", answer(old, "unstarted")], ["PER-5", answer(old, "completed")]]);
-  const named = ticketNaming([{ item: run.store.listItems()[0]!, evidence: loadItemEvidence(run.store, run.store.listItems()[0]!) }], "linear", outside, NOW, STALE_MS);
-  const said = (name: string) => { const found = named(name); return found.kind === "issue" ? found.issueRef.externalId : found.kind; };
+  const [item] = run.store.listItems();
+  const naming = ticketNaming([{ item: item!, evidence: loadItemEvidence(run.store, item!) }], "linear", outside, { now: NOW, staleAfterMs: STALE_MS, hasTeam: (_connection, prefix) => prefix === "PER" });
+  const said = (name: string) => { const found = naming.named(name); return found.kind === "issue" ? found.issueRef.externalId : found.kind; };
+  assert.deepEqual(naming.namesOf(issue("CAI-2"), ["cai-20"]), ["CAI-2", "OLD-2", "CAI-20"]);
+  outside.set("GONE-1", answer(NOW, null));
+  assert.equal(said("GONE-1"), "not-known", "no team has the prefix, so it may be a renamed team's key");
   assert.deepEqual(["cai-1", "OLD-2", "CAI-2", "OLD-1", "PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"].map(said),
     ["id-CAI-1", "id-CAI-2", "id-CAI-2", "not-known", "uuid-9", "no-ticket", "not-known", "not-known", "uuid-9", "not-known"]);
 });

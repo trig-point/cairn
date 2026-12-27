@@ -62,16 +62,31 @@ export function planNaming(item: TrackedItem, entries: readonly PlanEntry[], iss
 /** What a ticket name stands for: an issue, no ticket at all (only Linear says so), or not known. */
 export type Named = Readonly<{ kind: "issue"; issueRef: ExternalRef }> | Readonly<{ kind: "no-ticket" }> | Readonly<{ kind: "not-known" }>;
 
+/** Whether a team of the connection has the prefix today. False also while the team list is unread. */
+export type HasTeam = (connectionId: string, prefix: string) => boolean;
+
+export type TicketNaming = Readonly<{
+  named: (name: string) => Named;
+  /** Every name the issue is known by, for the readers that only answer for keys: present, earlier, asked of Linear, then `also`. */
+  namesOf: (issueRef: ExternalRef, also?: readonly string[]) => readonly string[];
+}>;
+
 /**
  * The one place that turns a name (a plan's key, a lane's, a session's, a start's or a stored one) into an issue of the
  * connection. A member's present key wins over a member's earlier one, and Linear's answer to the name comes last. An
- * answer that failed or is too old is not known, except that a finished ticket keeps the name it was found by.
+ * answer that failed or is too old is not known, except that a finished ticket keeps the name it was found by. Linear
+ * says "no such ticket" also for a renamed team's old key, so that counts only for a prefix a team has today.
  */
-export function ticketNaming(entries: readonly TicketEntry[], connectionId: string, outside: OutsideEntries, now: number, staleAfterMs: number | null): (name: string) => Named {
+export function ticketNaming(entries: readonly TicketEntry[], connectionId: string, outside: OutsideEntries,
+  { now, staleAfterMs, hasTeam }: Readonly<{ now: number; staleAfterMs: number | null; hasTeam: HasTeam }>): TicketNaming {
   const present = new Map<string, Map<string, ExternalRef>>();
   const earlier = new Map<string, Map<string, ExternalRef>>();
-  const record = (names: typeof present, name: string, issueRef: ExternalRef) =>
-    names.set(name.toUpperCase(), (names.get(name.toUpperCase()) ?? new Map<string, ExternalRef>()).set(refKey(issueRef), issueRef));
+  const names = new Map<string, Set<string>>();
+  const known = (issueRef: ExternalRef, name: string) => names.set(refKey(issueRef), (names.get(refKey(issueRef)) ?? new Set<string>()).add(name.toUpperCase()));
+  const record = (index: typeof present, name: string, issueRef: ExternalRef) => {
+    index.set(name.toUpperCase(), (index.get(name.toUpperCase()) ?? new Map<string, ExternalRef>()).set(refKey(issueRef), issueRef));
+    known(issueRef, name);
+  };
   for (const { evidence } of entries) {
     for (const member of newestConfirmed(evidence.membership)?.snapshot?.members ?? []) {
       if (member.presence !== "present" || member.issueRef.connectionId !== connectionId) continue;
@@ -79,7 +94,13 @@ export function ticketNaming(entries: readonly TicketEntry[], connectionId: stri
       for (const name of member.previousIdentifiers ?? []) record(earlier, name, member.issueRef);
     }
   }
-  return (name) => {
+  for (const [asked, { answer }] of outside) {
+    if (!answer?.ticket) continue;
+    const issueRef = { connectionId, externalId: answer.ticket.issueId };
+    known(issueRef, asked);
+    known(issueRef, answer.ticket.key);
+  }
+  const named = (name: string): Named => {
     const key = name.toUpperCase();
     const [issueRef, another] = (present.get(key) ?? earlier.get(key))?.values() ?? [];
     if (issueRef !== undefined) return another === undefined ? { kind: "issue", issueRef } : { kind: "not-known" };
@@ -88,8 +109,10 @@ export function ticketNaming(entries: readonly TicketEntry[], connectionId: stri
     if (answer == null || entry!.failure !== null) return { kind: "not-known" };
     const finished = answer.ticket !== null && isFinished(answer.ticket.category);
     if (!finished && tooOld(answer.readAt, now, staleAfterMs)) return { kind: "not-known" };
-    return answer.ticket === null ? { kind: "no-ticket" } : { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } };
+    if (answer.ticket !== null) return { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } };
+    return hasTeam(connectionId, key.slice(0, key.lastIndexOf("-"))) ? { kind: "no-ticket" } : { kind: "not-known" };
   };
+  return { named, namesOf: (issueRef, also = []) => [...new Set([...names.get(refKey(issueRef)) ?? [], ...also.map((name) => name.toUpperCase())])] };
 }
 
 export type NewestRead = Readonly<{ member: Present; itemId: string; startedAt: number; readAt: number; byRef: ReadonlyMap<string, Present> }>;
