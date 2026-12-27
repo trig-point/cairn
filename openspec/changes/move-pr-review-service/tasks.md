@@ -293,6 +293,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
 - [x] 10.116 Two full reviews at the same time no longer lose a reviewer: Cairn's yo adapter and its relay take the requests of five machines (CAI-7047, #940 merged, 900d8613)
 - [x] 10.117 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048, #939 merged, a1d200e9)
 - [ ] 10.118 Approach reviews use the gateway's shared Claude and Codex accounts when the machine's setting is on, as pull request reviews do (CAI-7078)
+- [ ] 10.119 The Neon review seat reviews a checkout of every repository (CAI-7328)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine. The order is 10.76, 10.77, 10.78, 7.5 with 10.72 and 10.86, 10.50, 10.43, 10.111, 10.113 to 10.116, 10.79, 3.2 and 10.118. The daily report (5.5, then 5.8 to 5.10, then 5.3) starts after 10.74 and 10.75 and runs beside this order, and so do 10.85, 10.87 to 10.89 and 10.94.
 
@@ -506,7 +507,8 @@ Task 10.1 waits on the review switch (2.2), which blocks it in Linear (CAI-4181 
     {"task": "10.115", "ticket": "CAI-7044", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.116", "ticket": "CAI-7047", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "10.117", "ticket": "CAI-7048", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "10.118", "ticket": "CAI-7078", "noPr": null, "dependsOn": ["10.113"], "complexity": "standard", "gate": "none"}
+    {"task": "10.118", "ticket": "CAI-7078", "noPr": null, "dependsOn": ["10.113"], "complexity": "standard", "gate": "none"},
+    {"task": "10.119", "ticket": "CAI-7328", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
   ]
 }
 ```
