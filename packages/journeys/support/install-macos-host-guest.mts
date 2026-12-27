@@ -29,7 +29,7 @@ import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCa
 
 type Command = string[];
 export type GuestConfig = { root: string; image: string; namePrefix: string; home: string; workDirectory: string; stateDirectory: string;
-  agent: "claude" | "codex" | "both"; node: string; codex: string; claude: string; vncModule: string; uvx: string; path: string; provision: Command[] };
+  agent: "claude" | "codex" | "both"; node: string; codex: string; claude: string; store?: string; vncModule: string; uvx: string; path: string; provision: Command[] };
 type LocalCaptureConfig = GuestConfig & { localCapture?: true };
 type Identity = { run: string; attempt: string; sha: string };
 const evidenceSuffix = () => previousReleaseMode() ? "-macos-previous-release" : process.env.CAIRN_INSTALL_REINSTALL === "true" ? "-macos-reinstall"
@@ -345,8 +345,19 @@ async function sweepLeg(config: GuestConfig, images: readonly string[], failures
   for (const name of targets.folders) await sweepFolder(join(config.stateDirectory, name), config.namePrefix);
 }
 
+/** Names only: the login files that earlier runs copied from are still saved until they are deleted by name. */
+export async function savedLoginLine(config: GuestConfig): Promise<string> {
+  const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous"].map(async name => {
+    if (config.store === undefined) return `${name} unknown (no store in the settings)`;
+    try { await lstat(join(config.store, names(config).guest, name)); return `${name} there`; }
+    catch (error) { const { code } = error as NodeJS.ErrnoException; return code === "ENOENT" ? `${name} not there` : `${name} unknown (${code ?? "no code"})`; }
+  }));
+  return `Saved GitHub login for ${names(config).guest}: ${found.join(", ")}`;
+}
+
 export async function sweep(config: GuestConfig, otherConfig?: GuestConfig): Promise<void> {
   const failures: unknown[] = [];
+  for (const each of otherConfig ? [config, otherConfig] : [config]) console.log(await savedLoginLine(each));
   const images = otherConfig ? [config.image, otherConfig.image] : [config.image];
   // Both jobs hold replica-machines for their full run, so the other job's guests are leftovers.
   await sweepLeg(config, images, failures);

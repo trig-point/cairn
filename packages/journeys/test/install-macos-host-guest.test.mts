@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { savedLoginLine, chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -1137,6 +1137,17 @@ void test("only a disposable guest with no gateway skips balancer sign-ins, and 
   assert.deepEqual(installedAgents(), ["claude", "codex"]);
   process.env.CAIRN_INSTALLED_AGENT = "codex";
   assert.deepEqual(installedAgents(), ["codex"]);
+});
+
+void test("the sweep names each saved login file as there, not there or unknown, and never what is in it", async context => {
+  const store = await mkdtemp(join(tmpdir(), "saved-login-")), folder = join(store, "cai3840-host-run"), line = (settings: object) => savedLoginLine(guestConfig({ ...config, ...settings }));
+  context.after(() => rm(store, { recursive: true, force: true }));
+  assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous not there");
+  await mkdir(folder);
+  await writeFile(join(folder, "gh-hosts.yml.previous"), "private text");
+  assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous there");
+  assert.match(await line({}), /gh-hosts\.yml unknown \(no store in the settings\)/u);
+  assert.match(await line({ store: join(folder, "gh-hosts.yml.previous") }), /gh-hosts\.yml unknown \(ENOTDIR\)/u);
 });
 
 void test("service logs are kept privately before uninstall and a missing one is reported", async context => {
