@@ -19,7 +19,7 @@ const plan: MovePlan = {
   role: "host", from: { nodeId: "node-one", name: "Machine one" }, to: { nodeId: "node-two", name: "Machine two" },
   moves: ["Corpus"], away: { minutes: 12, measuredAt: at(-3_600) }, copyCheckedAt: at(-60), modelCalls: "go-on",
   agents: [{ name: "lane-one", machine: "Machine one", kind: "lane", ends: true, busy: true, unsavedFiles: 3 }],
-  leftovers: [], wayBack: "The same move, the other way", waitsForWindowsSignIn: false, madeAt: at(-60),
+  leftovers: [], notReported: [], wayBack: "The same move, the other way", waitsForWindowsSignIn: false, madeAt: at(-60),
 };
 const waiting: HostMove = { plan, seenAt: at(-5) };
 

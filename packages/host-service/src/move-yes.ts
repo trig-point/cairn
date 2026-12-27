@@ -4,6 +4,7 @@ import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readMoveRefusal } from "@cairn/contract/host-record";
 import type { MoveEntry } from "./move-record.ts";
 import type { ProgramStep } from "./program-run.ts";
+import { readReportedMachines } from "./reported-machines.ts";
 
 /** A new plan is made this long before the shown one is over, so there is always one on the screen that counts. */
 const RENEW_BEFORE_MILLISECONDS = 60_000;
@@ -18,9 +19,7 @@ export type ShownPlan<Plan> = Readonly<{
 
 /** Where the plan and the yes are kept, and how a plan is made. The kind of move decides what stands in a plan. */
 export type YesPort<Plan extends Readonly<{ madeAt: string }>, Yes extends Readonly<{ digest: string; at: string }>> = Readonly<{
-  /** Why this role may not move now, or undefined. */
-  refusal(): Promise<string | undefined>;
-  /** The plan as things are now, made at the given time. A throw says why there is none. */
+  /** The plan as things are now, made at the given time. A throw says why the role may not move, or why there is no plan. */
   draft(madeAt: string): Promise<Plan>;
   /** The shown plan with only what a yes isn't bound to brought up to date, or undefined when anything else changed. */
   keep(shown: Plan, current: Plan): Plan | undefined;
@@ -47,11 +46,7 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
   const isOver = (time: string, limit = MOVE_PLAN_VALID_MILLISECONDS) => { const age = clock.now() - Date.parse(time); return !(age >= 0 && age <= limit); };
 
   /** The one place that asks whether the role may move: for a plan, while waiting, and once more after the yes. */
-  async function check(): Promise<Plan> {
-    const refusal = await port.refusal();
-    if (refusal !== undefined) throw new Error(refusal);
-    return port.draft(at());
-  }
+  const check = (): Promise<Plan> => port.draft(at());
 
   /** The plan to show after a check: the shown one while it holds, else the new one. */
   function afterCheck(shown: ShownPlan<Plan>, current: Plan): ShownPlan<Plan> {
@@ -109,10 +104,22 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
  * The plan and the yes in the host's files, where the web app shows the one and saves the other. `statePath` is the fleet
  * state file, whose place the Cairn config can set.
  */
-export function hostYesPort({ role, statePath, draft, environment }: Readonly<{ role: MovePlan["role"]; statePath: string; environment: ConfigEnvironment }> & Pick<YesPort<MovePlan, MoveYes>, "draft">): YesPort<MovePlan, MoveYes> {
+export function hostYesPort({ statePath, draft, environment }: Readonly<{ statePath: string; environment: ConfigEnvironment;
+  draft(madeAt: string): Promise<Omit<MovePlan, "notReported">> }>): YesPort<MovePlan, MoveYes> {
   return {
-    refusal: () => readMoveRefusal(role, statePath, environment),
-    draft,
+    async draft(madeAt) {
+      const plan = await draft(madeAt);
+      const { role, from, to } = plan;
+      const reading = await readReportedMachines(statePath);
+      if (reading.kind === "unreadable") throw new Error(reading.reason);
+      const target = reading.machines.find(({ nodeId }) => nodeId === to.nodeId);
+      if (target === undefined) throw new Error(`${to.name} isn't one of this host's machines. Add it first.`);
+      if (!target.hasReported) throw new Error(`${to.name} hasn't reported since Cairn started on the host. Check its connection.`);
+      // Asked last: a number that a machine reports in between must still count.
+      const refusal = await readMoveRefusal(role, statePath, environment);
+      if (refusal !== undefined) throw new Error(refusal);
+      return { ...plan, notReported: reading.machines.filter(({ hasReported }) => !hasReported).map(({ nodeId }) => nodeId === from.nodeId ? from.name : nodeId).sort() };
+    },
     keep(shown, current) {
       const { madeAt, copyCheckedAt, away: { measuredAt } } = shown;
       const kept = { ...current, madeAt, copyCheckedAt, away: { ...current.away, measuredAt } };

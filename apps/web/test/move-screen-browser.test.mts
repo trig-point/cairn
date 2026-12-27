@@ -17,7 +17,7 @@ const plan: MovePlan = {
     { name: "lane-two-with-a-long-name-that-has-no-place-to-break-0123456789", machine: "Machine two", kind: "lane", ends: true, busy: false, unsavedFiles: null },
     { name: "crew-one", machine: "Machine one", kind: "orchestrator", ends: true, busy: true, unsavedFiles: 0 },
   ],
-  leftovers: ["old-copy"], wayBack: "The same move, the other way", waitsForWindowsSignIn: true, madeAt: AT,
+  leftovers: ["old-copy"], notReported: ["node-three"], wayBack: "The same move, the other way", waitsForWindowsSignIn: true, madeAt: AT,
 };
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
@@ -371,7 +371,7 @@ void test("the plan fits a phone, names what ends and what is unsaved, and count
   await lever.waitFor();
   const row = (name: string) => page.locator("dl > div, details").filter({ has: page.getByText(name, { exact: true }) });
   for (const [name, text] of [["Away", "about 12 min"], ["Measured", "Jan 14, 9:00 PM ET"], ["Ends", "2 lanes, 1 orchestrator"], ["Busy", "1 lane, 1 orchestrator"],
-    ["Unsaved work", "1 lane, 1 not known"], ["Deletes", "1 leftover"], ["Way back", "The same move, the other way"], ["After a power cut", "waits for a Windows sign-in"]] as const) {
+    ["Unsaved work", "1 lane, 1 not known"], ["Deletes", "1 leftover"], ["Not heard from", "1 machine"], ["Way back", "The same move, the other way"], ["After a power cut", "waits for a Windows sign-in"]] as const) {
     assert.ok((await row(name).innerText()).includes(text), name);
   }
   await row("Unsaved work").getByText("1 lane, 1 not known").click();
