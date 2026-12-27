@@ -1,12 +1,10 @@
 import { inspect } from "node:util";
 import { findGatewayPin } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
-import { failedStep } from "./gateway-move-cleanup.ts";
+import { failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
 import { gatewayName, openGatewayMove, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
-
-export type GatewayMoveRefusal = Readonly<{ code: string; message: string }>;
 
 /** Environment values of a container. JSON and `inspect` show the names only; `entries` is the one way to the values. */
 export class PrivateEnvironment {
@@ -47,8 +45,6 @@ export type GatewayMoveSource = Readonly<{
 }>;
 
 export type PortProblem = (kind: ModelBalancerId, port: number) => Promise<string | undefined>;
-
-export const refusal = (code: string, message: string): GatewayMoveRefusal => ({ code, message });
 
 /** Docker's own output can hold environment values, so a failure names only the step. */
 export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], step: string, signal?: AbortSignal): Promise<string> {

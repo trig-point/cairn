@@ -1,5 +1,7 @@
-import { refusal, type GatewayMoveRefusal } from "./gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+
+export type GatewayMoveRefusal = Readonly<{ code: string; message: string }>;
+export const refusal = (code: string, message: string): GatewayMoveRefusal => ({ code, message });
 
 /** What an entry function answers for a failed Docker call; a stop by the operator reads as a stop. */
 export function failedStep(what: string, error: unknown, signal: AbortSignal | undefined): GatewayMoveRefusal {

@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
-import { failedStep, removeThrowaway } from "./gateway-move-cleanup.ts";
+import { failedStep, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
-import { dockerText, refusal, type GatewayMoveContainer, type GatewayMoveRefusal, type GatewayMoveSource } from "./gateway-move-source.ts";
+import { dockerText, type GatewayMoveContainer, type GatewayMoveSource } from "./gateway-move-source.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 const TRIAL_CEILING_MILLISECONDS = 60_000;

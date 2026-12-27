@@ -8,9 +8,9 @@ import { promisify } from "node:util";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CAIRN_CREATED_LABEL, gatewayName } from "./model-gateway-record.ts";
 import { gatewayMoveOwns } from "./gateway-move-plan.ts";
-import { failedStep, removeThrowaway } from "./gateway-move-cleanup.ts";
+import { failedStep, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
-import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, refusal, type GatewayMoveContainer, type GatewayMoveRefusal, type GatewayMoveSource, type PortProblem } from "./gateway-move-source.ts";
+import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, type GatewayMoveContainer, type GatewayMoveSource, type PortProblem } from "./gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 const run = promisify(execFile);
