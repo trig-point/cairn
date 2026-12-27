@@ -55,9 +55,8 @@ export async function proveCorpusRestore({ drivers, configPath, environment, res
   const backup = join(drivers, BACKUP), listed = JSON.parse(await readFile(join(drivers, DIGESTS), "utf8")) as Digests;
   const config = JSON.parse(await readFile(configPath, "utf8")) as { corpus: { authoringRoot: string }; connector: { corpusMcpHost: { nodePath: string; serverPath: string } } };
   const corpus = config.corpus.authoringRoot, blocker = join(corpus, IN_THE_WAY);
-  // The server can add its own files meanwhile, so only the listed ones are compared.
-  const requireRestored = async () => {
-    const found = await digestFolder(corpus), wrong = Object.keys(listed).find(path => found[path] !== listed[path]);
+  const requireRestored = async (mayAdd: boolean) => {
+    const found = await digestFolder(corpus), wrong = mayAdd ? Object.keys(listed).find(path => found[path] !== listed[path]) : difference(found, listed);
     if (wrong !== undefined) throw new Error(`Restored corpus differs: ${wrong}`);
   };
   if (difference(await digestFolder(backup), listed) !== undefined) throw new Error("The backup didn't arrive whole");
@@ -73,9 +72,10 @@ export async function proveCorpusRestore({ drivers, configPath, environment, res
   const restored = await restore(backup);
   await report(restored.output.trim());
   if (restored.code !== 0) throw new Error(`Restore exited ${restored.code}: ${restored.output.trim()}`);
-  await requireRestored();
+  await requireRestored(false);
   await setup();
-  await requireRestored();
+  // Setup and the server can add their own files, so from here only the listed ones are compared.
+  await requireRestored(true);
   await useCorpus(config.connector.corpusMcpHost, corpus, environment);
   if (difference(await digestFolder(backup), listed) !== undefined) throw new Error("The backup changed");
   await report(`Corpus restore: ${Object.keys(listed).length} files match, read, search and write work.`);
@@ -99,5 +99,5 @@ async function useCorpus(command: Readonly<{ nodePath: string; serverPath: strin
     if ((await digestFolder(corpus))[`_inbox/${WRITTEN}`] === undefined) throw new Error("a new document wasn't written");
   } catch (error) {
     throw new Error(`Corpus server: ${error instanceof Error ? error.message : String(error)} ${errors.trim().slice(-500)}`.trim(), { cause: error });
-  } finally { child.kill(); await closed; }
+  } finally { child.kill("SIGKILL"); await closed; }
 }

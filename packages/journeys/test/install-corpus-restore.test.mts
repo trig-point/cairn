@@ -7,9 +7,10 @@ import { test } from "node:test";
 import { digestFolder, proveCorpusRestore, writeCorpusBackup } from "../support/install-corpus-restore.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
 
-/** Answers like the installed corpus server, from the folder named by AIDB_CORPUS_CONFIG. */
+/** Answers like the installed corpus server, from the folder named by AIDB_CORPUS_CONFIG, and ignores a polite stop. */
 const SERVER = `
 import { createInterface } from "node:readline"; import { readFileSync, writeFileSync, readdirSync } from "node:fs"; import { join } from "node:path";
+process.on("SIGTERM", () => {}); setInterval(() => {}, 60_000);
 const root = JSON.parse(readFileSync(process.env.AIDB_CORPUS_CONFIG, "utf8")).canonical.authoringRoot;
 const tools = {
   aidb_get: ({ relative_path }) => readFileSync(join(root, relative_path), "utf8"),
@@ -74,6 +75,8 @@ void test("a restore that doesn't keep its promise fails the stage by name", { t
       restore: async (folder, corpus) => { const result = await honest(folder, corpus); if (result.code === 0) await rm(join(corpus, "_topics", "harbour.md")); return result; } },
     { name: "a file is changed", says: /Restored corpus differs: _topics\/harbour\.md$/u,
       restore: async (folder, corpus) => { const result = await honest(folder, corpus); if (result.code === 0) await writeFile(join(corpus, "_topics", "harbour.md"), "Other.\n"); return result; } },
+    { name: "a file is added", says: /Restored corpus differs: added\.md$/u,
+      restore: async (folder, corpus) => { const result = await honest(folder, corpus); if (result.code === 0) await writeFile(join(corpus, "added.md"), "x"); return result; } },
     { name: "it doesn't refuse beside a document", says: /Restore beside a document exited 0/u,
       restore: async (folder, corpus) => { await cp(folder, corpus, { recursive: true }); return { code: 0, output: "Corpus ready" }; } },
     { name: "it refuses but changes the corpus", says: /A refused restore changed the corpus$/u,
