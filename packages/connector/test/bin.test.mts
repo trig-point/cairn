@@ -2167,7 +2167,7 @@ void test("a revoked connector exits 3 after printing the typed reason", async (
     );
     await writeFile(
       join(configHome, "cairn", "config.json"),
-      JSON.stringify({ ...connectorConfigInput(port, credentialPath, 20, undefined, configHome), tunnel: { name: "cairn", uplinkHostname: "stopped-host.invalid" } }),
+      JSON.stringify({ ...connectorConfigInput(port, credentialPath, 20, undefined, configHome), tunnel: { name: "cairn", uplinkHostname: "host.example.invalid" } }),
       "utf8",
     );
     const environment = { ...process.env, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: join(configHome, "state") };
@@ -2207,6 +2207,7 @@ void test("a revoked connector exits 3 after printing the typed reason", async (
       "a diagnostic line carries the UTC time it was written",
     );
   } finally {
+    hostFaultReported.resolve();
     await rm(configHome, { force: true, recursive: true });
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
