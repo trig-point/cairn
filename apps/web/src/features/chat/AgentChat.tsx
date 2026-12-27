@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useContext } from "react";
+import { CancelWaitingContext } from "../send/cancelWaiting.ts";
 
 import { ChatPanelView, type ChatPanelViewProps, type ChatSegmentView } from "@cairn/chat-view/ChatPanel";
 import { SentCopiesProvider, type SentCopies } from "@cairn/chat-view/sentImages";
@@ -281,6 +282,15 @@ export function AgentChat({
       drawn: (imageId) => cache.echoes.releaseCopy(scope, imageId),
     };
   }, [cache, nodeId, paneId, vendor]);
+  const cancelRef = useContext(CancelWaitingContext);
+  const waiting = segmentStates.at(-1)?.state.waiting?.join() ?? "";
+  const shownEchoes = useMemo(() => {
+    const held = waiting === "" ? [] : waiting.split(",").map((id) => echoes.find((echo) => echo.sendId === id));
+    // Only when the page has every waiting message can each go back into the box.
+    if (cancelRef === null || held.length === 0 || !held.every((echo) => echo !== undefined)) return echoes;
+    const cancel = { label: held.length === 1 ? "Cancel" : "Cancel all", press: () => cancelRef.current?.(held) } as const;
+    return echoes.map((echo) => held.includes(echo) ? { ...echo, cancel } : echo);
+  }, [cancelRef, echoes, waiting]);
   // Not undone on unmount: a closed chat's echoes still end with their sends.
   useEffect(() => {
     if (sendTransport !== null) cache.echoes.follow(sendTransport.store);
@@ -306,7 +316,7 @@ export function AgentChat({
           agentName={agentName}
           agentKind={agentKind}
           bare={bare}
-          echoes={echoes}
+          echoes={shownEchoes}
           footer={footer}
           githubRepo={githubRepo}
           inputUnknownReason={inputUnknownReason}

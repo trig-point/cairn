@@ -726,3 +726,23 @@ void test("a restored Photo not added is said again when its agent leaves", asyn
     assert.equal(await toast.count(), 1);
   });
 });
+
+void test("Cancel puts the messages back after what stands in the box, pictures with them", async () => {
+  await withComposer(async (page, box) => {
+    await box.input.fill("typed since");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel two waiting");
+    await box.holds("typed since\n\nfirst waiting\n\nsecond waiting");
+    await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
+  });
+});
+
+void test("a refused Cancel says why and leaves the box as it is", async () => {
+  await withComposer(async (page, box) => {
+    await box.input.fill("typed since");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel one waiting");
+    await page.getByText("Other messages are waiting too").waitFor();
+    assert.equal(await box.input.inputValue(), "typed since");
+  });
+});

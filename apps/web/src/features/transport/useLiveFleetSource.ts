@@ -1,3 +1,4 @@
+import type { CancelReply } from "../send/cancelWaiting.ts";
 import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";
 import { toast } from "sonner";
@@ -157,6 +158,7 @@ export interface LiveFleetAuth {
 }
 
 const UNCONFIRMED_CLEAR: ClearLineReply = { failed: "Clear unconfirmed" };
+const UNCONFIRMED_CANCEL: CancelReply = { failed: "Cancel unconfirmed" };
 
 type SessionCommandReply = Readonly<{ outcome: "delivered" }> |
   Readonly<{ outcome: "refused" | "unknown" | "menu-open"; reason: string; inputLine?: InputLineRows }>;
@@ -208,6 +210,7 @@ export interface UseLiveFleetSourceResult {
   sessionCommandsAvailable: (nodeId: string) => boolean;
   sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
   clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
+  cancelWaiting: NonNullable<SendTransportContextValue["cancelWaiting"]>;
   sendPrompt: (
     key: SendKey,
     epoch: number,
@@ -315,6 +318,7 @@ export interface LiveFleetSocketBridge {
   sessionCommandsAvailable: (nodeId: string) => boolean;
   sendSessionCommand: (key: SendKey, epoch: number, text: string) => Promise<SessionCommandReply>;
   clearInputLine: NonNullable<SendTransportContextValue["clearInputLine"]>;
+  cancelWaiting: NonNullable<SendTransportContextValue["cancelWaiting"]>;
   sendPrompt: (
     key: SendKey,
     epoch: number,
@@ -436,6 +440,7 @@ export function createLiveFleetSocketBridge(
   const sessionCommandMachines = new Set<string>();
   const pendingSessionCommands = new Map<string, (reply: SessionCommandReply) => void>();
   const pendingLineClears = new Map<string, (reply: ClearLineReply) => void>();
+  const pendingCancels = new Map<string, (reply: CancelReply) => void>();
   let leaseControlsNegotiated = false;
   let joinRoleNegotiated = false;
   // The terminal's own input, so a refusal of it shows Not sent until the operator types again.
@@ -903,6 +908,7 @@ export function createLiveFleetSocketBridge(
     pendingOccurrenceKeys.clear();
     for (const settle of pendingSessionCommands.values()) settle(UNKNOWN_SESSION_COMMAND);
     for (const settle of pendingLineClears.values()) settle(UNCONFIRMED_CLEAR);
+    for (const settle of pendingCancels.values()) settle(UNCONFIRMED_CANCEL);
   };
 
   const handleSocketClose: NonNullable<AgentSocketCallbacks["onClose"]> = (): void => {
@@ -1058,6 +1064,12 @@ export function createLiveFleetSocketBridge(
 
   function receiveLineClear(message: ServerMessage): boolean {
     if (message.type !== "error" && message.type !== "keys.accepted") return false;
+    const cancelled = message.requestId === undefined ? undefined : pendingCancels.get(message.requestId);
+    if (cancelled !== undefined) {
+      if (message.type === "error") cancelled({ failed: message.message });
+      else cancelled(message.cancel === undefined ? UNCONFIRMED_CANCEL : { cancel: message.cancel, ...(message.inputLine === undefined ? {} : { inputLine: message.inputLine }) });
+      return true;
+    }
     const settle = message.requestId === undefined ? undefined : pendingLineClears.get(message.requestId);
     if (settle === undefined) return false;
     if (message.type === "error") settle({ failed: message.message });
@@ -1079,6 +1091,29 @@ export function createLiveFleetSocketBridge(
       };
       const timer = setTimeout(() => settle(UNCONFIRMED_CLEAR), SESSION_COMMAND_REPLY_WAIT_MS);
       pendingLineClears.set(requestId, settle);
+      try {
+        if (refs.sendRef.current(frame)) return;
+      } catch (error: unknown) {
+        source.reportProtocolError(redactError(error));
+      }
+      settle({ failed: "Not sent" });
+    });
+  };
+
+  const cancelWaiting: UseLiveFleetSourceResult["cancelWaiting"] = (key, epoch, sendIds) => {
+    const takeover = inputTakesOver(key);
+    if (!inputPermitted(key, epoch, takeover) || refusesOccurrenceTarget(key)) return Promise.resolve({ failed: "Not sent" });
+    const requestId = createClientRequestId("cancel-waiting");
+    const frame = JSON.stringify({ type: "session.keys", requestId, nodeId: key.nodeId, sessionId: key.sessionId,
+      ...targetOccurrenceField(key.targetOccurrenceId), epoch, data: "\x1b[A", cancelWaiting: { sendIds }, ...(takeover ? { takeover: true } : {}) });
+    return new Promise((resolve) => {
+      const settle = (reply: CancelReply) => {
+        clearTimeout(timer);
+        pendingCancels.delete(requestId);
+        resolve(reply);
+      };
+      const timer = setTimeout(() => settle(UNCONFIRMED_CANCEL), SESSION_COMMAND_REPLY_WAIT_MS);
+      pendingCancels.set(requestId, settle);
       try {
         if (refs.sendRef.current(frame)) return;
       } catch (error: unknown) {
@@ -1906,6 +1941,7 @@ export function createLiveFleetSocketBridge(
     sessionCommandsAvailable,
     sendSessionCommand,
     clearInputLine,
+    cancelWaiting,
     sendPrompt,
     attachmentsNegotiated: () => sidecarOffersAttachments,
     sendAnswer,
@@ -2117,6 +2153,7 @@ export function useLiveFleetSource(
     sessionCommandsAvailable: bridge.sessionCommandsAvailable,
     sendSessionCommand: bridge.sendSessionCommand,
     clearInputLine: bridge.clearInputLine,
+    cancelWaiting: bridge.cancelWaiting,
     sendPrompt: bridge.sendPrompt,
     attachmentsNegotiated: bridge.attachmentsNegotiated,
     answerStore,

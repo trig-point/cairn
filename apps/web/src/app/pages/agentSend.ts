@@ -1,3 +1,4 @@
+import type { CancelReply } from "../../features/send/cancelWaiting.ts";
 import type { EncodedPromptAttachment } from "@cairn/contract";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
@@ -86,6 +87,18 @@ export function clearLineForAgent(
   const { machine, sessionId, occurrenceId } = agent;
   if (clearInputLine === undefined || machineFeed?.clearLine !== true || sessionId === null || occurrenceId === undefined) return undefined;
   return (rows) => clearInputLine({ nodeId: machine, sessionId, targetOccurrenceId: occurrenceId }, inputEpoch(leaseState), rows);
+}
+
+/** Undefined while this agent's waiting messages cannot be taken back from the page. */
+export function cancelWaitingForAgent(
+  agent: Readonly<{ machine: string; sessionId: string | null; occurrenceId?: string | undefined }>,
+  leaseState: LeaseState,
+  sendTransport: Pick<SendTransportContextValue, "cancelWaiting">,
+): ((sendIds: readonly string[]) => Promise<CancelReply>) | undefined {
+  const { cancelWaiting } = sendTransport;
+  const { machine, sessionId, occurrenceId } = agent;
+  if (cancelWaiting === undefined || sessionId === null || occurrenceId === undefined) return undefined;
+  return (sendIds) => cancelWaiting({ nodeId: machine, sessionId, targetOccurrenceId: occurrenceId }, inputEpoch(leaseState), sendIds);
 }
 
 export function sendPromptForAgent(

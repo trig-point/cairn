@@ -1,4 +1,5 @@
-import { StrictMode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { StrictMode, useEffect, useRef, useState, useSyncExternalStore, useContext } from "react";
+import { CancelWaitingContext } from "../../send/cancelWaiting.ts";
 
 import { AgentSurface } from "./AgentSurface.tsx";
 import { ComposerDraftReleaser } from "../composerDrafts.ts";
@@ -176,6 +177,20 @@ function refuse(store: SendStateStore, requestId: string): void {
   store.receive({ type: "error", requestId, code: "internal", message });
 }
 
+const PICTURE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpV0AAAAABJRU5ErkJggg==";
+
+/** Stands in for the chat's Cancel buttons, which reach the message box the same way. */
+function FixtureChat(): React.JSX.Element {
+  const cancel = useContext(CancelWaitingContext);
+  return (
+    <div>
+      Fixture chat
+      <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }])} type="button">Cancel one waiting</button>
+      <button onClick={() => cancel?.current?.([{ sendId: "one", text: "first waiting" }, { sendId: "two", text: "second waiting", images: [PICTURE] }])} type="button">Cancel two waiting</button>
+    </div>
+  );
+}
+
 function ComposerDraftsPage(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<FleetSnapshot>({
     agents: [agentA, agentB],
@@ -244,6 +259,7 @@ function ComposerDraftsPage(): React.JSX.Element {
             sends={sessionRecords}
             sendStore={sendStore}
             // The first press finds other rows, the second fails, the third empties the line.
+            onCancelWaiting={(sendIds) => Promise.resolve(sendIds.length > 1 ? { cancel: "canceled" } : { cancel: "refused" })}
             onClearLine={(rows) => {
               setCleared((previous) => [...previous, rows]);
               if (holdClear.current) {
@@ -260,7 +276,7 @@ function ComposerDraftsPage(): React.JSX.Element {
               droppedOutput: false,
               paneContent: <div tabIndex={0}>terminal</div>,
               protocolError: null,
-              chat: { tabLabel: "Chat", initialView: "terminal", render: () => <div>Fixture chat</div> },
+              chat: { tabLabel: "Chat", initialView: "terminal", render: () => <FixtureChat /> },
             }}
             onSendPrompt={(prompt, attachments) => {
               setSends((previous) => [...previous, `${openAgent.name}:${prompt}:${String(attachments?.length ?? 0)} images`]);
