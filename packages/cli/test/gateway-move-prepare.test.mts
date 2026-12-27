@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:net";
 import { resolve as absolute } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { inspect } from "node:util";
 import test from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -18,8 +18,9 @@ const SECRET = "made-up-value";
 
 type Answer = Readonly<{ exitCode?: number; stdout?: string; stderr?: string }>;
 /** A Docker that answers each command from the first matching pattern, and records what it was asked. */
-function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Promise<Answer>)])[]) {
+function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Promise<Answer>)])[], load = `Loaded image ID: ${HAND_BUILT}\n`) {
   const asked: string[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   const adapter: ModelGatewayDockerAdapter = {
     run: async (argumentsList) => {
       const line = argumentsList.join(" ");
@@ -28,15 +29,16 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
       const answer = typeof found === "function" ? await found() : found;
       return { exitCode: 0, stdout: "", ...answer };
     },
-    stream: (argumentsList) => {
+    stream: (argumentsList, _input, signal) => {
+      signals.push(signal);
       asked.push(argumentsList.join(" "));
       const output = new PassThrough();
-      output.end(argumentsList[1] === "load" ? `Loaded image ID: ${HAND_BUILT}\n` : "tar");
+      output.end(argumentsList[1] === "load" ? load : "tar");
       return Promise.resolve({ output, result: Promise.resolve({ exitCode: 0, stdout: "" }) });
     },
     hostPath: (path) => Promise.resolve(path),
   };
-  return { adapter, asked };
+  return { adapter, asked, signals };
 }
 
 const df = (free: number): Answer => ({ stdout: `Filesystem 1024-blocks Used Available Capacity Mounted\noverlay 100 1 ${free} 1% /` });
@@ -162,6 +164,7 @@ void test("the new machine is checked", async (t) => {
     ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: "" }]] }],
     // A volume with accounts that an uninstall left behind carries cairn.created and no container.
     ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect.*cairn\.created/u, { stdout: "1" }]] }],
+    ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect.*cairn\.move/u, { stdout: "d".repeat(64) }]] }],
     ["image-unread", { answers: [[/^image inspect/u, { exitCode: 1, stderr: "Cannot connect to the Docker daemon" }]] }],
     ["drive-full", { inputs: { driveFreeBytes: () => Promise.resolve(1) } }],
     ["drive-unread", { inputs: { driveFreeBytes: () => Promise.reject(new Error("no drive")) } }],
@@ -175,10 +178,23 @@ void test("the new machine is checked", async (t) => {
     const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Cannot connect to the Docker daemon" }]] });
     assert.ok(!result.asked.some((line) => line.startsWith("image rm")));
   });
+  await t.test("an image whose pull failed half way is still removed", async () => {
+    const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^pull/u, broken]] });
+    assert.deepEqual(codes(result), ["docker-failed"]);
+    assert.ok(result.asked.some((line) => line.startsWith("image rm")));
+  });
+  await t.test("a folder that cannot be read is named in plain words", { skip: process.platform === "win32" }, async () => {
+    const home = process.env.HOME;
+    process.env.HOME = "/made-up-missing";
+    try {
+      const result = await check({ inputs: { platform: "darwin" } });
+      assert.match(result.refusals[0]!.message, /could not be read: \/made-up-missing could not be read\.$/u);
+    } finally { process.env.HOME = home; }
+  });
   await t.test("a probe that cannot be removed is named, and ends by itself", async () => {
     const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^rm --force/u, () => Promise.reject(new Error("made up"))]] });
     assert.ok(result.refusals.some((entry) => entry.code === "cleanup-failed" && entry.message.includes("cairn-move-probe-")));
-    assert.ok(result.asked.some((line) => /^run --detach --rm .*--entrypoint timeout \S+ \d+ sh -c /u.test(line)));
+    assert.ok(result.asked.some((line) => /^run --detach --rm --init .*--entrypoint timeout \S+ \d+ sh -c /u.test(line)));
     assert.ok(result.asked.some((line) => line.startsWith("image rm")));
   });
   await t.test("a port the role change frees is not probed", async () => {
@@ -198,13 +214,13 @@ void test("images reach the new machine", async (t) => {
   await t.test("a pin is pulled by digest and tagged", async () => {
     const { repoDigest, reference } = MODEL_GATEWAY_IMAGES.codex;
     const result = await prepare(source(2455, { transfer: { pull: repoDigest }, image: reference }), []);
-    assert.deepEqual([codes(result), result.asked], [[], [`pull ${repoDigest}`, `tag ${repoDigest} ${reference}`]]);
+    assert.deepEqual([codes(result), result.asked.slice(0, 2)], [[], [`pull ${repoDigest}`, `tag ${repoDigest} ${reference}`]]);
   });
   await t.test("a name with a digest is not tagged", async () => {
     const { repoDigest, reference } = MODEL_GATEWAY_IMAGES.codex;
     const both = `${reference}${repoDigest.slice(repoDigest.indexOf("@"))}`;
     const result = await prepare(source(2455, { transfer: { pull: repoDigest }, image: both }), []);
-    assert.deepEqual([codes(result), result.asked], [[], [`pull ${repoDigest}`]]);
+    assert.deepEqual([codes(result), result.asked.filter((line) => /^(?:pull|tag) /u.test(line))], [[], [`pull ${repoDigest}`]]);
   });
   await t.test("a cut transfer is refused and what it loaded is removed", async () => {
     let listed = 0;
@@ -225,6 +241,15 @@ void test("images reach the new machine", async (t) => {
     assert.match(result.refusals[0]!.message, /did not start/u);
     assert.doesNotMatch(result.refusals[0]!.message, /Build it/u);
   });
+  await t.test("every reference that a load brought is removed, and nothing that was there", async () => {
+    const fake = docker([[/^image ls/u, { stdout: "sha256:old kept:1" }], loaded, [/^container inspect/u, { stdout: "false" }]], "Loaded image: kept:1\nLoaded image: new:1\nLoaded image: new:2\n");
+    await prepareImages({ source: source(2455), adapter: fake.adapter, readImage: () => Promise.resolve(Readable.from("tar")), clock: steppedClock() });
+    assert.deepEqual(fake.asked.filter((line) => line.startsWith("image rm ")), ["new:1", "new:2", IMAGE].map((reference) => `image rm ${reference}`));
+  });
+  await t.test("a pulled image for another processor is refused", async () => {
+    const result = await prepare(source(2455, { transfer: { pull: MODEL_GATEWAY_IMAGES.codex.repoDigest } }), [[/^image inspect/u, { stdout: "amd64" }], [/^info/u, { stdout: "aarch64" }]]);
+    assert.deepEqual(codes(result), ["image-cannot-run"]);
+  });
   await t.test("a hand-built image is sent and started without a network", async () => {
     const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
     assert.deepEqual([codes(result), [...result.images]], [[], [[IMAGE, HAND_BUILT]]]);
@@ -241,6 +266,42 @@ void test("images reach the new machine", async (t) => {
     const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "true" }]]);
     assert.deepEqual(codes(result), ["image-cannot-run"]);
   });
+});
+
+const broken = () => Promise.reject(new Error("Local tool hang ceiling reached"));
+
+void test("a failed Docker call is a refusal that keeps what was already found", async (t) => {
+  await t.test("reading the old machine", async () => {
+    const { adapter } = docker([[/^info/u, broken]]);
+    const result = await readOldGateway({ adapter, gateway: { ...record, removingGemini: true }, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined,
+      clientPorts: {}, portProblem: () => Promise.resolve(undefined) });
+    assert.deepEqual(codes(result), ["removal-unfinished", "docker-failed"]);
+  });
+  await t.test("checking the new machine", async () => {
+    const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: ID }], [/^volume ls/u, broken]]);
+    const result = await checkNewMachine({ source: source(2455), adapter, portProblem: () => Promise.resolve(undefined), platform: "linux" });
+    assert.deepEqual([codes(result), result.leftovers], [["docker-failed"], [{ kind: "container", name: "codex-lb" }]]);
+  });
+  await t.test("bringing the images", async () => {
+    const { adapter } = docker([[/^pull/u, broken]]);
+    const result = await prepareImages({ source: source(2455, { transfer: { pull: MODEL_GATEWAY_IMAGES.codex.repoDigest } }), adapter, readImage: () => assert.fail("nothing is sent") });
+    assert.deepEqual(codes(result), ["docker-failed"]);
+  });
+});
+
+void test("a stop by the operator reads as a stop, and the throwaways still go", async () => {
+  const stop = new AbortController();
+  const cleaned: string[] = [];
+  const fake = docker([[/^image inspect/u, { stdout: HAND_BUILT }], [/^run --detach/u, () => { stop.abort(); return { exitCode: 1 }; }]]);
+  // Like the logged adapter, `run` refuses everything once the operator has stopped.
+  const adapter: ModelGatewayDockerAdapter = { ...fake.adapter,
+    run: (argumentsList, mode, signal) => stop.signal.aborted ? Promise.reject(new Error("stopped")) : fake.adapter.run(argumentsList, mode, signal),
+    runCleanup: (argumentsList) => { cleaned.push(argumentsList.slice(0, 2).join(" ")); return Promise.resolve({ exitCode: 0, stdout: "" }); } };
+  const result = await prepareImages({ source: source(2455), adapter, signal: stop.signal,
+    readImage: async (imageId, signal) => (await exportImage(fake.adapter, imageId, signal)).output });
+  assert.deepEqual(codes(result), ["stopped"]);
+  assert.deepEqual(cleaned, ["rm --force", "volume rm", `image rm`, "image rm"]);
+  assert.deepEqual(fake.signals, [stop.signal, stop.signal]);
 });
 
 void test("a planned container is made stopped, with the old one's settings", () => {

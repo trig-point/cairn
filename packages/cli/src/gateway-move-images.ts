@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
-import { removeThrowaway } from "./gateway-move-cleanup.ts";
+import { failedStep, removeThrowaway } from "./gateway-move-cleanup.ts";
 import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
 import { dockerText, refusal, type GatewayMoveContainer, type GatewayMoveRefusal, type GatewayMoveSource } from "./gateway-move-source.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -18,15 +18,15 @@ export function exportImage(adapter: ModelGatewayDockerAdapter, imageId: string,
 }
 
 /** The new machine's side. Returns the ID the image has here, which can differ from the old one. */
-async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, onLoaded: (reference: string) => void): Promise<string> {
+async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, loaded: string[]): Promise<string> {
   if (adapter.stream === undefined) throw new Error("This Docker connection cannot stream.");
   const loading = await adapter.stream(["image", "load"], input, signal);
   let text = "";
-  for await (const chunk of loading.output) text += String(chunk);
-  const loaded = /Loaded image(?: ID)?: (\S+)/u.exec(text)?.[1];
-  if (loaded === undefined) throw new Error("Docker did not name the loaded image.");
-  onLoaded(loaded);
-  return dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", loaded], "read the loaded image");
+  // One load can name several references, and a cut one has named some before it fails.
+  try { for await (const chunk of loading.output) text += String(chunk); }
+  finally { loaded.push(...[...text.matchAll(/Loaded image(?: ID)?: (\S+)/gu)].map((match) => match[1]!)); }
+  if (loaded[0] === undefined) throw new Error("Docker did not name the loaded image.");
+  return dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", loaded[0]], "read the loaded image", signal);
 }
 
 export type PrepareImagesInputs = Readonly<{
@@ -48,53 +48,79 @@ export type PreparedImages = Readonly<{
 
 /** Brings every image to the new machine. Run it only after the checks passed. */
 export async function prepareImages(inputs: PrepareImagesInputs): Promise<PreparedImages> {
-  const { source, adapter, signal, progress = () => undefined } = inputs;
   const refusals: GatewayMoveRefusal[] = [];
   const images = new Map<string, string>();
-  for (const container of source.containers) {
-    const { transfer, image, plan } = container;
-    if (container.kind === "gemini") {
-      progress("Pulling the helper image");
-      if ((await adapter.run(["pull", CLIPROXY_CURL_IMAGE], "capture", signal)).exitCode !== 0) refusals.push(refusal("image-pull", "The new machine could not pull the helper image."));
-    }
-    if ("pull" in transfer) {
-      progress(`Pulling ${plan.name}'s image`);
-      const pulled = await adapter.run(["pull", transfer.pull], "capture", signal);
-      // The installer checks a container's image by the reference it was made from.
-      // Docker cannot tag a name that holds a digest; the pull already answers to it.
-      if (pulled.exitCode !== 0 || !image.includes("@") && (await adapter.run(["tag", transfer.pull, image], "capture")).exitCode !== 0) {
-        refusals.push(refusal("image-pull", `The new machine could not pull ${plan.name}'s image.`));
-      }
-      continue;
-    }
-    progress(`Sending ${plan.name}'s image`);
-    await sendImage(inputs, container, images, refusals);
+  try {
+    for (const container of inputs.source.containers) await prepareImage(inputs, container, images, refusals);
+  } catch (error) {
+    refusals.push(failedStep("Bringing the images", error, inputs.signal));
   }
   return { refusals, images };
 }
 
+async function prepareImage(inputs: PrepareImagesInputs, container: GatewayMoveContainer, images: Map<string, string>, refusals: GatewayMoveRefusal[]): Promise<void> {
+  const { adapter, signal, progress = () => undefined } = inputs;
+  const { transfer, image, plan } = container;
+  const succeeds = async (argumentsList: readonly string[]) => {
+    const result = await adapter.run(argumentsList, "capture", signal);
+    signal?.throwIfAborted();
+    return result.exitCode === 0;
+  };
+  if (container.kind === "gemini") {
+    progress("Pulling the helper image");
+    if (!await succeeds(["pull", CLIPROXY_CURL_IMAGE])) refusals.push(refusal("image-pull", "The new machine could not pull the helper image."));
+  }
+  if (!("pull" in transfer)) {
+    progress(`Sending ${plan.name}'s image`);
+    await sendImage(inputs, container, images, refusals);
+    return;
+  }
+  progress(`Pulling ${plan.name}'s image`);
+  // The installer checks a container's image by the reference it was made from.
+  // Docker cannot tag a name that holds a digest; the pull already answers to it.
+  if (!await succeeds(["pull", transfer.pull]) || !image.includes("@") && !await succeeds(["tag", transfer.pull, image])) {
+    refusals.push(refusal("image-pull", `The new machine could not pull ${plan.name}'s image.`));
+    return;
+  }
+  // An image can be pinned to one processor type, and its pull succeeds on any.
+  const architecture = await dockerText(adapter, ["image", "inspect", "--format", "{{.Architecture}}", transfer.pull], "read the pulled image", signal);
+  const machine = await machineArchitecture(adapter, signal);
+  if (builtFor(architecture) !== machine) refusals.push(cannotRun(plan.name, architecture, machine));
+}
+
+const machineArchitecture = (adapter: ModelGatewayDockerAdapter, signal: AbortSignal | undefined) =>
+  dockerText(adapter, ["info", "--format", "{{.Architecture}}"], "read the processor type", signal);
+
+const builtFor = (architecture: string) => DOCKER_INFO_ARCHITECTURES.get(architecture) ?? architecture;
+
+const cannotRun = (name: string, architecture: string, machine: string) => refusal("image-cannot-run",
+  `${name}'s image (${architecture}) does not run on the new machine (${machine}). Build it for ${machine}, run it on this gateway, then retry.`);
+
+const listed = async (adapter: ModelGatewayDockerAdapter, signal: AbortSignal | undefined) =>
+  new Set((await dockerText(adapter, ["image", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}"], "list images", signal)).split(/\s+/u));
+
 async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveContainer, images: Map<string, string>, refusals: GatewayMoveRefusal[]): Promise<void> {
   const { adapter, signal, progress = () => undefined } = inputs;
   const { plan, imageId } = container;
-  let before: readonly string[] | undefined;
-  let loaded: string | undefined;
+  const before = await listed(adapter, signal);
+  const loaded: string[] = [];
+  let kept = false;
   try {
-    before = (await dockerText(adapter, ["image", "ls", "--all", "--quiet", "--no-trunc"], "list images")).split("\n");
-    loaded = await importImage(adapter, await inputs.readImage(imageId, signal), signal, (reference) => { loaded = reference; });
+    const id = await importImage(adapter, await inputs.readImage(imageId, signal), signal, loaded);
     progress(`Starting ${plan.name}'s image once`);
-    const problem = await tryImage(inputs, container, loaded, refusals);
+    const problem = await tryImage(inputs, container, id, refusals);
     if (problem === undefined) {
-      images.set(imageId, loaded);
-      return;
-    }
-    refusals.unshift(problem);
+      images.set(imageId, id);
+      kept = true;
+    } else refusals.unshift(problem);
   } catch (error) {
+    if (signal?.aborted) throw error;
     refusals.push(refusal("image-transfer", `${plan.name}'s image did not arrive: ${error instanceof Error ? error.message : String(error)}`));
+  } finally {
+    // A cut load can leave the image under the ID it had on the old machine, without naming it.
+    const brought = kept ? [] : [...new Set([...loaded, imageId])].filter((reference) => !before.has(reference));
+    for (const reference of brought) await removeThrowaway(adapter, ["image", "rm", reference], `image ${reference}`, refusals);
   }
-  if (before === undefined) return;
-  // A cut load can leave the image under the ID it had on the old machine.
-  const arrived = loaded ?? imageId;
-  if (!before.includes(arrived)) await removeThrowaway(adapter, ["image", "rm", arrived], `image ${arrived}`, refusals);
 }
 
 /** Starts the image on a throwaway volume without a network and waits until its server listens. */
@@ -104,13 +130,13 @@ async function tryImage({ adapter, signal, namePrefix = "cairn-move", clock = mo
   const { plan } = container;
   const listening = `:${container.ports.find((port) => port.hostPort === plan.ports[0]?.hostPort)!.containerPort.toString(16).toUpperCase().padStart(4, "0")} `;
   const cannot = async (): Promise<GatewayMoveRefusal> => {
-    const machine = await dockerText(adapter, ["info", "--format", "{{.Architecture}}"], "read the processor type");
-    const built = DOCKER_INFO_ARCHITECTURES.get(container.architecture) ?? container.architecture;
-    return refusal("image-cannot-run", built === machine ? `${plan.name}'s image did not start on the new machine.`
-      : `${plan.name}'s image (${container.architecture}) does not run on the new machine (${machine}). Build it for ${machine}, run it on this gateway, then retry.`);
+    signal?.throwIfAborted();
+    const machine = await machineArchitecture(adapter, signal);
+    return builtFor(container.architecture) === machine ? refusal("image-cannot-run", `${plan.name}'s image did not start on the new machine.`)
+      : cannotRun(plan.name, container.architecture, machine);
   };
   try {
-    await dockerText(adapter, ["volume", "create", "--label", CAIRN_CREATED_LABEL, name], "make a throwaway volume");
+    await dockerText(adapter, ["volume", "create", "--label", CAIRN_CREATED_LABEL, name], "make a throwaway volume", signal);
     const started = await adapter.run(["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--network", "none",
       ...container.environment.entries().flatMap(([key, value]) => ["--env", `${key}=${value}`]),
       "--volume", `${name}:${plan.mountPath}`, ...(container.entrypoint === undefined ? [] : ["--entrypoint", container.entrypoint]),
@@ -119,7 +145,7 @@ async function tryImage({ adapter, signal, namePrefix = "cairn-move", clock = mo
     const end = clock.now() + TRIAL_CEILING_MILLISECONDS;
     do {
       signal?.throwIfAborted();
-      if (await dockerText(adapter, ["container", "inspect", "--format", "{{.State.Running}}", name], "read the trial container") !== "true") return await cannot();
+      if (await dockerText(adapter, ["container", "inspect", "--format", "{{.State.Running}}", name], "read the trial container", signal) !== "true") return await cannot();
       const sockets = await adapter.run(["exec", name, "cat", "/proc/net/tcp", "/proc/net/tcp6"], "capture", signal);
       // State 0A is a listening socket.
       if (sockets.stdout.split("\n").some((line) => line.includes(listening) && line.trim().split(/\s+/u)[3] === "0A")) return undefined;

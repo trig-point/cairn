@@ -1,6 +1,12 @@
 import { refusal, type GatewayMoveRefusal } from "./gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
+/** What an entry function answers for a failed Docker call; a stop by the operator reads as a stop. */
+export function failedStep(what: string, error: unknown, signal: AbortSignal | undefined): GatewayMoveRefusal {
+  if (signal?.aborted) return refusal("stopped", `${what} was stopped.`);
+  return refusal("docker-failed", `${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+}
+
 /** Removes one throwaway thing, also after the operator stopped the run. What stays is named in a refusal. */
 export async function removeThrowaway(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], what: string, refusals: GatewayMoveRefusal[]): Promise<void> {
   try {

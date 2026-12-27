@@ -1,6 +1,7 @@
 import { inspect } from "node:util";
 import { findGatewayPin } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+import { failedStep } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
 import { gatewayName, openGatewayMove, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
@@ -50,8 +51,9 @@ export type PortProblem = (kind: ModelBalancerId, port: number) => Promise<strin
 export const refusal = (code: string, message: string): GatewayMoveRefusal => ({ code, message });
 
 /** Docker's own output can hold environment values, so a failure names only the step. */
-export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], step: string): Promise<string> {
-  const result = await adapter.run(argumentsList, "capture");
+export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], step: string, signal?: AbortSignal): Promise<string> {
+  const result = await adapter.run(argumentsList, "capture", signal);
+  signal?.throwIfAborted();
   if (result.exitCode !== 0) throw new Error(`Docker could not ${step}.`);
   return result.stdout.trim();
 }
@@ -94,18 +96,32 @@ export type ReadOldGatewayInputs = Readonly<{
   clientPorts: Readonly<Partial<Record<ModelBalancerId, number>>>;
   portProblem: PortProblem;
   override?: ModelGatewayPlanOverride;
+  signal?: AbortSignal;
 }>;
 
 /** Reads the old machine and changes nothing. */
 export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<GatewayMoveSource> {
-  const { adapter, gateway, stateDirectory, override } = inputs;
-  const engineId = await dockerText(adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID");
-  const refusals = recordRefusals(gateway);
+  const refusals = recordRefusals(inputs.gateway);
+  const containers: GatewayMoveContainer[] = [];
+  let engineId = "";
+  try {
+    engineId = await dockerText(inputs.adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", inputs.signal);
+    await readGateways(inputs, containers, refusals);
+  } catch (error) {
+    refusals.push(failedStep("Reading this gateway", error, inputs.signal));
+  }
+  return { engineId, containers, refusals };
+}
+
+async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMoveContainer[], refusals: GatewayMoveRefusal[]): Promise<void> {
+  const { adapter, gateway, stateDirectory, override, signal } = inputs;
   const balancers = setUpBalancers(gateway, override, stateDirectory);
   const plan = buildPlan(stateDirectory, override, balancers);
-  if (plan === undefined || balancers.length === 0) return { engineId, containers: [], refusals: [...refusals, refusal("nothing-set-up", "No gateway is set up here.")] };
-  const logDriver = await dockerText(adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver");
-  const containers: GatewayMoveContainer[] = [];
+  if (plan === undefined || balancers.length === 0) {
+    refusals.push(refusal("nothing-set-up", "No gateway is set up here."));
+    return;
+  }
+  const logDriver = await dockerText(adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", signal);
   for (const kind of balancers) {
     const read = await readContainer(inputs, plannedContainer(plan, kind), kind, logDriver);
     if ("code" in read) refusals.push(read);
@@ -116,10 +132,9 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   }
   const first = containers[0];
   if (first !== undefined) {
-    const free = parseFreeBytes(await dockerText(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", first.imageId, "-Pk", "/"], "read free disk space"));
+    const free = parseFreeBytes(await dockerText(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", first.imageId, "-Pk", "/"], "read free disk space", signal));
     if (free < GATEWAY_MOVE_HEADROOM_BYTES) refusals.push(refusal("old-engine-disk", "Not enough free disk in this machine's Docker."));
   }
-  return { engineId, containers, refusals };
 }
 
 type Inspected = Readonly<{
@@ -139,27 +154,29 @@ type InspectedImage = Readonly<{ Size: number; Architecture: string; RepoDigests
 async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
   const { adapter, gateway } = inputs;
   const name = plan.name;
-  const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", name], "capture");
+  const { signal } = inputs;
+  const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", name], "capture", signal);
+  signal?.throwIfAborted();
   if (found.exitCode !== 0) return refusal("gateway-down", `${gatewayName(kind)} has no container ${name}.`);
   const container = JSON.parse(found.stdout) as Inspected;
   const { Running, Restarting, Paused, Health } = container.State;
   if (!Running || Restarting || Paused || Health?.Status === "unhealthy") return refusal("gateway-down", `${gatewayName(kind)} is not running well. Start it first.`);
-  const image = JSON.parse(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`)) as InspectedImage;
+  const image = JSON.parse(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal)) as InspectedImage;
   const reference = container.Config.Image;
   const pin = findGatewayPin(kind, reference);
   const named = kind === "codex" && inputs.codexGatewayImage === container.Image;
   if (!named && (pin === undefined || !(image.RepoDigests ?? []).includes(pin.repoDigest))) {
     return refusal("image-unknown", `${name} runs an image that Cairn does not know.`);
   }
-  if (kind === "gemini" && await resolveInstalledGemini(gateway, adapter, new AbortController().signal, name) === undefined) {
+  if (kind === "gemini" && await resolveInstalledGemini(gateway, adapter, signal ?? new AbortController().signal, name) === undefined) {
     return refusal("gemini-identity", `${name} is not the Gemini container Cairn installed.`);
   }
   const cannot = settingsThatStay(container, image, kind, plan, logDriver);
-  const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`);
+  const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`, signal);
   if (volume !== "local 0") cannot.push("volume driver");
   if (cannot.length > 0) return refusal("setting-cannot-move", `${name} has settings that cannot move: ${cannot.join(", ")}.`);
   const measured = await dockerText(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
-    "--volume", `${plan.volume}:/measure:ro`, container.Image, "-sk", "/measure"], `measure volume ${plan.volume}`);
+    "--volume", `${plan.volume}:/measure:ro`, container.Image, "-sk", "/measure"], `measure volume ${plan.volume}`, signal);
   const imageEnvironment = new Set(image.Config.Env ?? []);
   const environment = (container.Config.Env ?? []).filter((entry) => !imageEnvironment.has(entry))
     .map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)] as const);

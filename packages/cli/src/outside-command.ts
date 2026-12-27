@@ -171,27 +171,26 @@ async function runAttempts<Value>(request: OutsideCommandRequest, operation: Com
 }
 
 function commandRedactor(argumentsList: readonly string[]): (text: string) => string {
-  const secrets: string[] = [];
-  const assignments = new Map<string, string>();
+  const secrets = new Map<string, string>();
+  const cover = (secret: string | undefined) => { if (secret !== undefined && secret !== "") secrets.set(secret, "[redacted]"); };
   for (const [index, argument] of argumentsList.entries()) {
-    const flagged = argument.startsWith("--env=") ? argument.slice(6) : /^(?:--env|-e)$/u.test(argumentsList[index - 1] ?? "") ? argument : "";
-    const [, name, value] = /^([A-Za-z_]\w*)=([\s\S]+)$/u.exec(flagged) ?? [];
-    if (name !== undefined && value !== undefined) {
-      assignments.set(`${name}=${value}`, `${name}=[redacted]`);
+    // Whatever is given as an environment variable is covered from its first "=" on, however its name is spelled.
+    const given = argument.startsWith("--env=") ? argument.slice(6) : /^(?:--env|-e)$/u.test(argumentsList[index - 1] ?? "") ? argument : "";
+    const at = given.indexOf("=");
+    const value = at < 0 ? "" : given.slice(at + 1);
+    if (value !== "") {
+      secrets.set(given, `${given.slice(0, at)}=[redacted]`);
       // A shorter value alone would also blank ordinary numbers and words in the line.
-      if (value.length >= 4) secrets.push(value);
+      if (value.length >= 4) cover(value);
     }
-    if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) {
-      const secret = argumentsList[index + 1];
-      if (secret !== undefined && secret !== "") secrets.push(secret);
-    }
-    const assigned = argument.match(/(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*[=:](.+)$/iu)?.[1];
-    if (assigned !== undefined) secrets.push(assigned);
+    if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) cover(argumentsList[index + 1]);
+    cover(argument.match(/(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*[=:](.+)$/iu)?.[1]);
   }
+  // Longest first, or a short value cuts a longer one and leaves its rest.
+  const ordered = [...secrets].sort(([left], [right]) => right.length - left.length);
   return (text) => {
     let safe = text;
-    for (const [assignment, shown] of assignments) safe = safe.replaceAll(assignment, shown);
-    for (const secret of secrets) safe = safe.replaceAll(secret, "[redacted]");
+    for (const [secret, shown] of ordered) safe = safe.replaceAll(secret, shown);
     return redactCommandText(safe);
   };
 }

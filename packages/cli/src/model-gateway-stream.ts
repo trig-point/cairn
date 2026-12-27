@@ -20,6 +20,10 @@ export function runDockerStream(program: string, argumentsList: readonly string[
     if (child.exitCode === null) child.kill("SIGKILL");
     child.stdout!.destroy();
   });
+  // A paused reader would otherwise keep the program's output full, and "close" would never come.
+  const stop = () => output.destroy(new Error("Stopped."));
+  signal?.addEventListener("abort", stop, { once: true });
+  child.on("close", () => signal?.removeEventListener("abort", stop));
   let fed: Promise<void> = Promise.resolve();
   if (input !== undefined) {
     child.stdin!.on("error", (error) => { failure ??= error; });

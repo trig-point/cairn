@@ -303,3 +303,12 @@ void test("a reader that gives up after the program ended still gets its result"
   stream.output.destroy();
   await stream.result;
 });
+
+void test("a stop closes the output of a reader that has paused", { timeout: 60_000, skip: process.platform === "win32" }, async () => {
+  const stop = new AbortController();
+  const stream = runDockerStream("yes", [], process.env, undefined, stop.signal);
+  // Nothing is read, so the program's output stays full.
+  await once(stream.output, "readable");
+  stop.abort();
+  assert.notEqual((await stream.result).exitCode, 0);
+});

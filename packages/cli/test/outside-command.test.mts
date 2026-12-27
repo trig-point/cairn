@@ -344,15 +344,21 @@ void test("setup's lookup returns a fatal login-shell exit while a profile worke
 
 void test("a value given with --env stands in no log line and no error", async (context) => {
   const local = await sandbox(context);
-  const given = ["exec", "--env", "OWNER_KEY=made-up-long-value", "-e", "PIN=4821", "--env=OTHER=second-made-up-value", "-e", "const answer = 1", "image"];
+  // Each row: what is given, and how the log shows it.
+  const given: readonly (readonly [string, string])[] = [["run", "run"],
+    ["--env", "--env"], ["a.b-c=first-made-up-value", "a.b-c=[redacted]"],
+    ["-e", "-e"], ["SHORT=made-up", "SHORT=[redacted]"],
+    ["--env=LONG=made-up-and-longer", "--env=LONG=[redacted]"],
+    ["--env", "--env"], ["PIN=482", "PIN=[redacted]"],
+    ["--env", "--env"], ["PASSED_THROUGH", "PASSED_THROUGH"]];
   let failure: unknown;
-  await runOutsideCommand({ ...local, signal: new AbortController().signal }, { tool: "docker", arguments: given, kind: "local" }, (_signal, record) => {
-    record({ exitCode: 1, stderr: "bad OWNER_KEY=made-up-long-value and second-made-up-value" });
+  await runOutsideCommand({ ...local, signal: new AbortController().signal }, { tool: "docker", arguments: given.map(([value]) => value), kind: "local" }, (_signal, record) => {
+    record({ exitCode: 1, stderr: "made-up-and-longer|first-made-up-value|made-up|PIN=482" });
     throw new Error("made up");
   }).catch((error: unknown) => { failure = error; });
   assert.ok(failure instanceof OutsideCommandFailure);
   const text = await readFile(failure.logPath, "utf8");
-  assert.doesNotMatch(text + failure.message, /made-up-long-value|second-made-up-value|4821/u);
-  assert.deepEqual((JSON.parse(text.trim()) as Record<string, unknown>).arguments,
-    ["exec", "--env", "OWNER_KEY=[redacted]", "-e", "PIN=[redacted]", "--env=OTHER=[redacted]", "-e", "const answer = 1", "image"]);
+  assert.doesNotMatch(text + failure.message, /made-up|482/u);
+  const row = JSON.parse(text.trim()) as Record<string, unknown>;
+  assert.deepEqual([row.arguments, row.stderrTail], [given.map(([, shown]) => shown), "[redacted]|[redacted]|[redacted]|PIN=[redacted]"]);
 });
