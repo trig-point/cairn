@@ -41,7 +41,7 @@ export function initiatives(page: TrackedWorkPage): readonly Initiative[] {
   return [...found.values(), ...empty];
 }
 
-export const needsAttention = ({ status }: RailEntry): boolean =>
+const needsAttention = ({ status }: RailEntry): boolean =>
   status.word === "missing" || status.word === "blocked" || ("needYou" in status && (status.needYou ?? 0) > 0);
 
 export interface InitiativeReading {

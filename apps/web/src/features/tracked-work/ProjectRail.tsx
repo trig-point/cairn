@@ -75,12 +75,18 @@ function RemoveProject({ name, onRemove }: { readonly name: string; readonly onR
 
 const foldedKey = (initiativeId: string) => `tracked-work.initiative-folded.${initiativeId}`;
 
-/** Open until this browser folded it. Storage that refuses leaves the choice in this view only. */
+/** Storage that refuses leaves the choice in this view only. */
+function reportStorageRefused(error: unknown): void {
+  console.warn("The browser refused to keep the folded choice", error);
+}
+
+/** Open until this browser folded it. */
 function useFolded(initiativeId: string): readonly [boolean, () => void] {
   const [folded, setFolded] = useState(() => {
     try {
       return localStorage.getItem(foldedKey(initiativeId)) !== null;
-    } catch {
+    } catch (error) {
+      reportStorageRefused(error);
       return false;
     }
   });
@@ -88,8 +94,8 @@ function useFolded(initiativeId: string): readonly [boolean, () => void] {
     try {
       if (folded) localStorage.removeItem(foldedKey(initiativeId));
       else localStorage.setItem(foldedKey(initiativeId), "1");
-    } catch {
-      // The group still folds here.
+    } catch (error) {
+      reportStorageRefused(error);
     }
     setFolded(!folded);
   }];
