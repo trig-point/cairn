@@ -253,7 +253,7 @@ function PagedProject({ detail, summary, directors, readSlice, refresh, selected
 const FAILURE_TEXT: Readonly<Record<TrackedWorkFailure, string>> = {
   unsupported: "Tracked work not available",
   unconfigured: "Tracked work not set up",
-  "no-linear": "Linear not connected",
+  "no-linear": "Add a Linear key to see your projects",
   denied: "Access denied",
   oversized: "Tracked work reply too large",
   invalid: "Tracked work reply not valid",
