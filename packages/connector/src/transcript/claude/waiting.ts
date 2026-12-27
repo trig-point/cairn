@@ -12,7 +12,8 @@ function operatorSendId(content: string): string | undefined {
 
 /**
  * What waits now by Claude's own record: every `enqueue` that no later `dequeue`, `remove` or `popAll`
- * took out. A line that cannot be read may have queued anything, so it counts as something foreign.
+ * took out, less task notifications, which Up leaves in the queue. A line that cannot be read may have
+ * queued anything, so it counts as something foreign.
  */
 export function waitingEntries(record: string): readonly WaitingEntry[] {
   const waiting: WaitingEntry[] = [];
@@ -35,5 +36,5 @@ export function waitingEntries(record: string): readonly WaitingEntry[] {
       if (index >= 0) waiting.splice(index, 1);
     }
   }
-  return waiting;
+  return waiting.filter((entry) => !entry.content.startsWith("<task-notification>"));
 }

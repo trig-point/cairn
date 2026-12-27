@@ -12,18 +12,17 @@ const SECOND = "b".repeat(32);
 void test("only an operator's own send counts as his among what waits", () => {
   const foreign = [
     "[cairn-sender: lane name=other machine=m1 id=544c4d9ae01eac9f]\nfrom another agent",
-    "<task-notification>\n<task-id>b87</task-id>\n</task-notification>",
     "typed in the terminal",
     `${own(FIRST)}\n${own(SECOND)}`,
   ];
   const record = [queued("enqueue", own(FIRST)), ...foreign.map((content) => queued("enqueue", content)), '{"type":"queue-operation", cut'].join("\n");
-  assert.deepEqual(waitingEntries(record).map((entry) => entry.sendId), [FIRST, undefined, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(waitingEntries(record).map((entry) => entry.sendId), [FIRST, undefined, undefined, undefined, undefined]);
 });
 
 void test("what Claude took out of its queue no longer waits", () => {
   const record = [
-    queued("enqueue", "typed first"), queued("enqueue", own(FIRST)), queued("enqueue", own(SECOND)),
-    queued("dequeue"), queued("remove", own(SECOND)),
+    queued("enqueue", "<task-notification>\n<task-id>b87</task-id>"), queued("enqueue", "typed first"), queued("enqueue", own(FIRST)), queued("enqueue", own(SECOND)),
+    queued("dequeue"), queued("enqueue", "<task-notification>\n<task-id>b88</task-id>"), queued("remove", own(SECOND)), queued("dequeue"),
   ];
   assert.deepEqual(waitingEntries(record.join("\n")).map((entry) => entry.sendId), [FIRST]);
   assert.deepEqual(waitingEntries([...record, queued("popAll", own(FIRST))].join("\n")), []);
