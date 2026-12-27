@@ -182,7 +182,7 @@ Cairn's own GitHub app SHALL set the answer as one check on the exact commit, fo
 
 ### Requirement: Merges wait while the ledger cannot be read
 
-When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge command is what stops there. Cairn's merge command SHALL ask the ledger right before it merges, for the exact commit it merges. Where GitHub's plan has no required checks for the repository, the command SHALL merge only with the answer "may merge". When the branch's rule on GitHub requires the ledger's check, it SHALL NOT merge without a "may merge". While the host runs, the page SHALL say so in one line.
+When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge command is what stops there. Cairn's merge command SHALL ask the ledger right before it merges, for the exact commit it merges. Where the stops are on, it SHALL merge only with the answer "may merge"; before that it SHALL merge and say what it would have stopped. Where GitHub can require checks, the branch's rule that requires the ledger's check SHALL be what switches the stops on for merges. Where GitHub's plan can't, the operator SHALL switch them on for that repository in Cairn. There the command SHALL NOT merge when the host gives no answer, because it can't tell whether the stops are on. While the host runs, the page SHALL say so in one line.
 
 #### Scenario: The host is down
 
@@ -266,5 +266,5 @@ After setup on one computer with one Claude Code login, and without a gateway, C
 
 #### Scenario: GitHub can't require a check
 
-- **WHEN** the repository is private and GitHub's plan has no required checks
-- **THEN** the page says that only Cairn's merge command stops there, and that command doesn't merge without the answer "may merge"
+- **WHEN** the repository is private, GitHub's plan has no required checks, and the operator has switched the stops on for it in Cairn
+- **THEN** Cairn's merge command doesn't merge without the answer "may merge", and the page says that only this command stops there

@@ -5,3 +5,6 @@
 - 2026-12-27 | 8.3 | added | operator | After setup no review could start there.
 - 2026-12-27 | 8.4 | added | operator | The steps for a review were only in our private skills, so nothing told such a person's agent to use them.
 - 2026-12-27 | 8.5 | added | split | No code creates a review database today, so 8.3 became two pull requests.
+- 2026-12-27 | 4.5 | added | split | The merge command lives in Cairn now, so agent-config's script needs a pull request of its own to call it.
+- 2026-12-27 | 4.4 | dependency | review | Where GitHub can't require a check, the command must not go without the review level of 4.2.
+- 2026-12-27 | 5.4 | dependency | split | It needs the script that calls the command, which is now 4.5.

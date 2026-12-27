@@ -28,14 +28,15 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 4.1 One function and its store answer "may this merge?" for one commit from the facts of 1.2, 1.4, 1.5 and 2.3 and the lifted stops of 6.1, and ask again when a fact changes or a read failed. The command and the MCP tool of 2.3 give the answer
 - [ ] 4.2 The answer takes the review level from the review service (the answer of CAI-5069) and checks that this much review is stored
 - [ ] 4.3 The board shows the answer with its reasons, including without Linear and for pull requests without a ticket, follows it for the step to merge once the check is required, lets the operator lift the stop there, and says for each repository whether GitHub requires the ledger's check
-- [ ] 4.4 A Cairn command merges one pull request: it asks the ledger right before, and stops without an answer where the stops are on
+- [ ] 4.4 A Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
+- [ ] 4.5 agent-config's merge script calls that command
 
 ## 5. GitHub
 
 - [ ] 5.1 CAI-7503: the operator creates and connects Cairn's own GitHub app from Settings, and the host keeps its key
 - [ ] 5.2 The app sets the answer as one check on the exact commit, for every open pull request of a covered branch, with or without a ticket; while the ledger only watches, the check has another name and says what it would have stopped. It reads through the app's own GitHub limit and names how often
 - [ ] 5.3 The readers of checks use the app in private repositories
-- [ ] 5.4 OPS (no PR): once agent-config's merge script calls the command from 4.4, the operator makes the ledger's check required on GitHub, one repository at a time, a private one only after 5.3. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
+- [ ] 5.4 OPS (no PR): the operator makes the ledger's check required on GitHub, one repository at a time, a private one only after 5.3 and only where GitHub's plan offers it. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
 
 ## 6. Lifting a stop
 
@@ -53,7 +54,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 8.1 CAI-7472: Claude Opus reviews pull requests where no other company's reviewer is set up. Built and reviewed now, merged only after the operator's yes (review-service-orch)
 - [ ] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
 - [ ] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
-- [ ] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review, record its findings and ask the ledger (review-service-orch)
+- [ ] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4
 - [ ] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
 
 ## Keel
@@ -79,11 +80,12 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "4.1", "ticket": null, "noPr": null, "dependsOn": ["1.4", "1.5", "2.3", "6.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the operator has said what a merge needs after a repaired review" },
     { "task": "4.2", "ticket": null, "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
     { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["4.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.5", "ticket": null, "noPr": null, "dependsOn": ["4.4"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version that has the merge command" },
     { "task": "5.1", "ticket": "CAI-7503", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["4.1", "5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": null, "noPr": null, "dependsOn": ["2.2", "5.1"], "complexity": "standard", "gate": "none" },
-    { "task": "5.4", "ticket": null, "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.4", "5.2", "7.1", "7.2"], "complexity": "judgment", "gate": "none", "waitsFor": "the operator has said when the ledger starts to stop work, and no lane machine holds an admin login (CAI-4804)" },
+    { "task": "5.4", "ticket": null, "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "5.2", "7.1", "7.2"], "complexity": "judgment", "gate": "none", "waitsFor": "the operator has said when the ledger starts to stop work, and no lane machine holds an admin login (CAI-4804)" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": null, "noPr": null, "dependsOn": ["4.3", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": null, "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
