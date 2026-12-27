@@ -8,12 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, workflow as INSTALL_WORKFLOW, type Run } from "../ci/install-watch-evidence.mts";
-import { completeList, idNumber, record, type Command } from "../ci/outside-read.mts";
+import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
 import { isMainModule } from "./main-module.mts";
-import { KEEP_PROVEN, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readPushRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
+import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readPushRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
 type PrivateWorkflow = Readonly<{ file: string; platforms: readonly ("windows" | "macos")[] }>;
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
@@ -51,13 +51,16 @@ async function passedRuns({ command, now, report }: ProofSources, { file }: Priv
 }
 
 /** The build a run tested, when its result says passed on every platform; a green run can have skipped one. */
-async function testedBuild(command: Command, { platforms }: PrivateWorkflow, run: PrivateRun): Promise<{ build: string; from: UpdatedFrom } | undefined> {
+async function testedBuild({ command, report }: ProofSources, { platforms }: PrivateWorkflow, run: PrivateRun): Promise<{ build: string; from: UpdatedFrom } | undefined> {
   const artifacts = await listInstallArtifacts(command, run), builds = new Set<string>();
   let from: UpdatedFrom = {};
   for (const platform of platforms) {
     const name = installResultName(run.id, platform);
     if (!artifacts.some(artifact => artifact.name === name)) return undefined;
-    const result = await downloadInstallJson(command, run, name, "install-result.json");
+    // One result that cannot be read must not keep the job red until it expires.
+    const read = await outside(() => downloadInstallJson(command, run, name, "install-result.json"));
+    if (read.kind !== "found") { report(`Run ${run.id} skipped: its result cannot be read.`); return undefined; }
+    const result = read.value;
     if (!record(result) || !sha(result.build)) return undefined;
     const evidence = await readInstallEvidence(() => Promise.resolve(result), run, artifacts, platform, result.build, Infinity, false);
     if (evidence.kind !== "found" || evidence.value.outcome !== "passed") return undefined;
@@ -67,8 +70,6 @@ async function testedBuild(command: Command, { platforms }: PrivateWorkflow, run
   return builds.size === 1 ? { build: [...builds][0]!, from } : undefined;
 }
 
-const fileDate = (files: readonly ReleaseFile[], commit: string) => Date.parse(files.find(file => file.name === archiveName(commit))!.created_at);
-
 type Published = Readonly<{ files: readonly ReleaseFile[]; proven: readonly ProvenBuild[]; oldestKept: number }>;
 
 /** The newest passed start and update run of each published build that has no proof and would keep one. */
@@ -76,11 +77,13 @@ async function newStarts(sources: ProofSources, { files, proven, oldestKept }: P
   const used = new Set(proven.map(({ proof }) => String(proof.runs.startAndUpdate.id)));
   const startOf = new Map<string, PrivateRun & { from: UpdatedFrom }>();
   for (const run of (await passedRuns(sources, START_AND_UPDATE)).filter(run => !used.has(run.id))) {
-    const tested = await testedBuild(sources.command, START_AND_UPDATE, run);
+    const tested = await testedBuild(sources, START_AND_UPDATE, run);
     if (tested === undefined) continue;
     const { build, from } = tested;
     if (startOf.has(build) || requested !== undefined && build !== requested) continue;
-    if (proven.some(({ commit }) => commit === build) || missingBuildFiles(files, build, sources.github.author).length > 0 || fileDate(files, build) <= oldestKept) continue;
+    if (proven.some(({ commit }) => commit === build) || missingBuildFiles(files, build, sources.github.author).length > 0) continue;
+    // A run older than the build's newest file cannot have tested these bytes.
+    if (run.created < buildDate(files, build) || buildDate(files, build) <= oldestKept) continue;
     startOf.set(build, { ...run, from });
   }
   return startOf;
@@ -92,9 +95,8 @@ function installFinder(sources: ProofSources, files: readonly ReleaseFile[]): (c
   const installed = new Map<PrivateRun, string | undefined>();
   return async commit => {
     installs ??= await passedRuns(sources, INSTALL);
-    // A run older than the build's files cannot have installed them.
-    for (const run of installs.filter(({ created }) => created >= fileDate(files, commit))) {
-      if (!installed.has(run)) installed.set(run, (await testedBuild(sources.command, INSTALL, run))?.build);
+    for (const run of installs.filter(({ created }) => created >= buildDate(files, commit))) {
+      if (!installed.has(run)) installed.set(run, (await testedBuild(sources, INSTALL, run))?.build);
       if (installed.get(run) === commit) return run;
     }
     return undefined;
@@ -115,14 +117,14 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   if (requested !== undefined && missingBuildFiles(files, requested, github.author).length > 0) return nothing("the build is not published");
   // A proof past the kept ones would be deleted by the next clean-up and written again an hour later.
   const oldestKept = proven[KEEP_PROVEN - 1]?.built ?? -Infinity;
-  if (requested !== undefined && fileDate(files, requested) <= oldestKept) return nothing(`${KEEP_PROVEN} newer builds are already proven`);
+  if (requested !== undefined && buildDate(files, requested) <= oldestKept) return nothing(`${KEEP_PROVEN} newer builds are already proven`);
 
   const startOf = await newStarts(sources, { files, proven, oldestKept }, requested);
   if (startOf.size === 0) return nothing(`no new start and update run passed in ${RUN_DAYS} days`);
 
   const installOf = installFinder(sources, files);
   let reason = "";
-  for (const [commit, start] of [...startOf].toSorted(([left], [right]) => fileDate(files, right) - fileDate(files, left))) {
+  for (const [commit, start] of [...startOf].toSorted(([left], [right]) => buildDate(files, right) - buildDate(files, left))) {
     const ci = (await readPushRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
     if (ci === undefined) { reason = "CI has not passed"; continue; }
     const install = await installOf(commit);
@@ -162,10 +164,13 @@ async function readArchiveNeeds(archive: Uint8Array, commit: string): Promise<Bu
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
+const gh = (args: string[], token: string): Promise<{ stdout: string }> =>
+  run("gh", args, { env: { ...process.env, GH_TOKEN: token }, maxBuffer: 64 * 1024 * 1024, timeout: 120_000, windowsHide: true });
+
 /** This job's log is public, so a failed read shows only GitHub's status. */
-const privateRuns = (token: string): Command => async args => {
+export const privateRuns = (token: string, execute = gh): Command => async args => {
   try {
-    return (await run("gh", args, { env: { ...process.env, GH_TOKEN: token }, maxBuffer: 64 * 1024 * 1024, timeout: 120_000, windowsHide: true })).stdout;
+    return (await execute(args, token)).stdout;
   } catch (error) {
     const status = /HTTP \d{3}/u.exec(String((error as { stderr?: unknown }).stderr))?.[0] ?? "no answer";
     throw new Error(`Cannot read the private runs: ${status}`, { cause: error });

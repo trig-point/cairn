@@ -431,9 +431,10 @@ The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commi
 ## Releases and versions
 
 Every merge to `main` adds a build to the **Builds** prerelease on GitHub
-(`.github/workflows/build-archive.yml`). The newest 180 builds and the builds of the newest 30
-versioned releases stay there. A host deploy installs one of those builds. When the deploy
-finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
+(`.github/workflows/build-archive.yml`). The newest 180 builds, the builds of the newest 30
+versioned releases and the 10 newest builds that passed all their tests stay there. A host deploy
+installs one of those builds. When the deploy finishes and verifies, it makes the commit's release
+the latest GitHub release; if the commit has
 no release yet, it first tags the commit with the next patch version and publishes that release.
 Then it republishes the Pages site.
 

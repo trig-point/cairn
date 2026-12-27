@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseBuildProof } from "../packages/contract/src/build-proof.ts";
-import { needsFromCapabilities, proveBuild } from "./build-proof.mts";
+import { needsFromCapabilities, privateRuns, proveBuild } from "./build-proof.mts";
 import { addBuild, addProof, commit, digest, fakeGitHub, november, proofOf } from "./test-fixtures/fake-builds-release.mts";
 
 const OPS = "trig-point/cairn-install-ops", HARNESS = "c".repeat(40);
@@ -22,7 +22,7 @@ function privateRun({ file, platforms }: typeof install, id: number, build: numb
 }
 
 /** Build 1 (Nov 1) and build 2 (Nov 2) are published, and the job runs on Nov 5. */
-function setUp(runs: PrivateRun[], options: { ci?: Row[]; refuse?: string } = {}) {
+function setUp(runs: PrivateRun[], options: { ci?: Row[]; refuse?: string; answer?: string } = {}) {
   const ci = (index: number) => ({ id: 1000 + index, run_attempt: 2, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: commit(index), status: "completed", conclusion: "success" });
   const fake = fakeGitHub({ runs: options.ci ?? [ci(1), ci(2)] });
   addBuild(fake, 1, 1);
@@ -30,7 +30,10 @@ function setUp(runs: PrivateRun[], options: { ci?: Row[]; refuse?: string } = {}
   const lines: string[] = [], read: string[] = [], needsRead: string[] = [];
   const command = async (args: string[]): Promise<string> => {
     const path = args.at(-1)!;
-    if (options.refuse !== undefined && args.join(" ").includes(options.refuse)) throw new Error("Cannot read the private runs: HTTP 403");
+    if (options.refuse !== undefined && args.join(" ").includes(options.refuse)) {
+      if (options.answer !== undefined) return options.answer;
+      throw new Error("Cannot read the private runs: HTTP 403");
+    }
     if (args[0] === "run") {
       const [, , id, , repository, , name, , directory] = args;
       assert.equal(repository, OPS);
@@ -121,6 +124,27 @@ void test("a build gets no proof while any run is missing, unfinished, not passe
   }
 });
 
+void test("a build whose bootstrap was uploaded again counts only runs that started after that", async () => {
+  for (const [installDay, startDay, proven] of [[3, 3, undefined], [5, 3, undefined], [3, 5, undefined], [5, 5, commit(2)]] as const) {
+    const job = setUp([privateRun(install, 71, 2, installDay), privateRun(start, 81, 2, startDay)]);
+    job.fake.state.files = job.fake.state.files.map(file => file.name === `cairn-bootstrap-${commit(2)}.tar.gz` ? { ...file, created_at: november(4) } : file);
+    assert.equal(await job.prove(), proven, `install day ${installDay}, start day ${startDay}`);
+  }
+});
+
+void test("a run whose result cannot be read is skipped by its number, and an older run still counts", async () => {
+  const job = setUp([privateRun(install, 71, 2, 3), privateRun(install, 72, 2, 4), privateRun(start, 81, 2, 4)], { refuse: "run download 72" });
+  assert.equal(await job.prove(), commit(2));
+  assert.deepEqual(job.lines, ["Run 72 skipped: its result cannot be read.", `Proven: ${commit(2)}`]);
+});
+
+void test("a failed private read shows GitHub's status and none of its text", async () => {
+  const failed = (stderr: string) => privateRuns("token", () => Promise.reject(Object.assign(new Error("Command failed: gh api private-name"), { stderr })))([]);
+  await assert.rejects(failed("gh: private-name (HTTP 403)"), { message: "Cannot read the private runs: HTTP 403" });
+  await assert.rejects(failed("private-name is down"), { message: "Cannot read the private runs: no answer" });
+  await assert.rejects(setUp([], { refuse: "workflows/nightly-proof.yml", answer: "private-name is down" }).prove(), { message: "GITHUB_LIST_INVALID" });
+});
+
 void test("a rerun never counts, and the job says so", async () => {
   const job = setUp([privateRun(install, 71, 2, 3, { run_attempt: 2 }), privateRun(start, 81, 2, 4)]);
   assert.equal(await job.prove(), undefined);
@@ -145,7 +169,7 @@ void test("a build older than the 10 kept proofs is not proven again", async () 
 
 void test("private runs or proofs that cannot be read fail the job and write nothing", async () => {
   const runs = [privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)];
-  for (const refuse of ["workflows/nightly-proof.yml", "workflows/install-runs.yml", "runs/81/artifacts", "run download 71"]) {
+  for (const refuse of ["workflows/nightly-proof.yml", "workflows/install-runs.yml", "runs/81/artifacts"]) {
     const job = setUp(runs, { refuse });
     await assert.rejects(job.prove(), /Cannot read the private runs: HTTP 403/u, refuse);
     assert.deepEqual(job.published(), [], refuse);

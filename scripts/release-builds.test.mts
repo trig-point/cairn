@@ -183,6 +183,29 @@ void test("a published proof is never replaced, and an unfinished one is sent ag
   assert.equal(fake.uploads().length, 1);
 });
 
+void test("a proof goes up only beside a complete build and is taken back when the build changes meanwhile", async context => {
+  context.mock.method(console, "log", () => undefined);
+  const gone = fakeGitHub();
+  addBuild(gone, 1, 1).slice(3).forEach(({ id }) => { gone.state.files = gone.state.files.filter(file => file.id !== id); });
+  await assert.rejects(publishProof(gone.github, proofOf(1)), /Proven build is incomplete: cairn-bootstrap-0{39}1\.tar\.gz\.sha256/u);
+  assert.deepEqual(gone.uploads(), []);
+  for (const [name, change, refuseDelete] of [["deleted", [], false], ["uploaded again", [{ digest: `sha256:${"a".repeat(64)}` }], false], ["the take-back fails too", [], true]] as const) {
+    let sending = true;
+    const fake = fakeGitHub({ intercept: method => {
+      if (method === "POST") fake.state.files = fake.state.files.flatMap(file => file.name.includes(commit(1)) ? change.map(entry => ({ ...file, ...entry })) : [file]);
+      return method === "DELETE" && refuseDelete && sending ? new Response("no", { status: 500 }) : undefined;
+    } });
+    for (const index of [1, 2]) addBuild(fake, index, index);
+    await assert.rejects(publishProof(fake.github, proofOf(1)), refuseDelete ? /Cannot delete .*proof\.json: HTTP 500/u : /^Error: Proof taken back: /u, name);
+    assert.equal(fake.state.files.filter(file => file.name.endsWith(".proof.json")).length, refuseDelete ? 1 : 0, name);
+    if (!refuseDelete) continue;
+    // The proof left without its build stops no clean-up, and the next one deletes it.
+    sending = false;
+    await cleanBuilds(fake.github);
+    assert.deepEqual([left(fake, 1), left(fake, 2)], [0, 4]);
+  }
+});
+
 void test("a full pre-release with every kept build and proof stays under the file alarm", async context => {
   context.mock.method(console, "log", () => undefined);
   const fake = fakeGitHub({ tags: Array.from({ length: 31 }, (_, index) => [`v0.1.${index}`, commit(index + 1)]) });

@@ -15,7 +15,7 @@ import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
 import { COMPARISONS, pageStep, type Comparison, type PageStep } from "./build-release-rules.mts";
-import { provenCommits } from "./release-builds.mts";
+import { provenCommits, type GitHub } from "./release-builds.mts";
 
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
@@ -593,15 +593,16 @@ const USAGE = "Usage: build-archive.mts pack | pack-bootstrap --commit <sha> --o
 
 const readbackNonce = () => `${process.env.GITHUB_RUN_ID ?? Date.now()}-${process.env.GITHUB_RUN_ATTEMPT ?? 1}`;
 
-async function deployPageCommand(options: ReadonlyMap<string, string>): Promise<void> {
+export async function deployPageCommand(options: ReadonlyMap<string, string>,
+  { deploy = deployPage, prune = prunePublic, request }: { deploy?: typeof deployPage; prune?: (held: string[]) => Promise<unknown>; request?: GitHub["request"] } = {}): Promise<void> {
   const [host, pageHost] = [requiredEnvironment("CAIRN_DOWNLOADS_HOST"), requiredEnvironment("CAIRN_DOWNLOADS_PAGE_HOST")];
   // Pruning runs only once the page's builds are read, so a failed deploy or read deletes nothing.
   const releaseTag = options.get("release-tag");
-  const { step, shown } = await deployPage(options.get("commit")!, options.get("repo")!, host, pageHost, readbackNonce(), releaseTag === undefined ? {} : { releaseTag });
+  const { step, shown } = await deploy(options.get("commit")!, options.get("repo")!, host, pageHost, readbackNonce(), releaseTag === undefined ? {} : { releaseTag });
   process.stdout.write(step === "deploy" ? `page deployed: https://${pageHost}/\n` : `page not deployed: build is ${step}\n`);
   if (releaseTag !== undefined) return;
-  const proven = await provenCommits({ repository: options.get("repo")!, token: requiredEnvironment("GH_TOKEN"), api: process.env.GITHUB_API_URL });
-  await prunePublic([...shown, ...proven]);
+  const proven = await provenCommits({ repository: options.get("repo")!, token: requiredEnvironment("GH_TOKEN"), api: process.env.GITHUB_API_URL, ...request && { request } });
+  await prune([...shown, ...proven]);
 }
 
 async function main(argumentList: readonly string[]): Promise<void> {
