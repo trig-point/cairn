@@ -78,3 +78,49 @@
 - 2026-12-25 | 2.22 | dependency | split | Waits for its first part
 - 2026-12-25 | 6.18 | added | operator | The operator found more than half a million folders left by test runs
 - 2026-12-25 | 10.15 | added | missed | A paid key alone counts as a sign-in in the terminal command
+- 2026-12-27 | 11.1 | added | missed | The offer of a proven build had no row
+- 2026-12-27 | 11.2 | added | split | The director's tool, taken out of the offer task
+- 2026-12-27 | 11.3 | added | missed | The part of the Update button that stands at its machine had no row
+- 2026-12-27 | 11.4 | added | missed | The Mac update without a password had no row
+- 2026-12-27 | 11.5 | added | bug | The final check left out Gemini agents
+- 2026-12-27 | 11.6 | added | missed | The check before "Updated" had no row
+- 2026-12-27 | 11.7 | added | missed | The one real try of a review through a restart had no row
+- 2026-12-27 | 11.8 | added | missed | The list and the save of the host state had no row
+- 2026-12-27 | 11.9 | added | split | The restore, taken out of the save task
+- 2026-12-27 | 11.10 | added | split | The way back, taken out of the save task
+- 2026-12-27 | 11.11 | added | split | The shorter pause, taken out of the save task
+- 2026-12-27 | 11.12 | added | split | The journal of an update, taken out of the save task
+- 2026-12-27 | 11.13 | added | split | The hold until the check has passed, taken out of the save task
+- 2026-12-27 | 11.14 | added | split | The page's text during an update, taken out of the save task
+- 2026-12-27 | 11.15 | added | missed | The proof file of a build had no row
+- 2026-12-27 | 11.16 | added | bug | A proof file did not say how new its build is
+- 2026-12-27 | 11.17 | added | missed | The nightly proof run had no row
+- 2026-12-27 | 11.18 | added | split | The automatic start, taken out of the nightly run
+- 2026-12-27 | 11.19 | added | bug | A stopped test agent came back after a restart
+- 2026-12-27 | 11.20 | added | bug | The test machine was found signed out before a fleet update
+- 2026-12-27 | 11.21 | added | missed | The host's update from the page had no row
+- 2026-12-27 | 11.22 | added | missed | The members' follow-up had no row
+- 2026-12-27 | 11.23 | added | operator | The operator wants the start of Cairn as a setting for each machine
+- 2026-12-27 | 11.24 | added | missed | The start after a restart on Windows had no row
+- 2026-12-27 | 12.1 | added | missed | The first step of the host move had no row
+- 2026-12-27 | 12.2 | added | split | The record of who is host, taken out of 8.4
+- 2026-12-27 | 12.3 | added | split | The record's entries, taken out of the move program
+- 2026-12-27 | 12.4 | added | split | The alert, taken out of 8.4
+- 2026-12-27 | 12.5 | added | split | The alert on the phone, taken out of the alert task
+- 2026-12-27 | 12.6 | added | split | How members follow, taken out of 8.4
+- 2026-12-27 | 12.7 | added | split | The refusal of a move, taken out of the members task
+- 2026-12-27 | 12.8 | added | split | The move program, taken out of 8.4
+- 2026-12-27 | 12.9 | added | split | Running the move program, taken out of its journal task
+- 2026-12-27 | 12.10 | added | missed | Planning found no way to write the record on another machine
+- 2026-12-27 | 12.11 | added | split | The sealed handover, taken out of 8.4
+- 2026-12-27 | 12.12 | added | split | The host's part of the yes, taken out of the screen task
+- 2026-12-27 | 12.13 | added | split | The yes screen, taken out of 8.4
+- 2026-12-27 | 13.1 | added | bug | Setup refuses a machine whose only agent is Gemini
+- 2026-12-27 | 13.2 | added | bug | Setup gives Gemini agents no Cairn tools
+- 2026-12-27 | 13.3 | added | review | A late review found that uninstall removes nothing for some start folders
+- 2026-12-27 | 13.4 | added | bug | A stopped agent came back after a restart of its machine
+- 2026-12-27 | 13.5 | added | operator | The operator wants Cairn to support Linux
+- 2026-12-27 | 13.6 | added | operator | The operator has one computer with two systems in mind
+- 2026-12-27 | 13.7 | added | operator | The operator wants this only together with local models
+- 2026-12-27 | 8.4 | stalled | operator | The operator ordered the move, so it no longer waits
+- 2026-12-27 | 8.4 | dependency | split | The move is done when the tasks taken out of it are done
