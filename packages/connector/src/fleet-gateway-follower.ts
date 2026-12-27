@@ -1,7 +1,7 @@
 import { missingGatewayBalancer } from "./model-gateway/index.ts";
 import { readFileSync } from "node:fs";
 import type { CairnConfig } from "@cairn/contract/config";
-import { MODEL_BALANCER_IDS, compareRoleNumber, type RoleReport, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
+import { MODEL_BALANCER_IDS, compareRoleNumber, type RoleHolder, type RoleReport, type LaunchRoutes, type ConnectorHelloAckFrame, type GeminiGatewayRefusalReason, type ModelBalancerId } from "@cairn/contract/fleet";
 import type { LaunchRoute } from "@cairn/contract";
 import type { LaunchRouteOutcome } from "./actions/launch-flags.ts";
 import { geminiRefusal } from "./gemini-refusal.ts";
@@ -112,11 +112,19 @@ export class FleetGatewayFollower {
 
   /** What this machine tells the host about who runs the gateways; undefined with nothing to say. A hello comes before this host announced anything, so it is no `answer` and names no refusal. */
   public roles(answer: boolean): readonly RoleReport[] | undefined {
-    const known = knownGateways(this.#readRecord());
+    const known = this.#gatewaysHere();
     const refused = answer ? this.#refused : undefined;
     if (known === undefined || known.number === undefined && refused === undefined) return undefined;
     return [{ role: "gateways", machine: known.machine, ...(known.number === undefined ? {} : { number: known.number }),
       ...(refused === undefined ? {} : { refused }) }];
+  }
+
+  /** The machine and number this one has taken; without a number yet, the machine its route names. */
+  #gatewaysHere(): RoleHolder | undefined {
+    const reading = this.#readRecord();
+    const known = knownGateways(reading);
+    if (known !== undefined || reading.kind !== "record" || reading.record.mode === "own-logins" || reading.record.gatewayNodeId === undefined) return known;
+    return { machine: reading.record.gatewayNodeId };
   }
 
   /** Resolves once every change an acknowledgment started is saved or refused. */
@@ -278,7 +286,7 @@ export class FleetGatewayFollower {
     this.#refused = undefined;
     if (fleet === undefined) return;
     const reading = this.#readRecord();
-    if (fleet.mode === "gateway" && this.#takesOverRoute(fleet, reading)) return;
+    if (fleet.mode === "gateway" && this.#settlesMove(fleet, reading)) return;
     this.#logMismatch(fleet, reading);
     const route = this.#options.route;
     if (fleet.mode !== "gateway" || fleet.claudeCa === undefined || route?.mode !== "client" || route.claude === undefined || reading.kind === "invalid") return;
@@ -287,36 +295,57 @@ export class FleetGatewayFollower {
     this.#followCa(route.claude.caCertPath, fleet, fleet.claudeCa);
   }
 
-  /** True when the operator's record settles this acknowledgment: a move was followed, or refused. */
-  #takesOverRoute(fleet: GatewayChoice, reading: FleetModeReading): boolean {
+  /**
+   * Compares every part of what this machine keeps with a numbered announcement it accepts, and has the
+   * parts that differ written. True when that settles the acknowledgment: a move was followed or refused.
+   */
+  #settlesMove(fleet: GatewayChoice, reading: FleetModeReading): boolean {
     const standing = compareRoleNumber(knownGateways(reading), { machine: fleet.gatewayNodeId, number: fleet.recorded?.number });
     if (standing === "older" || standing === "same-number") {
       this.#refuse(fleet, standing);
       return true;
     }
-    if (standing !== "newer" || fleet.recorded === undefined || reading.kind !== "record" || reading.record.mode !== "gateway") return false;
-    const { record } = reading;
     const route = this.#options.route;
-    if (route?.relayUrl !== fleet.relayUrl || record.relayUrl !== fleet.relayUrl) return false;
-    const next = keepingRecorded({ mode: "gateway" as const, gatewayNodeId: fleet.gatewayNodeId, relayUrl: fleet.relayUrl, recorded: [fleet.recorded] }, reading);
-    if (record.gatewayNodeId === fleet.gatewayNodeId) {
-      this.#follow(fleet, { record: next });
-      return false;
-    }
+    if (standing === "unnumbered" || fleet.recorded === undefined || route === undefined || reading.kind !== "record" || reading.record.mode !== "gateway") return false;
+    const moving = reading.record.gatewayNodeId !== fleet.gatewayNodeId;
     // The old and the new gateway machine change what they run, which only their install does.
-    if (route.mode !== "client" || fleet.gatewayNodeId === this.#options.nodeId) return false;
-    const ca = route.claude === undefined ? undefined : validatedGatewayCa(fleet.claudeCa ?? "", this.#now());
-    if (ca?.kind === "refused") this.#refuse(fleet, "no-certificate");
-    else this.#follow(fleet, { record: next, ...(ca === undefined ? {} : { claudeCa: ca.bundle }) });
-    return true;
+    if (moving && (route.mode !== "client" || fleet.gatewayNodeId === this.#options.nodeId)) return false;
+    if (route.relayUrl !== fleet.relayUrl || reading.record.relayUrl !== fleet.relayUrl) {
+      if (standing === "newer") this.#refuse(fleet, "relay-address");
+      return standing === "newer";
+    }
+    // The gateway machine's own file is TeamClaude's, which nothing here may write.
+    const caPath = route.mode === "client" ? route.claude?.caCertPath : undefined;
+    const claudeCa = caPath === undefined ? undefined : this.#acceptedCa(caPath, fleet);
+    if (caPath !== undefined && claudeCa === undefined && (moving || standing === "newer")) {
+      this.#refuse(fleet, "no-certificate");
+      return true;
+    }
+    const recorded = [{ ...fleet.recorded, machine: fleet.gatewayNodeId }];
+    const record = keepingRecorded({ mode: "gateway" as const, gatewayNodeId: fleet.gatewayNodeId, relayUrl: fleet.relayUrl, recorded }, reading);
+    this.#follow(fleet, { record, ...(claudeCa === undefined ? {} : { claudeCa }) });
+    return moving;
+  }
+
+  /** The certificate the host sends with its choice, or the stored one when it already belongs to that machine. */
+  #acceptedCa(path: string, fleet: GatewayChoice): string | undefined {
+    const sent = validatedGatewayCa(fleet.claudeCa ?? "", this.#now());
+    if (sent.kind === "ok") return sent.bundle;
+    const stored = this.#inspect(path);
+    return stored.kind === "ok" && stored.gatewayNodeId === fleet.gatewayNodeId ? stored.bundle : undefined;
   }
 
   #follow(fleet: GatewayChoice, change: FleetGatewayChange): void {
     const { recordPath, answersPath, windowsPrivacy, route, onDiagnostic } = this.#options;
     this.#following = this.#following.then(async () => {
       try {
-        await applyFleetGatewayChange(change, { recordPath, answersPath, windowsPrivacy, onDiagnostic, caPath: route?.claude?.caCertPath });
-        onDiagnostic(`model gateway: now using ${fleet.gatewayNodeId} (number ${String(fleet.recorded?.number)})`);
+        // An earlier greeting's change or an install may have written the record since this one was read.
+        const now = this.#readRecord();
+        const known = knownGateways(now)?.number ?? 0;
+        if (now.kind !== "record" || now.record.mode !== "gateway" || fleet.recorded === undefined || known > fleet.recorded.number) return;
+        const wrote = await applyFleetGatewayChange(change, { recordPath, answersPath, windowsPrivacy, caPath: route?.mode === "client" ? route.claude?.caCertPath : undefined,
+          onDiagnostic: (line) => { this.#logOnce(line, line); } });
+        if (wrote) onDiagnostic(`model gateway: now using ${fleet.gatewayNodeId} (number ${String(fleet.recorded.number)})`);
       } catch (error) {
         if (this.#acknowledgedGateway === fleet) this.#refuse(fleet, "not-saved", errorText(error));
       }
@@ -326,7 +355,7 @@ export class FleetGatewayFollower {
   #refuse(fleet: GatewayChoice, reason: RoleRefusal, detail: string = reason): void {
     const number = fleet.recorded?.number;
     this.#refused = { machine: fleet.gatewayNodeId, reason, ...(number === undefined ? {} : { number }) };
-    const known = knownGateways(this.#readRecord());
+    const known = this.#gatewaysHere();
     const named = (machine: string | undefined, count: number | undefined) => `${String(machine)} (${count === undefined ? "no number" : `number ${String(count)}`})`;
     this.#logOnce(`refused-move:${reason}:${fleet.gatewayNodeId}:${String(number)}`,
       `model gateway: did not follow ${named(fleet.gatewayNodeId, number)}, stays with ${named(known?.machine, known?.number)}: ${detail}`);

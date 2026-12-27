@@ -28,7 +28,7 @@ import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } fr
 import { addGeminiPage, installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { addMemberCodexReader } from "./codex-usage-settings.ts";
 import { decideMemberGateway, decideRecordedGateway, fleetModeFor, staleGatewayProblem, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
-import { fleetGatewayCaPath, fleetModeRecordPath, keepingRecorded, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
+import { fleetGatewayCaPath, fleetModeRecordPath, installFleetModeRecord, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
 import type { InstallOutcome } from "./install-types.ts";
 import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
@@ -298,7 +298,7 @@ function refusalWithRecord(reason: string, fleet: Extract<AdmissionResult, { kin
   const current = readFleetModeRecord(recordPath);
   // A route this fleet already applied stays; the refusal is about this run's flags or a missing CA.
   if (current.kind === "record" && current.record.mode === "gateway" && current.record.gatewayNodeId === fleet.gatewayNodeId && current.record.relayUrl === fleet.relayUrl) return reason;
-  const written = writeFleetModeRecord(recordPath, keepingRecorded({ mode: "pending", gatewayNodeId: fleet.gatewayNodeId }, current));
+  const written = installFleetModeRecord(recordPath, { mode: "pending", gatewayNodeId: fleet.gatewayNodeId });
   return written.written ? reason : `${reason} Spawns were not blocked: ${written.error}.`;
 }
 
@@ -316,7 +316,7 @@ function holdSpawnsUntilDecided(plan: MemberConfigPlan, connectorStateRoot: stri
   if (plan.record.member !== undefined || connectorStateRoot === undefined) return undefined;
   const path = fleetModeRecordPath(connectorStateRoot);
   if (readFleetModeRecord(path).kind !== "absent") return undefined;
-  const written = writeFleetModeRecord(path, { mode: "pending" });
+  const written = installFleetModeRecord(path, { mode: "pending" });
   return written.written ? undefined : `The fleet mode record could not be saved to ${path}: ${written.error}; nothing was started.`;
 }
 
@@ -746,10 +746,7 @@ async function writeMemberConfig(plan: MemberConfigPlan, text: string, applied: 
 function saveFleetModeRecord(connectorStateRoot: string | undefined, applied: FleetModeRecord): string | undefined {
   if (connectorStateRoot === undefined) return "The fleet mode record has no place: the config names no connector state root.";
   const path = fleetModeRecordPath(connectorStateRoot);
-  const current = readFleetModeRecord(path);
-  const record = keepingRecorded(applied, current);
-  if (current.kind === "record" && JSON.stringify(current.record) === JSON.stringify(record)) return undefined;
-  const written = writeFleetModeRecord(path, record);
+  const written = installFleetModeRecord(path, applied);
   return written.written ? undefined : `The fleet mode record could not be saved to ${path}: ${written.error}; the connector was not restarted.`;
 }
 

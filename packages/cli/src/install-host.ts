@@ -20,7 +20,7 @@ import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
 } from "@cairn/contract/install-config";
 import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
-import { fleetModeRecordPath, keepingRecorded, readFleetModeRecord, writeFleetModeRecord } from "@cairn/sidecar/registry-install";
+import { fleetModeRecordPath, installFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install-launchd.ts";
 import { pathRulesFor, restoredRelease } from "./release-paths.ts";
@@ -778,11 +778,7 @@ function saveHostFleetMode(config: CairnConfig, mode: InstallRecord["fleetModelG
   if (config.connector === undefined) return "The fleet mode record has no connector state root.";
   const applied = mode === "own-logins" ? { mode: "own-logins" as const }
     : { mode: "gateway" as const, gatewayNodeId: config.modelRelay!.gatewayNodeId, relayUrl: `wss://${config.tunnel.relayHostname}` };
-  const path = fleetModeRecordPath(config.connector.paths.stateRoot);
-  const current = readFleetModeRecord(path);
-  const record = keepingRecorded(applied, current);
-  if (current.kind === "record" && JSON.stringify(current.record) === JSON.stringify(record)) return undefined;
-  const written = writeFleetModeRecord(path, record);
+  const written = installFleetModeRecord(fleetModeRecordPath(config.connector.paths.stateRoot), applied);
   return written.written ? undefined : `The fleet mode record could not be saved: ${written.error}; the connector was not restarted.`;
 }
 

@@ -1,15 +1,16 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isFleetRelayUrl, isGatewayKeyNodeId, roleNumbersOf, type RoleHolder, type RoleNumber } from "@cairn/contract/fleet";
+import { isFleetRelayUrl, isGatewayKeyNodeId, recordedRolesOf, type RecordedRole } from "@cairn/contract/fleet";
 import { errorText, writeFileDurably, type DurableWrite, type DurableWriteOperations } from "./durable-write.ts";
 
 /**
  * How this machine reaches models, as its install last applied it. `pending` means the install has
  * not applied a route yet: either the fleet uses the gateway and this machine has no route
  * (gatewayNodeId names the gateway machine), or a first install has not yet heard the fleet's choice.
- * `recorded` keeps the highest number of the operator's yes this machine has taken for each role.
+ * `recorded` keeps, for each role, the highest number this machine has taken and the machine it was
+ * given to. That can differ from the route's machine, so neither is ever read from the other.
  */
-export type FleetModeRecord = FleetRoute & Readonly<{ recorded?: readonly RoleNumber[] }>;
+export type FleetModeRecord = FleetRoute & Readonly<{ recorded?: readonly RecordedRole[] }>;
 
 export type FleetRoute =
   | Readonly<{ mode: "own-logins" }>
@@ -42,7 +43,7 @@ export function readFleetModeRecord(path: string, read: (target: string) => stri
 function fleetModeRecordOf(value: unknown): FleetModeRecord | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const { recorded: numbers, ...fields } = value as Record<string, unknown>;
-  const recorded = numbers === undefined ? undefined : roleNumbersOf(numbers);
+  const recorded = numbers === undefined ? undefined : recordedRolesOf(numbers);
   if (numbers !== undefined && recorded === undefined) return undefined;
   const route = fleetRouteOf(fields);
   return route === undefined || recorded === undefined ? route : { ...route, recorded };
@@ -64,18 +65,18 @@ function nodeId(value: unknown): value is string {
   return typeof value === "string" && isGatewayKeyNodeId(value);
 }
 
-/** Every writer goes through this, so a rewritten record keeps the numbers this machine already took. */
+/** Every writer goes through this, so no written record ever holds a smaller number than the one before. */
 export function keepingRecorded<Next extends FleetModeRecord>(record: Next, before: FleetModeReading): Next {
   const taken = record.recorded ?? [];
   const known = before.kind === "record" ? before.record.recorded ?? [] : [];
-  const recorded = [...known.filter(({ role }) => !taken.some((next) => next.role === role)), ...taken];
+  const kept = known.filter((one) => !taken.some((next) => next.role === one.role && next.number > one.number));
+  const recorded = [...kept, ...taken.filter((next) => !kept.some(({ role }) => role === next.role))];
   return recorded.length === 0 ? record : { ...record, recorded };
 }
 
-/** The machine this one knows for the gateways, with its number; undefined when the record names none. */
-export function knownGateways(reading: FleetModeReading): RoleHolder | undefined {
-  if (reading.kind !== "record" || reading.record.mode === "own-logins" || reading.record.gatewayNodeId === undefined) return undefined;
-  return { machine: reading.record.gatewayNodeId, number: reading.record.recorded?.find(({ role }) => role === "gateways")?.number };
+/** The number this machine has taken for the gateways, with its machine, whatever route it uses now. */
+export function knownGateways(reading: FleetModeReading): RecordedRole | undefined {
+  return reading.kind === "record" ? reading.record.recorded?.find(({ role }) => role === "gateways") : undefined;
 }
 
 /** Refuses a record that would not read back, so an invalid choice never reaches the file. */

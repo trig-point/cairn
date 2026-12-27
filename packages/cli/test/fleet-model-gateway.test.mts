@@ -925,11 +925,14 @@ void test("a refused rerun keeps a gateway route the fleet already applied", asy
 
 void test("a member update keeps the machine and number it followed, and refuses a host that is behind", async () => withMember(async (member) => {
   const numbered = (gatewayNodeId: string, number?: number) => ({ ...gatewayChoice(CA), gatewayNodeId, ...(number === undefined ? {} : { recorded: { role: "gateways", number } as const }) });
-  const followed = { mode: "gateway", gatewayNodeId: "new-gateway", relayUrl: RELAY_URL, recorded: [{ role: "gateways", number: 3 }] };
+  const followed = { mode: "gateway", gatewayNodeId: "new-gateway", relayUrl: RELAY_URL, recorded: [{ role: "gateways", number: 3, machine: "new-gateway" }] };
   admitWith(member, numbered("new-gateway", 3));
   assert.equal((await runMemberInstall(memberRequest, member.context)).status, "written");
   assert.deepEqual(await memberRecord(member), followed);
   assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
+  assert.deepEqual(await memberRecord(member), followed);
+  admitWith(member, numbered("new-gateway"));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written", "a host without a number for the same machine was refused");
   assert.deepEqual(await memberRecord(member), followed);
   for (const [fleet, reason] of [
     [numbered("gateway-node", 2), "The host's gateway record is older than this machine's (2, not 3)."],
@@ -944,10 +947,18 @@ void test("a member update keeps the machine and number it followed, and refuses
   }
   admitWith(member, { ...numbered("newest-gateway", 4), balancersUnavailable: true });
   assert.equal((await runMemberInstall(rerun, member.context)).status, "refused");
-  assert.deepEqual(await memberRecord(member), { mode: "pending", gatewayNodeId: "newest-gateway", recorded: [{ role: "gateways", number: 3 }] }, "a held member forgot its number");
+  assert.deepEqual(await memberRecord(member), { mode: "pending", gatewayNodeId: "newest-gateway", recorded: followed.recorded }, "a held member forgot its number");
+  const change = join(dirname(await memberRecordPath(member)), "fleet-gateway-change.json");
+  await writeFile(change, "{}");
+  admitWith(member, numbered("new-gateway", 3));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "written", "a held member refused its own machine");
+  assert.deepEqual(await memberRecord(member), followed);
+  assert.equal(existsSync(change), false, "the next start would have finished an old change");
   admitWith(member, { mode: "own-logins" });
   assert.equal((await runMemberInstall(rerun, member.context)).status, "written");
-  assert.deepEqual(await memberRecord(member), { mode: "own-logins", recorded: [{ role: "gateways", number: 3 }] }, "a change of mode forgot the number");
+  assert.deepEqual(await memberRecord(member), { mode: "own-logins", recorded: followed.recorded }, "a change of mode forgot the number");
+  admitWith(member, numbered("gateway-node", 2));
+  assert.equal((await runMemberInstall(rerun, member.context)).status, "refused", "own logins hid the number from a restored host");
 }));
 
 /** A socket that opens, then answers the probe's hello with this acknowledgment. */

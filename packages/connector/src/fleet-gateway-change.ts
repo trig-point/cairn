@@ -1,16 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { isFleetRelayUrl, isGatewayKeyNodeId, roleNumbersOf } from "@cairn/contract/fleet";
+import { isFleetRelayUrl, isGatewayKeyNodeId, recordedRolesOf } from "@cairn/contract/fleet";
 import { errorText, writeFileDurably, type DurableWrite } from "./durable-write.ts";
-import { readFleetModeRecord, writeFleetModeRecord, type FleetModeRecord } from "./fleet-mode-record.ts";
-import { writeGatewayCaFile } from "./gateway-ca.ts";
+import { keepingRecorded, knownGateways, readFleetModeRecord, writeFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
+import { readGatewayCaFile, writeGatewayCaFile } from "./gateway-ca.ts";
 import type { WindowsPrivacy } from "./model-gateway/windows-privacy.ts";
 
 type GatewayRecord = Extract<FleetModeRecord, { mode: "gateway" }>;
 
-/** The whole state a member moves to: its next fleet mode record, and the new machine's CA when its Claude route needs one. */
+/** The whole state a member has accepted: its fleet mode record, and the gateway machine's CA when its Claude route needs one. */
 export type FleetGatewayChange = Readonly<{ record: GatewayRecord; claudeCa?: string }>;
 
 export type FleetGatewayPlaces = Readonly<{
@@ -23,78 +24,123 @@ export type FleetGatewayPlaces = Readonly<{
   windowsPrivacy?: Pick<WindowsPrivacy, "writePrivateFile"> | undefined;
 }>;
 
-const changePath = (recordPath: string): string => join(dirname(recordPath), "fleet-gateway-change.json");
+type Step = () => void | Promise<void>;
+
+/** Holds a change while its files are being written; an install that writes the record removes it. */
+export function fleetGatewayChangePath(recordPath: string): string {
+  return join(dirname(recordPath), "fleet-gateway-change.json");
+}
 
 /**
- * The writes of one change, in order. The change file is first and holds everything, so a stop
- * after any of them is finished by finishFleetGatewayChange. The record is last: it is what counts.
+ * The writes that bring this machine to the accepted state, only for the parts that differ from it.
+ * The change file is first and holds everything, so a stop after any write is finished by
+ * finishFleetGatewayChange. The record is last: it is what counts. Empty when no part differs.
  */
-export function fleetGatewayChangeSteps(change: FleetGatewayChange, places: FleetGatewayPlaces): ReadonlyArray<() => void | Promise<void>> {
+export async function fleetGatewayChangeSteps(change: FleetGatewayChange, places: FleetGatewayPlaces): Promise<readonly Step[]> {
   const { record, claudeCa } = change;
-  const { recordPath, caPath, answersPath } = places;
-  return [
-    () => { saved(writeFileDurably(changePath(recordPath), `${JSON.stringify(change)}\n`, 0o600)); },
-    () => answersPath === undefined ? undefined : saveAnswers(answersPath, record.gatewayNodeId, places),
-    () => { if (caPath !== undefined && claudeCa !== undefined) saved(writeGatewayCaFile(caPath, { bundle: claudeCa, gatewayNodeId: record.gatewayNodeId })); },
-    () => { saved(writeFleetModeRecord(recordPath, record)); },
-    () => { rmSync(changePath(recordPath), { force: true }); },
-  ];
+  const { recordPath, caPath } = places;
+  const differing: Step[] = [];
+  const answers = await changedAnswers(record.gatewayNodeId, places);
+  if (answers !== undefined) differing.push(answers);
+  if (caPath !== undefined && claudeCa !== undefined) {
+    const stored = { bundle: claudeCa, gatewayNodeId: record.gatewayNodeId };
+    if (!isDeepStrictEqual(readGatewayCaFile(caPath), stored)) differing.push(() => { saved(writeGatewayCaFile(caPath, stored)); });
+  }
+  const reading = readFleetModeRecord(recordPath);
+  if (reading.kind !== "record" || !isDeepStrictEqual(reading.record, record)) differing.push(() => { saved(writeFleetModeRecord(recordPath, record)); });
+  if (differing.length === 0) return [];
+  return [() => { saved(writeFileDurably(fleetGatewayChangePath(recordPath), `${JSON.stringify(change)}\n`, 0o600)); }, ...differing];
 }
 
-export async function applyFleetGatewayChange(change: FleetGatewayChange, places: FleetGatewayPlaces): Promise<void> {
-  for (const step of fleetGatewayChangeSteps(change, places)) await step();
+/** Whether anything had to be written. Throws when a part could not be saved; the change file then stays for the next start. */
+export async function applyFleetGatewayChange(change: FleetGatewayChange, places: FleetGatewayPlaces): Promise<boolean> {
+  const steps = await fleetGatewayChangeSteps(change, places);
+  for (const step of steps) await step();
+  // Every part is in place by now, so a file that stays behind only makes the next start compare again.
+  try { rmSync(fleetGatewayChangePath(places.recordPath), { force: true }); }
+  catch (error) { places.onDiagnostic(`model gateway: the finished change of the gateway machine could not be removed (${errorText(error)})`); }
+  return steps.length > 0;
 }
 
-/** Runs before the connector reads its record: finishes a change that stopped halfway, unless an install has since taken over. */
+/**
+ * Runs before the connector reads its record: finishes a change that stopped halfway, unless an
+ * install has since taken over, and otherwise brings the answers back to the record's machine. A
+ * wrong certificate without a change file waits for the host's next greeting, which carries it.
+ */
 export async function finishFleetGatewayChange(places: FleetGatewayPlaces): Promise<void> {
-  const { onDiagnostic } = places;
-  const path = changePath(places.recordPath);
+  const { onDiagnostic, recordPath } = places;
   try {
-    let text: string;
-    try { text = readFileSync(path, "utf8"); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    const change = changeOf(text, onDiagnostic);
-    const reading = readFleetModeRecord(places.recordPath);
-    if (change === undefined || reading.kind !== "record" || reading.record.mode !== "gateway" || gatewaysNumber(reading.record) > gatewaysNumber(change.record)) {
-      onDiagnostic("model gateway: dropped an unfinished change of the gateway machine");
-      rmSync(path, { force: true });
+    const reading = readFleetModeRecord(recordPath);
+    const unfinished = unfinishedChange(places);
+    if (unfinished !== undefined && !installTookOver(reading, unfinished.record)) {
+      await applyFleetGatewayChange(unfinished, places);
+      onDiagnostic(`model gateway: finished the change to ${unfinished.record.gatewayNodeId}`);
       return;
     }
-    await applyFleetGatewayChange(change, places);
-    onDiagnostic(`model gateway: finished the change to ${change.record.gatewayNodeId}`);
+    if (unfinished !== undefined) onDiagnostic("model gateway: dropped an unfinished change of the gateway machine");
+    rmSync(fleetGatewayChangePath(recordPath), { force: true });
+    if (reading.kind !== "record" || reading.record.mode !== "gateway" || knownGateways(reading)?.machine !== reading.record.gatewayNodeId) return;
+    if (await applyFleetGatewayChange({ record: reading.record }, places)) onDiagnostic(`model gateway: the setup answers name ${reading.record.gatewayNodeId} again`);
   } catch (error) {
     onDiagnostic(`model gateway: the change of the gateway machine could not be finished (${errorText(error)})`);
   }
 }
 
-function gatewaysNumber(record: FleetModeRecord): number {
-  return record.recorded?.find(({ role }) => role === "gateways")?.number ?? 0;
+/**
+ * How an install or a handoff writes its record. Its route wins over a change this machine was still
+ * following, so that change goes first: a stop in between leaves the old record, never the old change.
+ */
+export function installFleetModeRecord(recordPath: string, record: FleetModeRecord): DurableWrite {
+  try { rmSync(fleetGatewayChangePath(recordPath), { force: true }); }
+  catch (error) { return { written: false, error: errorText(error) }; }
+  const current = readFleetModeRecord(recordPath);
+  const next = keepingRecorded(record, current);
+  return current.kind === "record" && isDeepStrictEqual(current.record, next) ? { written: true } : writeFleetModeRecord(recordPath, next);
 }
 
-function changeOf(text: string, onDiagnostic: (message: string) => void): FleetGatewayChange | undefined {
+/** An equal number with another route is an install's too: a follower only ever writes the change's own route. */
+function installTookOver(reading: FleetModeReading, next: GatewayRecord): boolean {
+  if (reading.kind !== "record" || reading.record.mode !== "gateway") return true;
+  const { record } = reading;
+  const known = knownGateways(reading)?.number ?? 0;
+  const changed = knownGateways({ kind: "record", record: next })?.number ?? 0;
+  return known > changed || known === changed && (record.gatewayNodeId !== next.gatewayNodeId || record.relayUrl !== next.relayUrl);
+}
+
+function unfinishedChange({ recordPath, onDiagnostic }: FleetGatewayPlaces): FleetGatewayChange | undefined {
+  let text: string;
+  try { text = readFileSync(fleetGatewayChangePath(recordPath), "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const change = changeOf(text);
+  if (change === undefined) onDiagnostic("model gateway: the saved change of the gateway machine is damaged and was dropped");
+  return change;
+}
+
+function changeOf(text: string): FleetGatewayChange | undefined {
   let value: { record?: Partial<GatewayRecord>; claudeCa?: unknown } | null;
   try { value = JSON.parse(text) as typeof value; }
   catch (error) {
-    onDiagnostic(`model gateway: the saved change of the gateway machine is damaged (${errorText(error)})`);
-    return undefined;
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
   }
   const { mode, gatewayNodeId, relayUrl, recorded: numbers } = value?.record ?? {};
-  const recorded = roleNumbersOf(numbers);
+  const recorded = recordedRolesOf(numbers);
   if (mode !== "gateway" || typeof gatewayNodeId !== "string" || !isGatewayKeyNodeId(gatewayNodeId)
     || typeof relayUrl !== "string" || !isFleetRelayUrl(relayUrl) || recorded === undefined) return undefined;
   const claudeCa = value?.claudeCa;
   return { record: { mode, gatewayNodeId, relayUrl, recorded }, ...(typeof claudeCa === "string" ? { claudeCa } : {}) };
 }
 
-/** Changes only the gateway machine's name. A machine installed without setup has no answers to change. */
-async function saveAnswers(path: string, gatewayNodeId: string, { onDiagnostic, windowsPrivacy }: FleetGatewayPlaces): Promise<void> {
+/** The write that names the gateway machine in the saved answers; undefined when they already do, or a machine has none. */
+async function changedAnswers(gatewayNodeId: string, { answersPath: path, onDiagnostic, windowsPrivacy }: FleetGatewayPlaces): Promise<Step | undefined> {
+  if (path === undefined) return undefined;
   let text: string;
   try { text = await readFile(path, "utf8"); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
   let answers: { destination?: { modelGatewayMachine?: unknown } } | null;
@@ -102,12 +148,12 @@ async function saveAnswers(path: string, gatewayNodeId: string, { onDiagnostic, 
   try { answers = JSON.parse(text) as typeof answers; }
   catch (error) {
     onDiagnostic(`model gateway: ${path} is damaged and keeps the old gateway machine (${errorText(error)})`);
-    return;
+    return undefined;
   }
   const named = answers?.destination?.modelGatewayMachine;
-  if (typeof named !== "string" || named === gatewayNodeId) return;
+  if (typeof named !== "string" || named === gatewayNodeId) return undefined;
   const next = { ...answers, destination: { ...answers?.destination, modelGatewayMachine: gatewayNodeId } };
-  await writeConfigFileAtomically(path, `${JSON.stringify(next, null, 2)}\n`, { replaceExisting: true },
+  return () => writeConfigFileAtomically(path, `${JSON.stringify(next, null, 2)}\n`, { replaceExisting: true },
     windowsPrivacy === undefined ? undefined : { ...nodeConfigWriteOperations, writeNewFile: async (target, contents) => {
       if (!await windowsPrivacy.writePrivateFile(target, contents)) throw new Error(`${target} could not be made private`);
     } });

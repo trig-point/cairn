@@ -107,13 +107,14 @@ void test("the host announces the machine and number of its record, and exactly 
     assert.deepEqual(announce().modelGatewayFor(), today);
     const recorded = { role: "gateways", number: 3 } as const;
     assert.deepEqual(announce({ ...recorded, machine: GATEWAY.nodeId }).modelGatewayFor(), { ...today, recorded });
-    assert.equal(said.some((line) => line.includes("announcing")), false);
+    assert.equal(said.some((line) => line.includes("without a number")), false);
     const elsewhere = announce({ ...recorded, machine: "other-node" });
-    assert.deepEqual(elsewhere.modelGatewayFor(), { ...GATEWAY_FLEET, gatewayNodeId: "other-node", recorded }, "the configured machine's certificate went out under another name");
-    assert.equal(said.filter((line) => line.includes("announcing other-node")).length, 1);
+    assert.deepEqual(elsewhere.modelGatewayFor(), today, "members were sent to a machine the relay does not send to");
+    assert.equal(said.filter((line) => line.includes("the record names other-node (number 3)")).length, 1);
     const refused = [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: "other-node", reason: "older" } }] as const;
     said.length = 0;
-    for (const reports of [refused, refused, [{ role: "gateways", number: 4, machine: "newest-node" }] as const]) elsewhere.onRoleReports(CLIENT.nodeId, reports);
+    const nextHello = [{ role: "gateways", number: 4, machine: "newest-node" }] as const;
+    for (const reports of [refused, refused, nextHello, refused]) elsewhere.onRoleReports(CLIENT.nodeId, reports);
     assert.deepEqual(said, ["model gateway: client-node did not follow other-node (number 3): older"]);
   } finally { await close(); }
 });
@@ -443,6 +444,22 @@ void test("composed gateway acknowledgments carry the whole list to every member
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
       assert.deepEqual(gatewayLeg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
+    } finally { await composed.close(); }
+  }));
+
+void test("the composed host announces its record's number and logs a member's refusal", () =>
+  withComposedGateway(async config => {
+    const said: string[] = [];
+    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(line),
+      announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } });
+    try {
+      const leg = await openRawLeg(composed.connectorUplink!.address().port, CLIENT, baseHello);
+      assert.deepEqual(leg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
+        { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"], recorded: { role: "gateways", number: 3 } });
+      await leg.exchange({ type: "connector.heartbeat", nonce: "refusal", sentAtMilliseconds: 1,
+        roles: [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: GATEWAY.nodeId, reason: "older" } }] },
+      (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "refusal");
+      assert.equal(said.filter((line) => line.includes("client-node did not follow gateway-node (number 3): older")).length, 1);
     } finally { await composed.close(); }
   }));
 

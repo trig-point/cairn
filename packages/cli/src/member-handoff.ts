@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join, resolve, isAbsolute } from "node:path";
 import type { CairnConfigInput, ConfigEnvironment } from "@cairn/contract/config";
@@ -8,7 +8,7 @@ import { parseMachineCredential } from "@cairn/contract/fleet";
 import { readCurrentProcessRecord } from "@cairn/connector";
 import { createLaunchdServiceManager, darwinProcessGone, protectInstallLock, qualifyDarwinConnector, tryTakeRunLock,
   type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type QualifiedDarwinConnector } from "@cairn/host-service";
-import { fleetModeRecordPath, keepingRecorded, readFleetModeRecord } from "@cairn/sidecar/registry-install";
+import { fleetGatewayChangePath, fleetModeRecordPath, keepingRecorded, readFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { ROLES, applyMemberHandoff, readFileIdentity, readMemberHandoffJournal } from "./member-handoff-transaction.ts";
 import { memberHandoffPath } from "./member-handoff-guard.ts";
 import { handoffLaunchd } from "./member-handoff-launchd.ts";
@@ -327,6 +327,8 @@ async function startQualifiedHandoff(request: Request, answers: SetupAnswers, pa
       const ca = connector.modelGateway?.claude?.caCertPath;
       if (ca !== undefined) await prepareHandoffCa(paths.cairnState, ca, gateway);
       await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
+      // The handoff's route wins over a change the legacy connector was still following.
+      await rm(fleetGatewayChangePath(fleetModeRecordPath(saved.stateRoot)), { force: true });
       await services.startManaged();
     },
     ready: () => waitForHandoff(verifyManaged, "Waiting for the managed connector", "Managed connector readiness unconfirmed.", progress),

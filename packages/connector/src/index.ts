@@ -227,6 +227,7 @@ export {
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";
 export type { DurableWrite } from "./durable-write.ts";
+export { fleetGatewayChangePath, installFleetModeRecord } from "./fleet-gateway-change.ts";
 export { fleetModeRecordPath, keepingRecorded, knownGateways, readFleetModeRecord, removeFleetModeRecord, writeFleetModeRecord, type FleetModeReading, type FleetModeRecord } from "./fleet-mode-record.ts";
 
 export { PublicationJobReader } from "./corpus/publication-job.ts";

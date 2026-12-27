@@ -5,7 +5,7 @@ import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConf
 import { writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
-import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
+import { fleetGatewayCaPath, fleetGatewayChangePath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { gatewayClientPorts, memberGatewayBlock } from "./fleet-model-gateway.ts";
 import { digest, readInstallRecord } from "./host-install-record.ts";
@@ -247,6 +247,8 @@ async function planFleetMode(planning: Planning): Promise<void> {
   const after = `${JSON.stringify({ ...current.record, gatewayNodeId: planning.request.move.to })}\n`;
   need(readFleetModeRecord(path, () => after).kind === "record", "The new fleet mode record is not valid.");
   await add(planning, path, after);
+  // The move's route wins over a change the connector was still following, which its next start would finish.
+  await add(planning, fleetGatewayChangePath(path), null);
 }
 
 /** No path is ever removed: a running Claude agent reads the CA from the path it was started with. */

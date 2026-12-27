@@ -111,11 +111,10 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
   onRoleReports: (nodeId: string, reports: readonly RoleReport[]) => void;
 }> {
   const { gatewayNodeId, announced } = options;
-  const recorded = announced === undefined ? undefined : { role: announced.role, number: announced.number };
-  // The saved CA belongs to the machine the config names, so it never goes out under another name.
-  const configured = announced === undefined || announced.machine === gatewayNodeId;
-  if (!configured && gatewayNodeId !== undefined) {
-    options.onDiagnostic(`model gateway: the config names ${gatewayNodeId}, the record names ${announced.machine} (number ${String(announced.number)}); announcing ${announced.machine}`);
+  // The relay sends to the config's machine, so the record's number goes out only once both name the same one.
+  const recorded = announced === undefined || announced.machine !== gatewayNodeId ? undefined : { role: announced.role, number: announced.number };
+  if (announced !== undefined && recorded === undefined && gatewayNodeId !== undefined) {
+    options.onDiagnostic(`model gateway: the config names ${gatewayNodeId}, the record names ${announced.machine} (number ${String(announced.number)}); announcing ${gatewayNodeId} without a number`);
   }
   const refusals = new Map<string, string>();
   const recordPath = hostInstallRecordPath(options.cairnState);
@@ -128,13 +127,17 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
   return {
     onGatewayCa: (nodeId, bundle) => store?.report(nodeId, bundle),
     modelGatewayFor: () => fleetModelGatewayAck({ mode: readFleetModelGatewayMode(recordPath), relayHostname: options.relayHostname,
-      gatewayNodeId: gatewayNodeId === undefined ? undefined : announced?.machine ?? gatewayNodeId, claudeCa: configured ? claudeCa() : undefined, recorded, ...(options.balancers === undefined ? {} : { balancers: options.balancers }) }),
+      gatewayNodeId, claudeCa: claudeCa(), recorded, ...(options.balancers === undefined ? {} : { balancers: options.balancers }) }),
     onRoleReports: (nodeId, reports) => {
-      const refused = reports.find(({ role }) => role === "gateways")?.refused;
-      const said = refused === undefined ? "" : `${nodeId} did not follow ${refused.machine} (${refused.number === undefined ? "no number" : `number ${String(refused.number)}`}): ${refused.reason}`;
-      if ((refusals.get(nodeId) ?? "") === said) return;
-      refusals.set(nodeId, said);
-      if (said !== "") options.onDiagnostic(`model gateway: ${said}`);
+      const report = reports.find(({ role }) => role === "gateways");
+      if (report?.refused === undefined) return;
+      const { number, refused } = report;
+      const said = `${nodeId} did not follow ${refused.machine} (${refused.number === undefined ? "no number" : `number ${String(refused.number)}`}): ${refused.reason}`;
+      // A hello carries no refusal, so its silence must not make the next heartbeat's refusal new again.
+      const standing = `${String(number)} ${said}`;
+      if (refusals.get(nodeId) === standing) return;
+      refusals.set(nodeId, standing);
+      options.onDiagnostic(`model gateway: ${said}`);
     },
   };
 }

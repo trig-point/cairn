@@ -145,7 +145,7 @@ export function staleGatewayProblem(fleet: FleetModelGateway | undefined, record
   return standing === "same-number" ? `The host names ${fleet.gatewayNodeId} under number ${String(known?.number)}, this machine ${String(known?.machine)}.` : undefined;
 }
 
-/** The decision for a member that keeps `record`: a stale host refuses before anything else is looked at. */
+/** The decision for a member that keeps `record`: a stale host refuses before anything else is checked. */
 export function decideRecordedGateway(record: FleetModeReading, fleet: FleetModelGateway | undefined, runsBalancers: boolean, nodeId: string): MemberGatewayDecision {
   const stale = staleGatewayProblem(fleet, record);
   return stale === undefined ? decideMemberGateway(fleet, runsBalancers, nodeId) : refuse(stale);
@@ -154,8 +154,9 @@ export function decideRecordedGateway(record: FleetModeReading, fleet: FleetMode
 /** What the member's fleet mode record says once a decision is applied. */
 export function fleetModeFor(gateway: Extract<MemberGatewayDecision, { kind: "own-logins" | "gateway-machine" | "client" }>, nodeId: string): FleetModeRecord {
   if (gateway.kind === "own-logins") return { mode: "own-logins" };
-  return { mode: "gateway", gatewayNodeId: gateway.kind === "client" ? gateway.gatewayNodeId : nodeId, relayUrl: gateway.relayUrl,
-    ...(gateway.recorded === undefined ? {} : { recorded: [gateway.recorded] }) };
+  const gatewayNodeId = gateway.kind === "client" ? gateway.gatewayNodeId : nodeId;
+  return { mode: "gateway", gatewayNodeId, relayUrl: gateway.relayUrl,
+    ...(gateway.recorded === undefined ? {} : { recorded: [{ ...gateway.recorded, machine: gatewayNodeId }] }) };
 }
 
 export function decideMemberGateway(fleet: FleetModelGateway | undefined, runsBalancers: boolean, nodeId: string): MemberGatewayDecision {

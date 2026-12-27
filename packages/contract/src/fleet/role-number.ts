@@ -9,12 +9,16 @@ const machineSchema = z.string().refine(isGatewayKeyNodeId);
 const roleNumberSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema });
 export type RoleNumber = Readonly<z.infer<typeof roleNumberSchema>>;
 
-const roleNumbersSchema = z.array(roleNumberSchema).min(1)
+/** A number with the machine it was given to: one without the other says nothing. */
+const recordedRoleSchema = roleNumberSchema.extend({ machine: machineSchema });
+export type RecordedRole = Readonly<z.infer<typeof recordedRoleSchema>>;
+
+const recordedRolesSchema = z.array(recordedRoleSchema).min(1)
   .refine((known) => new Set(known.map(({ role }) => role)).size === known.length);
 
-/** One number per role; undefined for anything else. */
-export function roleNumbersOf(value: unknown): readonly RoleNumber[] | undefined {
-  return roleNumbersSchema.safeParse(value).data;
+/** One entry per role; undefined for anything else. */
+export function recordedRolesOf(value: unknown): readonly RecordedRole[] | undefined {
+  return recordedRolesSchema.safeParse(value).data;
 }
 
 /** The number an announcement carries for the role it is about; undefined for anything else. */
@@ -32,7 +36,7 @@ const roleReportsSchema = z.array(z.object({
   refused: z.object({
     number: recordNumberSchema.optional(),
     machine: machineSchema,
-    reason: z.enum(["older", "same-number", "no-certificate", "not-saved"]),
+    reason: z.enum(["older", "same-number", "no-certificate", "relay-address", "not-saved"]),
   }).optional(),
 })).min(1).refine((reports) => new Set(reports.map(({ role }) => role)).size === reports.length);
 
@@ -45,11 +49,11 @@ export function roleReportsOf(value: unknown): readonly RoleReport[] | undefined
 
 export type RoleHolder = Readonly<{ number?: number | undefined; machine: string }>;
 
-/** How an announcement stands to what a machine knows. Without a number on either side there is nothing to compare. */
+/** How an announcement stands to what a machine knows. One without a number contradicts nothing while it names the known machine. */
 export function compareRoleNumber(known: RoleHolder | undefined, announced: RoleHolder): "unnumbered" | "newer" | "same" | "older" | "same-number" {
   const before = known?.number ?? 0;
   const now = announced.number ?? 0;
+  if (now === 0 && (before === 0 || known?.machine === announced.machine)) return "unnumbered";
   if (now !== before) return now > before ? "newer" : "older";
-  if (now === 0) return "unnumbered";
   return known?.machine === announced.machine ? "same" : "same-number";
 }
