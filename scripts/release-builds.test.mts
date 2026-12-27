@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { buildFileNames, buildsToDelete, cleanBuilds, heldCommits, publishBuild, publishProof } from "./release-builds.mts";
+import { buildFileNames, buildsToDelete, cleanBuilds, downloadBuildArchive, heldCommits, publishBuild, publishProof } from "./release-builds.mts";
 import { BOT, addBuild, addProof, commit, digest, fakeGitHub, proofOf } from "./test-fixtures/fake-builds-release.mts";
 
 function savedBuild(context: TestContext, sha: string) {
@@ -162,6 +162,24 @@ void test("the clean-up deletes nothing when a proof cannot be read or does not 
   addProof(gone, 1);
   await assert.rejects(cleanBuilds(gone.github, 1), /Public download failed after 10 tries: .*proof\.json: HTTP 503/u);
   assert.equal(gone.state.files.length, 13);
+});
+
+void test("a list that misses a file of a proven build stops the clean-up, which names the file and deletes nothing", async () => {
+  for (const missing of buildFileNames(commit(1))) {
+    const fake = fakeGitHub({ intercept: (method, path) => method === "GET" && path.includes("/assets?")
+      ? new Response(JSON.stringify(fake.state.files.filter(file => file.name !== missing))) : undefined });
+    for (let index = 1; index <= 3; index += 1) addBuild(fake, index, index);
+    addProof(fake, 1);
+    await assert.rejects(cleanBuilds(fake.github, 2), { message: `Cannot check cairn-${commit(1)}.proof.json: not in the list: ${missing}` });
+    assert.equal(fake.state.files.length, 13, missing);
+  }
+});
+
+void test("a refused archive says whether it is not in the list or its bytes differ", async () => {
+  const fake = fakeGitHub(), files = addBuild(fake, 1, 1);
+  assert.deepEqual(await downloadBuildArchive(fake.github, files, commit(1)), files[0]!.bytes);
+  await assert.rejects(downloadBuildArchive(fake.github, files.slice(1), commit(1)), /not in the list of release builds/u);
+  await assert.rejects(downloadBuildArchive(fake.github, [{ ...files[0]!, digest: `sha256:${"a".repeat(64)}` }], commit(1)), /the public bytes differ from GitHub's digest/u);
 });
 
 void test("a proof from another uploader holds no build", async context => {

@@ -211,8 +211,10 @@ export async function publishBuild(github: GitHub, commit: string, directory?: s
 
 /** A build's archive as the public downloads it, checked against GitHub's digest. */
 export async function downloadBuildArchive(github: GitHub, files: readonly ReleaseFile[], commit: string): Promise<Buffer> {
-  const name = archiveName(commit), bytes = await downloadPublic(github, name);
-  if (files.find(file => file.name === name)?.digest !== sha256(bytes)) throw new Error(`Public download of ${name} does not match GitHub's digest`);
+  const name = archiveName(commit), listed = files.find(file => file.name === name);
+  if (listed === undefined) throw new Error(`Cannot read ${name}: not in the list of release ${BUILDS_TAG}`);
+  const bytes = await downloadPublic(github, name);
+  if (listed.digest !== sha256(bytes)) throw new Error(`Cannot read ${name}: the public bytes differ from GitHub's digest`);
   return bytes;
 }
 
@@ -228,10 +230,13 @@ export async function readPushRuns(github: GitHub, workflow: string, commit: str
 
 export type ProvenBuild = Readonly<{ commit: string; built: number; proof: BuildProof; file: ReleaseFile }>;
 
-/** A proof whose build has lost a file, left when a build is deleted while it is being proven. It proves nothing, so the clean-up deletes it. */
+/** The build's files that the list does not hold at all. */
+const absentBuildFiles = (files: readonly ReleaseFile[], commit: string) => buildFileNames(commit).filter(name => !files.some(file => file.name === name));
+
+/** A proof with none of its build's files left. With only some missing the list may be incomplete, so it is not treated as one. */
 function isOrphanProof(file: ReleaseFile, files: readonly ReleaseFile[]): boolean {
-  const commit = buildProofCommit(file.name), names = new Set(files.map(entry => entry.name));
-  return commit !== undefined && buildFileNames(commit).some(name => !names.has(name));
+  const commit = buildProofCommit(file.name);
+  return commit !== undefined && absentBuildFiles(files, commit).length === buildFileNames(commit).length;
 }
 
 /** Every proof the workflow uploaded for a build that is still there, newest build first. One that cannot be read or does not fit its build throws. */
@@ -242,6 +247,8 @@ export async function readProofs(github: GitHub, files: readonly ReleaseFile[]):
   for (const file of uploaded) {
     const commit = buildProofCommit(file.name);
     if (commit === undefined || isOrphanProof(file, files)) continue;
+    const absent = absentBuildFiles(files, commit);
+    if (absent.length > 0) throw new Error(`Cannot check ${file.name}: not in the list: ${absent.join(", ")}`);
     const bytes = await downloadPublic(github, file.name);
     let proof: BuildProof | undefined;
     try { proof = parseBuildProof(JSON.parse(bytes.toString("utf8"))); }
