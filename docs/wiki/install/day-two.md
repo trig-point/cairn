@@ -101,6 +101,10 @@ A clean run prints `Cairn uninstall completed.` It removes Cairn's config, state
 saved rollback copies, so [back up](backup.md) what you want to keep first.
 It leaves your corpus folder, Git checkouts, worktrees and agent logins.
 
+It also keeps your review history, asks, rulings and tracked work. The preview lists them
+under `Kept:`, with a command that deletes them for good. Under `Deleted for good:` it lists
+your chat and answer images and the model gateways' sign-ins.
+
 Look for `Delete this yourself:` in the preview and after completion. These lines name what to
 delete in Cloudflare. The output also names supplied credentials files, shared folders and OS
 permissions. On Windows, it names the agent MCP registrations to remove.

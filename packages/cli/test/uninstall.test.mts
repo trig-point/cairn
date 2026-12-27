@@ -15,7 +15,7 @@ import { type UninstallContext } from "../src/uninstall-plan.ts";
 import { legacyActionLines } from "./support/windows-task-definitions.mts";
 import { recordLauncherFiles } from "./support/windows-member-fixture.mts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { request, sandbox, uninstallContext, uninstall, put, taskReading, herdrSockets, fakeGithub, plantCreated, ed25519PublicKey } from "./support/uninstall-fixture.mts";
+import { request, sandbox, uninstallContext, uninstall, put, taskReading, herdrSockets, fakeGithub, plantCreated, ed25519PublicKey, type Fixture } from "./support/uninstall-fixture.mts";
 
 void test("uninstall removes the failed host upgrade snapshot and keeps a user backup", async () => sandbox(async (fixture) => {
   const { context, paths } = fixture;
@@ -257,3 +257,44 @@ void test("member uninstall does not retry another host refusal", async () => {
 });
 
 await finishTests();
+
+async function plantPersonal({ paths }: Fixture) {
+  const cache = join(paths.home, ".cache", "cairn"), fleet = join(paths.cairnState, "fleet-revocation.json");
+  const kept = [join(cache, "reviews.db"), join(cache, "reviews.db-wal"), `${fleet}.operator-asks`, `${fleet}.operator-rulings`, `${fleet}.tracked-work`];
+  const images = `${fleet}.sent-images`, rebuilt = join(cache, "aidb-vec.db");
+  for (const path of [...kept, rebuilt, join(images, "one.png")]) await put(path, "planted\n");
+  return { kept, images, rebuilt, history: kept[0]!, folder: paths.cairnState };
+}
+
+void test("CAI-7539: the preview ends with what stays and what is deleted for good, the second right before the question", async () => sandbox(async (fixture) => {
+  const planted = await plantPersonal(fixture);
+  let asked: string[] = [];
+  const ask = () => { asked = [...fixture.output]; return Promise.resolve(false); };
+  assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), ask }), 1);
+  const lists = asked.slice(asked.indexOf("Kept:"));
+  assert.deepEqual(lists.filter((line) => !line.startsWith("  To delete them for good: ")), ["Kept:", `  Review history: ${planted.history}`,
+    `  Asks, rulings, tracked work: ${planted.folder}`, "Deleted for good:", `  Chat and answer images: ${planted.images}`], asked.join("\n"));
+  assert.ok(lists.some((line) => line.startsWith("  To delete them for good: ") && line.includes(planted.history)));
+  assert.ok(!asked.includes(`Would remove ${planted.history}.`) && !asked.some((line) => line.startsWith(`Kept ${planted.history}`)));
+}));
+
+void test("CAI-7539: --yes names both lists before the first removal and leaves what a person entered", async () => sandbox(async (fixture) => {
+  const planted = await plantPersonal(fixture);
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  const named = fixture.output.indexOf("Deleted for good:");
+  assert.ok(named >= 0 && named < fixture.output.findIndex((line) => line.startsWith("Removed ")), fixture.output.join("\n"));
+  for (const path of planted.kept) assert.equal(await readFile(path, "utf8"), "planted\n", path);
+  for (const path of [planted.rebuilt, planted.images]) await assert.rejects(lstat(path), { code: "ENOENT" }, path);
+}));
+
+void test("CAI-7539: a machine with none of these files gets neither list", async () => sandbox(async (fixture) => {
+  assert.equal(await uninstall(fixture), 0, fixture.output.join("\n"));
+  assert.ok(!fixture.output.includes("Kept:") && !fixture.output.includes("Deleted for good:"), fixture.output.join("\n"));
+}));
+
+void test("CAI-7539: an images folder that cannot be read is named as such", async () => sandbox(async (fixture) => {
+  const images = join(fixture.paths.cairnState, "fleet-revocation.json.sent-images");
+  await put(images, "not a folder\n");
+  assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1);
+  assert.ok(fixture.output.includes(`  Chat and answer images: could not check ${images}`), fixture.output.join("\n"));
+}));

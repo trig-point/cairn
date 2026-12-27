@@ -40,7 +40,7 @@ void test("CAI-3156: a gateway host's uninstall removes the balancer containers,
   const docker = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
   assert.equal(await runUninstallCommand([], { ...uninstallContext(fixture), docker }), 1);
   assert.ok(fixture.output.includes("Would remove Docker volume teamclaude-data."));
-  assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
+  assert.deepEqual(fixture.output.filter((line) => line === BALANCER_SIGN_OUT || line.includes("gateway sign-ins")), ["  Model gateway sign-ins"]);
   assert.equal(fixture.output.some((line) => line.includes("gateway key")), false, fixture.output.join("\n"));
   assert.equal(gateway.containers.size, 3);
   fixture.output.length = 0;

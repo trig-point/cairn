@@ -16,14 +16,14 @@ type StateFolder = Readonly<{ path: string }>;
 export type StateLayout = Readonly<{ entries: readonly StateEntry[]; folders: readonly StateFolder[]; protectedRoots: readonly string[]; kept: readonly KeptPath[]; removedLater?: readonly string[];
   platform?: NodeJS.Platform; afterExit?: AfterExitRemoval | undefined; retained?: RetainedOwnership | undefined; releasedWithLock?: readonly string[]; removedEarlier?: readonly string[] }>;
 /** `removable` paths get a removal command in the output; a folder that also holds other files never does. */
-export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean; /** Kept only until this Docker volume is gone. */ volume?: string }>;
+export type KeptPath = Readonly<{ path: string; reason: string; removable?: boolean; /** Kept only until this Docker volume is gone. */ volume?: string; /** Named in the "Kept:" list, not on a line of its own. */ listed?: true }>;
 /** `folders` are the planned paths that were empty Cairn folders; they are only ever removed with rmdir. */
 export type StatePlan = Readonly<{ remove: string[]; kept: KeptPath[]; folders: string[]; afterExit?: AfterExitRemoval | undefined }>;
 
-function removalCommand(path: string, platform: NodeJS.Platform): string {
+export function removalCommand(paths: readonly string[], platform: NodeJS.Platform): string {
   return platform === "win32"
-    ? `Remove-Item -LiteralPath '${path.replaceAll("'", "''")}' -Recurse -Force`
-    : `rm -rf '${path.replaceAll("'", "'\\''")}'`;
+    ? `Remove-Item -LiteralPath ${paths.map((path) => `'${path.replaceAll("'", "''")}'`).join(", ")} -Recurse -Force`
+    : `rm -rf ${paths.map((path) => `'${path.replaceAll("'", "'\\''")}'`).join(" ")}`;
 }
 
 /** A path uninstall may not or cannot reach. Behind a link it may not be Cairn's, so only one in a checkout gets a removal command. */
@@ -32,7 +32,7 @@ export async function refusedPath(path: string, error: unknown): Promise<KeptPat
 }
 
 export function keptLine(kept: KeptPath, platform: NodeJS.Platform): string {
-  return `Kept ${kept.path}: ${kept.reason}.${kept.removable === true ? ` Remove it with: ${removalCommand(kept.path, platform)}` : ""}`;
+  return `Kept ${kept.path}: ${kept.reason}.${kept.removable === true ? ` Remove it with: ${removalCommand([kept.path], platform)}` : ""}`;
 }
 
 /**

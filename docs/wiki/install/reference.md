@@ -743,7 +743,7 @@ Linux uninstall refuses before changing anything. Without a terminal, the previe
 with `Uninstall requires --yes; no changes made.`
 
 Cairn removes its services, config, setup answers, rollback copies, credentials, keys, logs,
-locks, caches and other state. On Windows, it disables and stops tasks before removing their launchers.
+locks, caches and other state. It keeps the review history, asks, rulings and tracked work. On Windows, it disables and stops tasks before removing their launchers.
 It removes the bootstrap's Node, tools and launcher after the running uninstall exits.
 
 It removes the PATH entries it added, keeps agent CLI folders, and restores recorded global

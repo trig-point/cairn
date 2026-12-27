@@ -34,6 +34,7 @@ import type { TunnelStraySweeper } from "./tunnel-strays.ts";
 import { selectServices, serviceTargets, type UninstallService } from "./uninstall-services.ts";
 import { bootstrapPaths, corpusRecordFacts, firstCheckout, installedConfigFiles, keptNotices, keptProofs, ownedLaunchers, stateLayout, type CorpusRecordFacts, type UninstallEnvironment } from "./uninstall-layout.ts";
 import { launcherKey } from "./launcher-source.ts";
+import { keptHistory, personalPaths, type PersonalPaths } from "./uninstall-lost.ts";
 import { loginsInside, planState, retainedOwnership, type RetainedOwnership, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { AfterExitStart } from "./uninstall-after-exit.ts";
@@ -95,6 +96,8 @@ export type UninstallPlan = Readonly<{
   gateway: ModelGatewayInstallRecord | undefined;
   keptGateways?: readonly KeptGateway[];
   bootstrap: BootstrapPlan | undefined;
+  /** Absent for a CLI-only install, which plans no removal of its own. */
+  personal?: PersonalPaths;
   /** Nothing is left to remove, but named things remain that the user removes by hand. */
   namedOnly: boolean;
   /** Deleted through gh when the plan has no problems; each stands for a line in `left`, which the preview and the fallback replace. */
@@ -256,6 +259,10 @@ function recordedGateways({ record, config, paths }: ArtifactInputs, context: Un
   });
 }
 
+function personalOf({ config, paths }: ArtifactInputs, context: UninstallContext) {
+  return personalPaths(context.environment, paths.home, { history: config?.reviewHistory?.databasePath, fleetState: config?.sidecar.fleet?.statePath });
+}
+
 /** `recordRemovals` are removed first by the recorded plan; listing them lets an emptied Cairn folder go too. */
 /** The record's gateway CA path is never planned: install writes it inside `model-gateway`, which the layout covers. */
 async function planNamedState(inputs: ArtifactInputs, context: UninstallContext, recordRemovals: readonly string[] = [], producerKeys = false): Promise<StatePlan> {
@@ -275,7 +282,7 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   const bootstrap = bootstrapPaths(context.environment, context.platform, inputs.paths.home);
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
-  const kept = [...layout.kept];
+  const kept = [...layout.kept, ...await keptHistory(personalOf(inputs, context), layout.entries)];
   const dockers = codexLoginDockers(recordedGateways(inputs, context), context.docker);
   for (const held of await heldCodexLogins(inputs.paths.cairnState, dockers)) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
@@ -561,7 +568,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
   left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
-  return { ...withOutsideState({ ...plan, cloudflare }, mcp, herdrSigning, context.platform), retained, knownHosts, retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
+  return { ...withOutsideState({ ...plan, cloudflare }, mcp, herdrSigning, context.platform), retained, knownHosts, personal: personalOf(inputs, context), retainedGatewayPaths, retainedDeployKeyIds, verifyPublisher,
     corpusRemote: listedRemote(proofs, deletion.remoteUrl) };
 }
 
