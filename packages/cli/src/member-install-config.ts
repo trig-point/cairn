@@ -21,7 +21,7 @@ import { checkMemberPaths, checkMemberPathAncestors, contained, type MemberPaths
 import type { MemberInstallRecord, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
 import { installStep } from "./install-progress.ts";
 import { setScheduledReviewRepository } from "./member-review-runtime.ts";
-import { NO_AGENT_CLI } from "./installed-agent-commands.ts";
+import { AGENT_COMMANDS, NO_AGENT_CLI } from "./installed-agent-commands.ts";
 
 export class MemberEndpointError extends Error {}
 export function canonicalMemberUplink(value: string): string {
@@ -272,8 +272,9 @@ export async function preflightMemberPrograms(request: MemberInstallRequest, con
   const resolver = context.resolveCli ?? resolveAgentCliInLoginShell;
   const recorded = await keptMemberHerdr(request, context, problems);
   herdr = recorded?.state === "kept" ? recorded.program : undefined;
-  const commands = [...recorded === undefined ? ["herdr"] : [], "codex", "claude"];
+  const commands = [...recorded === undefined ? ["herdr"] : [], ...AGENT_COMMANDS];
   for (const command of commands) {
+    if (agentPresent) break;
     if (command === "herdr" && request.herdr !== undefined) {
       if (!isAbsolute(request.herdr) || !(await executable(request.herdr))) problems.push("member-herdr-program-invalid"); else herdr = request.herdr;
     } else {

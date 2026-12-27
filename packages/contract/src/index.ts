@@ -48,6 +48,7 @@ export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-opera
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
   agentKindForPeer,
@@ -56,7 +57,7 @@ export {
   herdrSessionSourceFor,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
-export type { AgentCliPresence, LaunchModels, SupportedAgentKind } from "./agent-kinds.ts";
+export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
 export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,

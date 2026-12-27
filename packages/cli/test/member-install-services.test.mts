@@ -278,7 +278,7 @@ void test("off darwin a member plan reads each service and agent as before and d
     }, false, manager);
     assert.deepEqual({ problems: planned.problems, operations: planned.plans.map(plan => [serviceName(plan.spec.target), plan.operation]), kinds: upgrade.record.agentKinds, inspected, looked },
       { problems: [], operations: [["cairn.herdr", "register"], ["cairn.connector", "register"]], kinds: ["codex"],
-        inspected: ["cairn.herdr", "cairn.connector", "cairn.herdr"], looked: ["claude", "codex", "agy"] });
+        inspected: ["cairn.herdr", "cairn.connector", "cairn.herdr"], looked: ["claude", "codex", "agy", "agy"] });
   } finally {
     await upgrade.member.close();
   }

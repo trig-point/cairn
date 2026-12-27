@@ -222,7 +222,7 @@ for (const present of ["claude", "codex", "neither"]) void test(`Windows host in
   } });
   if (present === "neither") {
     assert.equal(outcome.status, "refused");
-    if (outcome.status === "refused") assert.match(outcome.reason, /Claude Code or Codex is required/u);
+    if (outcome.status === "refused") assert.match(outcome.reason, /Claude Code, Codex or Gemini is required/u);
     assert.deepEqual(await treeBytes(state.root), before);
   } else {
     assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");

@@ -415,7 +415,8 @@ await test("schema rejects missing, malformed, duplicate and secret fields witho
   assert.throws(() => parseSetupAnswers({ ...host, destination: { ...host.destination, browserOrigin: `https://${host.cloudflare!.uplinkHostname}` } }), /Host destination does not match/u);
   assert.equal(parseSetupAnswers({ ...member, destination: { ...member.destination, reviewDataHost: "review-host" } }).destination.reviewDataHost, "review-host");
   assert.throws(() => parseSetupAnswers({ ...member, destination: { ...member.destination, reviewDataHost: "not a node" } }), { message: "Invalid destination node." });
-  const malformed = [null, {}, { ...host, version: 2 }, { ...host, agents: [] }, { ...host, agents: ["codex", "codex"] }, { ...host, token: "dummy-secret" }, { ...host, cloudflare: { ...host.cloudflare, allowedEmail: "bad" } }, { ...host, cloudflare: { ...host.cloudflare, allowedEmail: "test!er@example.test" } }, { ...member, nodeId: "host" }, { ...host, machineName: "" }, { ...host, machineName: "a".repeat(65) }];
+  for (const agents of [["claude"], ["codex", "claude"], ["gemini"], ["claude", "gemini"]]) assert.deepEqual(parseSetupAnswers({ ...member, agents }).agents, agents);
+  const malformed = [null, {}, { ...host, version: 2 }, { ...host, agents: [] }, { ...host, agents: ["codex", "codex"] }, { ...host, agents: ["muse"] }, { ...host, token: "dummy-secret" }, { ...host, cloudflare: { ...host.cloudflare, allowedEmail: "bad" } }, { ...host, cloudflare: { ...host.cloudflare, allowedEmail: "test!er@example.test" } }, { ...member, nodeId: "host" }, { ...host, machineName: "" }, { ...host, machineName: "a".repeat(65) }];
   for (const raw of malformed) assert.throws(() => parseSetupAnswers(raw), (error: Error) => !error.message.includes("dummy-secret"));
   await context.test("Rename refuses an empty or overlong machine name", async renameContext => {
     const { environment } = await fixture(renameContext);

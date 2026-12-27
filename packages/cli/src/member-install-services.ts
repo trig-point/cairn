@@ -1,4 +1,5 @@
 import { join, posix, win32 } from "node:path";
+import { agentCliExecutableFor, SETUP_AGENT_KINDS } from "@cairn/contract";
 import { configSchema, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import { connectorAgentKinds, headlessHerdrServiceSpec, launchdPriorAgents, priorPathLookups, resolveAgentCliInLoginShell, serviceName, verifyDarwinHerdrOwner, windowsTaskAssetHealthy,
@@ -13,7 +14,7 @@ import type { ExternalMemberHerdr, MemberInstallRecord, ResolvedMemberContext } 
 import { socketPath } from "./member-install-record.ts";
 import { readHerdrSocket } from "./herdr-socket.ts";
 import { discoverAntigravity } from "./install-antigravity.ts";
-import { AGENT_KINDS, NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
+import { NO_AGENT_CLI, recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 import { memberConnectorService, memberServiceTarget } from "./member-connector-service.ts";
 import { yoAdapterServiceName } from "./member-yo-adapter.ts";
 import type { SetupAgent } from "./setup-agent-types.ts";
@@ -121,8 +122,8 @@ async function memberAgentKinds(context: ResolvedMemberContext, manager: Service
   }
   const snapshot = await readConnector(context, manager, target, problems);
   if (snapshot === undefined) return "uncertain";
-  const found = (status: "login" | "any") => AGENT_KINDS.filter((kind) => snapshot.kinds.some((entry) => entry.status === "found"
-    && entry.lookup.command === kind && (status === "any" || entry.via === "login")));
+  const found = (status: "login" | "any") => SETUP_AGENT_KINDS.filter((kind) => snapshot.kinds.some((entry) => entry.status === "found"
+    && entry.lookup.command === agentCliExecutableFor(kind) && (status === "any" || entry.via === "login")));
   if (found("any").length === 0) {
     problems.push(NO_AGENT_CLI);
     return undefined;
@@ -147,7 +148,7 @@ async function readConnector(context: AgentReadContext, manager: ServiceManager,
     return undefined;
   }
   const resolveCli = context.resolveCli ?? resolveAgentCliInLoginShell;
-  const login = await Promise.all(AGENT_KINDS.map((kind) => resolveCli(kind)));
+  const login = await Promise.all(SETUP_AGENT_KINDS.map((kind) => resolveCli(agentCliExecutableFor(kind))));
   const kinds = connectorAgentKinds(login, prior, prior === undefined ? [] : priorPathLookups(prior, login));
   for (const kind of kinds) if (kind.status === "unknown") problems.push(`Could not check ${kind.command}: ${kind.detail}`);
   if (kinds.some((kind) => kind.status === "unknown")) return undefined;
@@ -168,7 +169,7 @@ export async function keepingConnectorAgents<Planned extends Readonly<{ spec: Se
 
 // Pane PATHs are CAI-5407's; herdr keeps requiring only what the login shell finds.
 function herdrAgentKinds(discovered: readonly SetupAgent[], record: MemberInstallRecord): Pick<MemberInstallRecord, "agentKinds"> {
-  return discovered.length > 0 ? { agentKinds: [...discovered] } : record;
+  return discovered.some((kind) => kind !== "gemini") ? { agentKinds: [...discovered] } : record;
 }
 
 export async function externalMemberHerdrRunning(config: CairnConfig, manager: ServiceManager, external: ExternalMemberHerdr, tools?: DarwinHerdrVerificationTools): Promise<boolean> {

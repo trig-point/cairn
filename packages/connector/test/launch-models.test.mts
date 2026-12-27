@@ -356,12 +356,12 @@ void test("current emits no unhandled rejection when optional CLIs throw on star
   }
 });
 
-for (const installed of [["claude"], ["codex"]] as const) void test(`presence probes only installed ${installed.join(", ")} and optional Muse and agy`, async () => {
+for (const [installed, probed] of [[["claude"], ["claude", "agy", "muse"]], [["codex"], ["codex", "agy", "muse"]], [["gemini"], ["agy", "muse"]]] as const) void test(`presence probes only installed ${installed.join(", ")} and optional Muse and agy`, async () => {
   const commands: string[] = [];
   const options = Object.assign({ installedAgentKinds: installed }, { platform: "darwin" as const, resolveCli: fixtureAgentResolution,
-    run: (command: string) => { commands.push(basename(command)); return Promise.resolve(command === "muse" || command === "agy" ? { kind: "spawn-error" as const, code: "ENOENT", message: "missing" } : { kind: "exited" as const, code: 0, stdout: "1.2.3" }); } });
+    run: (command: string) => { commands.push(basename(command)); return Promise.resolve(basename(command) === "muse" || basename(command) === "agy" && installed[0] !== "gemini" ? { kind: "spawn-error" as const, code: "ENOENT", message: "missing" } : { kind: "exited" as const, code: 0, stdout: "1.2.3" }); } });
   assert.deepEqual(await probeAgentCliPresence(options), Object.fromEntries(installed.map((kind) => [kind, "present"])));
-  assert.deepEqual(commands.sort(), [...installed, "agy", "muse"].sort());
+  assert.deepEqual(commands.sort(), [...probed].sort());
 });
 
 void test("the connector reports each CLI lookup as present, missing, or unreported on lookup failure", async () => {

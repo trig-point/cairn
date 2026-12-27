@@ -41,6 +41,19 @@ for (const missing of ["claude", "codex"] as const) void test(`host readiness na
   assert.deepEqual(evaluateHostFeed(status, "smoke-host", false, []), { ready: false, reason: `connector agent CLI reported missing: ${missing}` });
 });
 
+for (const { reported, recorded, answer } of [
+  { reported: { gemini: "present" }, recorded: ["gemini"], answer: { ready: true } },
+  { reported: {}, recorded: ["gemini"], answer: { ready: false, reason: "connector did not report recorded agent CLI present: gemini" } },
+  { reported: { claude: "present" }, recorded: ["claude", "gemini"], answer: { ready: true } },
+  { reported: { gemini: "present" }, recorded: ["claude", "gemini"], answer: { ready: false, reason: "connector did not report recorded agent CLI present: claude" } },
+  { reported: { gemini: "present" }, recorded: [], answer: { ready: true } },
+] as const) void test(`readiness with ${recorded.join(" and ") || "nothing"} recorded and ${Object.keys(reported).join(", ") || "nothing"} reported is ${answer.ready ? "ready" : "not ready"}`, () => {
+  const status = parseServerMessage({ type: "agent.feed.status", nodeId: "smoke-host", status: "feed-available",
+    actionCapabilities: SPAWN_ACTION_CAPABILITIES, agentCliPresence: reported });
+  assert.ok(status.type === "agent.feed.status");
+  assert.deepEqual(evaluateHostFeed(status, "smoke-host", true, recorded), answer);
+});
+
 const DOMAIN = ["example", "test"].join(".");
 const readinessOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 async function readinessFixture(body: (inputs: ReadinessInputs) => Promise<void>): Promise<void> {

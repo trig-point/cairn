@@ -1,3 +1,4 @@
+import type { SetupAgent } from "./setup-agent-types.ts";
 import type { ConfigPublicationError, ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { MachineCredential, MemberQualification } from "@cairn/contract/fleet";
 import type { CairnConfig, ModelBalancerId } from "@cairn/contract/config";
@@ -278,7 +279,7 @@ export type RecordedService = {
 };
 export type InstallRecord = {
   version: 1;
-  agentKinds?: readonly ("claude" | "codex")[];
+  agentKinds?: readonly SetupAgent[];
   /** Null records a completed lookup without agy. Older records omit the field. */
   antigravityPaths?: VerifiedAntigravityPaths | null;
   services: Record<string, RecordedService>;

@@ -1,3 +1,4 @@
+import { requiredAgentKinds } from "./installed-agent-commands.ts";
 import type { RunLock, ServiceManager } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff, takeSetupAdmissionWait, waitForAdmissionLock } from "./member-handoff-guard.ts";
 import { chmod, lstat, mkdir, realpath } from "node:fs/promises";
@@ -724,7 +725,7 @@ async function saveConfigCopy(plan: MemberConfigPlan, text: string, context: Res
 
 function warnMissingGatewayKinds(context: ResolvedMemberContext, plan: MemberConfigPlan, gateway: GatewayPass | undefined): void {
   if (gateway?.kind !== "client" && gateway?.kind !== "gateway-machine") return;
-  for (const kind of plan.record.agentKinds ?? []) {
+  for (const kind of requiredAgentKinds(plan.record.agentKinds ?? [])) {
     if (!gateway.balancers.includes(kind)) context.print?.(`Gateway lacks ${kind}; rerun the gateway install with ${kind}.`);
   }
 }

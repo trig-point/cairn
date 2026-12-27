@@ -4,39 +4,41 @@ import { join } from "node:path";
 import WebSocket from "ws";
 import {
   isMissingOperatorEmailHealth, parseServerMessage, PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX,
-  SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
+  SETUP_AGENT_KINDS, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
   SIDECAR_HEALTHZ_PATH, SIDECAR_WEBSOCKET_PATH, SPAWN_ACTION_CAPABILITIES,
   type ServerMessage, type AgentFeedStatusMessage,
 } from "@cairn/contract";
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { CairnConfig } from "@cairn/contract/config";
 import { serviceName, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
+import { requiredAgentKinds } from "./installed-agent-commands.ts";
+import type { SetupAgent } from "./setup-agent-types.ts";
 import { isNotificationService } from "./notification-service.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { unresolvedRelayHostname, type RelayLookup } from "./relay-hostname-readiness.ts";
 
-type RecordedAgentKind = "claude" | "codex";
-
 type FeedStatus = AgentFeedStatusMessage;
 type FeedReadiness = Readonly<{ ready: true }> | Readonly<{ ready: false; reason: string }>;
-export function evaluateHostFeed(status: FeedStatus | undefined, nodeId: string, requireSpawnCapabilities = true, agentKinds: readonly RecordedAgentKind[]): FeedReadiness {
+export function evaluateHostFeed(status: FeedStatus | undefined, nodeId: string, requireSpawnCapabilities = true, agentKinds: readonly SetupAgent[]): FeedReadiness {
   if (status === undefined || status.nodeId !== nodeId) return { ready: false, reason: "host feed unavailable (no host status)" };
   if (status.status !== "feed-available") return { ready: false, reason: `host feed unavailable (${status.status})` };
   const missing = requireSpawnCapabilities ? SPAWN_ACTION_CAPABILITIES.filter((capability) => !status.actionCapabilities?.includes(capability)) : [];
   if (missing.length > 0) return { ready: false, reason: `connector not ready; missing spawn capabilities: ${missing.join(", ")}` };
   if (status.agentCliPresence === undefined) return { ready: false, reason: "connector agentCliPresence unreported for the service account; CLI status is present only, never logged in" };
-  const missingKinds = (["claude", "codex"] as const).filter((kind) => status.agentCliPresence?.[kind] === "missing" || agentKinds.includes(kind) && status.agentCliPresence?.[kind] !== "present");
+  const presence = status.agentCliPresence;
+  const required = requiredAgentKinds(agentKinds);
+  const missingKinds = SETUP_AGENT_KINDS.filter((kind) => kind !== "gemini" && presence[kind] === "missing" || required.includes(kind) && presence[kind] !== "present");
   if (missingKinds.length > 0) return { ready: false, reason: agentKinds.length === 0
     ? `connector agent CLI reported missing: ${missingKinds.join(", ")}`
     : `connector did not report recorded agent CLI present: ${missingKinds.join(", ")}` };
-  return status.agentCliPresence.claude === "present" || status.agentCliPresence.codex === "present"
+  return SETUP_AGENT_KINDS.some((kind) => presence[kind] === "present")
     ? { ready: true } : { ready: false,
-      reason: "Claude Code or Codex is required for the service account; neither CLI is present" };
+      reason: "Claude Code, Codex or Gemini is required for the service account; no CLI is present" };
 }
 
 export type ReadinessInputs = Readonly<{
   config: CairnConfig;
-  agentKinds: readonly RecordedAgentKind[];
+  agentKinds: readonly SetupAgent[];
   manager: ServiceManager;
   services: readonly ServiceSpec[];
   logDirectory: string;

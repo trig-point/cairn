@@ -1367,6 +1367,26 @@ void test("CAI-3088: an install registers and replaces services only while it ho
   });
 });
 
+void test("a macOS host whose only agent is agy installs, and its record stays readable", launchdOnly, async () => sandbox(async fixture => {
+  const tools = join(fixture.root, "agy tools");
+  await mkdir(tools, { mode: 0o700 });
+  await writeFile(join(tools, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  fixture.launchctl.control.proveAntigravity = true;
+  const resolveCli = (command: string) => command === "agy"
+    ? Promise.resolve({ found: true as const, command, directory: tools, executable: join(tools, command) })
+    : ["claude", "codex", "agy-launcher"].includes(command) ? Promise.resolve({ found: false as const, command, absent: true as const, detail: "not installed" })
+      : fixtureCliResolver(command);
+  fixture.launchctl.control.resolveCli = resolveCli;
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli } };
+  for (const install of [request, rerun]) {
+    const outcome = await runInstall(install, context);
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    assert.deepEqual([saved.agentKinds, saved.antigravityPaths], [["gemini"], { binary: join(tools, "agy") }]);
+    assert.match(saved.services[fixture.service("connector")]!.recorded![0]!.text, /<key>CAIRN_INSTALLED_AGENT_KINDS<\/key><string>gemini<\/string>/u);
+  }
+}));
+
 void test("macOS host setup registers one Antigravity pair and refuses a changed approved executable", launchdOnly, async () => sandbox(async fixture => {
   const tools = join(fixture.root, "agy tools");
   await mkdir(tools, { mode: 0o700 });
@@ -1382,7 +1402,7 @@ void test("macOS host setup registers one Antigravity pair and refuses a changed
   } } };
   const outcome = await runInstall(request, context);
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
-  assert.deepEqual(discoveries, ["agy", "agy-launcher"]);
+  assert.deepEqual([...new Set(discoveries)], ["agy", "agy-launcher"]);
   const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
   assert.deepEqual(saved.antigravityPaths, paths);
   for (const name of ["connector", "herdr"].map(fixture.service)) {
