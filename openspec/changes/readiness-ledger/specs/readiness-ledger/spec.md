@@ -21,7 +21,7 @@ When a pull request's review panel ends, `cairn review-panel` SHALL send the run
 
 ### Requirement: The host counts a review's result
 
-The host SHALL count the result for one commit from the stored answers, by one rule with a version. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The result with the recorded decisions SHALL be the one that counts. The host SHALL decide from its own list whether a run was a quick or a full review, or neither; that list SHALL name the smallest set of voting reviewers for each, also for a machine that can't start all of them. A HOLD for a commit SHALL stay until it is answered, also when a later run on the same commit passes. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. The count SHALL say which changed files were read, and at which commit, and SHALL NOT decide whether a review of an earlier commit still holds. A changed file nobody has read SHALL count as not reviewed, unless it is a text, plan or generated file by the host's own list of paths. The board and the daily report SHALL read this count.
+The host SHALL count the result for one commit from the stored answers, by one rule with a version. That rule starts as the one the review scripts use today (`review-weighted-vote.mts`), also for mixed votes and missing reviewers. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The result with the recorded decisions SHALL be the one that counts. The host SHALL decide from its own list whether a run was a quick or a full review, or neither; that list SHALL name the smallest set of voting reviewers for each, also for a machine that can't start all of them. A HOLD for a commit SHALL stay until it is answered, also when a later run on the same commit passes. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. The count SHALL say which changed files were read, and at which commit, and SHALL NOT decide whether a review of an earlier commit still holds. A changed file nobody has read SHALL count as not reviewed, unless it is a text, plan or generated file by the host's own list of paths. The board and the daily report SHALL read this count.
 
 #### Scenario: Every reviewer says HOLD
 
@@ -125,12 +125,17 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 ### Requirement: One answer says whether a commit may merge
 
-For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs, or when a serious finding has no answer, and for nothing else. A finding is serious by the board's own rule, and one that nobody has sorted by that rule counts as unanswered. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.
+For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs with the result "passed", or when a serious finding has no answer, and for nothing else. A finding is serious by the board's own rule: it is critical, or it touches security, keys, money, concurrency or a data migration. One that nobody has sorted by that rule counts as unanswered. The answer SHALL speak only about these three proofs; a draft or a conflict stays GitHub's own to refuse. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.
 
 #### Scenario: A fact cannot be read
 
 - **WHEN** any fact the answer needs cannot be read
 - **THEN** the answer is "waits" and names that fact
+
+#### Scenario: The review is held
+
+- **WHEN** a commit has a stored review of the level it needs and its result is held
+- **THEN** the answer is "waits"
 
 #### Scenario: A read failed for a moment
 
@@ -153,7 +158,7 @@ The ledger SHALL take the review level of the commit (none, quick, full) from th
 
 ### Requirement: Cairn's own app sets the answer as a check
 
-Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. While the ledger only watches, the check SHALL have another name, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
+Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. While the ledger only watches, the check SHALL have another name, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
 
 #### Scenario: A pull request has no ticket
 
@@ -167,7 +172,7 @@ Cairn's own GitHub app SHALL set the answer as one check on the exact commit, fo
 
 ### Requirement: Merges wait while the ledger cannot be read
 
-When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. The merge script SHALL ask the ledger right before it merges, for the exact commit it merges. When the branch's rule on GitHub requires the ledger's check, it SHALL NOT merge without a "may merge". While the host runs, the page SHALL say so in one line.
+When the ledger cannot be read, a repository with the required check SHALL NOT get a green one, no time limit SHALL turn that into a yes, and no older rule SHALL take over. A check that is already green stays on GitHub; the merge script is what stops there. The merge script SHALL ask the ledger right before it merges, for the exact commit it merges. When the branch's rule on GitHub requires the ledger's check, it SHALL NOT merge without a "may merge". While the host runs, the page SHALL say so in one line.
 
 #### Scenario: The host is down
 
@@ -186,12 +191,17 @@ When the ledger cannot be read, a repository with the required check SHALL NOT g
 
 ### Requirement: Only the operator lifts a stop
 
-Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end it. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
+Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end it. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
 
 #### Scenario: A director tries to lift a stop
 
 - **WHEN** a director's session asks the host to lift a stop and the setting does not name it
 - **THEN** the host refuses
+
+#### Scenario: The only stop is lifted
+
+- **WHEN** the operator lifts the only reason a commit waits for
+- **THEN** the check on GitHub turns green, and the page names the operator and the reason
 
 #### Scenario: A commit follows a lifted stop
 

@@ -12,7 +12,7 @@ The operator wants 1.0.0 to wait for it, and wants it "as small as 'really stops
 - One answer to "may this merge?", for one commit. It stops for three things: a required check that isn't green or can't be read, code without the review it needs, and a serious finding nobody has answered.
 - Cairn's own GitHub app sets that answer as a check on the commit of every open pull request. The operator makes the check required, per repository, after a trial. The merge script our agents use asks once more right before it merges.
 - Only the operator lifts a stop, for one pull request at one commit, with a reason. A setting can give one named agent that right for 1, 3, 7 or 14 days.
-- While the ledger can't be read, merges wait.
+- While the ledger can't be read, no commit gets a new yes, and the merge script stops. GitHub's own merge button still works for a commit that already had one; no check on GitHub can take that back.
 
 Two questions are open: what a merge needs after a repaired review, and when the ledger starts to stop work. The tasks that depend on them name them as a wait. Everything else can start.
 
