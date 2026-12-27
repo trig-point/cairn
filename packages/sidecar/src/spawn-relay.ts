@@ -287,12 +287,11 @@ export class SpawnRelay {
     const orchestratorRole = this.#options.director?.record(spawned, director, request.orchestrator === true);
     return orchestratorRole === undefined ? {} : { orchestratorRole };
   }
-  /** A new managed start for a team nobody has is refused here, before anything is created. */
-  private async teamRefusal(request: PromptRelayFrame, host: HostStart | undefined): Promise<SpawnRelayReply | undefined> {
-    if (host !== undefined || !("placement" in request) || request.ticket === undefined || request.resumeSessionId !== undefined) return undefined;
-    const team = request.ticket.slice(0, request.ticket.lastIndexOf("-"));
-    if (!await this.#options.lacksTeam(team)) return undefined;
-    return relayRefusal("lane-team-not-connected", `No connected Linear workspace has the team ${team}`, NOT_DISPATCHED);
+  /** The refusal's words when no connected workspace has the team of a new start's ticket. */
+  private async missingTeam(ticket: string | undefined, resumeSessionId: string | undefined, host: HostStart | undefined): Promise<string | undefined> {
+    if (host !== undefined || ticket === undefined || resumeSessionId !== undefined) return undefined;
+    const team = ticket.slice(0, ticket.lastIndexOf("-"));
+    return await this.#options.lacksTeam(team) ? `No connected Linear workspace has the team ${team}` : undefined;
   }
   private async startAndBrief(source: string, named: PromptRelayFrame, sourceSignal: AbortSignal, host?: HostStart): Promise<SpawnRelayReply> {
     // Taken out first: a retry from another pane is still the same start, and no managed machine is told the pane.
@@ -302,8 +301,6 @@ export class SpawnRelay {
     const director = host !== undefined || senderPane === undefined ? undefined : this.#options.director?.check(source, senderPane);
     const refusal = orchestratorRefusal(request, director);
     if (refusal !== undefined) return relayRefusal("orchestrator-refused", refusal, NOT_DISPATCHED);
-    const noTeam = await this.teamRefusal(request, host);
-    if (noTeam !== undefined) return noTeam;
     const leaseLost = new AbortController();
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
@@ -467,6 +464,7 @@ export class SpawnRelay {
     const message: AgentSpawnManagedMessage = { ...intent, placement, requestId, type: "agent.spawn.managed", parentAgentId: null };
     const target = placement.mode === "explicit" ? placement.nodeId : source;
     let parentNotFound: string | undefined;
+    let teamNotFound: string | undefined;
     let refusalCode: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
       ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
@@ -485,7 +483,10 @@ export class SpawnRelay {
           return typeof approved === "string" ? "unavailable" : approved;
         },
       }),
-    }, undefined, request => {
+    }, undefined, async request => {
+      // Only a start the host does not know gets here: a repeat is answered from its saved record, whatever Linear says.
+      teamNotFound = await this.missingTeam(ticket, resumeSessionId, host);
+      if (teamNotFound !== undefined) throw new ReservationRefused(teamNotFound);
       if (parentName === undefined) return request;
       const parent = this.findNamedParent(source, target, parentName, parentNode);
       if (typeof parent === "string") {
@@ -494,6 +495,7 @@ export class SpawnRelay {
       }
       return { ...request, parentAgentId: parent.message.agentId, parentNodeId: parent.nodeId };
     });
+    if (teamNotFound !== undefined) return relayRefusal("lane-team-not-connected", teamNotFound, NOT_DISPATCHED);
     if (parentNotFound !== undefined) return relayRefusal("parent-not-found", parentNotFound, NOT_DISPATCHED);
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {

@@ -377,7 +377,7 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
-`--ticket` without `--managed` runs the same checks but starts on the `--machine` you name.
+`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name.
 Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
 Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.

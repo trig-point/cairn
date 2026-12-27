@@ -838,26 +838,48 @@ void test("a retry from another pane is the same start, and no machine is told t
   assert.equal(seen[1], seen[0]);
 });
 
-void test("a new managed start for a team no workspace has is refused by name before anything is created", async () => {
-  const { options, calls } = harness();
+void test("a new managed start for a team no workspace has is refused by name before anything is created", async context => {
+  const { options, state } = harness();
+  const reservations = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  context.after(() => reservations.close());
+  const world = spawnHarness("target", { protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  world.capabilities.add("agent.start.attempt");
+  world.offered.add("agent.start.attempt");
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["target"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) } });
+  let gone = true;
   const asked: string[] = [];
-  let started = 0;
-  options.spawn.handleManagedMessage = (message) => { started++; return Promise.resolve({ ...spawned, requestId: message.requestId }); };
-  const relay = new SpawnRelay({ ...options, lacksTeam: team => { asked.push(team); return Promise.resolve(team === "ABC"); } });
+  const relay = new SpawnRelay({ ...options, spawn, readSpawnProfile: published,
+    lacksTeam: team => { asked.push(team); return Promise.resolve(gone); },
+    feed: { ...options.feed, subscribe: listener => { listener({ nodeId: "target", message: state("never", "waiting") }); return () => undefined; } },
+    timeoutSignal: () => AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS) });
   const signal = new AbortController().signal;
   const { nodeId, ...launch } = frame;
   const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
-  const managed = { ...launch, placement, ticket: "ABC-123" };
+  const managed = { ...launch, profile: { identity: approvedProfile }, placement, ticket: "ABC-123" };
   assert.deepEqual(await relay.relay("source", managed, signal),
     { relay: 1, outcome: "refused", code: "lane-team-not-connected", message: "No connected Linear workspace has the team ABC (not dispatched)" });
-  assert.deepEqual([started, calls.length], [0, 0]);
-  await relay.relay("source", { ...managed, ticket: "WAR-1" }, signal);
-  assert.deepEqual([started, asked], [1, ["ABC", "WAR"]]);
+  assert.deepEqual(world.dispatcher.actions, []);
+
+  gone = false;
+  const offered = await relay.relay("source", managed, signal);
+  assert.ok(offered.outcome === "placement" && offered.offer, JSON.stringify(offered));
+  world.dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "daemon-unavailable" } });
+  await relay.relay("source", { ...managed, placement: { ...placement, confirmation: offered.offer } }, signal);
+  assert.ok(world.dispatcher.actions.includes("agent.start"), JSON.stringify(world.dispatcher.actions));
+  gone = true;
+  asked.length = 0;
+  assert.partialDeepStrictEqual(await relay.relay("source", managed, signal), { outcome: "placement", status: "replay" });
   // A resume, a start without --managed and the host's own start are not checked.
-  await relay.relay("source", { ...managed, resumeSessionId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" }, signal);
-  await relay.relay("source", { ...frame, ticket: "ABC-123" }, signal);
-  await relay.relayForHost("source", managed, {} as never, signal);
-  assert.deepEqual(asked, ["ABC", "WAR"]);
+  await relay.relay("source", { ...managed, requestId: "resume", resumeSessionId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", profile: undefined,
+    placement: { ...placement, startId: "1d64dda8-17ab-4b62-85d7-726fb7ad7261" } }, signal);
+  await relay.relay("source", { ...frame, requestId: "unmanaged", ticket: "ABC-123" }, signal);
+  await relay.relayForHost("source", { ...managed, requestId: "host", placement: { ...placement, startId: "2d64dda8-17ab-4b62-85d7-726fb7ad7261" } },
+    {} as never, signal);
+  assert.deepEqual(asked, []);
 });
 
 void test("a Muse relay start carrying an expected route refuses before creating a workspace", async () => {

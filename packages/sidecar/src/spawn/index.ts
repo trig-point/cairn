@@ -883,7 +883,7 @@ export class SpawnHandler {
     request: AgentSpawnManagedMessage,
     requester: SpawnRequester,
     progress?: SpawnProgress,
-    prepare?: (message: AgentSpawnManagedMessage) => AgentSpawnManagedMessage,
+    prepare?: (message: AgentSpawnManagedMessage) => AgentSpawnManagedMessage | Promise<AgentSpawnManagedMessage>,
     browserOutcome = false,
     onRefusal?: (code: ErrorMessage["code"]) => void,
   ): Promise<ServerMessage> {
@@ -923,7 +923,7 @@ export class SpawnHandler {
       if (claim !== undefined && "replay" in claim) return await replay(claim);
       hold = claim;
       pool.requirePlacementPolicy(placement.mode);
-      const selected = prepare?.(request) ?? request;
+      const selected = prepare === undefined ? request : await prepare(request);
       const workspace = placementWorkspace(selected);
       if (workspace === undefined) return response("reusable", { message: "Choose an explicit machine" });
       const eligible = await this.preparePlacement({ ...selected, workingDirectory: workspace }, requester, placementPort);

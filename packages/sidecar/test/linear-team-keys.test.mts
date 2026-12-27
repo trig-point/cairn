@@ -41,6 +41,11 @@ void test("a team is ruled out only when a second read of every connection, in t
     if (again === hangs) limit.abort();
     assert.equal(await answer, expected, label);
   }
+  const keys = new LinearTeamKeys(() => {});
+  await keys.read("first", reads("OLD"), shutdown);
+  await keys.read("second", reads("WEB"), shutdown);
+  assert.equal(await keys.lacks("ABC", [["first", reads("OLD")], ["second", fails]], shutdown, new AbortController().signal), false,
+    "one of two second reads failed");
 });
 
 void test("a team is not ruled out, and Linear is not asked, when it is held, a connection was never read, or none is connected", async () => {

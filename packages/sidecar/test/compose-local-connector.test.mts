@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -1940,7 +1941,15 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
   await assertRelayedParent("untrusted");
 });
 
-async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted", savedEffort?: "low"): Promise<void> {
+void test("the composed sidecar refuses a managed start for a team its Linear workspace lacks", async context => {
+  const reply = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } }));
+  context.mock.method(globalThis, "fetch", (_url: unknown, init?: RequestInit) => reply(String(init?.body).includes("query WorkspaceTeams")
+    ? { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } }
+    : { data: null, errors: [{ message: "not served here" }] }));
+  await assertRelayedParent("no-team");
+});
+
+async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unmanaged" | "untrusted" | "no-team", savedEffort?: "low"): Promise<void> {
   await withLocalWorld(async world => {
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
@@ -1991,9 +2000,12 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
       const rows = mode === "remote" ? [world.localRow, world.remoteRow, { nodeId: sourceNode, credentialPath: sourceCredential },
         { nodeId: "relay-away", credentialPath: awayCredential }] : [world.localRow];
       const base = world.configWith(rows);
+      const tokenPath = join(world.root, "linear.key");
+      await writeFile(tokenPath, "lin_api_fixture", { mode: 0o600 });
+      const linear = { connections: { work: { tokenPath, workspace: "work", reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 } } };
       const sidecar = await composeSidecar(world, { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath },
         daemon: { ...base.daemon, session: "compose" }, paths: { ...base.paths, spawnRoot: world.root },
-        sidecar: { ...base.sidecar, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
+        sidecar: { ...base.sidecar, ...(mode === "no-team" ? { linear } : {}), fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 4 } } },
       }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message),
         ...(clock === undefined ? {} : { fenceReadinessTimer: clock.timer }) });
       register(() => sidecar.close());
@@ -2041,6 +2053,21 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
             await waitForCondition(() => bodies().length > 0, "the start-up ask");
             assert.deepEqual(bodies(), ["Asking to trust its folder. Brief not delivered"]);
           } finally { asks.close(); }
+          return;
+        }
+        if (mode === "no-team") {
+          const { resumeSessionId, model, ...fresh } = launch;
+          void resumeSessionId; void model;
+          // Until the first team read lands the start goes on to an offer, which creates nothing.
+          const refused = async () => {
+            for (;;) {
+              const answer = await send({ ...fresh, ticket: "ABC-1", placement: { mode: "explicit", version: "1", startId: randomUUID(), nodeId: LOCAL_NODE_ID } });
+              if (answer.outcome === "refused" && answer.code === "lane-team-not-connected") return answer;
+              await new Promise(resolve => setImmediate(resolve));
+            }
+          };
+          assert.partialDeepStrictEqual(await withTestDeadline(refused(), "the team refusal"), { message: "No connected Linear workspace has the team ABC (not dispatched)" });
+          assert.equal(daemon.requestsFor("workspace.create").length, 0);
           return;
         }
         if (mode === "unmanaged") {
