@@ -17,11 +17,12 @@ function parentText(agent: AgentRow, machineNames?: ReadonlyMap<string, string>)
   return reference.node === agent.machine ? referenced : `${referenced} (${machineLabel(reference.node, machineNames)})`;
 }
 
+/** Where an agent stands, beside its role's symbol: empty when the symbol says it all. */
 export function lineageLabel(agent: AgentRow, machineNames?: ReadonlyMap<string, string>): string {
-  if (agent.role === "director") return "director";
+  if (agent.role === "director") return "";
   const parent = parentText(agent, machineNames);
   if (parent !== null) {
     return `under ${parent}`;
   }
-  return agent.role === "orchestrator" ? "orchestrator" : "no orchestrator";
+  return agent.role === "orchestrator" ? "" : "no orchestrator";
 }
