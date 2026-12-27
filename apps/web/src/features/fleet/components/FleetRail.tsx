@@ -36,6 +36,7 @@ import {
 import { useFleetUiStore } from "../state/useFleetUiStore.ts";
 import type { RailGroupsControls } from "../state/useRailGroups.ts";
 import { GroupBox, GroupLanes } from "./GroupBox.tsx";
+import { GroupHeader } from "./GroupHeader.tsx";
 import { RailGroupNameField } from "./RailGroupNameField.tsx";
 import { RailNamedGroup } from "./RailNamedGroup.tsx";
 import { railDragSourceProps, railOrderItems, RailUnitList, shownMemberIds, useRailDrag } from "./railUnitOrder.tsx";
@@ -59,7 +60,6 @@ import type {
   FleetRailProps,
   MachineFeed,
 } from "../types.js";
-import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
 import { paidKeyText } from "../../../shared/ui/PaidKeyMark.tsx";
 import type { RailRowMenuItem } from "./RailRowMenu.tsx";
 import "./FleetRail.css";
@@ -614,24 +614,11 @@ function renderGroup(
       key={group.id}
       label={group.orchestrator === null ? NO_ORCHESTRATOR_LABEL : groupHeaderName(group.orchestrator)}
     >
-      <div className="fleet-rail__group-header">
+      <GroupHeader toggle={hasGroupToggle ? {
+        expanded: isExpanded, controls: groupDomId, label: orchestrator.name, onToggle: () => onGroupToggle?.(expansionId, !isExpanded),
+      } : null}>
         {renderGroupRow(group, isExpanded, groupDomId, expansionId, onGroupToggle, context, topLevel)}
-        {hasGroupToggle ? (
-          <button
-            aria-controls={groupDomId}
-            aria-expanded={isExpanded}
-            aria-label={`${isExpanded ? "collapse" : "expand"} ${orchestrator.name}`}
-            {...{ [TOUCH_EXEMPT_ATTRIBUTE]: FLEET_RAIL_TOUCH_EXEMPT_REASON }}
-            className="fleet-rail__group-toggle"
-            type="button"
-            onClick={() => onGroupToggle?.(expansionId, !isExpanded)}
-          >
-            <span aria-hidden="true" className="fleet-rail__group-disclosure">
-              {isExpanded ? "⌄" : "›"}
-            </span>
-          </button>
-        ) : null}
-      </div>
+      </GroupHeader>
       {isExpanded && !emptyDirector ? (
         <GroupLanes className={orchestrator === null ? "fleet-rail__lane-tree fleet-rail__lane-tree--unparented" : "fleet-rail__lane-tree"} id={groupDomId}>
           {childGroups.map((child) => renderGroup(child, expandedGroupIds, onGroupToggle, context, false))}
