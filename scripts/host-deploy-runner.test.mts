@@ -734,6 +734,28 @@ void test("a run that has too little time left refuses before it stops anything,
   }
 });
 
+void test("a run whose time runs out while it reads the host refuses with every task still running", async (context) => {
+  const started = Date.now();
+  let now = started;
+  context.mock.method(Date, "now", () => now);
+  const { paths, steps, releaseDir, neighbour } = harness(context, goAt("run"));
+  const [configPath, recordPath, releases] = ["config.json", "install.json", "releases"].map((name) => join(paths.root, name)) as [string, string, string];
+  for (const path of [configPath, recordPath]) writeFileSync(path, "{}");
+  mkdirSync(releases);
+  symlinkSync(neighbour, join(releases, "current"), process.platform === "win32" ? "junction" : "dir");
+  const { preflight } = steps, fake = fakeIo();
+  steps.preflight = async (run) => ({ ...await preflight(run), configPath });
+  wire(steps, releaseDir, { ...fake.io, releasePaths: { releases, recordPath }, powershell: (script, env, timeout) => {
+    if (env.CAIRN_RUNNER_EXPORT === undefined) return fake.io.powershell(script, env, timeout);
+    now = started + 14 * 60_000 - runner.SWITCH_MS - runner.CANARY_ROLLBACK_RESERVE_MS + 1000;
+    return Promise.resolve({ definitions: Object.fromEntries(env.CAIRN_RUNNER_EXPORT.split(",").map((task) => [task, Buffer.from("<Task />").toString("base64")])) });
+  } });
+  assert.equal(await runGo(paths, steps), 2);
+  const receipt = receiptOf(paths);
+  assert.deepEqual([receipt.outcome, receipt.reason, fake.events, existsSync(releaseDir)], ["REFUSED", "not enough time left to switch: 479 s of 480 s", [], false]);
+  assert.equal(stepsIn(paths.receipts.run).includes("stop-tasks"), false);
+});
+
 void test("the unpacked release is removed on a refusal before the crossing and kept after it", async (context) => {
   const busy = { managedHerdr: "herdr", configPath: "", rollbackDir: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve(["agent darkroom on w01:p1 is working"]) };
   const cases: [string, Partial<Steps>, number, boolean][] = [
@@ -1710,6 +1732,7 @@ void test("a first answer may be slow, and one that is no use is refused with wh
     ["no text", { "target --version": { ...version, stdout: "" } }, "target --version: reports nothing, not the target sha", all.slice(0, 1)],
     ["no help in what is left of the window", { "target --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
     ["no help from the rollback in time", { "rollback --help": { ...help, seconds: 261 } }, `rollback install check: rollback --help: ${late}`, all],
+    ["neither help in time", { "target --help": { ...help, seconds: 261 }, "rollback --help": { ...help, seconds: 261 } }, `target --help: ${late}`, all],
     ["the rollback's help crashes", { "rollback --help": crash }, `rollback install check: rollback --help: ${crashed}`, all],
   ];
   for (const [name, changed, refused, asked] of cases) {
@@ -1748,7 +1771,7 @@ void test("a first answer may be slow, and one that is no use is refused with wh
     assert.deepEqual(answers.map((answer) => answer.asked).sort(), [...asked].sort(), name);
     const slowest = changed["target --version"]?.seconds ?? version.seconds;
     assert.equal(answers[0]?.seconds, Math.min(slowest, 300), name);
-    if (asked === all) assert.equal(receipt.selfRollback, changed["rollback --help"] === undefined ? name === "slow and good" ? "available" : undefined : `unavailable: ${refused!.replace("rollback install check: ", "")}`, name);
+    if (asked === all) assert.equal(receipt.selfRollback, changed["rollback --help"] === undefined ? "available" : `unavailable: rollback --help: ${changed["rollback --help"] === crash ? crashed : late}`, name);
   }
 });
 

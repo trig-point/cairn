@@ -1017,10 +1017,10 @@ export async function unpack(run: Run, { archiveBytes, rollbackDir, managedHerdr
     const rollbackBin = join(rollbackDir, "packages", "cli", "dist", "bin.js");
     const [{ reply: help, problem: helpless }, rollbackHelp] = await Promise.all([
       ask("target --help", bin, "--help", releaseDir), ask("rollback --help", rollbackBin, "--help", rollbackDir)]);
+    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp) ?? "available";
     const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
     if (problem !== undefined) throw new Refused(problem);
     if (!installCheckListed(help)) throw new Refused("target installer does not take --check");
-    receipt.selfRollback = selfRollbackProblem(go, rollbackDir, rollbackHelp) ?? "available";
     await checkReleaseInstalls(run, managedHerdr, { bin, cwd: releaseDir }, { bin: rollbackBin, cwd: rollbackDir }, rollbackHelp, io.runChild);
     return staging === undefined ? { releaseDir, bin } : { releaseDir, bin, staging };
   } catch (error) {
@@ -1232,6 +1232,8 @@ export async function saveStores({ go, paths, digest, receipt, left, step }: Run
     } catch (error) { return message(error); }
   };
   const folder = join(paths.owned, `${digest}.stores`);
+  // The fingerprint may take its whole time. Outside the try, because no task has stopped yet.
+  requireTimeToSwitch({ left, receipt });
   try {
     step("stop-tasks");
     await stopCairnTasks(io, cairnTasks(go), left(90_000));
@@ -1347,7 +1349,7 @@ async function readSnapshot(read: Checked["readHerdr"], left?: Run["left"], incl
 }
 
 /** After this the tasks stop, and a run that is out of time could neither finish nor go back. */
-function requireTimeToSwitch({ left, receipt }: Run): void {
+function requireTimeToSwitch({ left, receipt }: Pick<Run, "left" | "receipt">): void {
   const remaining = left(RUN_DEADLINE_MS), needed = SWITCH_MS + CANARY_ROLLBACK_RESERVE_MS;
   const seconds = Math.floor(remaining / 1000);
   receipt.secondsLeftToSwitch = seconds;
