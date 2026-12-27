@@ -176,6 +176,7 @@ export { MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLin
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
+export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
 export { machineUpdateOutcome, type MachineUpdateRun } from "./machine-update.ts";

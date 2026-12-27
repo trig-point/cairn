@@ -1420,6 +1420,9 @@ export const sessionKeysSchema = zod.object({
   "clearLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes"),
   }).strip().optional(),
+  "cancelWaiting": zod.object({
+    "sendIds": zod.array(zod.string()).max(32),
+  }).strip().optional(),
   "takeover": zod.boolean().optional(),
 }).strip();
 export const occurrenceKeysSchema = zod.object({
@@ -2933,6 +2936,7 @@ export const transcriptPageSchema = zod.object({
   }).strict()])),
   "cursor": zod.string().min(1),
   "reachedEnd": zod.boolean(),
+  "waiting": zod.array(zod.string()).max(32).optional(),
 }).strip();
 export const transcriptItemChunkSchema = zod.object({
   "type": zod.literal("transcript.item.chunk"),
@@ -3045,6 +3049,7 @@ const keysAcceptedValidator = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1),
   "deliveryNote": zod.string().min(1).optional(),
+  "cancel": zod.enum(["canceled", "partly", "already-received", "refused", "unknown"]).optional(),
   "inputLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),

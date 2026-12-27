@@ -1479,6 +1479,9 @@ export type SessionKeysMessage = {
   clearLine?: {
     rows: Array<string>;
   } | undefined;
+  cancelWaiting?: {
+    sendIds: Array<string>;
+  } | undefined;
   takeover?: boolean | undefined;
 };
 
@@ -2675,6 +2678,7 @@ export type TranscriptPageMessage = {
   })>;
   cursor: string;
   reachedEnd: boolean;
+  waiting?: Array<string> | undefined;
 };
 
 export type TranscriptItemChunkMessage = {
@@ -2775,6 +2779,7 @@ export type KeysAcceptedMessage = {
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  cancel?: "canceled" | "partly" | "already-received" | "refused" | "unknown" | undefined;
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;
@@ -2785,6 +2790,7 @@ export type KeysAcceptedMessage = {
   requestId: string;
   nodeId: string;
   deliveryNote?: string | undefined;
+  cancel?: "canceled" | "partly" | "already-received" | "refused" | "unknown" | undefined;
   inputLine?: {
     rows?: Array<string> | undefined;
     tooLong?: true | undefined;

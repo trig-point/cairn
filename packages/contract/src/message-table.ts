@@ -57,6 +57,14 @@ const inputLineRowsField = {
   kind: "array", maxItems: MAX_INPUT_LINE_ROWS, maxJsonBytes: MAX_INPUT_LINE_JSON_BYTES, items: { kind: "string" },
 } as const;
 
+/** The most waiting messages one Cancel takes back. */
+export const MAX_WAITING_SENDS = 32;
+/** "canceled" only when the agent's record names every send; "partly" when it took back something else too. */
+export const CANCEL_OUTCOMES = ["canceled", "partly", "already-received", "refused", "unknown"] as const;
+export type CancelOutcome = (typeof CANCEL_OUTCOMES)[number];
+
+const waitingSendIdsField = { kind: "array", maxItems: MAX_WAITING_SENDS, items: { kind: "string" } } as const;
+
 const slashCommandListField = {
   kind: "array",
   maxItems: MAX_SLASH_COMMANDS,
@@ -2162,6 +2170,8 @@ export const wireMessageTable = {
       guardedStop: { kind: "boolean", optional: true },
       // The operator's Clear line: the rows of the input line he was shown.
       clearLine: { kind: "object", optional: true, fields: { rows: inputLineRowsField } },
+      // The operator's Cancel: the sends he was told are waiting, all of them.
+      cancelWaiting: { kind: "object", optional: true, fields: { sendIds: waitingSendIdsField } },
       // The operator's own input (browser protocol 31): the sidecar moves the agent to this
       // connection if another holds it, then delivers. Absent marks a terminal's reply (CAI-2454).
       takeover: { kind: "boolean", optional: true },
@@ -3258,6 +3268,8 @@ export const wireMessageTable = {
       items: { kind: "array", items: transcriptItemField },
       cursor: nonEmptyStringField,
       reachedEnd: { kind: "boolean" },
+      // Only for a live operator, and only when everything waiting at the agent is his own sends.
+      waiting: { ...waitingSendIdsField, optional: true },
     },
   },
   // A chunk never splits a character, so its text decodes on its own; nextOffset is where the next
@@ -3361,6 +3373,8 @@ export const wireMessageTable = {
       requestId: requestIdField,
       nodeId: nodeIdField,
       deliveryNote: { kind: "string", minLength: 1, optional: true },
+      // Answers a cancelWaiting request.
+      cancel: { kind: "enum", values: CANCEL_OUTCOMES, optional: true },
       // Answers a clearLine request: the rows that stand in the input line now.
       inputLine: {
         kind: "object", optional: true,
