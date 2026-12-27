@@ -7,8 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SETUP_CLOUDFLARE_API, SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config.ts";
-import { BOOTSTRAP_URL_FILE_NAME } from "../packages/contract/src/config-values.ts";
-import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/release-build.ts";
+import { BOOTSTRAP_URL_FILE_NAME, BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
 import { HOST_INSTALL_BUILT_FILES } from "../packages/contract/src/install-config.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { TAG_PREFIX, archiveName, bootstrapName, bootstrapKeys, bootstrapDownloads, bootstrapUrl, checksumLine, publicKeys } from "./archive-names.mts";
@@ -16,6 +15,7 @@ import { stageBootstrap } from "./archive-bootstrap.mts";
 import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts";
 import { isMainModule } from "./main-module.mts";
 import { COMPARISONS, pageStep, type Comparison, type PageStep } from "./build-release-rules.mts";
+import { provenCommits } from "./release-builds.mts";
 
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const WEB_REVISION_PATH = `apps/web/dist/${SOURCE_REVISION_FILE_NAME}`;
@@ -89,9 +89,9 @@ export function publishStep(archive: boolean, checksum: boolean, archiveMatchesL
   return archiveMatchesLocal ? "upload checksum" : "archive differs";
 }
 
-/** Public builds to delete under the shared rule; no build the page shows or records is ever one of them. */
-export function publicBuildsToDelete(builds: readonly Build[], pageBuilds: readonly string[], keep = KEEP_NEWEST, now = Date.now()): string[] {
-  return buildsToDelete(builds, new Set(pageBuilds), keep, now);
+/** Public builds to delete under the shared rule; no build the page shows or records, and no kept proven build, is ever one of them. */
+export function publicBuildsToDelete(builds: readonly Build[], held: readonly string[], keep = KEEP_NEWEST, now = Date.now()): string[] {
+  return buildsToDelete(builds, new Set(held), keep, now);
 }
 
 /** Main's commits, newest first, read page by page until `build` appears or history ends. */
@@ -182,6 +182,9 @@ export function stampBuildCapabilities(stage: string, commit: string, count: num
     import { supportsRevocationStateVersion } from "@cairn/contract/fleet-revocation";
     import { PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX } from "@cairn/contract/protocol";
     import { CONNECTOR_PROTOCOL_VERSION_MIN, CONNECTOR_PROTOCOL_VERSION } from "@cairn/contract/fleet";
+    import { readFileSync } from "node:fs";
+    import { MANAGED_HERDR_RELEASE } from "./packages/host-service/dist/windows-path.js";
+    import { REVIEW_HISTORY_REVISION } from "./packages/review-store/dist/schema.js";
     import { SCHEMA_VERSION } from "./packages/sidecar/dist/tracked-work-store.js";
     import { sidecarReadsRevocationStateVersion } from "./packages/sidecar/dist/connector-uplink/revocation-store.js";
     process.stdout.write(JSON.stringify({
@@ -191,6 +194,9 @@ export function stampBuildCapabilities(stage: string, commit: string, count: num
       browserProtocol: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
       connectorProtocol: { min: CONNECTOR_PROTOCOL_VERSION_MIN, max: CONNECTOR_PROTOCOL_VERSION },
       trackedWorkStoreVersion: SCHEMA_VERSION,
+      node: readFileSync(".nvmrc", "utf8").trim(),
+      herdr: MANAGED_HERDR_RELEASE,
+      reviewHistorySchema: Number(REVIEW_HISTORY_REVISION),
       commitCount: process.argv[2] === undefined ? undefined : Number(process.argv[2]),
     }));
   `, commit, ...(count === undefined ? [] : [String(count)])], stage);
@@ -373,7 +379,7 @@ export async function publishPublic(commit: string, directory: string, host: str
 }
 
 /** Deletes this publisher's public builds outside the retention rule, checksum first so a half-pruned build reads as unpublished. */
-export async function prunePublic(pageBuilds: readonly string[], keep = KEEP_NEWEST, now = Date.now()): Promise<string[]> {
+export async function prunePublic(held: readonly string[], keep = KEEP_NEWEST, now = Date.now()): Promise<string[]> {
   const { s3, client } = await bucketClient();
   const objects: { key: string; modified: string }[] = [];
   let token: string | undefined;
@@ -387,7 +393,7 @@ export async function prunePublic(pageBuilds: readonly string[], keep = KEEP_NEW
     token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
   } while (token !== undefined);
   const builds = publicBuilds(objects);
-  const doomed = publicBuildsToDelete(builds, pageBuilds, keep, now);
+  const doomed = publicBuildsToDelete(builds, held, keep, now);
   for (const commit of doomed) {
     for (const key of publicBuildKeys(commit)) {
       await client.send(new s3.DeleteObjectCommand({ Bucket: BUCKET, Key: key })).catch((error: unknown) => {
@@ -593,7 +599,9 @@ async function deployPageCommand(options: ReadonlyMap<string, string>): Promise<
   const releaseTag = options.get("release-tag");
   const { step, shown } = await deployPage(options.get("commit")!, options.get("repo")!, host, pageHost, readbackNonce(), releaseTag === undefined ? {} : { releaseTag });
   process.stdout.write(step === "deploy" ? `page deployed: https://${pageHost}/\n` : `page not deployed: build is ${step}\n`);
-  if (releaseTag === undefined) await prunePublic(shown);
+  if (releaseTag !== undefined) return;
+  const proven = await provenCommits({ repository: options.get("repo")!, token: requiredEnvironment("GH_TOKEN"), api: process.env.GITHUB_API_URL });
+  await prunePublic([...shown, ...proven]);
 }
 
 async function main(argumentList: readonly string[]): Promise<void> {

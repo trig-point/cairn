@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { BOOTSTRAP_URL_FILE_NAME, SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
+import { BOOTSTRAP_URL_FILE_NAME, BUILD_CAPABILITIES_FILE, SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
 import {
   RELEASE_BUILD_UNKNOWN,
   RELEASE_BUILD_UNREADABLE,
@@ -11,8 +11,6 @@ const WORKSPACE_ROOT_MARKER = "pnpm-workspace.yaml";
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 // The address goes into shell commands as it stands, so it holds no character a shell reads.
 const BUNDLE_URL = /^https:\/\/[A-Za-z0-9._~:/-]+\.tar\.gz$/u;
-
-export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
 
 export function releaseReadsRegistryV2(root: string, scope: "relay" | "host"): boolean {
   try {

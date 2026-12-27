@@ -6,6 +6,7 @@ export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 /** Beside SOURCE_SHA.txt in a release: the address its installer bundle is downloaded from. */
 export const BOOTSTRAP_URL_FILE_NAME = "BOOTSTRAP_URL.txt";
+export const BUILD_CAPABILITIES_FILE = "BUILD_CAPABILITIES.json";
 export const BOOTSTRAP_DEFER_LAUNCHER = "CAIRN_BOOTSTRAP_DEFER_LAUNCHER";
 export const BOOTSTRAP_LAUNCHER_CAPABILITY = "cairn-bootstrap-deferred-launcher-v1";
 export const CONFIRM_SAVED_ANSWERS_OPTION = "confirm-saved-answers";
