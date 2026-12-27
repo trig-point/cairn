@@ -151,6 +151,8 @@ void test("a round passes only when more than half of the voting seats gave a ve
     { name: "one verdict, one silent seat, one absent seat", voting: [ship, silent, null], status: "failed", verdicts: 1 },
     { name: "just over half gave a verdict", voting: [ship, hold, silent], status: "passed", verdicts: 2 },
     { name: "only a seat without a vote gave a verdict", voting: [silent, silent], observer: ship, status: "failed", verdicts: 0 },
+    { name: "one verdict and one absent seat", voting: [ship, null], status: "failed", verdicts: 1 },
+    { name: "enough verdicts beside a silent seat without a vote", voting: [ship, hold, silent], observer: silent, status: "passed", verdicts: 2 },
   ] as const;
   for (const row of rows) {
     const texts: readonly (string | null)[] = "observer" in row ? [...row.voting, row.observer] : row.voting;
