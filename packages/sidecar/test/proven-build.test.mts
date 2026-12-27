@@ -14,7 +14,7 @@ const ARCHIVE = "a".repeat(64), BOOTSTRAP = "b".repeat(64);
 const EXTENSION = [".tar", "gz"].join(".");
 const URL = `${GITHUB_WEB_ORIGIN}/owner/repo/releases/download/builds/cairn-bootstrap-${OLDER}${EXTENSION}`;
 
-type Published = Readonly<{ commit: string; count?: number; uploader?: string; digest?: string; named?: string; text?: string; archive?: string }>;
+type Published = Readonly<{ commit: string; count?: number; uploader?: string; digest?: string; named?: string; text?: string; archive?: string; lost?: string }>;
 
 const proofText = ({ commit, count, named, archive = ARCHIVE }: Published) => JSON.stringify({
   schemaVersion: 1, commit: named ?? commit, commitCount: count, archiveSha256: archive, bootstrapSha256: BOOTSTRAP,
@@ -32,10 +32,11 @@ function world(context: TestContext) {
   const file = (name: string, digest: string, uploader = "github-actions[bot]") =>
     ({ id: 1, name, digest: `sha256:${digest}`, state: "uploaded", created_at: "2026-12-27T00:00:00Z", uploader: { login: uploader } });
   const assets = () => state.builds.flatMap(build => {
-    const { commit, count, uploader, digest, text = proofText(build) } = build;
+    const { commit, count, uploader, digest, text = proofText(build), lost } = build;
     const files = [`cairn-${commit}${EXTENSION}`, `cairn-${commit}${EXTENSION}.sha256`].map(name => file(name, ARCHIVE))
       .concat([`cairn-bootstrap-${commit}${EXTENSION}`, `cairn-bootstrap-${commit}${EXTENSION}.sha256`].map(name => file(name, BOOTSTRAP)));
-    return count === undefined ? files : [...files, file(`cairn-${commit}.proof.json`, digest ?? createHash("sha256").update(text).digest("hex"), uploader)];
+    const kept = files.filter(({ name }) => lost === undefined || !name.endsWith(lost));
+    return count === undefined ? kept : [...kept, file(`cairn-${commit}.proof.json`, digest ?? createHash("sha256").update(text).digest("hex"), uploader)];
   });
   const answer = (url: string, init: RequestInit) => {
     const headers = init.headers as Record<string, string>;
@@ -75,6 +76,7 @@ void test("a damaged proof is logged and never offered", async (context) => {
     ["another build's name inside", { named: OLDER }, 1],
     ["another archive's checksum", { archive: "c".repeat(64) }, 1],
     ["not JSON", { text: "<html>" }, 1],
+    ["a build with a file gone", { lost: `${EXTENSION}.sha256` }, 1],
   ];
   for (const [label, damage, logged] of cases) {
     const { state, open, diagnostics } = world(context);

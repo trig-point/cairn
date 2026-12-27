@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { buildProofCommit, parseBuildProof, type BuildProof } from "@cairn/contract/build-proof";
 import { BUILDS_TAG, BUILD_UPLOADER, GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "@cairn/contract/proven-build";
+import { absentBuildFiles, checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "@cairn/contract/proven-build";
 
 const CHECK_EVERY_MS = 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -93,7 +93,15 @@ export class ProvenBuilds {
     const proofs: Kept[] = [];
     let complete = true;
     for (const file of uploaded) {
-      if (buildProofCommit(file.name) === undefined || isOrphanProof(file, uploaded)) continue;
+      const commit = buildProofCommit(file.name);
+      if (commit === undefined || isOrphanProof(file, files)) continue;
+      // A build is offered only with all four of its files, each from the build job.
+      const absent = absentBuildFiles(uploaded, commit);
+      if (absent.length > 0) {
+        complete = false;
+        this.#options.onDiagnostic(`${file.name} has no ${absent.join(", ")}`);
+        continue;
+      }
       const known = this.#saved.proofs.find(kept => kept.digest === file.digest);
       let text: string, digest: string;
       try {

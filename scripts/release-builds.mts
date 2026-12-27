@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { buildProofCommit, buildProofName, type BuildProof } from "../packages/contract/src/build-proof.ts";
 import { GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
-import { buildFileNames, checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "../packages/contract/src/proven-build.ts";
+import { absentBuildFiles, buildFileNames, checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "../packages/contract/src/proven-build.ts";
 import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { isMainModule } from "./main-module.mts";
@@ -207,8 +207,10 @@ export async function publishBuild(github: GitHub, commit: string, directory?: s
 
 /** A build's archive as the public downloads it, checked against GitHub's digest. */
 export async function downloadBuildArchive(github: GitHub, files: readonly ReleaseFile[], commit: string): Promise<Buffer> {
-  const name = archiveName(commit), bytes = await downloadPublic(github, name);
-  if (files.find(file => file.name === name)?.digest !== sha256(bytes)) throw new Error(`Public download of ${name} does not match GitHub's digest`);
+  const name = archiveName(commit), listed = files.find(file => file.name === name);
+  if (listed === undefined) throw new Error(`Cannot read ${name}: not in the list of release ${BUILDS_TAG}`);
+  const bytes = await downloadPublic(github, name);
+  if (listed.digest !== sha256(bytes)) throw new Error(`Cannot read ${name}: the public bytes differ from GitHub's digest`);
   return bytes;
 }
 
@@ -222,19 +224,21 @@ export async function readPushRuns(github: GitHub, workflow: string, commit: str
   return runs.filter(run => run.path === `.github/workflows/${workflow}` && run.event === "push" && run.head_branch === "main" && run.head_sha === commit);
 }
 
-export type ProvenBuild = Readonly<{ commit: string; built: number; proof: BuildProof; file: ReleaseFile }>;
+export type ProvenBuild = Readonly<{ commit: string; proof: BuildProof; file: ReleaseFile }>;
 
-/** Every proof the workflow uploaded for a build that is still there, newest build first. One that cannot be read or does not fit its build throws. */
+/** Every proof the workflow uploaded for a build that is still there, newest build on main first, whenever it was uploaded. One that cannot be read or does not fit its build throws. */
 export async function readProofs(github: GitHub, files: readonly ReleaseFile[]): Promise<ProvenBuild[]> {
   const uploaded = uploadedBy(files, github.author ?? WORKFLOW_AUTHOR);
   const proven: ProvenBuild[] = [];
   for (const file of uploaded) {
     const commit = buildProofCommit(file.name);
     if (commit === undefined || isOrphanProof(file, files)) continue;
+    const absent = absentBuildFiles(files, commit);
+    if (absent.length > 0) throw new Error(`Cannot check ${file.name}: not in the list: ${absent.join(", ")}`);
     const bytes = await downloadPublic(github, file.name);
-    proven.push({ commit, built: buildDate(uploaded, commit), proof: checkedProof(file, uploaded, bytes.toString("utf8"), sha256(bytes)), file });
+    proven.push({ commit, proof: checkedProof(file, uploaded, bytes.toString("utf8"), sha256(bytes)), file });
   }
-  return proven.toSorted((left, right) => right.built - left.built);
+  return proven.toSorted((left, right) => right.proof.commitCount - left.proof.commitCount);
 }
 
 /** The pre-release for a clean-up. A missing one is an error: read as empty, it would mean that no build is proven. */

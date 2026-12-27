@@ -12,10 +12,13 @@ export function buildFileNames(commit: string): string[] {
 export const uploadedBy = (files: readonly ReleaseFile[], author: string) =>
   files.filter(file => file.state === "uploaded" && file.uploader?.login === author);
 
-/** A proof whose build has lost a file, left when a build is deleted while it is being proven. It proves nothing. */
+/** The build's files that the list does not hold at all. */
+export const absentBuildFiles = (files: readonly ReleaseFile[], commit: string) => buildFileNames(commit).filter(name => !files.some(file => file.name === name));
+
+/** A proof with none of its build's files left. With only some missing the list may be incomplete, so it is not treated as one. */
 export function isOrphanProof(file: ReleaseFile, files: readonly ReleaseFile[]): boolean {
-  const commit = buildProofCommit(file.name), names = new Set(files.map(entry => entry.name));
-  return commit !== undefined && buildFileNames(commit).some(name => !names.has(name));
+  const commit = buildProofCommit(file.name);
+  return commit !== undefined && absentBuildFiles(files, commit).length === buildFileNames(commit).length;
 }
 
 /** The downloaded proof of `file`, or a throw. `uploaded` holds only the job's own files and `digest` is that of the downloaded bytes. */
