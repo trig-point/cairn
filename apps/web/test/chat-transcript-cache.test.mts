@@ -9,7 +9,7 @@ import {
   TRANSCRIPT_READ_FLOOR_MS,
   type ChatSessionController,
 } from "../src/features/chat/controller.ts";
-import { COMPACT_LIMIT_MS, COMPACT_QUIET_WAIT_MS, startCompact, type CompactReply } from "../src/features/agent/compactRun.ts";
+import { COMPACT_LIMIT_MS, COMPACT_QUIET_WAIT_MS, startCompact, type CommandReply } from "../src/features/agent/commandRun.ts";
 import { chatSentPrompts } from "../src/features/chat/echo.ts";
 import type { TranscriptItem } from "../src/features/chat/merge.ts";
 import {
@@ -520,7 +520,7 @@ function compaction(position: number): TranscriptItem {
 }
 
 /** A Compact of the lane, over the real cache; the record already holds one older compaction. */
-function compactLane(reply: CompactReply = { outcome: "delivered" }, harness = createHarness()) {
+function compactLane(reply: CommandReply = { outcome: "delivered" }, harness = createHarness()) {
   const notices: [string, boolean][] = [];
   const agent = { idle: true, maySend: true, asking: false };
   let sends = 0;
@@ -579,7 +579,7 @@ void test("Compact ends Not compacted once the agent stays idle with no new comp
 });
 
 void test("Compact names every other end and stops reading", async () => {
-  const ends: [CompactReply, string][] = [
+  const ends: [CommandReply, string][] = [
     [{ outcome: "menu-open", reason: "a menu opened" }, "Compact opened a menu"],
     [{ outcome: "refused", reason: "the composer reads draft" }, "Compact refused: the composer reads draft"],
     [{ outcome: "unknown", reason: "no answer" }, "Compact delivery unknown"],

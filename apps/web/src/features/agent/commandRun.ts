@@ -4,11 +4,12 @@ import type { LeaseState } from "../lease/index.ts";
 import type { SendTransportContextValue } from "../send/index.ts";
 import { inputEpoch } from "./sendKeysForAgent.ts";
 
-export type CompactReply = Awaited<ReturnType<NonNullable<SendTransportContextValue["sendSessionCommand"]>>>;
-export type SendCompact = () => Promise<CompactReply>;
-/** What the page gives the button: the send, and a hold on the chat's transcript of the same session. */
-export interface CompactActions {
-  readonly send: SendCompact;
+export type CommandReply = Awaited<ReturnType<NonNullable<SendTransportContextValue["sendSessionCommand"]>>>;
+export type SessionCommand = "/compact" | "/clear";
+export type SendCommand = (command: SessionCommand) => Promise<CommandReply>;
+/** What the page gives the buttons: the send, and a hold on the chat's transcript of the same session. */
+export interface CommandActions {
+  readonly send: SendCommand;
   readonly follow: () => ChatTranscriptHold;
 }
 
@@ -18,11 +19,11 @@ export const COMPACT_QUIET_WAIT_MS = 10_000;
 export const COMPACT_LIMIT_MS = 10 * 60_000;
 
 /** Absent for another kind of agent, or where the machine does not offer session commands. */
-export function compactSender(
+export function commandSender(
   agent: Pick<SessionAgentRow, "agentKind" | "machine" | "sessionId" | "occurrenceId">,
   leaseState: LeaseState,
   sendTransport: Pick<SendTransportContextValue, "sessionCommandsAvailable" | "sendSessionCommand">,
-): SendCompact | undefined {
+): SendCommand | undefined {
   const send = sendTransport.sendSessionCommand;
   if (agent.agentKind !== "claude" || send === undefined || sendTransport.sessionCommandsAvailable?.(agent.machine) !== true) return undefined;
   const key = {
@@ -30,24 +31,35 @@ export function compactSender(
     sessionId: agent.sessionId,
     ...(agent.occurrenceId === undefined ? {} : { targetOccurrenceId: agent.occurrenceId }),
   };
-  return () => send(key, inputEpoch(leaseState), "/compact");
+  return (command) => send(key, inputEpoch(leaseState), command);
 }
 
 export function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
   return agent.assignment === "waiting" && agent.liveness === "idle" && agent.questionId === null && agent.background !== true;
 }
 
-export interface CompactRunOptions {
+interface CommandRunOptions {
+  readonly send: SendCommand;
+  /** Asked again right before the send. */
+  readonly maySend: () => boolean;
+  readonly onNotice: (notice: string, running: boolean) => void;
+}
+
+export interface CompactRunOptions extends CommandRunOptions {
   /** The chat's own cached transcript of the session, read for as long as the hold lasts. */
   readonly follow: () => ChatTranscriptHold;
   readonly now: () => number;
-  readonly send: SendCompact;
-  /** Asked again right before the send, which follows a read. */
-  readonly maySend: () => boolean;
   readonly idle: () => boolean;
   /** A question or approval is open. */
   readonly asking: () => boolean;
-  readonly onNotice: (notice: string, running: boolean) => void;
+}
+
+/** What to say for a send that did not reach the agent; nothing for one that did. */
+function sendFailure(name: "Compact" | "New conversation", reply: CommandReply): string | undefined {
+  if (reply.outcome === "delivered") return undefined;
+  if (reply.outcome === "menu-open") return `${name} opened a menu`;
+  if (reply.outcome === "unknown") return `${name} delivery unknown`;
+  return `${name} refused: ${reply.reason}`;
 }
 
 const compactions = (items: readonly TranscriptItem[]) => items.filter((item) => item.kind === "divider" && item.reason === "compaction");
@@ -86,12 +98,11 @@ export function startCompact(options: CompactRunOptions): () => void {
     known = new Set(compactions(items).map((item) => item.itemId));
     phase = "sending";
     sentAt = options.now();
-    void options.send().then((reply) => {
+    void options.send("/compact").then((reply) => {
       if (done) return;
-      if (reply.outcome === "delivered") phase = "watching";
-      else if (reply.outcome === "menu-open") end("Compact opened a menu");
-      else if (reply.outcome === "unknown") end("Compact delivery unknown");
-      else end(`Compact refused: ${reply.reason}`);
+      const failure = sendFailure("Compact", reply);
+      if (failure === undefined) phase = "watching";
+      else end(failure);
     });
   };
 
@@ -128,6 +139,43 @@ export function startCompact(options: CompactRunOptions): () => void {
       idleSince = options.idle() ? idleSince ?? options.now() : undefined;
       if (idleSince !== undefined && options.now() - idleSince >= COMPACT_QUIET_WAIT_MS) end("Not compacted");
     }
+  });
+  return stop;
+}
+
+/** How long a delivered /clear waits for the agent to report its new session. */
+export const NEW_CONVERSATION_WAIT_MS = 10_000;
+
+export interface NewConversationOptions extends CommandRunOptions {
+  /** Runs the callback once after the delay; the result cancels it. */
+  readonly after: (milliseconds: number, callback: () => void) => () => void;
+}
+
+/**
+ * Sends one /clear. The new session remounts the buttons, so success is never claimed here:
+ * the run is cancelled then, and one still going after the wait says so. Returns the cancel.
+ */
+export function startNewConversation(options: NewConversationOptions): () => void {
+  let done = false;
+  let cancelWait = (): void => undefined;
+  const stop = (): void => {
+    done = true;
+    cancelWait();
+  };
+  const end = (notice: string): void => {
+    stop();
+    options.onNotice(notice, false);
+  };
+  if (!options.maySend()) {
+    end("New conversation not sent");
+    return stop;
+  }
+  options.onNotice("Starting", true);
+  void options.send("/clear").then((reply) => {
+    if (done) return;
+    const failure = sendFailure("New conversation", reply);
+    if (failure !== undefined) end(failure);
+    else cancelWait = options.after(NEW_CONVERSATION_WAIT_MS, () => end("New conversation not confirmed"));
   });
   return stop;
 }

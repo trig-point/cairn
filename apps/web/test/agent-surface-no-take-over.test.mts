@@ -91,12 +91,12 @@ void test("the degraded feed tooltip shows the machine name", () => {
   assert.match(markup, /title="Build host feed dropped[^"]*">Machine feed dropped/u);
 });
 
-void test("Compact stands in the header for Claude and is on only while the agent is idle with no question", () => {
+function assertHeaderCommandRule(label: "Compact" | "New conversation"): void {
   const story = surfaceStories.LeaseYours.args;
   const idle: AgentSurfaceProps["agent"] = { ...story.agent, agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, background: false } as unknown as AgentSurfaceProps["agent"];
   const button = (overrides: Partial<AgentSurfaceProps>) => renderToStaticMarkup(createElement(surfaceModule.AgentSurface, {
-    ...story, question: null, agent: idle, onCompact: {} as NonNullable<AgentSurfaceProps["onCompact"]>, ...overrides,
-  } as AgentSurfaceProps)).match(/<button[^>]*>Compact<\/button>/u)?.[0];
+    ...story, question: null, agent: idle, onCommand: {} as NonNullable<AgentSurfaceProps["onCommand"]>, ...overrides,
+  } as AgentSurfaceProps)).match(new RegExp(`<button[^>]*>${label}</button>`, "u"))?.[0];
   assert.doesNotMatch(button({}) ?? 'disabled=""', /disabled=""/u);
   assert.match(button({ agent: { ...idle, assignment: "working", liveness: "live" } }) ?? "", /disabled=""/u);
   assert.match(button({ question: surfaceStories.QuestionAnswerChanged.args.question ?? null }) ?? "", /disabled=""/u);
@@ -105,5 +105,13 @@ void test("Compact stands in the header for Claude and is on only while the agen
   assert.doesNotMatch(button({ leaseState: unheld, takeoverAvailable: true }) ?? 'disabled=""', /disabled=""/u);
   assert.match(button({ leaseState: unheld, takeoverAvailable: false }) ?? "", /disabled=""/u);
   assert.equal(button({ agent: { ...idle, agentKind: "codex" } }), undefined);
-  assert.equal(button({ onCompact: undefined }), undefined);
+  assert.equal(button({ onCommand: undefined }), undefined);
+}
+
+void test("Compact stands in the header for Claude and is on only while the agent is idle with no question", () => {
+  assertHeaderCommandRule("Compact");
+});
+
+void test("New conversation stands beside Compact and is on by the same rule", () => {
+  assertHeaderCommandRule("New conversation");
 });

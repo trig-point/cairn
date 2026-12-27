@@ -85,8 +85,8 @@ import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
 import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
-import { AgentCompactControl } from "./AgentCompactControl.tsx";
-import { agentIsIdle, type CompactActions } from "../compactRun.ts";
+import { AgentCommandControls } from "./AgentCommandControls.tsx";
+import { agentIsIdle, type CommandActions } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
@@ -481,7 +481,7 @@ interface AgentSurfaceBaseProps {
   onSendPrompt?: PromptSubmit;
   onSendEffortKey?: SendEffortKey | undefined;
   /** Absent where the agent takes no session command. */
-  onCompact?: CompactActions | undefined;
+  onCommand?: CommandActions | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
@@ -1396,7 +1396,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     keyboardPendingCount = 0,
     onStop,
     onSendEffortKey,
-    onCompact,
+    onCommand,
     onBack,
     backCount,
   } = props;
@@ -1532,9 +1532,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   noticeTarget={noticeTarget}
                 />
               ) : null}
-              <HeaderCompact
+              <HeaderCommands
                 agent={agent}
-                actions={onCompact}
+                actions={onCommand}
                 asking={question !== null}
                 // The message box's own reading: sending takes control, so nobody need hold the agent first.
                 canSend={question === null && !promptComposerState({
@@ -1631,9 +1631,9 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
+function HeaderCommands({ agent, actions, canSend, asking, noticeTarget }: {
   agent: AgentSurfaceProps["agent"];
-  actions: CompactActions | undefined;
+  actions: CommandActions | undefined;
   canSend: boolean;
   asking: boolean;
   noticeTarget: HTMLElement | null;
@@ -1641,7 +1641,7 @@ function HeaderCompact({ agent, actions, canSend, asking, noticeTarget }: {
   if (agent.agentKind !== "claude") return null;
   const idle = agentIsIdle(agent);
   return (
-    <AgentCompactControl
+    <AgentCommandControls
       key={JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId])}
       actions={actions}
       disabled={!canSend || !idle}
