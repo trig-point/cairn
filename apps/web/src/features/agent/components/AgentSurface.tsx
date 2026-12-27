@@ -1,7 +1,8 @@
 import { AgentActionConfirmation } from "../../../shared/components/AgentActionConfirmation.tsx";
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { usePaneHeightHold } from "../../../shared/usePaneHeightHold.ts";
-import { useContext,
+import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -23,7 +24,7 @@ import {
   createUnclaimedLeaseState,
   type LeaseState,
 } from "../../lease/index.ts";
-import { encodedBatch } from "../../send/index.ts";
+import { encodedBatch, CancelWaitingContext, type CancelReply, type CanceledSend, type ClearLineReply } from "../../send/index.ts";
 import {
   AttachImageButton,
   AttachmentStrip,
@@ -92,8 +93,7 @@ import { agentIsIdle, type CompactActions } from "../compactRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
-import type { ClearLineReply } from "../../send/index.ts";
-import { CANCEL_NOTICES, CancelWaitingContext, fileOfPicture, type CancelReply, type CanceledSend } from "../../send/index.ts";
+import { cancelSends } from "../canceledSends.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";
@@ -1036,21 +1036,15 @@ function PromptInput({
   });
   const cancelRef = useContext(CancelWaitingContext);
   const { setInputLine } = images;
+  useLayoutEffect(() => {
+    draft.box = { write: setPrompt, notice: setSubmissionNotice, inputLine: setInputLine };
+    return () => { draft.box = undefined; };
+  }, [draft, setInputLine]);
   useEffect(() => {
     if (cancelRef === null || onCancelWaiting === undefined) return undefined;
-    cancelRef.current = (sends) => {
-      void onCancelWaiting(sends.map((send) => send.sendId)).then(async (reply) => {
-        if ("failed" in reply) { setSubmissionNotice(reply.failed); return; }
-        if (reply.inputLine !== undefined) setInputLine(reply.inputLine);
-        if (reply.cancel !== "canceled") { setSubmissionNotice(CANCEL_NOTICES[reply.cancel]); return; }
-        // Appended: what the operator has typed since stays.
-        setPrompt((current) => [current, ...sends.map((send) => send.text)].filter((part) => part !== "").join("\n\n"));
-        const pictures = sends.flatMap((send) => send.images ?? []);
-        if (pictures.length > 0) setSubmissionNotice(await draft.images.add(pictures.map(fileOfPicture)));
-      });
-    };
+    cancelRef.current = (sends) => { cancelSends({ draft, sends, store: sendStore, request: onCancelWaiting }); };
     return () => { cancelRef.current = undefined; };
-  }, [cancelRef, draft, onCancelWaiting, setInputLine]);
+  }, [cancelRef, draft, onCancelWaiting, sendStore]);
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,

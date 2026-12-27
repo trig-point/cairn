@@ -154,6 +154,7 @@ export function App({
   return (
     <AppContent
       auth={managedAuth}
+      cancelWaiting={undefined}
       fleetSource={fleetSource}
       {...(leaseStore === undefined ? {} : { leaseStore })}
       {...(claimLease === undefined ? {} : { claimLease })}
@@ -439,7 +440,7 @@ function AppContent({
   sendSessionCommand?: SendTransportContextValue["sendSessionCommand"];
   sendPrompt?: SendTransportContextValue["sendPrompt"];
   clearInputLine?: SendTransportContextValue["clearInputLine"];
-  cancelWaiting?: SendTransportContextValue["cancelWaiting"];
+  cancelWaiting: SendTransportContextValue["cancelWaiting"] | undefined;
   attachmentsNegotiated?: SendTransportContextValue["attachmentsNegotiated"];
   sendAnswer?: AnswerTransportContextValue["sendAnswer"];
   spawnAgent?: SpawnTransportContextValue["spawnAgent"];

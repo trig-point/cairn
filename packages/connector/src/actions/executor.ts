@@ -1,7 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
-import { MAX_WAITING_SENDS, type CancelOutcome } from "@cairn/contract";
+import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome } from "@cairn/contract";
 import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
@@ -2425,11 +2424,19 @@ export class ActionExecutor {
       return cancelAnswer("already-received");
     }
     const exact = popped.length === sendIds.length && popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
-    const outcome: CancelOutcome = exact ? "canceled" : "partly";
+    return await this.clearTakenBack(entry, { paneId, sessionId, terminalId }, exact ? "canceled" : "partly");
+  }
+
+  /** The line is cleared only when exactly what was asked came back; from here every failure still answers for it. */
+  private async clearTakenBack(
+    entry: PendingAction,
+    { paneId, sessionId, terminalId }: Readonly<{ paneId: string; sessionId: string; terminalId: string }>,
+    outcome: "canceled" | "partly",
+  ): Promise<AcceptedActionResult> {
     let rows: readonly string[] = [];
     try {
       rows = await this.rowsTakenBack(entry, paneId);
-      if (!exact || rows.length === 0) return cancelAnswer(outcome, rows);
+      if (outcome === "partly" || rows.length === 0) return cancelAnswer(outcome, rows);
       const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } });
       return cancelAnswer(outcome, cleared.inputLine !== undefined && "rows" in cleared.inputLine ? cleared.inputLine.rows : undefined);
     } catch (error: unknown) {

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useContext } from "react";
-import { CancelWaitingContext } from "../send/index.ts";
 
 import { ChatPanelView, type ChatPanelViewProps, type ChatSegmentView } from "@cairn/chat-view/ChatPanel";
 import { SentCopiesProvider, type SentCopies } from "@cairn/chat-view/sentImages";
@@ -11,7 +10,7 @@ import type { InputUnknownReason } from "../../shared/fleet/model.ts";
 import { formatCount } from "../../shared/viewerFormat.ts";
 
 import { useChatRefreshInterval } from "../settings/index.ts";
-import { useOptionalSendTransport } from "../send/index.ts";
+import { CancelWaitingContext, useOptionalSendTransport } from "../send/index.ts";
 import {
   atHistoryItemCap,
   browserChatClock,

@@ -1,4 +1,3 @@
-import type { CancelOutcome } from "@cairn/contract";
 /**
  * Lease-fenced session input uses raw text for `session.input` and raw terminal bytes for
  * `session.keys`. Delivery confirmation counts non-overlapping occurrences of normalized delivery
@@ -49,6 +48,7 @@ import {
   supportedAgentKindFor,
   type SupportedAgentKind,
   type InputLineRows,
+  type CancelOutcome,
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";

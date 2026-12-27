@@ -747,3 +747,32 @@ void test("a refused Cancel says why and leaves the box as it is", async () => {
     assert.equal(await box.input.inputValue(), "typed since");
   });
 });
+
+void test("a Cancel whose answer is lost puts the text back once, when the record shows it", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("lost answer");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Lose the Cancel answer");
+    await page.getByText("Cancel unconfirmed").waitFor();
+    assert.equal(await box.input.inputValue(), "");
+    await box.press("The record shows A's sends taken back");
+    await box.holds("lost answer");
+    await box.press("The record shows A's sends taken back");
+    assert.equal(await box.input.inputValue(), "lost answer");
+  });
+});
+
+void test("a Cancel answered after another agent is opened puts the text in the first agent's box", async () => {
+  await withComposer(async (page, box) => {
+    await box.send("for A only");
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.press("Cancel A's sends");
+    await box.press("Open draft-agent-b");
+    await box.holds("");
+    await box.press("Answer the Cancel");
+    assert.equal(await box.input.inputValue(), "");
+    await box.press("Open draft-agent-a");
+    await box.holds("for A only");
+  });
+});
