@@ -43,6 +43,9 @@ type Observation = Readonly<{
   agents: readonly AgentStateMessage[];
   panes: ReadonlySet<string>;
   deferred: ReadonlySet<string> | undefined;
+  /** Terminals an open permission switch names, and when the list was applied. */
+  switching?: ReadonlySet<string>;
+  observedAt?: string;
   sessionWorkspaces?: ReadonlyMap<string, string>;
   foregrounds?: ReadonlyMap<string, ManagedStartForeground & { terminalId: string; workspaceId: string }>;
   readyRows?: ReadonlyMap<string, ManagedStartForeground & { terminalId: string; workspaceId: string; sessionId: string | null }>;
@@ -85,6 +88,8 @@ type Row = {
   operatorRelease?: { by: string; at: string; legacyCleanup?: true };
   createdAt?: string;
   liveAt?: string;
+  /** A permission switch was open for this lane's terminal in the last list. */
+  switchOpen?: true;
 };
 
 /** A start that is neither confirmed nor ended. An unconfirmed one has no reason yet while its answer may still come. */
@@ -880,12 +885,24 @@ export class LaneReservations {
     const changed = this.#observations.get(nodeId) !== observation;
     this.#observations.set(nodeId, observation);
     for (const requestId of this.#charged.get(nodeId) ?? []) {
-      const row = this.#rows.get(requestId)!;
+      let row = this.#rows.get(requestId)!;
       const { binding, phase, start } = row;
       if (binding === undefined || phase === "held") continue;
       const matches = observation.agents.filter((agent) => (phase === "live" && matchesLive(agent, row, observation.position))
         || (phase === "start" && start !== undefined && launchMatches(agent, row, observation)));
       const live = matches.length === 1 ? matches[0] : undefined;
+      const switching = phase === "live" && observation.switching?.has(binding.terminalId) === true;
+      if (switching !== (row.switchOpen === true)) {
+        const next: Row = { ...row };
+        if (switching) next.switchOpen = true;
+        else {
+          delete next.switchOpen;
+          // The switch closed without its agent: it left, whether or not a list ever showed it go.
+          if (phase === "live" && matches.length === 0) next.endedAt ??= observation.observedAt ?? new Date().toISOString();
+        }
+        this.store(next);
+        row = next;
+      }
       const relisted = live === undefined ? this.relistedSessionless(row, observation) : undefined;
       if (relisted !== undefined) {
         this.store(relisted);
@@ -893,7 +910,7 @@ export class LaneReservations {
         this.recordLive(row, row, live, observation.position,
           launchMatches(live, row, observation) && this.decideOccurrence(row, row, live, "observation")?.save === true,
           undefined, row.launchOccurrence === null || row.placement !== undefined && this.#active.has(requestId));
-      } else if (this.departed(row, observation)) {
+      } else if (!switching && this.departed(row, observation)) {
         this.store({ ...row, phase: "done" });
       }
     }

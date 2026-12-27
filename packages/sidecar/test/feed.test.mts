@@ -19,6 +19,7 @@ import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { sameAgentState } from "../src/feed/consumer.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 
 class ScriptedFeedSource implements DaemonFeedSource {
@@ -1239,4 +1240,80 @@ void test("starting and live frames use the stored Director role", () => {
   assert.deepEqual(unmatched.map((snapshot) =>
     mapRawAgentSnapshot(snapshot, MAPPED_OCCURRENCE_ID, undefined, undefined, undefined, mappingContext)?.role),
     ["orchestrator", "lane", undefined]);
+});
+
+function switchList(terminalId: string, ...agents: RawAgentSnapshot[]): RawFeedEvent {
+  return { event: "agent.list", agents, open_switches: [{ id: "switch", pane_id: "pane-away", terminal_id: terminalId }] };
+}
+
+function switchRig(context: test.TestContext) {
+  const source = new ScriptedFeedSource("node-switch");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  context.after(() => consumer.close());
+  const messages: AgentFeedMessage[] = [];
+  consumer.subscribe((message) => messages.push(message));
+  source.open();
+  source.inventorySession("feed");
+  let sequence = 0;
+  const emit = (event: RawFeedEvent) => source.emit(event, { sessionId: "feed", sequence: ++sequence });
+  const gone = () => goneMessages(messages).map(({ message }) => message);
+  const listed = () => consumer.getRoster().map(({ message }) => message);
+  return { source, consumer, emit, gone, listed };
+}
+
+const away = rawAgent("away");
+const shell = { ...away, agent_session: null };
+
+void test("an agent away for its switch keeps its place and is no target, with a sessionless row or none", (context) => {
+  const rig = switchRig(context);
+  const { nodeId } = rig.source;
+  rig.emit(switchList(away.terminal_id, away));
+  const before = rig.listed()[0]!;
+  const settled: unknown[] = [];
+  const kill = rig.consumer.registerPendingKill(nodeId, { agentId: away.terminal_id, terminalId: away.terminal_id,
+    paneId: away.pane_id, occurrenceId: before.occurrenceId, sessionId: before.sessionId!, agentStatus: "idle" }, "member",
+  { onSettled: (settlement) => settled.push(settlement), onCancelled: () => undefined });
+  kill?.markWriteAttempted();
+  for (const event of [switchList(away.terminal_id, shell), switchList(away.terminal_id)]) {
+    rig.emit(event);
+    assert.deepEqual(rig.gone(), []);
+    assert.deepEqual(rig.listed().map(({ name, occurrenceId }) => [name, occurrenceId]), [[before.name, before.occurrenceId]]);
+    assert.equal(rig.consumer.lookupKillTarget(nodeId, away.terminal_id), undefined);
+    assert.equal(rig.consumer.current(nodeId, away.terminal_id), undefined);
+    assert.equal(rig.consumer.locateSession(nodeId, before.sessionId!), undefined);
+    assert.equal(rig.consumer.locateOccurrence(nodeId, before.occurrenceId), undefined);
+    assert.deepEqual(settled, [{ kind: "confirmed", departure: "snapshot-absent" }]);
+  }
+});
+
+void test("an agent back from its switch under the same session is a new occurrence", (context) => {
+  const rig = switchRig(context);
+  rig.emit(switchList(away.terminal_id, away));
+  const before = rig.listed()[0]!;
+  rig.emit(switchList(away.terminal_id));
+  rig.emit(switchList(away.terminal_id, away));
+  const after = rig.listed()[0]!;
+  assert.notEqual(after.occurrenceId, before.occurrenceId);
+  assert.deepEqual(rig.gone().map(({ occurrenceId, replacedBy }) => [occurrenceId, replacedBy?.occurrenceId]),
+    [[before.occurrenceId, after.occurrenceId]]);
+  assert.equal(rig.consumer.lookupKillTarget(rig.source.nodeId, away.terminal_id)?.occurrenceId, after.occurrenceId);
+});
+
+void test("another session where an agent was away is not named as its successor", (context) => {
+  const rig = switchRig(context);
+  rig.emit(switchList(away.terminal_id, away));
+  rig.emit(switchList(away.terminal_id));
+  rig.emit(switchList(away.terminal_id, rawAgent("away", { agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: "stranger" } })));
+  assert.deepEqual(rig.gone().map(({ replacedBy }) => replacedBy), [undefined]);
+});
+
+void test("an away agent does not hold up the inventory of a replaced connection", (context) => {
+  const rig = switchRig(context);
+  const other = rawAgent("other");
+  rig.emit(switchList(away.terminal_id, away, other));
+  rig.consumer.evictSessionlessRecords(rig.source.nodeId);
+  rig.emit(switchList(away.terminal_id, other));
+  assert.equal(Array.isArray((rig.consumer.liveFleetInventory(rig.source.nodeId) as { agents?: unknown }).agents), true);
+  rig.emit(switchList(away.terminal_id));
+  assert.deepEqual(rig.gone().map(({ agentId }) => agentId), [other.terminal_id]);
 });
