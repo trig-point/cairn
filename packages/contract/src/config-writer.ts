@@ -125,6 +125,8 @@ export interface ConfigWriteOperations {
   readSnapshot?(path: string, decode: (bytes: Buffer) => string | undefined): Promise<ConfigFileSnapshot>;
   inspectPublishedFile?(path: string, baseline?: Exclude<ConfigFileBaseline, null>): Promise<{ strict: boolean; links: number }>;
   removeFile(filePath: string): Promise<void>;
+  /** Flushes a folder, so a file just moved into it is still there after a power cut. */
+  flushFolder?(folder: string): Promise<void>;
 }
 
 /**
@@ -199,6 +201,12 @@ export const nodeConfigWriteOperations: ConfigWriteOperations = {
   async removeFile(filePath) {
     await unlink(filePath);
   },
+  async flushFolder(folder) {
+    // Node can't flush a folder on Windows, where NTFS journals the rename itself.
+    if (process.platform === "win32") return;
+    const handle = await open(folder, "r");
+    try { await handle.sync(); } finally { await handle.close(); }
+  },
 };
 
 export class ConfigFileExistsError extends Error {
@@ -234,6 +242,9 @@ export async function writeConfigFileAtomically(
       throw new ConfigFileExistsError(configPath);
     }
     throw error;
+  }
+  try { await operations.flushFolder?.(dirname(configPath)); } catch (error: unknown) {
+    throw new ConfigPublicationError("unconfirmed", `${configPath} is written, but may not survive a power cut`, { cause: error });
   }
 }
 

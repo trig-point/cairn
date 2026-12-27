@@ -119,3 +119,18 @@ void test("a failed removal of the temporary file never replaces the rename's ow
     assert.equal(await readFile(target, "utf8"), "old\n");
   });
 });
+
+void test("a written file's folder is flushed after the move, and a failed flush is unconfirmed, not a failed write", async () => {
+  await withDirectory(async (directory) => {
+    const target = join(directory, "record.json");
+    const seen: string[] = [];
+    const operations = { ...nodeConfigWriteOperations, async flushFolder(folder: string) { seen.push(`${folder}: ${await readFile(target, "utf8")}`); } };
+    await writeConfigFileAtomically(target, "first", { replaceExisting: false }, operations);
+    await writeConfigFileAtomically(target, "second", { replaceExisting: true }, operations);
+    assert.deepEqual(seen, [`${directory}: first`, `${directory}: second`]);
+    const failing = { ...nodeConfigWriteOperations, flushFolder: () => Promise.reject(new Error("no flush")) };
+    await assert.rejects(writeConfigFileAtomically(target, "third", { replaceExisting: true }, failing), { name: "Error", outcome: "unconfirmed" });
+    assert.equal(await readFile(target, "utf8"), "third");
+    assert.deepEqual(await readdir(directory), ["record.json"]);
+  });
+});
