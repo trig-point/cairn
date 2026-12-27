@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
-import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "@cairn/contract";
+import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "@cairn/contract";
 import { ChangeNotice, CredentialSection, EditorButtons, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges } from "./credentialSection.tsx";
 import { githubAccessKeys } from "./queries/queryKeys.ts";
 
@@ -30,7 +30,7 @@ async function readRows(response: Response): Promise<GitHubAccessView> {
 }
 
 export function GitHubAccessSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  return window.location.protocol === "https:" ? <GitHubAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id="github-access" title="GitHub access" />;
+  return window.location.protocol === "https:" ? <GitHubAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id={GITHUB_ACCESS_SECTION_ID} title="GitHub access" />;
 }
 
 function GitHubAccessEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
@@ -75,7 +75,7 @@ function GitHubAccessEditor({ accessToken }: { readonly accessToken?: string | u
   }
 
   return (
-    <CredentialSection id="github-access" title="GitHub access" add={{
+    <CredentialSection id={GITHUB_ACCESS_SECTION_ID} title="GitHub access" add={{
       label: "Add organization", disabled: rows === undefined || locked,
       onClick: () => { if (view !== undefined) setEditor({ revision: view.revision }); setRemoving(undefined); },
     }}>
