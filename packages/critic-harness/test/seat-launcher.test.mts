@@ -37,7 +37,7 @@ import { prepareCli, qualifyCli, reviewCliQualification, reviewCodexStore, SeatU
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
-import { createReviewSnapshot, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion } from "../src/seat-snapshot.ts";
+import { createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
@@ -834,6 +834,12 @@ void test("a CLI seat is told which files the caller left out and is not told it
   assert.match(outcome.text, /reviewed text/u);
   assert.doesNotMatch(outcome.text, /generated text/u);
   assert.doesNotMatch(outcome.text, /complete/u);
+});
+
+void test("the left-out notice names 50 files and counts the rest", () => {
+  const [notice] = excludedNotice(Array.from({ length: 52 }, (_, index) => `file-${index}`));
+  assert.match(notice!, /left out of the patch: 52\..*\n"file-0"\n/u);
+  assert.match(notice!, /"file-49"\nand 2 more$/u);
 });
 
 void test("a left-out file, renamed or not, is in no seat patch and no longer counts against the size check", { skip: process.platform === "win32" }, async context => {
@@ -2587,6 +2593,37 @@ void test("launches a pinned seat and isolates credential and route failures", {
     assert.ok(own.status === "config_error", own.status);
     assert.notEqual(own.reason, "Seat stopped");
   });
+});
+
+void test("a gateway seat's request holds no left-out file", { skip: unsupportedCredentialPlatform }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-leave-out-api-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repo");
+  const base = checkout(repo, [["kept.txt", "kept row\n", "100644"]]);
+  const head = checkout(repo, [["kept.txt", "changed row\n", "100644"], ["large.txt", "large row\n", "100644"]], base);
+  const bodies: string[] = [];
+  const server = createServer((request, response) => {
+    void text(request).then(body => {
+      bodies.push(body);
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ model: "model-fixture",
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Review complete" } }],
+        usage: { prompt_tokens: 7, completion_tokens: 2 } }));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const gateway = new URL(`http://127.0.0.1:${address.port}/v1`);
+  const credentialHeaderFile = writeOwnerCredential(createCredentialDirectory(scratch), "gateway",
+    new URL("/v1/chat/completions", gateway), "fixture-only");
+  const result = await launchReviewSeat({ repo, head, baseRef: base, input: { focus: "Review this diff" },
+    provider: "fixture", model: "model-fixture", providerUrls: { gateway }, route: { kind: "gateway", baseUrl: gateway.href, credentialHeaderFile },
+    reasoningEffort: "default", maxCompletionTokens: 2000, exclusion: { paths: ["large.txt"], files: ["large.txt"] } });
+  assert.equal(result.status, "reviewed", JSON.stringify(result));
+  assert.match(bodies[0]!, /changed row/u);
+  assert.doesNotMatch(bodies[0]!, /large row/u);
 });
 
 void test("returns read-only tool results and keeps the seat running after refusals", { skip: unsupportedCredentialPlatform }, async (context) => {

@@ -22,7 +22,8 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
   --timeout-ms <number>             Review budget (default: 1200000)
   --expected-head <sha>             Require this exact commit and a clean checkout
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
-  --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally)
+  --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
+                                    name both paths of a renamed file
   --codex-command <absolute path>    Signed-in Codex executable
   --tool-capability <value>         full, degraded, or undetermined
   --disposition needs-rewrite       Requires --disposition-reason <text>
@@ -93,6 +94,17 @@ function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<str
   return candidates.filter(seat => !exclude.has(seat.callerId));
 }
 
+function leftOutOption(values: readonly string[] | undefined): { leftOutPaths?: readonly string[] } {
+  const paths = [...new Set(values)].sort();
+  // An empty literal path covers every file.
+  if (paths.includes("")) throw new Error("--leave-out is empty");
+  // Git resolves these in the checkout but not in the bare repository a seat reads, after the round is used.
+  if (paths.some(path => isAbsolute(path) || path.split(/[\\/]/u).some(part => part === "." || part === ".."))) {
+    throw new Error("--leave-out takes a path from the repository root");
+  }
+  return paths.length ? { leftOutPaths: paths } : {};
+}
+
 export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const { values } = parseArgs({ args, options: {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
@@ -106,6 +118,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "request-id": { type: "string" }, "expected-head": { type: "string" }, help: { type: "boolean" },
   } });
   if (values.help) return "help";
+  const leftOutPaths = leftOutOption(values["leave-out"]);
   const promptFile = values["prompt-file"];
   if (!promptFile?.trim()) throw new Error("--prompt-file is required");
   const requestId = requestIdOption(values["request-id"]);
@@ -137,9 +150,6 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (values["sidecar-dir"] !== undefined && !values["sidecar-dir"].trim()) throw new Error("--sidecar-dir is empty");
   const codexCommand = values["codex-command"];
   if (codexCommand !== undefined && !isAbsolute(codexCommand)) throw new Error("--codex-command must be absolute");
-  const leftOutPaths = [...new Set(values["leave-out"])].sort();
-  // An empty literal path covers every file.
-  if (leftOutPaths.includes("")) throw new Error("--leave-out is empty");
   const targetBranch = values["target-branch"].trim();
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
@@ -149,7 +159,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
     ...(codexCommand !== undefined ? { codexCommand } : {}),
-    ...(leftOutPaths.length ? { leftOutPaths } : {}),
+    ...leftOutPaths,
     ...(finalDisposition ? { finalDisposition } : {}),
   };
 }
