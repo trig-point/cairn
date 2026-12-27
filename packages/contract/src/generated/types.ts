@@ -1155,6 +1155,8 @@ export type TrackedWorkDirectorRequestMessage = {
   } | {
     action: "paid-agents";
   } | {
+    action: "machines";
+  } | {
     action: "board-setting";
   } | {
     action: "set-board-setting";
@@ -1230,6 +1232,15 @@ export type TrackedWorkDirectorResultMessage = {
         }) | null;
       } | null;
     };
+  } | {
+    kind: "machines";
+    machines: Array<{
+      name: string;
+      nodeId?: string | undefined;
+      connected: boolean;
+      build?: string | undefined;
+      update?: string | undefined;
+    }>;
   } | {
     kind: "error";
     code: "pane-not-found" | "not-the-director" | "no-director-named" | "not-signed-in-as-lane" | "invalid-project-address" | "workspace-not-connected" | "invalid-name" | "project-not-found" | "busy" | "unavailable" | "invalid-setting";
