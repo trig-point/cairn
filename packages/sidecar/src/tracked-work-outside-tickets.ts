@@ -32,7 +32,7 @@ export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[]
 
 export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
 
-const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
+export const isFinished = (category: WorkflowCategory): boolean => category === "completed" || category === "canceled";
 
 /** The issue behind a plan's uppercase key, by Linear's id, under the key it has now. */
 export function outsideMemberOf(entries: OutsideEntries, connectionId: string, key: string): Readonly<{ issueRef: ExternalRef; identifier: string }> | undefined {

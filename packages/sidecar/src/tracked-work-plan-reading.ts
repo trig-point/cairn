@@ -1,6 +1,6 @@
 import type { ExternalRef, StoredSnapshot, TrackedItem } from "@cairn/contract/tracked-work";
 import { isPlanMissing, keelObservation } from "./tracked-work-keel-notes.ts";
-import { outsideMemberOf, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
+import { isFinished, outsideMemberOf, tooOld, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 
 /*
@@ -56,6 +56,39 @@ export function planNaming(item: TrackedItem, entries: readonly PlanEntry[], iss
     plans: named,
     isNamed: (issueRef: ExternalRef, ticketKeys: readonly string[]): boolean => named.some((plan) => plan.names(refKey(issueRef), ticketKeys)),
     mayBeNamed: named.some(({ unread }) => unread !== null),
+  };
+}
+
+/** What a ticket name stands for: an issue, no ticket at all (only Linear says so), or not known. */
+export type Named = Readonly<{ kind: "issue"; issueRef: ExternalRef }> | Readonly<{ kind: "no-ticket" }> | Readonly<{ kind: "not-known" }>;
+
+/**
+ * The one place that turns a name (a plan's key, a lane's, a session's, a start's or a stored one) into an issue of the
+ * connection. A member's present key wins over a member's earlier one, and Linear's answer to the name comes last. An
+ * answer that failed or is too old is not known, except that a finished ticket keeps the name it was found by.
+ */
+export function ticketNaming(entries: readonly TicketEntry[], connectionId: string, outside: OutsideEntries, now: number, staleAfterMs: number | null): (name: string) => Named {
+  const present = new Map<string, Map<string, ExternalRef>>();
+  const earlier = new Map<string, Map<string, ExternalRef>>();
+  const record = (names: typeof present, name: string, issueRef: ExternalRef) =>
+    names.set(name.toUpperCase(), (names.get(name.toUpperCase()) ?? new Map<string, ExternalRef>()).set(refKey(issueRef), issueRef));
+  for (const { evidence } of entries) {
+    for (const member of newestConfirmed(evidence.membership)?.snapshot?.members ?? []) {
+      if (member.presence !== "present" || member.issueRef.connectionId !== connectionId) continue;
+      record(present, member.identifier, member.issueRef);
+      for (const name of member.previousIdentifiers ?? []) record(earlier, name, member.issueRef);
+    }
+  }
+  return (name) => {
+    const key = name.toUpperCase();
+    const [issueRef, another] = (present.get(key) ?? earlier.get(key))?.values() ?? [];
+    if (issueRef !== undefined) return another === undefined ? { kind: "issue", issueRef } : { kind: "not-known" };
+    const entry = outside.get(key);
+    const answer = entry?.answer;
+    if (answer == null || entry!.failure !== null) return { kind: "not-known" };
+    const finished = answer.ticket !== null && isFinished(answer.ticket.category);
+    if (!finished && tooOld(answer.readAt, now, staleAfterMs)) return { kind: "not-known" };
+    return answer.ticket === null ? { kind: "no-ticket" } : { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } };
   };
 }
 

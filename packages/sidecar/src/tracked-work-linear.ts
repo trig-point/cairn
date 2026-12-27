@@ -61,9 +61,15 @@ const LINK_FIELDS = `attachments(first: $first) { nodes { url } ${PAGE_INFO} }`;
 const MAX_PAGE_SIZE = 250;
 const KEEL_LINK_PATH = new RegExp(`^/([^/]+)/([^/]+)/tree/(.+)/${KEEL_CHANGES_PATH}/([^/]+)/?$`, "u");
 const PULL_REQUEST_PATH = /^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})(?:\/.*)?$/u;
+const earlierKeysOf = (keys: unknown): Readonly<{ previousIdentifiers?: string[] }> => {
+  if (keys === undefined || Array.isArray(keys) && keys.length === 0) return {};
+  if (!Array.isArray(keys)) throw new ReadFailure("malformed-response");
+  return { previousIdentifiers: keys.map(text) };
+};
+
 const PROJECT_QUERY = `query ProjectIssues($id: String!, $first: Int!, $after: String) {
   project(id: $id) { id name url updatedAt externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt) {
-    nodes { id identifier title url priority updatedAt completedAt team { id } state { id type name } labelIds } ${PAGE_INFO} } } }`;
+    nodes { id identifier previousIdentifiers title url priority updatedAt completedAt team { id } state { id type name } labelIds } ${PAGE_INFO} } } }`;
 const INITIATIVE_QUERY = `query InitiativeProjects($id: String!, $first: Int!, $after: String) {
   initiative(id: $id) { id name projects(first: $first, after: $after, includeArchived: true, includeSubInitiatives: true) {
     nodes { id slugId archivedAt trashed status { type } } ${PAGE_INFO} } } }`;
@@ -1071,6 +1077,7 @@ export class LinearDriver implements TrackerDriver {
       issueRef,
       presence: "present",
       identifier: text(issue.identifier),
+      ...earlierKeysOf(issue.previousIdentifiers),
       title: text(issue.title),
       url: text(issue.url),
       teamId: text(fields(issue.team).id),

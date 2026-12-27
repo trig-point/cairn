@@ -15,7 +15,9 @@ import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-
 import { parseDescriptionWait } from "../src/tracked-work-readiness.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
+import type { OutsideEntry } from "../src/tracked-work-outside-tickets.ts";
 import { readyOrderOf } from "../src/tracked-work-page.ts";
+import { ticketNaming } from "../src/tracked-work-plan-reading.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
@@ -687,6 +689,22 @@ void test("the stored order keeps a ticket that cannot be judged, and without a 
     evaluatedAt: run.state.now, policyFor: () => ({ staleAfterMs: STALE_MS }), ...fleet === undefined ? {} : { fleet } }, run.waits.answer(item, STALE_MS));
   assert.deepEqual(order(fleetOf()), [{ task: null, ticket: "CAI-1", issue: issue("CAI-1") }, { task: null, ticket: "CAI-2", issue: null }]);
   assert.equal(order({ roster: [], stamping: new Set(), notReporting: new Map() }), "not-judged");
+});
+
+void test("a ticket name is an issue by a present key, then an earlier one, then Linear's answer, and otherwise not known", (context) => {
+  const run = host(context);
+  run.register("board", false);
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "unstarted" }, {},
+    { "CAI-1": { previousIdentifiers: ["OLD-1", "CAI-2"] }, "CAI-3": { previousIdentifiers: ["OLD-1"] }, "CAI-2": { previousIdentifiers: ["OLD-2"] } });
+  const answer = (readAt: number, category: WorkflowCategory | null, failure: OutsideEntry["failure"] = null): OutsideEntry => ({ failure, answer: { readAt: at(readAt),
+    ticket: category === null ? null : { issueId: "uuid-9", key: "NEW-9", url: `${LINEAR}/cai/issue/NEW-9`, statusName: category, category } } });
+  const old = NOW - STALE_MS - MINUTE;
+  const outside = new Map([["PER-1", answer(NOW, "unstarted")], ["PER-2", answer(NOW, null)], ["PER-3", answer(NOW, "unstarted", { at: at(NOW), reason: "offline" })],
+    ["PER-4", answer(old, "unstarted")], ["PER-5", answer(old, "completed")]]);
+  const named = ticketNaming([{ item: run.store.listItems()[0]!, evidence: loadItemEvidence(run.store, run.store.listItems()[0]!) }], "linear", outside, NOW, STALE_MS);
+  const said = (name: string) => { const found = named(name); return found.kind === "issue" ? found.issueRef.externalId : found.kind; };
+  assert.deepEqual(["cai-1", "OLD-2", "CAI-2", "OLD-1", "PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"].map(said),
+    ["id-CAI-1", "id-CAI-2", "id-CAI-2", "not-known", "uuid-9", "no-ticket", "not-known", "not-known", "uuid-9", "not-known"]);
 });
 
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
