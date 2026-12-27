@@ -2077,7 +2077,7 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   assert.equal(run.outside.asked.length, 1);
   run.outside.tickets.set("PER-1", "completed");
   await run.pass(30);
-  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], [["uuid-PER-1"]]], "the open outside ticket was ready");
+  assert.deepEqual([run.outside.asked.length, planStates(run), run.linksAsked], [2, ["done", "ready", "not-read"], [["1"], ["uuid-PER-1"]]], "the open outside ticket was ready");
   const asked = run.linksAsked.length;
   run.fireDue(32);
   await run.refresher.idle();

@@ -6,13 +6,14 @@ import { refKey } from "./tracked-work-state.ts";
 
 /** What `ReadyWaits.answer` gives, written here because importing that module would close an import cycle; the compiler compares the two where they meet. */
 export type ReadyWaitsAnswer = Readonly<{
-  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
+  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string; unplanned?: true }>[];
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: ReadyDoubt }>[];
   switchedOff: readonly string[];
   judged: "yes" | "no-plan" | ReadyDoubt;
 }>;
 
-type Member = Pick<Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>, "issueRef" | "identifier">;
+type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
+type Member = Pick<Present, "issueRef" | "identifier"> & Partial<Pick<Present, "priorityRank">>;
 
 /** Lanes were never set up when the fleet was read and its only machine, if any, is a host without a connector. */
 export const lanesNeverSetUp = (fleet: FleetReading | undefined): boolean =>
@@ -41,8 +42,9 @@ export function readyTicketRows(answer: ReadyWaitsAnswer | undefined, keel: Proj
 type PageTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
 type Step = NonNullable<ProjectDetail["nextStep"]>;
 export type OrderInput = Readonly<{
-  /** The plan and the project's tickets both have a current read. */
+  /** The plan and the project's tickets both have a current read. Without a plan the lane answer alone says whether the tickets do. */
   current: boolean;
+  planless: boolean;
   keel: ProjectDetail["keel"];
   next: readonly string[];
   /** Undefined when lanes were never set up. */
@@ -60,22 +62,33 @@ const NOT_READ = { nextStep: null, noNextStep: { state: "not-read" } } as const;
 const KNOWN_STATES: ReadonlySet<PageTask["state"]> = new Set(["done", "in-flight", "ready", "waiting"]);
 
 /** Every ready ticket of a plan in the order to start them, or null when that could not be judged. `step` is null for a ticket that could not be judged itself. */
-export function planReadyOrder({ current, keel, next, answer, readyTickets, memberOf }: OrderInput): readonly Readonly<{ task: string; why: NextWhy; step: Step | null }>[] | null {
-  if (!current || keel === null || (answer !== undefined && answer.judged !== "yes")) return null;
+export function planReadyOrder({ current, planless, keel, next, answer, readyTickets, memberOf }: OrderInput): readonly Readonly<{ task: string | null; why?: NextWhy; step: Step | null }>[] | null {
+  if (!current || (keel === null && !planless) || (answer !== undefined && answer.judged !== "yes")) return null;
+  const unplanned = unplannedOrder(readyTickets, memberOf);
+  if (keel === null) return unplanned;
   const { steps, unjudged } = candidatesOf(keel, answer, readyTickets, memberOf);
   const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
   const order = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
   if (order.length === 0 && keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return null;
-  return order.map(({ task, why }) => ({ task, why, step: unjudged.has(task) ? null : steps.get(task)! }));
+  return [...order.map(({ task, why }) => ({ task, why, step: unjudged.has(task) ? null : steps.get(task)! })), ...unplanned];
+}
+
+/** The tickets without a plan task, by priority (none last) and then by key. */
+function unplannedOrder(readyTickets: OrderInput["readyTickets"], memberOf: OrderInput["memberOf"]) {
+  const rank = (identifier: string): number => memberOf(identifier)?.priorityRank || Number.MAX_SAFE_INTEGER;
+  return (readyTickets ?? []).filter(({ task }) => task === null)
+    .sort((left, right) => rank(left.identifier) - rank(right.identifier) || left.identifier.localeCompare(right.identifier, "en", { numeric: true }))
+    .map((row) => ({ task: null, step: "since" in row ? { issueRef: row.issueRef, identifier: row.identifier } : null }));
 }
 
 /** The next step of a project with a plan. It never names a ticket it could not check. */
 export function planNextStep(input: NextInput): Pick<ProjectDetail, "nextStep" | "noNextStep"> {
   const { keel, memberOf, held } = input;
   const order = planReadyOrder(input);
-  if (order === null || keel === null) return NOT_READ;
+  if (order === null) return NOT_READ;
   const [first] = order;
-  if (first !== undefined) return first.step === null ? NOT_READ : { nextStep: { ...first.step, why: first.why } };
+  if (first !== undefined) return first.step === null ? NOT_READ : { nextStep: { ...first.step, ...first.why !== undefined && { why: first.why } } };
+  if (keel === null) return { nextStep: null };
   const waiting = keel.tasks.find(({ state, ticket }) => {
     const member = ticket ? memberOf(ticket.identifier) : undefined;
     return state === "waiting" && !(ticket && held.has((member?.identifier ?? ticket.identifier).toUpperCase()));

@@ -119,7 +119,6 @@ void test("each confirmed reason ends a wait, and the ticket gets a new time whe
     finished: (run) => run.membership("board", { "CAI-1": "completed" }),
     "waits for an event": (run) => run.keel("board", [{ ticket: "CAI-1", waitsFor: "A release." }]),
     "waits for an open task": (run) => { run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }); run.keel("board", [{ ticket: "CAI-1", dependsOn: ["1.2"] }, { ticket: "CAI-2", waitsFor: "A release." }]); },
-    "no longer in the plan": (run) => { run.membership("board", { "CAI-1": "unstarted", "CAI-2": "started" }); run.keel("board", [{ ticket: "CAI-2" }]); },
   };
   for (const [name, change] of Object.entries(rows)) await context.test(name, (inner) => {
     const run = waiting(inner);
@@ -165,10 +164,11 @@ void test("a ticket that moves to another team keeps its time until the plan nam
   });
   await context.test("the plan drops the ticket while another of its tickets is unknown", (inner) => {
     const run = waiting(inner);
+    run.later(5);
     moved(run);
     run.keel("board", [{ ticket: "CAI-404" }]);
     run.pass();
-    assert.deepEqual(run.store.readyWaits(run.itemId), []);
+    assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 5 * MINUTE)]], "without a row it waits anew");
   });
   await context.test("the ticket leaves the project and the plan while another of its tickets is unknown", (inner) => {
     const run = waiting(inner);
@@ -309,15 +309,15 @@ void test("a lane counts on a ticket that another project holds, and the longest
   const run = host(context);
   run.register("other", false);
   const itemId = run.register("board");
-  const poll = (tickets: readonly string[]) => {
+  const poll = (tickets: readonly string[], held?: string) => {
     run.membership("other", { "CAI-9": "unstarted" });
     run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" });
-    run.keel("board", tickets.map((ticket) => ({ ticket })));
+    run.keel("board", tickets.map((ticket) => ({ ticket, ...ticket === held && { waitsFor: "A release." } })));
     for (const key of ["CAI-1", "CAI-2", "CAI-9"]) run.links(key);
     run.pass();
   };
   run.state.fleet = fleetOf([agent({ id: "lane-a", ticket: "CAI-9" })]);
-  poll(["CAI-2", "CAI-9"]);
+  poll(["CAI-1", "CAI-2", "CAI-9"], "CAI-1");
   run.later(1);
   poll(["CAI-1", "CAI-2", "CAI-9"]);
   assert.deepEqual(run.answer(itemId).waits, [["id-CAI-2", at(NOW)], ["id-CAI-1", at(NOW + MINUTE)]]);
@@ -446,7 +446,7 @@ void test("a project with nothing counted says whether it was judged, so an old,
     ["another project holds a ready task and its read failed", doubt, (run) => { other(run); run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]); }],
     ["a task's ticket was never read", doubt, (run) => run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-404" }])],
     ["a task without a current read waits for an event", "yes", (run) => { other(run); run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2", waitsFor: "A release." }]); }],
-    ["no plan", "no-plan", () => {}, false],
+    ["no plan", "yes", () => {}, false],
     ["no plan known, and the project's read failed", doubt, (run) => run.commit(run.project("board"), { role: "project" }, failed), false],
   ];
   for (const [name, judged, change, keeled = true] of rows) await context.test(name, (inner) => {
@@ -484,6 +484,46 @@ void test("a project with nothing counted says whether it was judged, so an old,
   });
 });
 
+void test("a ticket without a plan row is judged from its own read: ready, blocked, or not told", async (context) => {
+  const blockedBy = [{ issueRef: issue("CAI-9"), identifier: "CAI-9", category: "started", stateName: "In Progress" }];
+  const seen = (run: ReturnType<typeof host>, itemId: string) => {
+    run.pass();
+    const { waits, cannotTell, judged } = run.waits.answer(run.store.item(itemId)!, STALE_MS);
+    return [waits.map(({ issueRef }) => issueRef.externalId), cannotTell.map(({ issueRef }) => issueRef.externalId), judged];
+  };
+  const members = { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "backlog" } as const;
+  const extra = { "CAI-2": { blockedBy }, "CAI-3": { descriptionWait: undefined } };
+  await context.test("a project without a plan", (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board", false);
+    run.membership("board", members, {}, extra);
+    run.links("CAI-1");
+    run.links("CAI-3");
+    assert.deepEqual(seen(run, itemId), [["id-CAI-1"], [], "readiness-not-confirmed"]);
+  });
+  await context.test("a plan whose newest read failed still names its ticket", (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-1": "unstarted", "CAI-4": "unstarted" });
+    run.keel("board", [{ ticket: "CAI-1" }]);
+    run.commit(run.project("board"), { role: "keel", ...KEEL_SOURCE }, failed);
+    run.links("CAI-4");
+    assert.deepEqual(seen(run, itemId), [["id-CAI-4"], [], "readiness-not-confirmed"]);
+  });
+  for (const [name, failure, expected] of [["a missing plan file names no ticket", "keel-not-found", [["id-CAI-1"], [], "readiness-not-confirmed"]],
+    ["a plan that was never read may name any", "source-error", [[], [], "readiness-not-confirmed"]]] as const) await context.test(name, (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board", false);
+    run.register("planned");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.membership("planned", {});
+    run.commit(run.project("planned"), { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure });
+    run.links("CAI-1");
+    const [waits, cannotTell] = seen(run, itemId);
+    assert.deepEqual([waits, cannotTell], expected.slice(0, 2));
+  });
+});
+
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
   const run = host(context);
   // Each keeps its own index, so neither can lend the other a fresh one.
@@ -509,6 +549,7 @@ void test("the answer from reads a page has loaded equals the answer from the st
 void test("a counted ticket that left the tracked projects keeps its task and the key the plan names it by", (context) => {
   const run = waiting(context);
   run.membership("board", { "CAI-2": "unstarted" });
+  run.links("CAI-2");
   assert.deepEqual(shown(run), { rail: { waiting: 0, longestSince: null, cannotTell: 1, notConnected: [], judged: "readiness-not-confirmed" }, tickets: [["CAI-1", "1.1", "readiness-not-confirmed"]] });
   run.keel("board", [{ ticket: "CAI-2" }]);
   run.commit(run.project("board"), { role: "membership" }, failed);

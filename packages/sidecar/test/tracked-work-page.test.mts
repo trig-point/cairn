@@ -291,13 +291,13 @@ const answeredAt = (minutes: number, category: WorkflowCategory): OutsideEntries
 void test("a ticket no tracked project holds decides its task and the next by Linear's answer, a finished one at any age, and is never listed as ready", () => {
   // The stale limit is 10 minutes, so an answer of 40 minutes still counts and one of 41 does not.
   const cases: readonly [string, OutsideEntries, readonly string[], readonly string[]][] = [
-    ["no answer", new Map(), ["not-read", "waiting"], []],
+    ["no answer", new Map(), ["not-read", "waiting"], ["CAI-2"]],
     ["completed, old", answeredAt(-9_000, "completed"), ["done", "ready"], ["CAI-2"]],
     ["canceled, old", answeredAt(-9_000, "canceled"), ["done", "ready"], ["CAI-2"]],
     ["open", answeredAt(-40, "unstarted"), ["ready", "waiting"], []],
-    ["open, too old", answeredAt(-41, "unstarted"), ["not-read", "waiting"], []],
+    ["open, too old", answeredAt(-41, "unstarted"), ["not-read", "waiting"], ["CAI-2"]],
     ["started", answeredAt(-40, "started"), ["in-flight", "waiting"], []],
-    ["started, too old", answeredAt(-41, "started"), ["not-read", "waiting"], []],
+    ["started, too old", answeredAt(-41, "started"), ["not-read", "waiting"], ["CAI-2"]],
   ];
   const items = [{ item: keeled, evidence: crossKeel(["PER-1", "CAI-2"], evidence([member("CAI-2", "todo")])) }];
   for (const [name, entries, states, ready] of cases) {
@@ -1044,6 +1044,7 @@ void test("a ticket that waits for an earlier task is never next, and ready tick
   const plan = planOf(["1.1", "CAI-3"], ["1.2", "CAI-1"], ["1.3", "CAI-2", ["1.2"]]);
   assert.equal(nextOf(members, { plan }), "CAI-1 1", "without a lane answer the page's ready tasks are the candidates");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-3", "CAI-1"]) }), "CAI-1 1");
+  assert.equal(nextOf([step("CAI-1", 4), step("CAI-2", 1)], { ready: answer(["CAI-2", "CAI-1"]) }), "CAI-1 0", "a ticket without a row comes after the plan's, whatever its priority");
   assert.equal(nextOf(members, { plan, ready: answer(["CAI-3"]) }), "CAI-3 0", "a ticket somebody is on is not in the waits");
   assert.equal(nextOf(members, { plan, next: ["1.1"] }), "CAI-3 listed");
   assert.equal(nextOf(members, { plan, next: ["1.3"] }), "CAI-1 1", "listing a ticket that waits does not make it ready");
@@ -1084,8 +1085,8 @@ void test("with nothing ready the next step names what the first open task waits
   assert.equal(nextOf([member("CAI-1", "done")], { ready: answer([]) }), null, "no open task");
 });
 
-void test("a project without a plan names its next step by priority, with no reason", () => {
-  assert.equal(nextOf([step("CAI-1", 4), step("CAI-2", 1)], { plan: [], tracked: item("a"), ready: answer(["CAI-1"]) }), "CAI-2 undefined");
+void test("a project without a plan names its next step by priority among its ready tickets, with no reason", () => {
+  assert.equal(nextOf([step("CAI-1", 4), step("CAI-2", 1), step("CAI-3", 0)], { plan: [], tracked: item("a"), ready: answer(["CAI-3", "CAI-1", "CAI-2"]) }), "CAI-2 undefined");
 });
 
 const cairnRepo = ref("trig-point/cairn", "github");

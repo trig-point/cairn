@@ -384,7 +384,8 @@ export class KeelNotices {
     const answer = asks === null ? null : this.#read("ready tickets", () => ready.answer(item, policy.staleAfterMs));
     if (asks === null || answer === null) return [];
     const members = presentMembers(evidence.membership);
-    return answer.waits.flatMap(({ issueRef, planKey, since }) => {
+    // A notice names planned tickets only.
+    return answer.waits.filter(({ unplanned }) => unplanned !== true).flatMap(({ issueRef, planKey, since }) => {
       const member = members.get(refKey(issueRef));
       // While a ticket moves to another team, the plan can still name its old key.
       const key = member?.identifier ?? planKey;

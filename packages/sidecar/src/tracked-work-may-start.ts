@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { MAY_START_LIMIT_MS, mayStartNotRead, type LinearTicketRefusal, type MayStartAnswer } from "@cairn/contract";
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
-import { scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { KEEL_NOT_FOUND, scopeKey, type KeelSource, type RefreshResult, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject } from "./linear-ticket-lookup.ts";
 import type { KeptReads } from "./operator-lookup.ts";
@@ -115,7 +115,8 @@ async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMerge
     // Parsing a plan holds the event loop, so each one gets a turn of its own.
     await yieldToEventLoop();
     const plan = meter(reads[index]!);
-    if (plan.outcome !== "read") unread ??= planFailure(project, source, plan);
+    const missing = plan.outcome === "failed" && plan.failure === KEEL_NOT_FOUND;
+    if (plan.outcome !== "read" && !missing) unread ??= planFailure(project, source, plan);
     const judged = plan.outcome === "read" ? judge(plan.snapshot) : undefined;
     if (judged !== undefined) return judged;
   }

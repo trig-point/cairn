@@ -71,7 +71,7 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 2;
+export const BOARD_RULES_VERSION = 3;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
@@ -99,7 +99,7 @@ export type BoardInput = Readonly<{
   /** The issue's reference, which stays when the ticket gets a new key. */
   issue: string;
   key: string;
-  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; urgent: boolean; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
+  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
   /** Every plan task that names the ticket; null when no plan does and its project has none. */
   plan: Read<readonly PlanTask[] | null>;
   /** "sending" is a start on its way, "held" one that nobody confirmed. */
@@ -275,8 +275,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     }
   }
 
-  function notStarted({ category, classLabels, urgent, blockedBy, descriptionWait }: Extract<BoardInput["ticket"], { value: unknown }>["value"], tasks: readonly PlanTask[] | null): Judged {
-    if (tasks?.length === 0 && !urgent) return stop("not-in-plan");
+  function notStarted({ category, classLabels, blockedBy, descriptionWait }: Extract<BoardInput["ticket"], { value: unknown }>["value"], tasks: readonly PlanTask[] | null): Judged {
     const holds = (tasks ?? []).flatMap(({ hold }) => hold === null ? [] : [hold]);
     const verdict = judgeReadiness({
       planTasks: holds.filter((hold): hold is Extract<NonNullable<PlanTask["hold"]>, { task: string }> => hold !== "not-read" && "task" in hold),
@@ -289,8 +288,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const byHand = tasks?.find(({ noPr }) => noPr);
     if (byHand !== undefined) return stop("no-pull-request-task", { task: byHand.task });
     if (category === "triage") return stop("not-covered", { category });
-    // Only a planned ticket has its pull requests read again before it is started, so without a task the last read of a closed one stands.
-    if (pullRequests.doubt !== null) return pullRequests.closed !== null && !tasks?.length ? pullRequestClosed(pullRequests.closed) : pullRequestsUnread();
+    if (pullRequests.doubt !== null) return pullRequestsUnread();
     if (classLabels === null) return stop("class-not-read");
     const planned = (tasks ?? []).flatMap(({ ticketClass }) => ticketClass ?? []);
     if (classLabels.length + planned.length === 0) return stop("no-class");
@@ -442,7 +440,8 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "round-needs-operator": { isGone: either((_, { round }, { operatorFromRound }) => round! < operatorFromRound, ofPullRequest((_, round, named) => round !== null && round.number >= named.round!)) },
   "step-needs-operator": { isGone: staysUntilTicketEnds },
   "draft": { isGone: ofPullRequest(({ draft }) => !draft) },
-  "not-in-plan": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 },
+  // No ticket stops for this any more, so a stored one is over once the plans were read.
+  "not-in-plan": { isGone: ({ plan }) => "value" in plan },
   "no-pull-request-task": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 && tasksOf(input)!.every(({ noPr }) => !noPr) },
   "no-class": { isGone: (input) => (labelsOf(input)?.length ?? 0) > 0 || tasksOf(input)?.some(({ ticketClass }) => ticketClass !== null) === true },
   "class-label-differs": { isGone: either((input) => labelsOf(input)?.includes("judgment") === true, needsNoApproach) },

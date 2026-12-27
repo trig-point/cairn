@@ -504,7 +504,7 @@ void test("the order of the ready tickets starts with the page's next step and i
   assert.deepEqual(settings.map((setting) => setting - settings[0]!), [0, 0, 0, 0, 1, 1]);
 });
 
-void test("an order that could not be judged and a project without a plan are stored as that, not as no ready ticket", async (context) => {
+void test("an order that could not be judged is stored as that, and a project without a plan orders its ready tickets", async (context) => {
   const it = readyBoard(context);
   it.plan.after = () => it.run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
   await it.pass(2);
@@ -514,7 +514,7 @@ void test("an order that could not be judged and a project without a plan are st
   it.plan.after = () => {};
   it.plan.tasks = [];
   await it.pass(2);
-  assert.deepEqual(it.orders(), ["1 not-judged", "3 no-plan", "5 "]);
+  assert.deepEqual(it.orders(), ["1 not-judged", "3 CAI-1 CAI-2 CAI-3"]);
 });
 
 void test("an error in the order is reported and costs the project no answer", async (context) => {

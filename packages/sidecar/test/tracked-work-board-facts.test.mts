@@ -200,7 +200,7 @@ void test("another project's unread plan holds a ticket only when it named the t
     const run = host(inner, { "CAI-1": "unstarted", "CAI-2": "unstarted" }, ["CAI-2"]);
     assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
     change(run);
-    assert.equal(nameOf(run.facts()), held ? "plan-not-read" : "not-in-plan");
+    assert.equal(nameOf(run.facts()), held ? "plan-not-read" : "pull-requests-not-read");
   });
   const run = host(context, { "CAI-1": "unstarted" }, ["CAI-9"]);
   assert.equal(run.load().incomplete, "plan-ticket-not-read");

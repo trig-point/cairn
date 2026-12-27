@@ -8,7 +8,7 @@ import { currentKeelReads, keelObservation } from "./tracked-work-keel-notes.ts"
 import { PR_STATUS_MAX_AGE_MS, REVIEWS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories } from "./tracked-work-outside-tickets.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
-import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF } from "./tracked-work-page.ts";
+import { deliveryReader, LINK_SWEEP_MS, planNames, PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
 import { boardOf, laneDoubt, lanesOn, machinesOff, pullRequestsOf, readinessOf, ticketNames } from "./tracked-work-ready-waits.ts";
@@ -19,8 +19,6 @@ import { requirementsOfTickets, ticketsWithRequirements } from "./tracked-work-t
 
 /** Leaves room for two late reads of the review store. */
 const REVIEWS_MAX_AGE_MS = 3 * REVIEWS_INTERVAL_MS;
-/** Linear's Urgent, the one rank that may start without a place in the plan. */
-const URGENT_RANK = 1;
 
 export type BoardSources = Readonly<{
   store: TrackedWorkStore;
@@ -174,18 +172,22 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const [project] = evidence.project;
     const lastProject = newestConfirmed(evidence.project);
     // A deleted project names no plan any more, so its last one is looked up.
-    const accepted = keel === undefined ? read.plan === "no-plan" ? null : newestConfirmed(evidence.keel ?? []) : "latest" in keel ? keel.confirmed : null;
-    const neverRead = accepted === null && (keel !== undefined || lastProject === null || keelLinkUnreadable(tracked, lastProject));
+    const names = planNames(tracked, evidence);
+    const accepted = keel === undefined ? names.snapshot === null ? null : newestConfirmed(evidence.keel ?? []) : "latest" in keel ? keel.confirmed : null;
     // The project's link names the plan, unless the item stores its own.
     const linkFailed = tracked.keelSource === null && project?.latest.outcome === "failed";
     const reads = keel === undefined ? undefined : currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
+    // A confirmed missing file names no ticket, so it puts none in doubt.
+    const isMissing = keel !== undefined && names.snapshot === null && names.unread === null;
+    const isWithoutPlan = project?.latest.outcome === "read" && (staleAfterMs === null || now - Date.parse(project.latest.readAt) <= staleAfterMs)
+      && !keelLinkUnreadable(tracked, lastProject);
     return {
-      doubt: linkFailed ? "project-failed" : reads === undefined ? read.plan === "no-plan" ? null : "keel-link-not-read" : reads.kind === "current" ? null : `${reads.notes[0]!.read}-${reads.notes[0]!.reason}`,
-      none: keel === undefined, readAt: accepted?.readAt ?? null,
-      named: neverRead ? null : new Set((accepted?.snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()])),
+      doubt: linkFailed ? "project-failed" : reads === undefined ? isWithoutPlan ? null : "keel-link-not-read" : reads.kind === "current" || isMissing ? null : `${reads.notes[0]!.read}-${reads.notes[0]!.reason}`,
+      none: keel === undefined || isMissing, readAt: accepted?.readAt ?? null,
+      named: names.unread !== null ? null : new Set((names.snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()])),
       tasks: new Map(read.readiness.flatMap(({ issueRef, inPlan }) => inPlan === undefined ? [] : [[refKey(issueRef), {
         task: inPlan.task.task, ticketClass: inPlan.task.complexity, noPr: inPlan.task.noPr !== null, hold: inPlan.hold }] as const])),
-      tickets: read.readiness, outside: read.outside ?? [],
+      tickets: read.readiness.filter(({ unplanned }) => unplanned !== true), outside: read.outside ?? [],
     };
   }
 
@@ -202,20 +204,21 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       const readMs = Date.parse(answer.readAt);
       const blockedBy = outsideTicket.blockedBy === undefined ? undefined
         : openBlockers(outsideBlockerSnapshots(connectionId, outsideTicket.blockedBy), null, blockerState, readMs);
-      return { value: { category, classLabels: null, urgent: false, blockedBy, descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait) }, readAt: answer.readAt };
+      return { value: { category, classLabels: null, blockedBy, descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait) }, readAt: answer.readAt };
     }
     if (!current.has(found.entry.item.itemId)) return { doubt: "not-current" };
-    const { category, classLabels = null, priorityRank, blockedBy, descriptionWait } = found.member;
+    const { category, classLabels = null, blockedBy, descriptionWait } = found.member;
     const { startedAt: beganAt, readAt } = newestConfirmed(found.entry.evidence.membership)!;
     // A project's tickets are read page by page, so this one may have been read when that began.
     if (beforeMerge(category, beganAt)) return { doubt: "older-than-merge" };
     const readMs = Date.parse(readAt);
     const open = openBlockers(blockedBy, projectMembers.get(found.entry)!, blockerState, readMs);
-    return { value: { category, classLabels, urgent: priorityRank === URGENT_RANK, blockedBy: open, descriptionWait: descriptionWaitOf(descriptionWait) }, readAt };
+    return { value: { category, classLabels, blockedBy: open, descriptionWait: descriptionWaitOf(descriptionWait) }, readAt };
   }
 
   function plansOf({ ref, keys }: Ticket): BoardInput["plan"] {
-    if (plan.doubt !== null) return { doubt: plan.doubt };
+    // A plan's failed read puts only the tickets it names, or may name, in doubt.
+    if (plan.doubt !== null && (plan.named === null || keys.some((key) => plan.named!.has(key)))) return { doubt: plan.doubt };
     const naming = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
     // An unread plan hides a hold when it named the ticket before; one that was never read may name a ticket without a plan.
     const hidden = otherPlans.find(({ doubt, named }) => doubt !== null && (named === null ? naming.length === 0 : keys.some((key) => named.has(key))));

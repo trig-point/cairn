@@ -4,7 +4,7 @@ import { KEEL_NOTICE_STARTUP_GRACE_MS } from "./tracked-work-keel-notices.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { outsideCategories, outsideMemberOf, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
-import { buildKeelTicketResolver, placeTickets, planTaskStates } from "./tracked-work-page.ts";
+import { buildKeelTicketResolver, placeTickets, planNames, planTaskStates } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, judgeReadiness, openBlockers, outsideBlockerSnapshots, type BlockerSnapshot, type DescriptionWait, type OpenBlockers, type PlanTaskHold } from "./tracked-work-readiness.ts";
 import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
@@ -20,7 +20,7 @@ type WaitDoubt = "readiness-not-confirmed" | LaneDoubt | PullRequestDoubt;
 
 /** `waits` is longest first. `planKey` is the key the plan last named the ticket by. `switchedOff` names the machines whose lanes nobody can see now. */
 export type ReadyWaitsAnswer = Readonly<{
-  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string }>[];
+  waits: readonly Readonly<{ issueRef: ExternalRef; planKey: string; since: string; unplanned?: true }>[];
   cannotTell: readonly Readonly<{ issueRef: ExternalRef; planKey: string; reason: WaitDoubt }>[];
   switchedOff: readonly string[];
   /** A reason when a ticket may wait that is in neither list. */
@@ -28,7 +28,7 @@ export type ReadyWaitsAnswer = Readonly<{
 }>;
 
 /** `ready` is null when a read it depends on is missing, failed or old. */
-type Readiness = Readonly<{ issueRef: ExternalRef; planKey: string; ready: boolean | null; inPlan?: Readonly<{ task: KeelTask; hold: TaskHold | null }> }>;
+type Readiness = Readonly<{ issueRef: ExternalRef; planKey: string; ready: boolean | null; unplanned?: true; inPlan?: Readonly<{ task: KeelTask; hold: TaskHold | null }> }>;
 /** The confirmed open earlier task, the outside event, or an unread earlier task in the plan. */
 type TaskHold = PlanTaskHold | Readonly<{ event: string }> | "not-read";
 /** `plan` is a doubt when the plan or a task without a known ticket could not be judged. */
@@ -59,7 +59,7 @@ function readyWaits(input: ReadyWaitsInput): ReadyWaitsAnswer {
   // Neither list holds a ticket without a stored row, nor one whose new wait the next pass stores.
   const unlisted = uncovered.find(({ row, doubt }) => row === undefined || (doubt === null && row.since === null));
   return {
-    waits: open.flatMap(({ issueRef, planKey, row, doubt }) => doubt === null && row!.since !== null ? [{ issueRef, planKey, since: row!.since }] : [])
+    waits: open.flatMap(({ issueRef, planKey, row, doubt, unplanned }) => doubt === null && row!.since !== null ? [{ issueRef, planKey, since: row!.since, ...unplanned && { unplanned } }] : [])
       .sort((left, right) => Date.parse(left.since) - Date.parse(right.since)),
     cannotTell: open.flatMap(({ issueRef, planKey, doubt }) => doubt === null ? [] : [{ issueRef, planKey, reason: doubt }]),
     switchedOff: notConnected(input.fleet).sort(),
@@ -129,17 +129,22 @@ export function pullRequestsOf({ latest, confirmed }: TicketPrReads, now: number
   return open.length > 0 ? doubtful("pull-requests-too-old") : { cover: null, doubt: null };
 }
 
+/** A stored row keeps a planned ticket's key in upper case and any other's in lower case, which tells the two apart. */
+const unplannedKey = (identifier: string): string => identifier.toLowerCase();
+
 /** The row to store for a ticket, or its stored row when nothing confirmed changes it. */
-function nextRow({ issueRef, planKey, ready, row, cover, doubt }: Assessed, { fleet, now }: ReadyWaitsInput): ReadyWaitRow | undefined {
+function nextRow({ issueRef, planKey, ready, row, cover, doubt, unplanned }: Assessed, { fleet, now }: ReadyWaitsInput): ReadyWaitRow | undefined {
   if (row === undefined && ready !== true) return undefined;
   if (cover !== null) {
     // A pull request does not prove that the lane on a silent machine ended.
     const laneUnseen = row?.cover?.kind === "lane" && cover.kind === "pull-request" && fleet?.stamping.has(row.cover.node) !== true;
     return { issueRef, since: null, cover: laneUnseen ? row.cover : cover, planKey };
   }
-  const starts = ready === true && doubt === null && (row?.since ?? null) === null;
+  // A ticket that entered or left the plan starts a new wait, so its notices start over too.
+  const before = row !== undefined && (row.planKey === unplannedKey(row.planKey)) === (unplanned === true) ? row.since : null;
+  const starts = ready === true && doubt === null && before === null;
   // A new wait forgets the last cover: its end was seen, so its machine going silent later raises no doubt.
-  return starts ? { issueRef, since: new Date(now).toISOString(), cover: null, planKey } : { issueRef, since: row?.since ?? null, cover: row?.cover ?? null, planKey };
+  return starts ? { issueRef, since: new Date(now).toISOString(), cover: null, planKey } : { issueRef, since: before, cover: row?.cover ?? null, planKey };
 }
 
 type BoardItem = Readonly<{ item: TrackedItem; evidence: ItemEvidence }>;
@@ -158,6 +163,8 @@ export function ticketNames(board: Board, outside: readonly OutsideMember[]): Pi
   return { issueOf: (key) => board.issueOf(key) ?? unheld.get(key.toUpperCase()), keyOf: (issueRef) => board.keys.get(refKey(issueRef)) ?? names.get(refKey(issueRef)) };
 }
 
+const NOT_STARTED: ReadonlySet<string> = new Set(["backlog", "unstarted"]);
+
 /**
  * Whether each ticket in the project's plan, and each stored one, is still ready. False needs a confirmed reason: started,
  * finished, waiting for an event or an open task, or no longer in the plan.
@@ -166,22 +173,42 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   { now, staleAfterMs, holderIsCurrent }: Readonly<{ now: number; staleAfterMs: number | null; holderIsCurrent: (item: TrackedItem) => boolean }>): PlanReadiness {
   const project = newestConfirmed(evidence.project);
   const keel = keelObservation(item, evidence);
+  const blockerItems = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId)];
+  const blockerState = blockerStateReader(blockerItems, (connectionId) => connectionId === item.projectRef.connectionId ? outside : new Map());
+  const members = newestConfirmed(evidence.membership);
+  const present = (members?.snapshot?.members ?? []).filter((member) => member.presence === "present");
+  const ownByRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
+  const ownReadAt = members === null ? 0 : Date.parse(members.readAt);
+  const ticketsOfOwn = isCurrentRead(evidence.membership[0], now, staleAfterMs);
+  const unplanned = unplannedOf(item, evidence, board, outside);
+  // A plan may still name a moved ticket by the key its stored row has.
+  const storedKeys = new Map(rows.map(({ issueRef, planKey }) => [refKey(issueRef), planKey]));
+  // Tickets without a row need only a current ticket read, whatever the plan's read says.
+  const unplannedRows: Readiness[] = !ticketsOfOwn ? [] : present.flatMap((member) => {
+    const storedKey = storedKeys.get(refKey(member.issueRef)) ?? member.identifier;
+    if (!NOT_STARTED.has(member.category) || unplanned.isNamed(member.issueRef, member.identifier) || unplanned.isNamed(member.issueRef, storedKey)) return [];
+    const verdict = judgeReadiness({ planTasks: [], planEvents: [], earlierTaskUnread: unplanned.mayBeNamed, descriptionWait: descriptionWaitOf(member.descriptionWait),
+      blockers: openBlockers(member.blockedBy, ownByRef, blockerState, ownReadAt) });
+    return [{ issueRef: member.issueRef, planKey: unplannedKey(member.identifier), ready: verdict.kind === "ready" ? true : verdict.kind === "held" ? false : null, unplanned: true as const }];
+  });
+  const unplannedRefs = new Set(unplannedRows.map(({ issueRef }) => refKey(issueRef)));
+  /** A stored row with no judgement of its own: over only when a current ticket read and every plan's names say so. */
+  const leftOver = (row: ReadyWaitRow, namedNow: boolean): Readiness => ({ issueRef: row.issueRef, planKey: row.planKey,
+    ready: ticketsOfOwn && !namedNow && !unplanned.mayBeNamed ? false : null });
+  const unjudged = (planVerdict: PlanReadiness["plan"]): PlanReadiness => ({ plan: planVerdict, readiness: [...unplannedRows,
+    ...rows.filter(({ issueRef }) => !unplannedRefs.has(refKey(issueRef))).map((row) => leftOver(row, unplanned.isNamed(row.issueRef, row.planKey)))] });
   if (keel === undefined) {
     const latest = evidence.project[0]?.latest;
     const current = latest?.outcome === "read" && (staleAfterMs === null || now - Date.parse(latest.readAt) <= staleAfterMs);
     const confirmed = current && !keelLinkUnreadable(item, project) && keelSourceOf(item, project) === null;
-    return { plan: confirmed ? "no-plan" : "readiness-not-confirmed", readiness: rows.map(({ issueRef, planKey }) => ({ issueRef, planKey, ready: confirmed ? false : null })) };
+    return unjudged(confirmed && ticketsOfOwn && !unplanned.mayBeNamed ? "yes" : "readiness-not-confirmed");
   }
   const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
-  if (reads.kind !== "current") return { plan: "readiness-not-confirmed", readiness: rows.map(({ issueRef, planKey }) => ({ issueRef, planKey, ready: null })) };
+  if (reads.kind !== "current") return unjudged("readiness-not-confirmed");
   const answered = outsideCategories(outside, now, staleAfterMs);
   const placed = placeTickets(reads.keel, reads.present, board.ticketsOf(item));
   const { planned, states } = planTaskStates(reads.keel, reads.present, placed, answered);
   const own = new Map(reads.present.map((member) => [member.identifier.toUpperCase(), member]));
-  const ownByRef = new Map(reads.present.map((member) => [refKey(member.issueRef), member]));
-  const ownReadAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
-  const blockerItems = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId)];
-  const blockerState = blockerStateReader(blockerItems, (connectionId) => connectionId === item.projectRef.connectionId ? outside : new Map());
   const tasks = new Map(reads.keel.tasks.map((task) => [task.task, task]));
   const isCurrent = ({ ticket }: KeelTask): boolean => {
     if (ticket === null) return true;
@@ -261,8 +288,26 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   }));
   const named = new Set(reads.keel.tasks.flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]));
   const dropped = ({ issueRef, planKey }: ReadyWaitRow): boolean => !named.has(planKey) && !named.has(board.keys.get(refKey(issueRef)) ?? planKey);
-  const unknown = reads.keel.tasks.some((task) => task.ticket !== null && memberOf(task) === undefined && readyOf(task) === null);
-  return { plan: unknown ? "readiness-not-confirmed" : "yes", outside: [...unheld.values()], readiness: [...inPlan.values(), ...rows.filter(({ issueRef }) => !inPlan.has(refKey(issueRef))).map((row) => ({ issueRef: row.issueRef, planKey: row.planKey, ready: dropped(row) ? false : null }))] };
+  const unknown = unplanned.mayBeNamed || reads.keel.tasks.some((task) => task.ticket !== null && memberOf(task) === undefined && readyOf(task) === null);
+  const judged = new Set([...inPlan.keys(), ...unplannedRefs]);
+  return { plan: unknown ? "readiness-not-confirmed" : "yes", outside: [...unheld.values()], readiness: [...inPlan.values(), ...unplannedRows,
+    ...rows.filter(({ issueRef }) => !judged.has(refKey(issueRef))).map((row) => ({ issueRef: row.issueRef, planKey: row.planKey, ready: dropped(row) ? false : null }))] };
+}
+
+/** Which tickets any plan on the project's connection names, and whether a plan that was never read may name more. */
+function unplannedOf(item: TrackedItem, evidence: Evidence, board: Board, outside: OutsideEntries) {
+  const plans = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId && tracked.abandonment === null
+    && tracked.projectRef.connectionId === item.projectRef.connectionId)].map((entry) => planNames(entry.item, entry.evidence));
+  const keys = new Set(plans.flatMap(({ snapshot }) => (snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()])));
+  // A plan may name a moved ticket by its old key.
+  const refs = new Set([...keys].flatMap((key) => {
+    const issueRef = board.issueOf(key) ?? outsideMemberOf(outside, item.projectRef.connectionId, key)?.issueRef;
+    return issueRef === undefined ? [] : [refKey(issueRef)];
+  }));
+  return {
+    isNamed: (issueRef: ExternalRef, identifier: string): boolean => refs.has(refKey(issueRef)) || keys.has(identifier.toUpperCase()),
+    mayBeNamed: plans.some(({ unread }) => unread !== null),
+  };
 }
 
 type KeelTask = StoredSnapshot<"keel">["tasks"][number];
@@ -359,7 +404,9 @@ export class ReadyWaits {
       holders.set(holder.itemId, current);
       return current;
     };
-    const { plan, readiness, outside = [] } = readinessOf(item, readsOf(item), rows, board, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
+    const items = board.items.map(({ item: tracked, evidence }) => ({ item: tracked, evidence: { ...evidence,
+      keel: loaded === undefined ? store.listObservations("keel", tracked.projectRef) : loaded(tracked).keel ?? [] } }));
+    const { plan, readiness, outside = [] } = readinessOf(item, readsOf(item), rows, { ...board, items }, store.outsideTickets(item.projectRef.connectionId), { now, staleAfterMs, holderIsCurrent });
     return { rows, plan, readiness, fleet, ...ticketNames(board, outside), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
       now, startedAt: this.#startedAt };
   }

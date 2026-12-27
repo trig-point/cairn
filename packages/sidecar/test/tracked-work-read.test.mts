@@ -1227,7 +1227,7 @@ void test("a ready may-start answer names the ticket the page's next step puts f
   const plain = { kind: "ready" };
   const rows = [
     { name: "another ticket comes first", key: "CAI-2", expected: ahead },
-    { name: "asked by the earlier key the plan still uses", key: "OLD-2", waits: [waiting("CAI-2", "OLD-2")], expected: ahead },
+    { name: "asked by the earlier key the plan still uses", key: "OLD-2", waits: [waiting("CAI-1"), waiting("CAI-2", "OLD-2")], expected: ahead },
     { name: "the asked ticket is first", key: "CAI-1", expected: plain },
     { name: "lanes were never set up", key: "CAI-2", fleet: neverSetUp, expected: plain },
     { name: "the asked ticket is not among the ready ones", key: "CAI-2", waits: [waiting("CAI-1")], expected: plain },
