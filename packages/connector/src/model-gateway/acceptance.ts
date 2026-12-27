@@ -69,10 +69,11 @@ export const teamClaudeVerdict = async (port: number, key: string, timeoutMillis
 export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
   signal?: AbortSignal): Promise<KeyVerdict> => catalogVerdict(CODEX_LB_CATALOG_PATH, port, key, timeoutMilliseconds, signal);
 
-async function geminiVerdict(port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS): Promise<KeyVerdict> {
+export async function geminiVerdict(port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
+  signal?: AbortSignal): Promise<KeyVerdict> {
   const { assertCliproxyDebugSafe } = await import("@cairn/host-service/cliproxy-management");
   try { assertCliproxyDebugSafe(); } catch { return "unknown"; }
-  return await catalogVerdict("/v1beta/models", port, key, timeoutMilliseconds);
+  return await catalogVerdict("/v1beta/models", port, key, timeoutMilliseconds, signal);
 }
 
 const catalogVerdict = (path: string, port: number, key: string, timeoutMilliseconds: number,
