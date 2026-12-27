@@ -6,7 +6,7 @@ import { outsideCategories, type outsideMemberOf, type OutsideEntries } from "./
 import { ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { buildKeelTicketResolver, placeTickets, planTaskStates, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
-import { asNewestRead, newestReads, NO_PLAN, NOT_STARTED, planNaming, type NewestRead } from "./tracked-work-plan-reading.ts";
+import { asNewestRead, countedFor, newestReads, NO_PLAN, NOT_STARTED, planNaming, type NewestRead } from "./tracked-work-plan-reading.ts";
 import type { PlanTaskHold } from "./tracked-work-readiness.ts";
 import { ticketVerdicts } from "./tracked-work-ready-verdict.ts";
 import { isCurrentRead, keelLinkUnreadable, keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
@@ -177,10 +177,10 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   { now, staleAfterMs, holderIsCurrent }: Readonly<{ now: number; staleAfterMs: number | null; holderIsCurrent: (item: TrackedItem) => boolean }>): PlanReadiness {
   const project = newestConfirmed(evidence.project);
   const keel = keelObservation(item, evidence);
-  const entries = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId && tracked.abandonment === null)];
+  const entries = countedFor([{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId)], item.itemId);
   const blockerState = blockerStateReader(entries, (connectionId) => connectionId === item.projectRef.connectionId ? outside : new Map());
-  // This project first, so a tie is its own; the others in the page's order, so both name the same holder.
-  const newest = newestReads([entries[0]!, ...railOrder(entries.slice(1))]);
+  // In the page's order, so both name the same holder.
+  const newest = newestReads(railOrder(entries), item.itemId);
   const present = asNewestRead((newestConfirmed(evidence.membership)?.snapshot?.members ?? []).filter((member) => member.presence === "present"), newest);
   const listedElsewhere = (ref: string): boolean => newest.has(ref) && newest.get(ref)!.itemId !== item.itemId;
   const ticketsOfOwn = isCurrentRead(evidence.membership[0], now, staleAfterMs);

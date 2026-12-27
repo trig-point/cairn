@@ -614,6 +614,20 @@ void test("the ticket read that started last decides, and a read without the tic
   });
 });
 
+void test("a project the operator gave up changes neither the page's row nor the waits, also with a newer read of the ticket", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  const given = run.register("dropped", false);
+  run.membership("board", { "CAI-1": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }]);
+  run.links("CAI-1");
+  run.later(1);
+  run.membership("dropped", { "CAI-1": "started" });
+  assert.equal(run.store.updateInputs(given, run.store.item(given)!.version, { abandoned: true }).kind, "updated");
+  run.pass();
+  assert.deepEqual([readyIds(run, itemId), pageDetail(run, itemId).keel?.tasks.map(({ state }) => state)], [["id-CAI-1"], ["ready"]]);
+});
+
 void test("what could not be judged keeps the stored row, and what a current read shows as started ends it", async (context) => {
   const stored = (run: ReturnType<typeof host>, itemId: string) => run.store.readyWaits(itemId).map(({ planKey, since }) => [planKey, since]);
   await context.test("a failed ticket read under a row without a plan task", (inner) => {

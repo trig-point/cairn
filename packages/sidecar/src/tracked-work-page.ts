@@ -44,7 +44,7 @@ import { openBlockers } from "./tracked-work-readiness.ts";
 import { confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
-import { asNewestRead, newestReads, NOT_STARTED, planNames, type NewestRead } from "./tracked-work-plan-reading.ts";
+import { asNewestRead, countedFor, newestReads, NOT_STARTED, planNames, type NewestRead } from "./tracked-work-plan-reading.ts";
 import { ticketVerdicts } from "./tracked-work-ready-verdict.ts";
 import type { ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { blockerStateReader, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
@@ -282,7 +282,7 @@ export function readyTickets(items: readonly KeelItem[], answersOf: (connectionI
   const ordered = railOrder(items);
   // The clock and stale limit decide only `namedElsewhere`, which is not used here.
   const ticketsOf = buildKeelTicketResolver(ordered, 0, () => null);
-  const blockerState = blockerStateReader(ordered, outsideOf);
+  const blockerState = blockerStateReader(countedFor(ordered), outsideOf);
   const newest = newestReads(ordered);
   const planHeld = new Set<string>();
   for (const { item, evidence } of ordered) {
@@ -328,12 +328,15 @@ export function buildTrackedWorkSummary(input: PageInput): TrackedWorkSummary {
 function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "selection"> & { selection: Exclude<TrackedWorkPage["selection"], { kind: "project" }> }; selected: Selected | undefined }> {
   const { request, evaluatedAt } = input;
   const joined = [...input.asks ?? []].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || compareText(left.askId, right.askId));
-  const blockerState = blockerStateReader(input.items, input.outsideTickets);
+  const counted = blockerStateReader(countedFor(input.items), input.outsideTickets);
+  // A project the operator gave up counts only where it is the one shown.
+  const blockerStateOf = (item: TrackedItem) => item.abandonment === null ? counted : blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets);
   const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs);
   const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
     const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
     const base = { item, evidence, evaluatedAt, policy: derive };
+    const blockerState = blockerStateOf(item);
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims, blockerState });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
@@ -376,7 +379,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       ...(input.freeLanes === undefined ? {} : { freeLanes: input.freeLanes }),
       ...(numbers === undefined ? {} : { numbers }),
     },
-    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), blockerState),
+    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), blockerStateOf(selected.item)),
   };
 }
 
@@ -774,7 +777,7 @@ const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean =
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState): Selected {
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
-    rowReads(input, derived.item.projectRef.connectionId, blockerState), newestReads(railOrder(input.items)));
+    rowReads(input, derived.item.projectRef.connectionId, blockerState), newestReads(railOrder(input.items), derived.item.itemId));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
@@ -860,7 +863,7 @@ const hasNoPlan = (item: TrackedItem, evidence: KeelEvidence): boolean => !hasPl
 export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
   const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs)(item);
   const selection = selectProject(item, evidence, undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
-    rowReads(input, item.projectRef.connectionId, blockerStateReader(input.items, input.outsideTickets)), newestReads(railOrder(input.items)));
+    rowReads(input, item.projectRef.connectionId, blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets)), newestReads(railOrder(input.items), item.itemId));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
   const ready = (order ?? []).flatMap(({ task, step, ticket: rowless }) => {

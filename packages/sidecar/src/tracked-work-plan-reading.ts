@@ -62,13 +62,22 @@ export function planNaming(item: TrackedItem, entries: readonly PlanEntry[], iss
 export type NewestRead = Readonly<{ member: Present; itemId: string; startedAt: number; readAt: number; byRef: ReadonlyMap<string, Present> }>;
 
 /**
+ * The projects whose ticket reads count: the one asking, first, and every other the operator has not given up. Ticket
+ * reads and blocker states both take this list.
+ */
+export const countedFor = <Entry extends Readonly<{ item: TrackedItem }>>(entries: readonly Entry[], asking?: string): Entry[] => [
+  ...entries.filter(({ item }) => item.itemId === asking),
+  ...entries.filter(({ item }) => item.itemId !== asking && item.abandonment === null),
+];
+
+/**
  * For each issue, the confirmed ticket read that started last among those that list it, by `refKey`: a moved ticket is
  * what that read says and belongs to that project alone. A read without the ticket says only that its project lacks it.
- * The first entry wins a tie, so a caller puts its own project first.
+ * The asking project wins a tie, then the first entry.
  */
-export function newestReads(entries: readonly TicketEntry[]): ReadonlyMap<string, NewestRead> {
+export function newestReads(entries: readonly TicketEntry[], asking?: string): ReadonlyMap<string, NewestRead> {
   const newest = new Map<string, NewestRead>();
-  for (const { item, evidence } of entries) {
+  for (const { item, evidence } of countedFor(entries, asking)) {
     const read = newestConfirmed(evidence.membership);
     if (read === null) continue;
     // A project's tickets are read page by page, so a ticket may be as old as the start of its read.
