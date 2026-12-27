@@ -496,7 +496,7 @@ void test("gh uses only the connector executable and its own environment for all
     assert.deepEqual(lookups, Array<string>(6).fill("first"));
     assert.ok(!refused.ok && refused.detail.includes("GitHub CLI command unavailable."));
     const missingMessage = "GitHub CLI not found on this machine";
-    assert.deepEqual(diagnostics, windows ? [] : [missingMessage]);
+    assert.deepEqual(diagnostics, [missingMessage]);
     assert.ok(!missing.ok && missing.detail.includes(windows ? "GitHub CLI unavailable." : missingMessage));
     assert.equal(await readFile(launches, "utf8"), "pr\npr\napi\npr\nissue\npr\n");
   } finally {
