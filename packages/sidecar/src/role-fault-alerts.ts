@@ -1,26 +1,26 @@
 import { createHash } from "node:crypto";
 import type { RoleFaultReply, RoleFaultReport } from "@cairn/contract/fleet";
-import type { operatorAskDisposition, RoleFaultAsk } from "./operator-asks.ts";
+import type { RoleFaultAsk, RoleFaultAskPost } from "./operator-asks.ts";
 
 type Options = Readonly<{
   /** This machine's own standing, from its host record. */
   host: Readonly<{ nodeId: string; number: number; since: string }>;
   asks: Readonly<{
-    postRoleFaultAsk: ReturnType<typeof operatorAskDisposition>["postRoleFaultAsk"];
+    postRoleFaultAsk: (post: RoleFaultAskPost) => string | undefined;
     openRoleFaultAsks: () => readonly RoleFaultAsk[];
     withdrawCommandAsk: (id: string) => void;
   }>;
-  /** Names the credential a machine is admitted under now; undefined once it is not. */
-  owner: (nodeId: string) => string | undefined;
+  /** The credential a machine is admitted under now, null once it is not, undefined while that can't be told. */
+  admission: (nodeId: string) => Readonly<{ owner: string }> | null | undefined;
   nameOf: (nodeId: string) => string;
   /** The host's own zone unless a test names one. */
   timeZone?: string;
   onError: (error: Error) => void;
 }>;
 
-/** The same for every report of one case, so a repeat finds the ask that is already there. */
-function caseId(sender: string, { role, machine, number, at }: RoleFaultReport): string {
-  const digest = createHash("sha256").update(JSON.stringify(["role-fault", sender, role, machine, number, at])).digest("hex");
+/** The same for every report of one stop to one host, so a repeat finds the ask and a new host raises its own. */
+function caseId(sender: string, { role, at }: RoleFaultReport, { nodeId, number }: Options["host"]): string {
+  const digest = createHash("sha256").update(JSON.stringify(["role-fault", sender, role, at, nodeId, number])).digest("hex");
   return [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join("-");
 }
 
@@ -35,32 +35,41 @@ export class RoleFaultAlerts {
   public take(sender: string, report: RoleFaultReport): RoleFaultReply {
     const { host, asks, nameOf } = this.options;
     if (report.role !== "host") return { taken: false, reason: "role-not-handled" };
-    const id = caseId(sender, report);
-    if (report.state === "ended") {
-      this.withdraw((ask) => ask.id === id);
-      return { taken: true };
-    }
-    if (report.machine !== host.nodeId) return { taken: false, reason: "not-host" };
     if (host.number < report.number) return { taken: false, reason: "older-record" };
-    const owner = this.options.owner(sender);
-    if (owner === undefined) return { taken: false, reason: "not-saved" };
+    // A higher number followed the machine the report names; the same number under another name did not.
+    if (host.number === report.number && host.nodeId !== report.machine) return { taken: false, reason: "not-host" };
+    const admitted = this.options.admission(sender);
+    if (admitted === undefined || admitted === null) return { taken: false, reason: "not-saved" };
+    const id = caseId(sender, report, host);
     const since = new Date(host.since).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
       timeZoneName: "short", timeZone: this.options.timeZone });
-    const posted = asks.postRoleFaultAsk({ id, machine: sender, owner, title: `${nameOf(sender)} stopped as host`,
+    const refusal = asks.postRoleFaultAsk({ id, machine: sender, owner: admitted.owner, title: `${nameOf(sender)} stopped as host`,
       body: `${nameOf(host.nodeId)} is host since ${since} (number ${host.number}).` });
-    if (typeof posted === "object") {
-      this.options.onError(new Error(`Stopped host ask not posted: ${posted.refusal}`));
+    if (refusal !== undefined) {
+      this.options.onError(new Error(`Stopped host ask not posted: ${refusal}`));
       return { taken: false, reason: "not-saved" };
     }
-    // A repeat of an older case must not close the ask of a newer one.
-    if (posted === "posted") this.withdraw((ask) => ask.machine === sender && ask.id !== id);
-    return { taken: true };
+    this.withdraw((ask) => ask.machine === sender && ask.id !== id);
+    return { taken: true, machine: host.nodeId };
   }
 
-  /** Withdraws the ask of a machine that was removed or joined again: its old case can't report its own end. */
+  /** Withdraws the ask of a machine that was removed or joined again. */
   public keepAdmitted(): void {
+    this.withdrawOrReport((ask) => {
+      const admitted = this.options.admission(ask.machine);
+      return admitted !== undefined && admitted?.owner !== ask.owner;
+    });
+  }
+
+  /** Withdraws what was asked before this machine became host. A machine that is still stopped reports again. */
+  public dropEarlierHosts(): void {
+    const since = Date.parse(this.options.host.since);
+    this.withdrawOrReport(({ createdAt }) => Date.parse(createdAt) < since);
+  }
+
+  private withdrawOrReport(over: (ask: RoleFaultAsk) => boolean): void {
     try {
-      this.withdraw((ask) => this.options.owner(ask.machine) !== ask.owner);
+      this.withdraw(over);
     } catch (error: unknown) {
       this.options.onError(new Error("Stopped host ask not withdrawn", { cause: error }));
     }
@@ -76,6 +85,7 @@ export function startRoleFaultAlerts({ nodeId, number, since }: Readonly<{ nodeI
   options: Omit<Options, "host">): RoleFaultAlerts | undefined {
   if (number === undefined || since === undefined) return undefined;
   const alerts = new RoleFaultAlerts({ ...options, host: { nodeId, number, since } });
+  alerts.dropEarlierHosts();
   alerts.keepAdmitted();
   return alerts;
 }

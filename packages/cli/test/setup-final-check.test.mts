@@ -13,7 +13,7 @@ import type { SetupContext } from "../src/setup-runner.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runSetupCheck } from "../src/setup-check.ts";
-import { recordFirstHost, saveReportedFault, writeHostFault } from "@cairn/contract/host-record";
+import { recordFirstHost, resolveHostRecordPaths, saveFaultTaker, writeHostFault } from "@cairn/contract/host-record";
 import { setupPartsPath } from "../src/setup-parts.ts";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
@@ -142,7 +142,7 @@ await test("setup check on a stopped host starts no agent and says whether the h
   const world = await fixture(context);
   const { environment } = world.context;
   await recordFirstHost("host", environment);
-  const { machine, number, at } = await writeHostFault("other", 3, environment);
+  const fault = await writeHostFault("other", 3, environment);
   world.runtime.plane = () => assert.fail("started an agent");
   const check = async () => {
     world.lines.length = 0;
@@ -153,8 +153,12 @@ await test("setup check on a stopped host starts no agent and says whether the h
     return world.lines.slice(1);
   };
   assert.deepEqual(await check(), ["Reported to other: not yet"]);
-  await saveReportedFault({ version: 1, machine, number, at }, environment);
-  assert.deepEqual(await check(), ["Reported to other: yes"]);
+  await saveFaultTaker(fault, "newer", environment);
+  assert.deepEqual(await check(), ["Reported to newer: yes"]);
+  await writeFile(resolveHostRecordPaths(environment).reportedPath, "{");
+  const [problem, reported] = await check();
+  assert.match(problem!, /^check: Can't read .*host-fault-reported\.json/u);
+  assert.equal(reported, "Reported to other: not yet");
 });
 
 await test("empty, missing, malformed, duplicate and incomplete reports never pass", TEST, () => {

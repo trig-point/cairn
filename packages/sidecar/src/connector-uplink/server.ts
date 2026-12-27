@@ -207,7 +207,7 @@ export type ConnectorUplinkServerOptions = Readonly<{
   /** The destination served at JOIN_DETAILS_PATH; absent serves nothing there. */
   joinDestination?: HostJoinDestination | undefined;
   hostNumber?: number | undefined;
-  /** Hears that a machine stopped in a role, or that this is over. Undefined while it can't be judged yet. */
+  /** Hears that a machine stopped in a role. Undefined while it can't be judged yet. */
   onRoleFault?: ((nodeId: string, report: RoleFaultReport) => RoleFaultReply | undefined) | undefined;
   helloTimeoutMs: number;
   reviewCapacityClock?: ReviewCapacityClock;

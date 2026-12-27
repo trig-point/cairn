@@ -1,6 +1,6 @@
 import type { RunLock } from "@cairn/host-service";
 import { ConfigResolutionError, loadConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
-import { hostStandingProblem, readHostStanding, readReportedFault, sameFault } from "@cairn/contract/host-record";
+import { hostStandingProblem, readFaultTaker, readHostStanding } from "@cairn/contract/host-record";
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { runSetupPlaneProbe, type SetupFinalOptions } from "./setup-final-check.ts";
@@ -43,7 +43,10 @@ async function stoppedHost(environment: ConfigEnvironment, print: (line: string)
   const standing = await readHostStanding(environment);
   if (standing.kind === "host" || standing.kind === "no-entry") return false;
   print(`check: ${hostStandingProblem(standing)}`);
-  if (standing.kind === "fault") print(`Reported to ${standing.machine}: ${sameFault(standing, await readReportedFault(environment)) ? "yes" : "not yet"}`);
+  if (standing.kind === "fault") {
+    const taker = await readFaultTaker(standing, environment).catch((error: unknown): undefined => { print(`check: ${error instanceof Error ? error.message : String(error)}`); });
+    print(`Reported to ${taker ?? standing.machine}: ${taker === undefined ? "not yet" : "yes"}`);
+  }
   return true;
 }
 

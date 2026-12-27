@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText, machineSubprotocols, parseRoleFaultReply, roleFaultTarget, type MachineCredential, type RoleFaultReport } from "@cairn/contract/fleet";
-import { readHostStanding, readReportedFault, sameFault, saveReportedFault } from "@cairn/contract/host-record";
+import { readHostStanding, saveFaultTaker } from "@cairn/contract/host-record";
 import WebSocket from "ws";
 
 const LOOK_MILLISECONDS = 30_000;
@@ -10,8 +10,9 @@ const LONGEST_REPEAT_MILLISECONDS = 5 * 60_000;
 const ANSWER_TIMEOUT_MILLISECONDS = 10_000;
 const LARGEST_REPLY_BYTES = 1_024;
 
-/** Resolves to why the host didn't take the report, or undefined once it did. */
-export type SendRoleFault = (report: RoleFaultReport, signal: AbortSignal) => Promise<string | undefined>;
+/** Resolves to the host that took the report, or to why it was not taken. */
+export type SendRoleFault = (report: RoleFaultReport, signal: AbortSignal) => Promise<RoleFaultAnswer>;
+type RoleFaultAnswer = Readonly<{ takenBy: string } | { problem: string }>;
 
 export type RoleFaultReporterOptions = Readonly<{
   environment: ConfigEnvironment;
@@ -30,13 +31,13 @@ export function roleFaultSender(origin: string, credential: MachineCredential, c
       { followRedirects: false, maxPayload: LARGEST_REPLY_BYTES });
     const answered = new AbortController();
     const signal = AbortSignal.any([stopped, answered.signal]);
-    const finish = (problem?: string): void => {
+    const finish = (answer: string | RoleFaultAnswer): void => {
       answered.abort();
       socket.removeAllListeners();
       // Ending a socket that is still dialing raises an error, which would end the process unheard.
       socket.on("error", () => undefined);
       socket.terminate();
-      resolve(problem);
+      resolve(typeof answer === "string" ? { problem: answer } : answer);
     };
     void clock.wait(ANSWER_TIMEOUT_MILLISECONDS, signal).then(() => { if (!answered.signal.aborted) finish("no answer"); });
     socket.once("error", (error) => { finish(error.message); });
@@ -47,53 +48,44 @@ export function roleFaultSender(origin: string, credential: MachineCredential, c
     socket.once("message", (data) => {
       try {
         const reply = parseRoleFaultReply(decodeSocketText(data));
-        finish(reply.taken ? undefined : reply.reason);
+        finish(reply.taken ? { takenBy: reply.machine } : reply.reason);
       } catch (error: unknown) { finish(`unreadable answer: ${error instanceof Error ? error.message : String(error)}`); }
     });
   });
 }
 
-/** What the host doesn't know yet: a fault it hasn't taken, or the end of one it has. */
-async function dueReport(environment: ConfigEnvironment, nodeId: string): Promise<RoleFaultReport | undefined> {
+type Outcome = Readonly<{ line?: string; next: "look" | "repeat" | "rest" }>;
+
+async function reportFault({ environment, nodeId, send, signal }: RoleFaultReporterOptions, saved: Set<string>): Promise<Outcome> {
   const standing = await readHostStanding(environment, nodeId);
-  if (standing.kind === "unreadable") return undefined;
-  const reported = await readReportedFault(environment);
-  if (standing.kind === "fault") {
-    const { machine, number, at } = standing;
-    return sameFault(standing, reported) ? undefined : { state: "stopped", role: "host", machine, number, at };
+  if (standing.kind !== "fault" || signal.aborted) return { next: "look" };
+  const { machine, number, at } = standing;
+  const answer = await send({ role: "host", machine, number, at }, signal);
+  if ("problem" in answer) return { next: "repeat", line: `the host hasn't taken the report that this machine stopped as host: ${answer.problem}` };
+  const { takenBy } = answer;
+  const key = JSON.stringify([at, takenBy]);
+  if (!saved.has(key) && !signal.aborted) {
+    await saveFaultTaker(standing, takenBy, environment);
+    saved.add(key);
   }
-  return reported === undefined ? undefined : { state: "ended", role: "host", machine: reported.machine, number: reported.number, at: reported.at };
+  return { next: "rest", line: `told ${takenBy} that this machine stopped as host` };
 }
 
-type Outcome = Readonly<{ line?: string; refused: boolean }>;
-
-async function reportDue({ environment, nodeId, send, signal }: RoleFaultReporterOptions): Promise<Outcome> {
-  const due = await dueReport(environment, nodeId);
-  if (due === undefined) return { refused: false };
-  const { state, machine, number, at } = due;
-  const stopped = state === "stopped";
-  const problem = await send(due, signal);
-  if (problem !== undefined) {
-    return { refused: true, line: `${machine} hasn't taken the report that this machine ${stopped ? "stopped as host" : "is no longer stopped"}: ${problem}` };
-  }
-  await saveReportedFault(stopped ? { version: 1, machine, number, at } : undefined, environment);
-  return { refused: false, line: stopped ? `told ${machine} that this machine stopped as host` : "told the host that this machine's host fault is over" };
-}
-
-/** Tells the host that this machine stopped as host, until the host takes it, and later that this is over. */
+/** Tells the host that this machine stopped as host, for as long as that holds: another host may answer by now. */
 export async function reportHostFaults(options: RoleFaultReporterOptions): Promise<void> {
   const { signal, log, clock = systemRetryClock } = options;
+  const saved = new Set<string>();
   let logged: string | undefined;
   let repeat = FIRST_REPEAT_MILLISECONDS;
   while (!signal.aborted) {
-    const { line, refused } = await reportDue(options).catch((error: unknown): Outcome =>
-      ({ refused: false, line: `can't report this machine's host fault: ${error instanceof Error ? error.message : String(error)}` }));
+    const { line, next } = await reportFault(options, saved).catch((error: unknown): Outcome =>
+      ({ next: "look", line: `the report of this machine's host fault failed: ${error instanceof Error ? error.message : String(error)}` }));
     // A stop cuts the question short, which says nothing about the host.
     if (signal.aborted) return;
     if (line !== undefined && line !== logged) log(line);
     logged = line ?? logged;
-    const pause = refused ? repeat : LOOK_MILLISECONDS;
-    repeat = refused ? Math.min(repeat * 2, LONGEST_REPEAT_MILLISECONDS) : FIRST_REPEAT_MILLISECONDS;
+    const pause = { look: LOOK_MILLISECONDS, repeat, rest: LONGEST_REPEAT_MILLISECONDS }[next];
+    repeat = next === "repeat" ? Math.min(repeat * 2, LONGEST_REPEAT_MILLISECONDS) : FIRST_REPEAT_MILLISECONDS;
     await clock.wait(pause, signal);
   }
 }

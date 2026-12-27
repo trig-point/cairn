@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -11,7 +11,7 @@ import { MACHINE_ROLES } from "./fleet/role-fault.ts";
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
 export const HOST_FAULT_FILE_NAME = "host-fault.json";
-/** The last fault of this machine that the host took a report of. */
+/** The last fault of this machine that a host took a report of, and which host. */
 export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
 const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
 
@@ -34,10 +34,11 @@ const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(en
     return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
   }), "each role's numbers rise, and only its last entry may be open");
 const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: numberSchema, at: z.iso.datetime() });
+const reportedSchema = faultSchema.extend({ takenBy: machineSchema });
 
 export type HostRecordEntry = z.infer<typeof entrySchema>;
 type HostRecord = z.infer<typeof recordSchema>;
-export type HostFault = Readonly<z.infer<typeof faultSchema>>;
+type HostFault = Readonly<z.infer<typeof faultSchema>>;
 
 export type HostStanding =
   | Readonly<{ kind: "host"; number: number; at: string }>
@@ -156,19 +157,13 @@ export async function writeHostFault(machine: string, number: number, environmen
   return { kind: "fault", machine, number, at: fault.at, path: faultPath };
 }
 
-/** Throws for a file that exists and can't be read. */
-export async function readReportedFault(environment: ConfigEnvironment = process.env): Promise<HostFault | undefined> {
-  return readHostFile(resolveHostRecordPaths(environment).reportedPath, faultSchema);
+/** The host that took the report of this fault, or undefined. Throws for a file that exists and can't be read. */
+export async function readFaultTaker({ number, at }: Pick<HostFault, "number" | "at">, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const reported = await readHostFile(resolveHostRecordPaths(environment).reportedPath, reportedSchema);
+  return reported?.at === at && reported.number === number ? reported.takenBy : undefined;
 }
 
-/** Undefined once the host knows that the fault is over. */
-export async function saveReportedFault(fault: HostFault | undefined, environment: ConfigEnvironment = process.env): Promise<void> {
-  const { reportedPath } = resolveHostRecordPaths(environment);
-  if (fault === undefined) await rm(reportedPath, { force: true });
-  else await writeConfigFileAtomically(reportedPath, `${JSON.stringify(fault, null, 2)}\n`, { replaceExisting: true });
-}
-
-/** `at` is one per stop, so it tells two faults of this machine apart. */
-export function sameFault(fault: Pick<HostFault, "number" | "at">, reported: HostFault | undefined): boolean {
-  return reported?.at === fault.at && reported.number === fault.number;
+export async function saveFaultTaker({ machine, number, at }: Omit<HostFault, "version">, takenBy: string, environment: ConfigEnvironment = process.env): Promise<void> {
+  const reported: z.infer<typeof reportedSchema> = { version: 1, machine, number, at, takenBy };
+  await writeConfigFileAtomically(resolveHostRecordPaths(environment).reportedPath, `${JSON.stringify(reported, null, 2)}\n`, { replaceExisting: true });
 }

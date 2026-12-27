@@ -1812,7 +1812,7 @@ async function composeStartedSidecar(
     { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince },
-    { asks, owner: currentAskOwner, nameOf: nodeId => machineNameFor(nodeId) ?? nodeId, onError: diagnostics });
+    { asks, admission: currentReviewAdmission, nameOf: nodeId => machineNameFor(nodeId) ?? nodeId, onError: diagnostics });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,

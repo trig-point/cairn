@@ -8,22 +8,24 @@ import { operatorAskRequestSchema, PROTOCOL_VERSION_MAX, type AskOperation, type
 import type { RoleFaultReport } from "@cairn/contract/fleet";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { operatorAskDisposition, type StartupAskWords } from "../src/operator-asks.ts";
-import { RoleFaultAlerts } from "../src/role-fault-alerts.ts";
+import { startRoleFaultAlerts } from "../src/role-fault-alerts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { startUplink } from "./connector-uplink-harness.mts";
 import { withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const OPERATOR = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: Number.MAX_SAFE_INTEGER } };
-const report: RoleFaultReport = { state: "stopped", role: "host", machine: "new", number: 3, at: "2027-01-16T09:00:00.000Z" };
+const report: RoleFaultReport = { role: "host", machine: "new", number: 3, at: "2027-01-16T09:00:00.000Z" };
+
+const HOST = { nodeId: "new", number: 4, since: "2026-01-15T18:30:00.000Z" };
 
 async function host(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "role-fault-"));
-  const owners = new Map([["old", "first-credential"], ["other", "other-credential"]]);
+  const owners = new Map<string, { owner: string } | null | undefined>([["old", { owner: "first-credential" }], ["other", { owner: "other-credential" }]]);
   const errors: Error[] = [];
-  function start() {
+  function start(self = HOST) {
     const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1", true);
-    const alerts = new RoleFaultAlerts({ host: { nodeId: "new", number: 4, since: "2027-01-15T18:30:00.000Z" }, asks, timeZone: "America/New_York",
-      owner: (nodeId) => owners.get(nodeId), nameOf: (nodeId) => ({ old: "Old Mac", new: "New Mac" })[nodeId] ?? nodeId, onError: (error) => errors.push(error) });
+    const alerts = startRoleFaultAlerts(self, { asks, timeZone: "America/New_York",
+      admission: (nodeId) => owners.get(nodeId), nameOf: (nodeId) => ({ old: "Old Mac", new: "New Mac" })[nodeId] ?? nodeId, onError: (error) => errors.push(error) })!;
     return { asks, alerts };
   }
   let current = start();
@@ -32,7 +34,7 @@ async function host(context: TestContext) {
     owners, errors,
     alerts: () => current.alerts,
     open: () => current.asks.readStartupAskWords()!,
-    restart: () => { current.asks.close(); current = start(); },
+    restart: (self = HOST) => { current.asks.close(); current = start(self); },
     answer: async ({ id, createdAt }: StartupAskWords) => {
       const replies: ServerMessage[] = [];
       const operation: AskOperation = { action: "answer", id, answer: "Seen", updatedAt: createdAt };
@@ -43,53 +45,68 @@ async function host(context: TestContext) {
   };
 }
 
-void test("one case is one ask through repeats, a restart and the operator closing it, and a new case is a new one", async (context) => {
+const TAKEN = { taken: true, machine: "new" };
+
+void test("one case is one ask through repeats, a restart and the operator closing it, and a new stop replaces it", async (context) => {
   const { alerts, open, restart, answer } = await host(context);
-  assert.deepEqual(alerts().take("old", report), { taken: true });
+  assert.deepEqual(alerts().take("old", report), TAKEN);
   const [ask] = open();
-  assert.partialDeepStrictEqual(ask, { title: "Old Mac stopped as host", machine: "old", body: "New Mac is host since Jan 15, 2027, 1:30 PM EST (number 4)." });
+  assert.partialDeepStrictEqual(ask, { title: "Old Mac stopped as host", machine: "old", body: "New Mac is host since Jan 15, 2026, 1:30 PM EST (number 4)." });
   restart();
-  alerts().keepAdmitted();
-  assert.deepEqual(alerts().take("old", report), { taken: true });
+  assert.deepEqual(alerts().take("old", report), TAKEN);
   assert.deepEqual(open(), [ask]);
 
-  await answer(ask!);
-  assert.deepEqual(open(), []);
-  assert.deepEqual(alerts().take("old", report), { taken: true });
-  assert.deepEqual(open(), []);
-
-  alerts().take("old", { ...report, at: "2027-01-17T09:00:00.000Z" });
-  const [earlier] = open();
-  alerts().take("old", { ...report, at: "2027-01-18T09:00:00.000Z" });
+  const again = { ...report, at: "2027-01-17T09:00:00.000Z" };
+  assert.deepEqual(alerts().take("old", again), TAKEN);
   const [latest] = open();
-  assert.equal(open().length, 1, "a later stop replaces the earlier ask");
-  assert.notEqual(latest!.id, earlier!.id);
+  assert.equal(open().length, 1);
+  assert.notEqual(latest!.id, ask!.id);
+
+  await answer(latest!);
+  assert.deepEqual(alerts().take("old", again), TAKEN);
+  assert.deepEqual(open(), []);
+});
+
+void test("a new host drops the asks from before its yes, and a machine that is still stopped raises its own there", async (context) => {
+  const { alerts, open, restart } = await host(context);
   alerts().take("old", report);
-  assert.deepEqual(open(), [latest], "a late repeat of an old case closes nothing");
+  const [before] = open();
+  restart({ nodeId: "newer", number: 5, since: "2100-01-15T18:30:00.000Z" });
+  assert.deepEqual(open(), []);
+  assert.deepEqual(alerts().take("old", report), { taken: true, machine: "newer" });
+  const [after] = open();
+  assert.notEqual(after!.id, before!.id);
+  assert.match(after!.body, /^newer is host since /u);
 });
 
 void test("a report this host can't answer for raises nothing", async (context) => {
-  const { alerts, open } = await host(context);
+  const { alerts, open, owners } = await host(context);
   for (const [change, reason] of [
-    [{ machine: "third" }, "not-host"],
+    [{ machine: "third", number: 4 }, "not-host"],
     [{ number: 5 }, "older-record"],
     [{ role: "gateways" }, "role-not-handled"],
   ] as const) assert.deepEqual(alerts().take("old", { ...report, ...change }), { taken: false, reason });
+  owners.set("old", undefined);
+  assert.deepEqual(alerts().take("old", report), { taken: false, reason: "not-saved" });
   assert.deepEqual(open(), []);
 });
 
-void test("an ask goes when its machine reports the end, or when that machine's credential is replaced or removed", async (context) => {
-  const { alerts, open, owners, errors } = await host(context);
+void test("an ask goes only when the fleet says that its machine is gone or has another credential", async (context) => {
+  const { alerts, open, owners, errors, restart } = await host(context);
+  const machines = () => open().map(({ machine }) => machine);
   alerts().take("other", report);
-  for (const [name, at, end] of [
-    ["reported", "2027-02-01T09:00:00.000Z", () => alerts().take("old", { ...report, at: "2027-02-01T09:00:00.000Z", state: "ended" })],
-    ["replaced", "2027-02-02T09:00:00.000Z", () => { owners.set("old", "second-credential"); alerts().keepAdmitted(); }],
-    ["removed", "2027-02-03T09:00:00.000Z", () => { owners.delete("old"); alerts().keepAdmitted(); }],
+  for (const [name, admission, left] of [
+    ["unknown", undefined, ["other", "old"]],
+    ["replaced", { owner: "second-credential" }, ["other"]],
+    ["removed", null, ["other"]],
   ] as const) {
-    alerts().take("old", { ...report, at });
-    assert.deepEqual(open().map(({ machine }) => machine), ["other", "old"], name);
-    end();
-    assert.deepEqual(open().map(({ machine }) => machine), ["other"], name);
+    owners.set("old", { owner: "first-credential" });
+    alerts().take("old", { ...report, at: name === "removed" ? "2027-02-01T09:00:00.000Z" : report.at });
+    owners.set("old", admission);
+    alerts().keepAdmitted();
+    assert.deepEqual(machines(), left, name);
+    restart();
+    assert.deepEqual(machines(), left, `${name}, after a restart`);
   }
   assert.deepEqual(errors, []);
 });
@@ -99,13 +116,13 @@ void test("the uplink takes a report only with a machine credential, and names t
   await withBoundedUplinkFixture(
     async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000,
       verifier: new StaticMachineRegistry([{ nodeId: "old", secret: "old-machine-secret-value" }]),
-      onRoleFault: (nodeId, received) => { heard.push([nodeId, received]); return received.number === 9 ? { taken: false, reason: "older-record" } : { taken: true }; } }),
+      onRoleFault: (nodeId, received) => { heard.push([nodeId, received]); return received.number === 9 ? { taken: false, reason: "older-record" } : { taken: true, machine: "new" }; } }),
     async (server) => {
       const send = (secret: string, sent = report) => roleFaultSender(`ws://127.0.0.1:${String(server.address().port)}`, { nodeId: "someone-else", secret })(sent, new AbortController().signal);
-      assert.equal(await send("not-a-known-machine-secret"), "the host doesn't accept this machine's credential");
+      assert.deepEqual(await send("not-a-known-machine-secret"), { problem: "the host doesn't accept this machine's credential" });
       assert.deepEqual(heard, []);
-      assert.equal(await send("old-machine-secret-value"), undefined);
-      assert.equal(await send("old-machine-secret-value", { ...report, number: 9 }), "older-record");
+      assert.deepEqual(await send("old-machine-secret-value"), { takenBy: "new" });
+      assert.deepEqual(await send("old-machine-secret-value", { ...report, number: 9 }), { problem: "older-record" });
     },
   );
   assert.deepEqual(heard, [["old", report], ["old", { ...report, number: 9 }]]);

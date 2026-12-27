@@ -5,16 +5,16 @@ export const ROLE_FAULT_PATH = "/connector/role-fault/v1";
 export const MACHINE_ROLES = ["host", "gateways"] as const;
 
 const reportSchema = z.strictObject({
-  state: z.enum(["stopped", "ended"]),
   role: z.enum(MACHINE_ROLES),
-  /** The node ID that answered in this role, and that machine's number. */
+  /** The node ID that answered in this role when the sender stopped, and that machine's number. */
   machine: z.string().min(1),
   number: z.string().regex(/^[1-9]\d{0,14}$/u).transform(Number),
   /** When the sender stopped; the same for every report of one case. */
   at: z.iso.datetime(),
 });
 const replySchema = z.discriminatedUnion("taken", [
-  z.strictObject({ taken: z.literal(true) }),
+  /** `machine` is the host that took it, which after a move is not the one the report names. */
+  z.strictObject({ taken: z.literal(true), machine: z.string().min(1) }),
   z.strictObject({ taken: z.literal(false), reason: z.enum(["not-host", "older-record", "role-not-handled", "not-saved"]) }),
 ]);
 
