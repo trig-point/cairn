@@ -251,7 +251,7 @@ void test("CAI-7359: the summary counts done projects and lists what is waiting,
     orchestrator: index === 3 ? null : { agentId: "boss", name: "boss", node: "node" },
     namedOrchestrator: entry.namedOrchestrator,
   }));
-  assert.equal(summary(page, "web"), "|Web V1|1 of 4 projects done · 1 not read yet|Ready with no lane|Project 1| 3 tickets|Project 2| not known|Blocked|Project 1| CAI-2 waits for CAI-1|No orchestrator|Project 3|");
+  assert.equal(summary(page, "web"), "|Web V1|1 of 4 projects done · 1 not read yet|Ready with no lane|Project 1| 3 tickets|Project 2| not known|Needs attention|Project 1| CAI-2 waits for CAI-1|No orchestrator|Project 3|");
 });
 
 void test("CAI-7359: the summary of an initiative that is not tracked says so", () => {
@@ -271,13 +271,28 @@ void test("CAI-7359: with nothing needing attention, unread projects are said in
 });
 
 void test("CAI-7359: a known number of ready tickets is always shown, with what cannot be told beside it", () => {
-  const counted = (waiting: number, cannotTell: number, judged: "yes" | "no-plan" | "not-read-yet" = "yes") =>
+  const counted = (waiting: number, cannotTell: number, judged: "yes" | "no-plan" | "lanes-not-read" = "yes") =>
     ({ waiting, cannotTell, judged, longestSince: waiting === 0 ? null : "2026-12-01T00:00:00.000Z", notConnected: [] });
-  const rows = [undefined, counted(3, 0), counted(3, 1), counted(1, 0, "not-read-yet"), counted(0, 2), counted(0, 0, "not-read-yet"), counted(0, 0), counted(0, 0, "no-plan")];
+  const rows = [undefined, counted(3, 0), counted(3, 1), counted(1, 0, "lanes-not-read"), counted(0, 2), counted(0, 0, "lanes-not-read"), counted(0, 0), counted(0, 0, "no-plan")];
   const notes = rows.map((readyWaits) => readyNote(initiativePage([running()], () => ({ readyWaits })).rail[0]!));
   assert.equal(notes[0], "not known");
   assert.equal(notes[1], "3 tickets");
   assert.equal(notes[2], "3 tickets · Cannot tell if waiting: 1 ticket");
   assert.match(notes[3]!, /^1 ticket · Cannot tell if other tickets wait: /u);
   assert.deepEqual(notes.slice(4), ["Cannot tell if waiting: 2 tickets", "not known", null, null]);
+});
+
+void test("CAI-7359: the summary names every project the head counts, with why", () => {
+  const page = initiativePage([blocked, missing, running(1), running(), finished]);
+  const text = summary(page, "web");
+  assert.equal(initiativeReading(initiatives(page)[0]!).line, "3 of 5 need attention");
+  assert.match(text, /\|Needs attention\|Project 0\| CAI-2 waits for CAI-1\|Project 1\| Project not found\|Project 2\| 1 needs you\|(?!Project)/u);
+});
+
+void test("CAI-7359: an initiative is removed from its summary, one without projects too, and never from the rail", () => {
+  const page = { ...initiativePage([running()]), initiatives: [{ id: "web", name: "Web V1" }, { id: "new", name: null }] };
+  const removable = (initiativeId: string) => renderToStaticMarkup(createElement(InitiativeSummary, { page, initiativeId, onSelect: () => undefined, onRemove: () => Promise.resolve(true) }));
+  assert.match(removable("web"), /aria-label="Remove Web V1"/u);
+  assert.match(removable("new"), /aria-label="Remove Initiative"/u);
+  assert.doesNotMatch(rail(page), /aria-label="Remove /u);
 });

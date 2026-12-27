@@ -1,7 +1,7 @@
 import { readyWaitsLines, type ProjectStatus, type RailEntry, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 
 import { formatEastern } from "../../shared/easternTime.ts";
-import { statusText, type StatusView } from "./railText.ts";
+import { needYouText, statusText, type StatusView } from "./railText.ts";
 
 /**
  * A project's states, the most urgent first. Someone waiting for the operator stands above an unread project, and an
@@ -42,7 +42,7 @@ export function initiatives(page: TrackedWorkPage): readonly Initiative[] {
   return [...found.values(), ...empty];
 }
 
-const needsAttention = ({ status }: RailEntry): boolean =>
+export const needsAttention = ({ status }: RailEntry): boolean =>
   status.word === "missing" || status.word === "blocked" || ("needYou" in status && (status.needYou ?? 0) > 0);
 
 export interface InitiativeReading {
@@ -70,12 +70,18 @@ export function initiativeReading({ name, projects }: Initiative): InitiativeRea
 /** The name on the head; an initiative has none before its first read. */
 export const initiativeName = ({ name }: Initiative): string => name ?? "Initiative";
 
+/** Why a project needs attention: the reason of a missing or blocked one, and who it waits for. */
+export function attentionNote({ status }: RailEntry): string {
+  const reason = status.word === "missing" || status.word === "blocked" ? status.reason : null;
+  return [reason, needYouText("needYou" in status ? status.needYou ?? 0 : 0)].filter((part) => part !== null).join(" · ");
+}
+
 /** What one project's ready tickets with no lane read as, or null when it has none and that is certain. */
 export function readyNote({ readyWaits }: RailEntry): string | null {
   if (readyWaits === undefined) return "not known";
   const { waiting, cannotTell, judged } = readyWaits;
-  // Without its wait time the line that counts the waiting tickets is left out, so only the doubts remain.
-  const doubts = readyWaitsLines({ ...readyWaits, longestSince: null }, formatEastern).counts;
+  // The first line counts the waiting tickets with their wait time; the summary states the count itself.
+  const doubts = readyWaitsLines(readyWaits, formatEastern).counts.slice(readyWaits.longestSince === null ? 0 : 1);
   if (waiting > 0) return [`${waiting} ${waiting === 1 ? "ticket" : "tickets"}`, ...doubts].join(" · ");
   if (cannotTell > 0) return doubts.join(" · ");
   return judged === "yes" || judged === "no-plan" ? null : "not known";

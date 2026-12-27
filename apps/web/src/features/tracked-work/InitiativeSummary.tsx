@@ -1,6 +1,7 @@
 import type { RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 
-import { initiativeName, initiativeReading, initiatives, readyNote } from "./initiativeModel.ts";
+import { attentionNote, initiativeName, initiativeReading, initiatives, needsAttention, readyNote } from "./initiativeModel.ts";
+import { RemoveProject } from "./RemoveProject.tsx";
 import { projectName, sectionsNotSetUp } from "./railText.ts";
 import "./TrackedWork.css";
 
@@ -8,6 +9,8 @@ export interface InitiativeSummaryProps {
   readonly page: TrackedWorkPage;
   readonly initiativeId: string;
   readonly onSelect: (itemId: string) => void;
+  /** Without it the summary has no Remove action. */
+  readonly onRemove?: ((initiativeId: string) => Promise<boolean>) | undefined;
 }
 
 /** A titled list of projects, each a link with its own note; left out when no project belongs in it. */
@@ -31,7 +34,7 @@ function ProjectLines({ title, lines, onSelect }: {
 }
 
 /** The center for a selected initiative, built from what the rail already holds. */
-export function InitiativeSummary({ page, initiativeId, onSelect }: InitiativeSummaryProps): React.JSX.Element {
+export function InitiativeSummary({ page, initiativeId, onSelect, onRemove }: InitiativeSummaryProps): React.JSX.Element {
   const initiative = initiatives(page).find(({ id }) => id === initiativeId);
   if (initiative === undefined) return <p className="tracked-work__empty">This initiative is not tracked</p>;
   const { projects } = initiative;
@@ -43,7 +46,7 @@ export function InitiativeSummary({ page, initiativeId, onSelect }: InitiativeSu
     const note = readyNote(entry);
     return note === null ? [] : [{ entry, note }];
   });
-  const blocked = projects.flatMap((entry) => (entry.status.word === "blocked" ? [{ entry, note: entry.status.reason }] : []));
+  const attention = projects.filter(needsAttention).map((entry) => ({ entry, note: attentionNote(entry) }));
   const unled = lanesSetUp ? projects.filter((entry) => entry.orchestrator === null && entry.namedOrchestrator === undefined).map((entry) => ({ entry, note: null })) : [];
   return (
     <div className="tracked-work-initiative">
@@ -52,10 +55,11 @@ export function InitiativeSummary({ page, initiativeId, onSelect }: InitiativeSu
         <>
           <p>{done} of {projects.length} projects done{unread === 0 ? "" : ` · ${unread} not read yet`}</p>
           <ProjectLines title="Ready with no lane" lines={waiting} onSelect={onSelect} />
-          <ProjectLines title="Blocked" lines={blocked} onSelect={onSelect} />
+          <ProjectLines title="Needs attention" lines={attention} onSelect={onSelect} />
           <ProjectLines title="No orchestrator" lines={unled} onSelect={onSelect} />
         </>
       )}
+      {onRemove === undefined ? null : <RemoveProject key={initiative.id} name={initiativeName(initiative)} onRemove={() => onRemove(initiative.id)} />}
     </div>
   );
 }

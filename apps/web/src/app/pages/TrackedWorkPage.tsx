@@ -148,7 +148,7 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
   );
   const view = initiativeId === undefined
     ? selectedProjectView({ page, summary, entry, answers, statusLine, detail, tooLarge, orchestrators, notSetUp, nextSteps: boardTab, readSlice, onRefresh, current, fleetAgents, projectProps })
-    : <InitiativeSummary page={page} initiativeId={initiativeId} onSelect={onSelectProject} />;
+    : <InitiativeSummary page={page} initiativeId={initiativeId} onSelect={onSelectProject} onRemove={onRemove} />;
   return (
     <Shell
       backToAgents

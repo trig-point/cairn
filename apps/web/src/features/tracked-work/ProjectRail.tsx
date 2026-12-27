@@ -3,6 +3,7 @@ import { readyWaitsLines, type RailEntry, type TrackedWorkPage } from "@cairn/co
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { GroupBox, GroupHeader, GroupLanes } from "../fleet/index.ts";
+import { RemoveProject } from "./RemoveProject.tsx";
 import { initiativeName, initiativeReading, initiatives, type Initiative } from "./initiativeModel.ts";
 import { lanesText, orchestratorText, projectName, sectionsNotSetUp, statusText, workspaceName, type StatusView } from "./railText.ts";
 import "../../shared/components/statusDot.css";
@@ -43,36 +44,6 @@ function WorkspaceLabel({ project }: { readonly project: RailEntry["project"] })
   return workspace === null ? null : <span className="tracked-work-rail__meta block min-w-0 truncate" title={workspace}>{workspace}</span>;
 }
 
-/** Remove, then a one-clause confirm naming the project. */
-function RemoveProject({ name, onRemove }: { readonly name: string; readonly onRemove: () => Promise<boolean> }): React.JSX.Element {
-  const [step, setStep] = useState<"idle" | "confirm" | "removing">("idle");
-  const [failed, setFailed] = useState(false);
-  if (step === "idle") {
-    return (
-      <div className="tracked-work-rail__remove">
-        <button type="button" aria-label={`Remove ${name}`} onClick={() => { setFailed(false); setStep("confirm"); }}>Remove</button>
-        {failed ? <span role="status">Could not remove</span> : null}
-      </div>
-    );
-  }
-  return (
-    <div role="group" aria-label={`Remove ${name}`} className="tracked-work-rail__remove">
-      <span>Remove {name} from tracked work?</span>
-      <button
-        type="button"
-        disabled={step === "removing"}
-        onClick={() => {
-          setStep("removing");
-          void onRemove().then((removed) => { setFailed(!removed); setStep("idle"); });
-        }}
-      >
-        Remove
-      </button>
-      <button type="button" disabled={step === "removing"} onClick={() => setStep("idle")}>Cancel</button>
-    </div>
-  );
-}
-
 const foldedKey = (initiativeId: string) => `tracked-work.initiative-folded.${initiativeId}`;
 
 /** Storage that refuses leaves the choice in this view only. */
@@ -107,12 +78,11 @@ interface InitiativeGroupProps {
   /** The selected project is one of this group's. */
   readonly holdsSelection: boolean;
   readonly onSelect: (() => void) | undefined;
-  readonly onRemove: (() => Promise<boolean>) | undefined;
   readonly children: React.ReactNode;
 }
 
 /** An initiative as the fleet draws an orchestrator: one head row, its projects under it on the guide line. */
-function InitiativeGroup({ initiative, selected, holdsSelection, onSelect, onRemove, children }: InitiativeGroupProps): React.JSX.Element {
+function InitiativeGroup({ initiative, selected, holdsSelection, onSelect, children }: InitiativeGroupProps): React.JSX.Element {
   const [folded, toggle] = useFolded(initiative.id);
   const name = initiativeName(initiative);
   const { status, line } = initiativeReading(initiative);
@@ -135,7 +105,6 @@ function InitiativeGroup({ initiative, selected, holdsSelection, onSelect, onRem
         </button>
       </GroupHeader>
       {hasProjects && !folded ? <GroupLanes className="fleet-rail__lane-tree" id={contentId}>{children}</GroupLanes> : null}
-      {onRemove === undefined ? null : <RemoveProject name={name} onRemove={onRemove} />}
     </GroupBox>
   );
 }
@@ -173,6 +142,7 @@ export function ProjectRail({ page, selectedId, onSelect, onRemove, selectedInit
         <StatusLine status={statusText(entry.status)} />
         {Object.values(readyWaitsLines(entry.readyWaits, formatEastern)).flat().map((line) => <span key={line} className="tracked-work-rail__meta">{line}</span>)}
       </button>
+      {/* A project of an initiative comes back on the next read, so only the initiative is removed, in its summary. */}
       {onRemove === undefined || entry.initiative !== undefined ? null : <RemoveProject name={projectName(entry)} onRemove={() => onRemove(entry.itemId)} />}
     </div>
   );
@@ -183,8 +153,6 @@ export function ProjectRail({ page, selectedId, onSelect, onRemove, selectedInit
       selected={initiative.id === selectedInitiativeId}
       holdsSelection={initiative.projects.some((entry) => entry.itemId === selectedId)}
       onSelect={onSelectInitiative === undefined ? undefined : () => onSelectInitiative(initiative.id)}
-      // A project of an initiative comes back on the next read, so only the initiative is removed.
-      onRemove={onRemove === undefined ? undefined : () => onRemove(initiative.id)}
     >
       {initiative.projects.map((entry) => row(entry, initiative.projects[0]!.tier))}
     </InitiativeGroup>

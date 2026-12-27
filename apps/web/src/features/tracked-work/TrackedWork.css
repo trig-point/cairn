@@ -98,6 +98,12 @@
   font-weight: 600;
 }
 
+/* An initiative's box stands clear of the rows around it and of the tier's border, as group boxes do in the fleet. */
+.tracked-work-rail__tier > .group-box__lanes > .fleet-rail__group {
+  margin-block: var(--spacing-3);
+  margin-inline-end: var(--spacing-3);
+}
+
 /* The fleet's head row, holding the name, the state and the attention line one under another. */
 .tracked-work-rail__initiative-head {
   display: grid;
