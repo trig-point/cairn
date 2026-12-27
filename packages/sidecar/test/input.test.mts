@@ -12,6 +12,7 @@ import {
   LeaseRegistry,
   type LeaseKey,
   type LeaseScheduler,
+  occurrenceLeaseKey,
 } from "../src/lease/index.ts";
 import {
   SessionInputHandler,
@@ -829,3 +830,26 @@ void test("preserves every router error code returned by an input port", async (
     assert.match(errorMessage.message, new RegExp(String(routerCodeCase.routerCode), "u"));
   }
 });
+
+for (const route of ["session.prompt", "occurrence.keys"] as const) {
+  void test(`${route}: a refusal for text in the input line answers with its rows`, async () => {
+    const registry = createRegistry();
+    const inputLine = { rows: ["half a draft"] };
+    const port = new FakePort();
+    port.promptFailure = Object.assign(new Error("Input line has text"),
+      { nothingTyped: true, routerCode: "operator-session-required", inputLine });
+    const starting = route === "occurrence.keys";
+    const key = starting ? occurrenceLeaseKey(LEASE_KEY.nodeId, "occurrence-a") : LEASE_KEY;
+    const claim = registry.claim(key, "desktop", "claim");
+    assert.equal(claim.type, "lease.granted");
+    const epoch = claim.type === "lease.granted" ? claim.epoch : 0;
+    const handler = createHandlerWithRegistry(registry, new FakeLocator(), port, new FakeObserver(), { occurrenceLocator: {
+      locateOccurrence: () => ({ paneId: "pane-a", sessionId: starting ? null : LEASE_KEY.sessionId, agentId: "agent-a" }) } });
+    const response = starting
+      ? await handler.deliverOccurrenceKeys({ type: "occurrence.keys", requestId: "send", nodeId: LEASE_KEY.nodeId, agentId: "agent-a",
+        occurrenceId: "occurrence-a", epoch, data: "do it\r" }, "desktop", undefined, undefined, undefined, "operator")
+      : await handler.handleClientMessage({ type: "session.prompt", requestId: "send", ...LEASE_KEY, epoch, prompt: "do it" },
+        "desktop", undefined, undefined, undefined, "operator");
+    assert.partialDeepStrictEqual(response, { type: "error", code: "operator-session-required", inputLine });
+  });
+}
