@@ -42,7 +42,7 @@ export function InitiativeSummary({ page, initiativeId, onSelect, onRemove }: In
   const done = projects.filter(({ status }) => status.word === "done").length;
   const unread = projects.filter(({ status }) => status.word === "not-read-yet").length;
   const lanesSetUp = !sectionsNotSetUp(page).has("lanes");
-  const waiting = projects.flatMap((entry) => {
+  const waiting = projects.filter(({ status }) => status.word !== "done" && status.word !== "abandoned").flatMap((entry) => {
     const note = readyNote(entry);
     return note === null ? [] : [{ entry, note }];
   });
@@ -54,8 +54,8 @@ export function InitiativeSummary({ page, initiativeId, onSelect, onRemove }: In
       {projects.length === 0 ? <p className="tracked-work__empty">{reading.line}</p> : (
         <>
           <p>{done} of {projects.length} projects done{unread === 0 ? "" : ` · ${unread} not read yet`}</p>
-          <ProjectLines title="Ready with no lane" lines={waiting} onSelect={onSelect} />
           <ProjectLines title="Needs attention" lines={attention} onSelect={onSelect} />
+          <ProjectLines title="Ready with no lane" lines={waiting} onSelect={onSelect} />
           <ProjectLines title="No orchestrator" lines={unled} onSelect={onSelect} />
         </>
       )}

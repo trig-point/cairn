@@ -129,6 +129,11 @@
   list-style: none;
 }
 
+/* The rail pads its Remove to the rows' text; here it lines up with the summary's. */
+.tracked-work-initiative .tracked-work-rail__remove {
+  padding-inline: 0;
+}
+
 .tracked-work-initiative__name {
   font-size: var(--step-2);
   font-weight: 600;

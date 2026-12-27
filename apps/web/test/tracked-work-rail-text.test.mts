@@ -251,7 +251,7 @@ void test("CAI-7359: the summary counts done projects and lists what is waiting,
     orchestrator: index === 3 ? null : { agentId: "boss", name: "boss", node: "node" },
     namedOrchestrator: entry.namedOrchestrator,
   }));
-  assert.equal(summary(page, "web"), "|Web V1|1 of 4 projects done · 1 not read yet|Ready with no lane|Project 1| 3 tickets|Project 2| not known|Needs attention|Project 1| CAI-2 waits for CAI-1|No orchestrator|Project 3|");
+  assert.equal(summary(page, "web"), "|Web V1|1 of 4 projects done · 1 not read yet|Needs attention|Project 1| CAI-2 waits for CAI-1|Ready with no lane|Project 1| 3 tickets|Project 2| not known|No orchestrator|Project 3|");
 });
 
 void test("CAI-7359: the summary of an initiative that is not tracked says so", () => {
@@ -295,4 +295,8 @@ void test("CAI-7359: an initiative is removed from its summary, one without proj
   assert.match(removable("web"), /aria-label="Remove Web V1"/u);
   assert.match(removable("new"), /aria-label="Remove Initiative"/u);
   assert.doesNotMatch(rail(page), /aria-label="Remove /u);
+});
+
+void test("CAI-7359: a done or abandoned project is not listed as ready with no lane", () => {
+  assert.doesNotMatch(summary(initiativePage([finished, abandoned]), "web"), /Ready with no lane/u);
 });
