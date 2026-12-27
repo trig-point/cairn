@@ -133,15 +133,16 @@ const fs = require("node:fs");
 (async () => {
   const { chainShortfall, mitmHosts, TEST_HOST } = await import("/app/src/mitm.js");
   const read = (path) => fs.readFileSync(path, "utf8");
-  const hosts = [...new Set([...mitmHosts(JSON.parse(read("/v/teamclaude.json"))), TEST_HOST])];
-  const { signed, shortfall } = chainShortfall(read("/v/teamclaude-ca.pem"), read("/v/teamclaude-leaf.pem"), hosts);
+  const config = JSON.parse(read("/v/teamclaude.json"));
+  const names = [...new Set([...mitmHosts(config), TEST_HOST])];
+  const { signed, shortfall } = chainShortfall(read("/v/teamclaude-ca.pem"), read("/v/teamclaude-leaf.pem"), names);
   read("/v/teamclaude-leaf.key");
   process.stdout.write(signed && !shortfall ? "kept" : "renewed");
 })().catch(() => process.stdout.write("renewed"));
 `;
 
 /** TeamClaude saves no CA key, so a leaf it has to renew comes with a new CA that running agents do not trust. */
-export const NEW_CERTIFICATE = "TeamClaude would make a new certificate. Run: docker restart teamclaude, then cairn install, restart the Claude agents, then move.";
+const NEW_CERTIFICATE = "TeamClaude would make a new certificate. Run: docker restart teamclaude, then cairn install, restart the Claude agents, then move.";
 
 /** Undefined when the new machine's TeamClaude will go on with this CA. Reads only, so it runs before the gateways stop. */
 export async function checkGatewayCertificate(adapter: ModelGatewayDockerAdapter, image: string, volume: string, signal: AbortSignal): Promise<string | undefined> {

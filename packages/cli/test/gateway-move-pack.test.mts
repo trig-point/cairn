@@ -58,7 +58,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       const volume = volumes.get(volumeOf(args))!;
       const done = { exitCode: 0, stdout: "" };
       if (input === undefined && state.tarFails === "pack") {
-        setImmediate(() => output.destroy(new Error("Docker exited with code 2: tar: made-up@example.com: Cannot open")));
+        setImmediate(() => output.destroy(new Error("Docker exited with code 2: tar: made-up-account.json: Cannot open")));
         return { output, result: Promise.resolve({ exitCode: 2, stdout: "" }) };
       }
       if (input !== undefined && state.tarFails === "load") {

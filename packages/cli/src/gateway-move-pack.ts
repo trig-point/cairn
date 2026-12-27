@@ -10,8 +10,8 @@ import { checkGatewayCertificate, checkStores, helperArguments, helperOutput, li
 import { readStillStopped, type HeldGateway } from "./model-gateway-move-stop.ts";
 import type { StopRun } from "./model-gateway-stop.ts";
 
-export type PackedVolume = Readonly<{ name: string; kind: ModelBalancerId }>;
-export type PackedFile = Readonly<{ name: GatewayMoveFileName; sha256: string }>;
+type PackedVolume = Readonly<{ name: string; kind: ModelBalancerId }>;
+type PackedFile = Readonly<{ name: GatewayMoveFileName; sha256: string }>;
 export type PackedManifest = Readonly<{
   volumes: readonly PackedVolume[];
   files: readonly PackedFile[];

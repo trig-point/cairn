@@ -25,7 +25,7 @@ import { recordingPrivateDirectories } from "./support/windows-member-fixture.mt
 import { checkSetupGateway, setupGatewayTools } from "../src/setup-gateway-runtime.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { GATEWAY_MOVE_STAYING, gatewayMoveFiles } from "../src/gateway-move-items.ts";
-import { GatewayKeyRecords } from "../../connector/src/model-gateway/key-records.ts";
+import { GatewayKeyRecords } from "@cairn/connector/gateway-key-records";
 import { CODEX_LB_HOST_PORT } from "@cairn/contract/install-config";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
