@@ -40,6 +40,7 @@ const nativeDependencies: GitHubAppDependencies = {
 };
 
 type Pending = {
+  kind: GitHubApp["kind"];
   owner: string;
   accountId: number;
   origin: string;
@@ -55,7 +56,7 @@ const SIGN_IN = refusal(403, "Operator sign-in required");
 const START_AGAIN = refusal(409, "Start the GitHub app again");
 const ALREADY_SAVED = refusal(409, "An app for this account is already saved");
 
-const publicApp = ({ appId, name, owner }: GitHubAppVaultRow): GitHubApp => ({ appId, name, owner });
+const publicApp = ({ kind, appId, name, owner }: GitHubAppVaultRow): GitHubApp => ({ kind, appId, name, owner });
 
 function appName(owner: string): string {
   const suffix = randomInt(36 ** 4).toString(36).padStart(4, "0");
@@ -168,7 +169,7 @@ export class GitHubAppRoutes {
   async #change(change: GitHubAppChange, context: SettingsChangeContext): Promise<Reply> {
     context.signal.throwIfAborted();
     if (!context.live()) return SIGN_IN;
-    if (change.operation === "begin") return this.#begin(change.owner, context);
+    if (change.operation === "begin") return this.#begin(change, context);
     if (change.operation === "finish") return this.#finish(change.state, change.code, context.request.headers.origin ?? "");
     const rows = await savedApps(this.#vault);
     const next = rows.filter(row => row.appId !== change.appId);
@@ -176,7 +177,7 @@ export class GitHubAppRoutes {
     return await this.#save(next) ? { code: 200, body: { apps: next.map(publicApp) } } : refusal(503, "GitHub app not removed");
   }
 
-  async #begin(owner: string, { request, live, signal }: SettingsChangeContext): Promise<Reply> {
+  async #begin({ kind, owner }: Extract<GitHubAppChange, { operation: "begin" }>, { request, live, signal }: SettingsChangeContext): Promise<Reply> {
     const rows = await savedApps(this.#vault);
     const lookup = await this.#dependencies.fetch(new URL(`/users/${owner}`, GITHUB_API_ORIGIN), {
       headers: githubHeaders(), redirect: "error",
@@ -195,7 +196,7 @@ export class GitHubAppRoutes {
     const now = this.#dependencies.now();
     for (const [mark, pending] of this.#pending) if (pending.expiresAt <= now) this.#pending.delete(mark);
     const state = randomBytes(24).toString("base64url");
-    this.#pending.set(state, { owner, accountId: account.id, origin, expiresAt: now + GITHUB_APP_MARK_LIFETIME_MS, attempts: 0 });
+    this.#pending.set(state, { kind, owner, accountId: account.id, origin, expiresAt: now + GITHUB_APP_MARK_LIFETIME_MS, attempts: 0 });
     const page = account.type === "Organization" ? `/organizations/${owner}/settings/apps/new` : "/settings/apps/new";
     const action = new URL(page, "https://github.com");
     action.searchParams.set("state", state);
@@ -289,7 +290,7 @@ export class GitHubAppRoutes {
       return refusal(409, "GitHub made this app for another account");
     }
     pending.row = {
-      appId: app.data.id, name: app.data.name, owner: pending.owner, accountId: pending.accountId,
+      kind: pending.kind, appId: app.data.id, name: app.data.name, owner: pending.owner, accountId: pending.accountId,
       clientId: app.data.client_id, privateKey: app.data.pem,
     };
     return undefined;

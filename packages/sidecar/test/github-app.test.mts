@@ -95,7 +95,7 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
     return { status: response.status, body: (text === "" ? {} : JSON.parse(text)) as Record<string, any> };
   };
   const begin = async (owner = "Trig-Point") => {
-    const answer = await send({ operation: "begin", owner });
+    const answer = await send({ operation: "begin", kind: "checks", owner });
     assert.equal(answer.status, 200);
     return new URL(answer.body.action as string).searchParams.get("state")!;
   };
@@ -111,7 +111,7 @@ async function using(options: Parameters<typeof harness>[0], body: (use: Awaited
 }
 
 void test("GitHub app begin answers GitHub's address and a private form with every right and no webhook", () => using({}, async ({ send, probe, saved }) => {
-  const answer = await send({ operation: "begin", owner: "Trig-Point" });
+  const answer = await send({ operation: "begin", kind: "checks", owner: "Trig-Point" });
   const action = new URL(answer.body.action as string);
   assert.equal(action.origin + action.pathname, "https://github.com/organizations/trig-point/settings/apps/new");
   const manifest = answer.body.manifest as Record<string, unknown>;
@@ -127,15 +127,20 @@ void test("GitHub app begin answers GitHub's address and a private form with eve
 
 void test("GitHub app begin uses a person's address and keeps the longest name within 34 characters", () => using({}, async ({ send, github }) => {
   github.answers.account = () => Response.json({ id: ACCOUNT, type: "User" });
-  const answer = await send({ operation: "begin", owner: "a".repeat(39) });
+  const answer = await send({ operation: "begin", kind: "checks", owner: "a".repeat(39) });
   assert.equal(new URL(answer.body.action as string).pathname, "/settings/apps/new");
   assert.equal((answer.body.manifest as { name: string }).name.length, 34);
 }));
 
+void test("GitHub app begin without a kind is refused", () => using({}, async ({ send, github }) => {
+  assert.equal((await send({ operation: "begin", owner: "trig-point" })).status, 400);
+  assert.deepEqual(github.calls, []);
+}));
+
 void test("GitHub app finish saves only the app's number, name, client id and key in its vault", () => using({}, async ({ begin, finish, saved }) => {
   const answer = await finish(await begin());
-  assert.deepEqual(answer.body, { app: { appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(saved.state.value!), [{ appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
+  assert.deepEqual(answer.body, { app: { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
+  assert.deepEqual(JSON.parse(saved.state.value!), [{ kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
 }));
 
 void test("GitHub app finish refuses a wrong, old or used mark and another page's address", () => using({}, async ({ begin, finish, clock, exchanges }) => {
@@ -161,7 +166,7 @@ void test("GitHub app finish saves nothing for another account's app", () => usi
 void test("GitHub app routes refuse the host's token where a sign-in is set up", () => using(
   { verifier: { verify: () => Promise.resolve({ kind: "refused" }) } as never },
   async ({ send, github }) => {
-    for (const body of [{ operation: "begin", owner: "trig-point" }, { operation: "finish", state: "s", code: CODE }, { operation: "remove", appId: 1 }, undefined]) {
+    for (const body of [{ operation: "begin", kind: "checks", owner: "trig-point" }, { operation: "finish", state: "s", code: CODE }, { operation: "remove", appId: 1 }, undefined]) {
       assert.equal((await send(body)).status, 403);
     }
     assert.deepEqual(github.calls, []);
@@ -244,10 +249,10 @@ void test("GitHub app finish saves the key it still holds after a failed save, w
 void test("GitHub app begin refuses a second app for a saved account and a store that cannot hold one more", () => using({}, async ({ begin, finish, send, probe, saved }) => {
   await finish(await begin());
   const before = saved.state.value;
-  assert.deepEqual((await send({ operation: "begin", owner: "trig-point" })).body, { error: "An app for this account is already saved" });
+  assert.deepEqual((await send({ operation: "begin", kind: "checks", owner: "trig-point" })).body, { error: "An app for this account is already saved" });
   await using({}, async (use) => {
     use.probe.state.failures = 1;
-    assert.equal((await use.send({ operation: "begin", owner: "trig-point" })).status, 503);
+    assert.equal((await use.send({ operation: "begin", kind: "checks", owner: "trig-point" })).status, 503);
     assert.deepEqual(use.saved.state.writes, []);
   });
   assert.equal(saved.state.value, before);
@@ -267,6 +272,7 @@ void test("GitHub app list names saved apps without asking GitHub, and status re
   const before = github.calls.length;
   assert.deepEqual(githubAppListSchema.parse((await send(undefined)).body).apps.map(app => app.appId), [77]);
   assert.equal(github.calls.length, before);
+  assert.equal((await send(undefined)).body.apps[0].kind, "checks");
 
   const status = async () => (await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses[0].status as string;
   const installation = (changes: object) => () => Response.json([{ account: { id: ACCOUNT }, repository_selection: "all", suspended_at: null, ...changes }]);

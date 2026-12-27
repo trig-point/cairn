@@ -8,8 +8,11 @@ export const GITHUB_APPS_VAULT_DIRECTORY = "github-apps";
 
 export const githubAppManifestCodeSchema = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/u);
 
+/** Which of Cairn's apps this is. */
+const githubAppKindSchema = z.literal("checks");
+
 export const githubAppChangeSchema = z.discriminatedUnion("operation", [
-  z.object({ operation: z.literal("begin"), owner: githubOwnerSchema }).strict(),
+  z.object({ operation: z.literal("begin"), kind: githubAppKindSchema, owner: githubOwnerSchema }).strict(),
   z.object({ operation: z.literal("finish"), state: z.string().min(1).max(100), code: githubAppManifestCodeSchema }).strict(),
   z.object({ operation: z.literal("remove"), appId: z.number().int().positive() }).strict(),
 ]);
@@ -17,6 +20,7 @@ export type GitHubAppChange = z.infer<typeof githubAppChangeSchema>;
 
 /** What a saved app shows. It holds no key and no client id. */
 export const githubAppSchema = z.object({
+  kind: githubAppKindSchema,
   appId: z.number().int().positive(),
   name: z.string().min(1).max(100),
   owner: githubOwnerSchema,
