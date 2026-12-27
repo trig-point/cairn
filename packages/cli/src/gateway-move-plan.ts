@@ -8,11 +8,25 @@ import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-sou
 /** Marks what this move makes: its value is the ID of the container being moved. */
 const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;
 
+export type GatewayMoveOwnership = "ours" | "not-ours" | "unread";
+
+/** Read through `runCleanup`, so it still answers after a stop. A thing that is not there is not ours. */
+export async function gatewayMoveOwnership(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<GatewayMoveOwnership> {
+  const labels = kind === "container" ? ".Config.Labels" : ".Labels";
+  try {
+    const result = await (adapter.runCleanup ?? adapter.run)([kind, "inspect", "--format", `{{index ${labels} "${GATEWAY_MOVE_LABEL}"}}`, name], "capture");
+    if (result.exitCode === 0) return result.stdout.trim() === containerId ? "ours" : "not-ours";
+    return /\bno such (?:container|volume|object)\b/iu.test(result.stderr ?? "") ? "not-ours" : "unread";
+  } catch (error) {
+    // A call that failed told nothing. Its words can name files, so none are passed on.
+    if (!(error instanceof Error)) throw error;
+    return "unread";
+  }
+}
+
 /** Whether this move made the container or volume. Only such a thing is a leftover that may be removed. */
 export async function gatewayMoveOwns(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<boolean> {
-  const labels = kind === "container" ? ".Config.Labels" : ".Labels";
-  const result = await adapter.run([kind, "inspect", "--format", `{{index ${labels} "${GATEWAY_MOVE_LABEL}"}}`, name], "capture");
-  return result.exitCode === 0 && result.stdout.trim() === containerId;
+  return await gatewayMoveOwnership(adapter, kind, name, containerId) === "ours";
 }
 
 /** `docker` arguments with environment values. JSON and `inspect` show names only; `entries` is the one way to the values. */
