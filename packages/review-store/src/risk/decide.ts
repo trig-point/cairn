@@ -45,6 +45,10 @@ const CHANGE_MARKER = /^openspec\/changes\/(.*\/)?\.openspec\.yaml$/;
 
 // A helper or fixture in a test folder can be what CI runs, so only a test's own file name makes it one.
 const TEST_FILE = /(^|\/)[^/.][^/]*\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs|rb)$/i;
+// A guard reads files in a fixture folder as its input, whatever they are named.
+const FIXTURE_FOLDER = /fixture[^/]*\//i;
+const namedAsTest = (path: string) => TEST_FILE.test(path) && !FIXTURE_FOLDER.test(path);
+const isTest = (path: string) => TEST.test(path) || TEST_FILE.test(path);
 
 const pathsOf = (file: ReviewedFile) => [file.filename, ...(file.previousFilename === undefined ? [] : [file.previousFilename])];
 
@@ -106,15 +110,15 @@ export function decideReview(input: DecideInput): ReviewDecision {
   ]);
   const atLeastQuick = holds([
     [has("ci"), "build-file"],
-    [files.some((file) => (file.status === "removed" && TEST.test(file.filename)) ||
-      (file.previousFilename !== undefined && TEST.test(file.previousFilename) && !TEST.test(file.filename))), "test-removed"],
+    [files.some((file) => (file.status === "removed" && isTest(file.filename)) ||
+      (file.previousFilename !== undefined && isTest(file.previousFilename) && !isTest(file.filename))), "test-removed"],
     [lineless, "no-line-counts"],
     [link, "link"],
     [modeChange, "mode-change"],
     [paths.some((path) => NEVER_HARMLESS.test(path)), "instruction-file"],
     [code && map === undefined && mapKnown, "no-map"],
     [code && input.recentRound !== true && mapKnown && !unread.includes("unread-store"), "no-recent-round"],
-    [paths.some((path) => !harmlessPaths.has(path) && !TEST_FILE.test(path)), "production-file"],
+    [paths.some((path) => !harmlessPaths.has(path) && !namedAsTest(path)), "production-file"],
   ]);
   const low = holds([
     [veryLow && workflow === "found", "very-low-score"],
@@ -122,7 +126,7 @@ export function decideReview(input: DecideInput): ReviewDecision {
     [veryLow && workflow === "not-parsed", "workflow-not-parsed"],
   ]);
   const reasons: ReviewReason[] = [
-    ...unread, ...signIn, ...(harmless ? ["harmless-text" as const] : []), ...full,
+    ...unread, ...signIn, ...(harmless && mapKnown ? ["harmless-text" as const] : []), ...full,
     ...(dangerous ? ["dangerous-place" as const] : []), ...atLeastQuick, ...low,
   ];
 

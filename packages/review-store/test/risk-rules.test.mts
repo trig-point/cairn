@@ -338,6 +338,22 @@ void test("a rename out of code, a requirements list and an instruction folder a
   }
 });
 
+void test("a fixture named like a test is reviewed, a test about a fixture is not", () => {
+  assert.equal(decide("scripts/__config_guard_fixtures__/hostname-regex-fail.test.mts", 0.01), "quick: production-file very-low-score");
+  assert.equal(decide("packages/journeys/test/install-fixture-identity.test.mts", 0.01), "none: very-low-score");
+});
+
+void test("a test that only its own file name marks is noticed when it is removed or renamed away", () => {
+  assert.equal(decide([change("a_test.go", { status: "removed" })], 0.01), "quick: test-removed very-low-score");
+  const renamed = [change("a.go", { status: "renamed", previousFilename: "a_test.go" })];
+  assert.equal(decide(renamed, 0.01), "quick: test-removed production-file very-low-score");
+});
+
+void test("text is not called harmless when the map was not read", () => {
+  const answer = decide("docs/install-with-an-agent.md", 0.01, { map: undefined, unread: ["map-unreadable"] });
+  assert.equal(answer, "could-not-decide: map-unreadable very-low-score");
+});
+
 // Lines, files, areas, entropy, test, doc, deleted and new-file shares, ci, prs30, hot60, level.
 const missedByQuickPanel = [
   [77, 2, 1, 0.998905, 0.480519, 0, 0.441558, 0, 0, 13, 1, "quick"],
