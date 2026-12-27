@@ -991,7 +991,7 @@ void test("a taken-back message does not split the reply it arrived inside", asy
   });
 });
 
-void test("a poll with nothing new in the file reads no records again and still says what waits", async () => {
+void test("a poll with nothing new in the file reads no history again and still says what waits", async () => {
   let bytesRead = 0;
   const fileSystem = {
     readdir, lstat,
@@ -1008,16 +1008,18 @@ void test("a poll with nothing new in the file reads no records again and still 
       };
     },
   } as unknown as ClaudeFileSystem;
-  await withSession({ fileSystem }, async ({ reader, write }) => {
+  await withSession({ fileSystem }, async ({ reader, sessionPath, write }) => {
     const enqueued = { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
-    await write([...chain([await prompt("first"), await reply("answer")]), enqueued]);
+    const history = [];
+    for (let turn = 0; turn < 100; turn += 1) history.push(await prompt(`turn ${String(turn)}`), await reply("answer ".repeat(40)));
+    await write([...chain(history), enqueued]);
     const request = { sessionId: SESSION_ID, limit: 10, signal };
     const newest = await reader.read({ ...request, direction: "before" });
     const before = bytesRead;
     const poll = await reader.read({ ...request, direction: "after", cursor: newest.cursor });
-    assert.equal(bytesRead, before);
     await reader.readQueue(SESSION_ID);
-    assert.equal(bytesRead, before);
+    // Each look reads only the few KB that show the file was not rewritten, however long its history.
+    assert.ok(bytesRead - before < (await stat(sessionPath)).size / 5, `${String(bytesRead - before)} bytes`);
     const older = await reader.read({ ...request, direction: "before", cursor: newest.cursor });
     assert.deepEqual([newest.waiting, poll.waiting, older.waiting], [[SENT], [SENT], undefined]);
   });
