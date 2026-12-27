@@ -80,7 +80,7 @@ function sameAgent(deps: SavedSwitchDependencies, request: SavedSwitchRequest, s
   return record?.sessionId === sessionId && record.occurrenceId === request.occurrenceId ? snapshotOf(deps, request) : undefined;
 }
 
-/** Saved twice before anything is typed: the second answer is the proof that the machine kept the first. */
+/** Saved twice before anything is typed: the second answer proves the machine kept the first. */
 async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object): Promise<Stopped | undefined> {
   const { switchId, nodeId, agentId, permissionMode, expectedRoute, caller } = request;
   const payload: AgentSwitchActionPayload = {

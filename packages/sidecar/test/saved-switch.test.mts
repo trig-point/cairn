@@ -92,7 +92,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   };
 }
 
-// The run waits only on promises and on what the world tells it, so a macrotask turn lets it take everything told so far.
+// The run waits only on promises and on external events, so a macrotask turn lets it process everything received so far.
 async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await new Promise<void>((resolve) => setImmediate(resolve));
 }
