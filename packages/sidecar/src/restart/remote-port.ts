@@ -75,6 +75,21 @@ function stepOf<TAction extends UplinkActionName>(settlement: Settled<TAction>):
   }
 }
 
+// An end is the operator's own act, so it goes out only while they are still there.
+function switchGrant(action: RestartWriteAction, caller: RestartCaller) {
+  return action === "agent.switch" ? { operatorGrant: () => caller.operatorCurrent?.() !== false } : {};
+}
+
+/** What a write's answer carries back to the switch. */
+function writeStep<TAction extends RestartWriteAction>(action: TAction, settlement: Settled<TAction>): RestartStep {
+  if (settlement.outcome !== "ok") return stepOf(settlement);
+  if (action === "agent.start") return { kind: "done", replacement: settlement.result as AgentStartActionResult };
+  if (action === "agent.switch") return { kind: "done", switch: (settlement.result as AgentSwitchActionResult).switch };
+  if (action !== "agent.prompt") return { kind: "done" };
+  const { submission } = settlement.result as PromptActionResult;
+  return { kind: "done", ...(submission === undefined ? {} : { submission }) };
+}
+
 const FENCE_WAIT_EXPIRED = "fence-wait-expired";
 
 /** The switch's writes and reads, sent over the agent's machine connector like every other action. */
@@ -263,8 +278,7 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
           ...(onSent === undefined ? {} : { onSent }),
           ...(action === "agent.start" ? { restartRelaunch: true } : {}),
           ...(caller.operatorCurrent === undefined ? {} : { restartOperatorCurrent: caller.operatorCurrent }),
-          // An end is the operator's own act, so it goes out only while they are still there.
-          ...(action === "agent.switch" ? { operatorGrant: () => caller.operatorCurrent?.() !== false } : {}),
+          ...switchGrant(action, caller),
         }),
       onTimedOut: () => action === "agent.start" ? FENCE_WAIT_EXPIRED : undefined,
       onWaitRejected: () => undefined,
@@ -279,17 +293,6 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
     }
     const { settlement } = await ready.settled;
     if (effect !== undefined && settlement.requestId !== effect.id) return { kind: "unknown" };
-    if (action === "agent.start" && settlement.outcome === "ok") {
-      const result = settlement.result as AgentStartActionResult;
-      return { kind: "done", replacement: result };
-    }
-    if (action === "agent.switch" && settlement.outcome === "ok") {
-      return { kind: "done", switch: (settlement.result as AgentSwitchActionResult).switch };
-    }
-    if (action === "agent.prompt" && settlement.outcome === "ok") {
-      const { submission } = settlement.result as PromptActionResult;
-      return { kind: "done", ...(submission === undefined ? {} : { submission }) };
-    }
-    return stepOf(settlement);
+    return writeStep(action, settlement);
   }
 }

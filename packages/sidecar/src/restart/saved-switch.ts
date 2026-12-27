@@ -200,6 +200,28 @@ function interrupted(deps: SavedSwitchDependencies, request: SavedSwitchRequest,
   return request.caller.operatorCurrent?.() === false ? stopped("operator-required") : undefined;
 }
 
+/** One look at the agent: "ready" to be ended, a reason to stop, or neither yet. */
+async function look(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, event: Wake, progress: Progress,
+  events: ReturnType<typeof listen>): Promise<Stopped | "ready" | undefined> {
+  const latest = sameAgent(deps, request, target.sessionId);
+  if (latest === undefined) return stopped("gone");
+  const resting = restingStatus(latest.agent_status);
+  if (!resting) progress.restingLists = 0;
+  if (typeof event === "object") {
+    const counted = await countList(deps, request, target, event.list, progress);
+    if (counted !== undefined) return counted;
+  }
+  const background = latest.claude_session_status === "shell";
+  if (!progress.sent && resting && !background) return "ready";
+  if (progress.taken && progress.restingLists >= 2) return "ready";
+  if (!progress.sent && (latest.agent_status === "working" || background)) {
+    const failed = await sendWrapUp(deps, request, target, progress);
+    if (failed !== undefined) return failed;
+    events.forget();
+  }
+  return await declineQuestion(deps, request, target, latest, progress);
+}
+
 async function wrapUp(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object): Promise<Stopped | undefined> {
   const progress: Progress = { written: false, sent: false, taken: false, restingLists: 0, escapedAt: undefined };
   const events = listen(deps, request, progress);
@@ -209,24 +231,8 @@ async function wrapUp(deps: SavedSwitchDependencies, request: SavedSwitchRequest
       const before = interrupted(deps, request, link);
       if (before !== undefined) return before;
       if (event === "expired") return stopped("wrap-up-timeout");
-      const latest = sameAgent(deps, request, target.sessionId);
-      if (latest === undefined) return stopped("gone");
-      const status = latest.agent_status;
-      if (!restingStatus(status)) progress.restingLists = 0;
-      if (typeof event === "object") {
-        const counted = await countList(deps, request, target, event.list, progress);
-        if (counted !== undefined) return counted;
-      }
-      const background = latest.claude_session_status === "shell";
-      if (!progress.sent && restingStatus(status) && !background) return undefined;
-      if (progress.taken && progress.restingLists >= 2) return undefined;
-      if (!progress.sent && (status === "working" || background)) {
-        const failed = await sendWrapUp(deps, request, target, progress);
-        if (failed !== undefined) return failed;
-        events.forget();
-      }
-      const declined = await declineQuestion(deps, request, target, latest, progress);
-      if (declined !== undefined) return declined;
+      const seen = await look(deps, request, target, event, progress, events);
+      if (seen !== undefined) return seen === "ready" ? undefined : seen;
       event = await events.next();
     }
   } finally {
