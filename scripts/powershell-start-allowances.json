@@ -44,8 +44,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/fleet-model-gateway.test.mts": {
-    "count": 59,
-    "reason": "the setup and host check cases run the setup command and the real host check, which check the real Windows file rights of the lock, saved answers and config"
+    "count": 60,
+    "reason": "the setup and host check cases run the setup command and the real host check, which check the real Windows file rights of the lock, saved answers and config; three cases rerun setup with an answers file over an existing host record"
   },
   "packages/cli/test/model-gateway-install.test.mts": {
     "count": 11,
@@ -72,8 +72,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-host.test.mts": {
-    "count": 55,
-    "reason": "the host without a model gateway that replaces Herdr needs a full install and upgrade"
+    "count": 58,
+    "reason": "the host without a model gateway that replaces Herdr needs a full install and upgrade; the three cases about the host record each install once in a folder of their own"
   },
   "packages/cli/test/install-member-config-copy.test.mts": {
     "count": 4,

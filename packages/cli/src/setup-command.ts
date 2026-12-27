@@ -492,8 +492,9 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
 /** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */
 async function refuseStoppedHost(part: SetupPart | undefined, { answers: file, join: joining }: SetupValues, options: SetupCommandOptions): Promise<void> {
   if (part === "check" || part === "agents" || joining !== undefined) return;
-  // Reading the answers starts PowerShell on Windows, so only a machine with a host record or fault pays for it.
-  if ((await readHostStanding(options.environment)).kind === "no-entry") return;
+  // Reading the answers starts PowerShell on Windows, and saved answers belong to the machine the record names.
+  const { kind } = await readHostStanding(options.environment);
+  if (kind === "no-entry" || (kind === "host" && file === undefined)) return;
   // The run reads the answers again and prints their notices then.
   const answers = file === undefined ? await readSavedAnswers({ ...options, print: () => undefined }, () => undefined)
     : parseSetupAnswers(setupObject(await readAnswersFile(file, options, () => readSetupDocument(file, options.platform)), ["answers", "confirmed"]).answers);
