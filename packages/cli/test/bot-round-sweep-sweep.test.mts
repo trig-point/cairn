@@ -14,6 +14,9 @@ void test('CLI accepts repeatable repos and rejects missing or malformed dates',
   assert.throws(() => parseArgs(['--since', '2026-12-05', '--until', '2026-12-03', '--operator', operator]), /after/);
   assert.equal(parseArgs(['--rolling-days', '7', '--operator', operator], new Date('2026-10-13T10:00:00Z')).since, '2026-10-06T10:00:00.000Z');
 });
+void test('with no --repo the sweep reads Cairn and agent-config', () => {
+  assert.deepEqual(parseArgs(['--since', '2026-10-12', '--operator', operator]).repos, ['trig-point/cairn', 'trig-point/agent-config']);
+});
 void test('dry run reports a clean pass without writing and recorded seats suppress repeats', async () => {
   let writes = 0;
   const source = {inventory: async () => [{repo: 'owner/repo', number: 7}], detail: async () => pr, comparison: async () => ({files: []})};
