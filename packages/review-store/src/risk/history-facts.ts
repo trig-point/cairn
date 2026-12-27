@@ -19,15 +19,17 @@ function roundPr(payload: string, label: string): number | undefined {
   return named.size === 1 ? [...named][0] : undefined;
 }
 
-/** Other pull requests' rounds of this repository before `at`, without the review-bot sweep's and replaced ones. */
-function earlierRounds(history: HistoryRead, repository: string, pr: number, at: number) {
+type Change = Readonly<{ repository: string; headSha: string; pr: number | undefined; at: number }>;
+
+/** Other pull requests' rounds of this repository before `at`, excluding review-bot sweeps and replaced rounds. */
+function earlierRounds(history: HistoryRead, { repository, headSha, pr, at }: Change) {
   const rows = [...history.iterateRows("review_round")];
   const resolution = resolveRepoSpellings(repository, [...new Set(rows.map((row) => row.repo))]);
   if (!resolution.ok) throw new Error("Repository name is ambiguous");
   const replaced = new Set(rows.filter((row) => instant(row.recorded_at) < at).map((row) => row.supersedes_round_key));
   return rows.flatMap((row) => {
     const age = at - instant(row.recorded_at);
-    if (age <= 0 || replaced.has(row.round_key) || row.correlation_id.startsWith("backfill:") ||
+    if (age <= 0 || replaced.has(row.round_key) || row.target_ref === headSha || row.correlation_id.startsWith("backfill:") ||
         !resolution.spellings.includes(row.repo)) return [];
     const other = roundPr(row.payload_json, row.correlation_id);
     if (other === undefined || other === pr) return [];
@@ -37,11 +39,11 @@ function earlierRounds(history: HistoryRead, repository: string, pr: number, at:
   });
 }
 
-export function historyFacts(history: HistoryRead, repository: string, pr: number, at: number, files: readonly ChangedFile[]) {
+export function historyFacts(history: HistoryRead, change: Change, files: readonly ChangedFile[]) {
   const names = files.map((file) => [file.filename, file.previousFilename]
     .filter((path): path is string => path !== undefined && isProductionPath(path)));
   const changed = new Set(names.flat());
-  const touching = earlierRounds(history, repository, pr, at)
+  const touching = earlierRounds(history, change)
     .filter((round) => round.age <= 60 * DAY && round.paths.some((path) => changed.has(path)));
   const hot = new Set(touching
     .filter((round) => history.readRows("review_finding", [round.key])

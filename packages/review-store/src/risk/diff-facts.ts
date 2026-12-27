@@ -12,6 +12,7 @@ export interface ChangedFile {
   readonly status: string;
   readonly additions: number;
   readonly deletions: number;
+  readonly submodule?: boolean;
 }
 
 const isDoc = (path: string) => /\.(md|mdx|txt)$/i.test(path) && !INSTRUCTIONS.test(path);
@@ -20,7 +21,12 @@ export const isProductionPath = (path: string) => !TEST.test(path) && !isDoc(pat
 const changedLines = (file: ChangedFile) => file.additions + file.deletions;
 const total = (files: readonly ChangedFile[]) => files.reduce((sum, file) => sum + changedLines(file), 0);
 
-export function diffFacts(files: readonly ChangedFile[]): Omit<RiskFacts, "prs30" | "hot60"> {
+export type DiffFacts = Omit<RiskFacts, "prs30" | "hot60"> & {
+  /** Some file's change is not in its line counts: binary, submodule, file mode or a bare rename. */
+  readonly linesNotCounted: boolean;
+};
+
+export function diffFacts(files: readonly ChangedFile[]): DiffFacts {
   const written = files.filter((file) => !GENERATED.test(file.filename));
   const lines = total(written);
   const added = written.reduce((sum, file) => sum + file.additions, 0);
@@ -37,6 +43,7 @@ export function diffFacts(files: readonly ChangedFile[]): Omit<RiskFacts, "prs30
     docs: lines ? total(written.filter((file) => isDoc(file.filename))) / lines : 0,
     deleted: lines ? 1 - added / lines : 0,
     fresh: files.length ? files.filter((file) => file.status === "added").length / files.length : 0,
+    linesNotCounted: files.some((file) => file.submodule === true || changedLines(file) === 0),
     ci: Number(files.some((file) => isProductionPath(file.filename) && BUILD.test(file.filename))),
   };
 }

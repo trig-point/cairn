@@ -1,5 +1,5 @@
 import type { ReviewHistory } from "../types.ts";
-import { diffFacts } from "./diff-facts.ts";
+import { diffFacts, type DiffFacts } from "./diff-facts.ts";
 import { historyFacts } from "./history-facts.ts";
 import { readPullFiles, type GitHubRequest, type PullMissing, type PullTarget } from "./read-pull.ts";
 import { riskScore, type RiskFacts } from "./score.ts";
@@ -8,9 +8,10 @@ export { readPullFiles } from "./read-pull.ts";
 export type { GitHubRequest, PullMissing, PullReading, PullTarget } from "./read-pull.ts";
 export { parseRiskModel, riskScore } from "./score.ts";
 export type { RiskFacts, RiskModel } from "./score.ts";
+export type { DiffFacts } from "./diff-facts.ts";
 
 export type RiskReading =
-  | Readonly<{ read: true; headSha: string; facts: RiskFacts; score: number }>
+  | Readonly<{ read: true; headSha: string; facts: RiskFacts & Pick<DiffFacts, "linesNotCounted">; score: number }>
   | Readonly<{ read: false; missing: PullMissing }>
   | Readonly<{ read: false; missing: "store"; cause: unknown }>;
 
@@ -26,7 +27,8 @@ export async function readRisk(
   if (!pull.read) return pull;
   let recorded: Pick<RiskFacts, "prs30" | "hot60">;
   try {
-    recorded = history.readTransaction((read) => historyFacts(read, target.repository, target.pr, at, pull.files));
+    recorded = history.readTransaction((read) =>
+      historyFacts(read, { repository: target.repository, headSha: pull.headSha, pr: pull.pr, at }, pull.files));
   } catch (error) {
     return { read: false, missing: "store", cause: error };
   }

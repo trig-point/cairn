@@ -1,15 +1,23 @@
 import type { ChangedFile } from "./diff-facts.ts";
 
 const FILES_PER_PAGE = 100;
-// GitHub lists at most this many files of a pull request, and of a comparison.
+// GitHub lists at most this many files per pull request or comparison.
 const PULL_FILES_CAP = 3000;
 const COMPARE_FILES_CAP = 300;
 
 export type GitHubRequest = (endpoint: string) => Promise<unknown>;
-export type PullTarget = Readonly<{ repository: string; pr: number; headSha: string }>;
-export type PullMissing = "target" | "pull-request" | "files-page" | "page-limit" | "head" | "changed" | "comparison";
+export type PullTarget = Readonly<{
+  repository: string;
+  headSha: string;
+  /** The number the caller was given or has recorded. */
+  pr: number | undefined;
+  /** A base branch explicitly named, never a parser's default. */
+  base: string | undefined;
+}>;
+export type PullMissing = "target" | "no-base" | "pull-request" | "comparison" | "answer-commit" | "in-base" | "empty" |
+  "file-limit" | "files-page" | "page-limit" | "head" | "changed";
 export type PullReading =
-  | Readonly<{ read: true; headSha: string; files: readonly ChangedFile[] }>
+  | Readonly<{ read: true; headSha: string; pr: number | undefined; files: readonly ChangedFile[] }>
   | Readonly<{ read: false; missing: PullMissing }>;
 
 class Unread extends Error {
@@ -39,17 +47,33 @@ async function ask(request: GitHubRequest, endpoint: string, missing: PullMissin
 async function readPull(request: GitHubRequest, route: string) {
   const pull = fields(await ask(request, route, "pull-request"));
   const head = fields(pull.head).sha;
-  const base = fields(pull.base).sha;
+  const { sha: base, ref: baseRef } = fields(pull.base);
   const count = pull.changed_files;
-  need(typeof head === "string" && typeof base === "string" && isCount(count), "pull-request");
-  return { head: head.toLowerCase(), base, count };
+  need(typeof head === "string" && typeof base === "string" && typeof baseRef === "string" && isCount(count), "pull-request");
+  return { head: head.toLowerCase(), base, baseRef, count };
 }
 
+/** The one open pull request whose head is exactly the commit, if there is one. */
+async function openPullAt(request: GitHubRequest, repository: string, headSha: string): Promise<number | undefined> {
+  const rows = await ask(request, `${repository}/commits/${headSha}/pulls?per_page=100`, "pull-request");
+  need(Array.isArray(rows) && rows.length < 100, "pull-request");
+  const open = rows.map(fields).filter((pull) => pull.state === "open" && fields(pull.head).sha === headSha);
+  const number = open.length === 1 ? open[0]?.number : undefined;
+  return isCount(number) ? number : undefined;
+}
+
+// A submodule moves as one line of text, which says nothing about what it brings in.
+const SUBMODULE = /^@@[^\n]*\n[-+]Subproject commit [0-9a-f]{40}/;
+
 function changedFile(row: unknown, missing: PullMissing): ChangedFile {
-  const { filename, previous_filename: previous, status, additions, deletions } = fields(row);
+  const { filename, previous_filename: previous, status, additions, deletions, patch } = fields(row);
   need(typeof filename === "string" && filename !== "" && typeof status === "string" && isCount(additions) && isCount(deletions), missing);
   need(status !== "renamed" || typeof previous === "string", missing);
-  return { filename, status, additions, deletions, ...(typeof previous === "string" ? { previousFilename: previous } : {}) };
+  return {
+    filename, status, additions, deletions,
+    ...(typeof previous === "string" ? { previousFilename: previous } : {}),
+    ...(typeof patch === "string" && SUBMODULE.test(patch) ? { submodule: true } : {}),
+  };
 }
 
 // A removed file's URL names the base, so only the other rows show which head a page belongs to.
@@ -58,51 +82,76 @@ function belongsTo(row: unknown, headSha: string): boolean {
   return status === "removed" || (typeof url === "string" && URL.canParse(url) && new URL(url).searchParams.get("ref") === headSha);
 }
 
-async function readFiles(request: GitHubRequest, route: string, headSha: string, count: number) {
+/** The pull request's own paged list, which only describes its current head. */
+async function readList(request: GitHubRequest, route: string, headSha: string): Promise<ChangedFile[]> {
+  const before = await readPull(request, route);
+  need(before.head === headSha, "head");
+  need(before.count < PULL_FILES_CAP, "page-limit");
   const files = new Map<string, ChangedFile>();
-  let unproven = false;
-  for (let page = 1; page <= Math.max(1, Math.ceil(count / FILES_PER_PAGE)); page += 1) {
+  for (let page = 1; page <= Math.ceil(before.count / FILES_PER_PAGE); page += 1) {
     const rows = await ask(request, `${route}/files?per_page=${FILES_PER_PAGE}&page=${page}`, "files-page");
     need(Array.isArray(rows), "files-page");
-    need(rows.length === Math.min(FILES_PER_PAGE, count - files.size), "changed");
+    need(rows.length === Math.min(FILES_PER_PAGE, before.count - files.size), "changed");
     need(rows.every((row) => belongsTo(row, headSha)), "head");
-    unproven ||= rows.length > 0 && rows.every((row) => fields(row).status === "removed");
     for (const file of rows.map((row) => changedFile(row, "files-page"))) {
       need(!files.has(file.filename), "changed");
       files.set(file.filename, file);
     }
   }
-  return { files, unproven };
+  const after = await readPull(request, route);
+  need(after.head === headSha, "head");
+  need(after.base === before.base && after.count === before.count, "changed");
+  return [...files.values()];
 }
 
-// The three-dot comparison starts at the merge base, so a branch behind its base still matches.
-async function confirmByComparison(request: GitHubRequest, endpoint: string, files: ReadonlyMap<string, ChangedFile>) {
-  const rows = fields(await ask(request, endpoint, "comparison")).files;
-  need(Array.isArray(rows) && rows.length === files.size && rows.length < COMPARE_FILES_CAP, "comparison");
-  const compared = rows.map((row) => changedFile(row, "comparison"));
-  need(new Set(compared.map((file) => file.filename)).size === files.size && compared.every((exact) => {
-    const file = files.get(exact.filename);
-    return file?.status === exact.status && file.additions === exact.additions && file.deletions === exact.deletions;
-  }), "comparison");
+const lastSha = (commits: unknown): unknown => (Array.isArray(commits) ? fields(commits.at(-1)).sha : undefined);
+
+// The comparison starts at the merge base and also answers for a commit that is no longer the head.
+async function compare(request: GitHubRequest, repository: string, base: string, headSha: string) {
+  const endpoint = `${repository}/compare/${base.split("/").map(encodeURIComponent).join("/")}...${headSha}`;
+  const answer = fields(await ask(request, endpoint, "comparison"));
+  const { status, total_commits: total, commits, files } = answer;
+  if (status === "behind" || status === "identical") {
+    need(fields(answer.merge_base_commit).sha === headSha, "answer-commit");
+    return { inBase: true as const };
+  }
+  need((status === "ahead" || status === "diverged") && Array.isArray(commits) && isCount(total) && Array.isArray(files), "comparison");
+  // A long range lists only its first commits, so the last one is asked for by itself.
+  const last = total > commits.length
+    ? lastSha(fields(await ask(request, `${endpoint}?per_page=1&page=${total}`, "comparison")).commits)
+    : lastSha(commits);
+  need(last === headSha, "answer-commit");
+  return { inBase: false as const, files: files.map((row) => changedFile(row, "comparison")) };
 }
 
-/** The pull request's files at exactly `headSha`, or what could not be read. Never a partial list. */
+async function readChange(target: PullTarget, request: GitHubRequest, headSha: string) {
+  const repository = `repos/${target.repository}`;
+  const pr = target.pr ?? await openPullAt(request, repository, headSha);
+  const route = pr === undefined ? undefined : `${repository}/pulls/${pr}`;
+  let base = target.base;
+  if (base === undefined) {
+    need(route !== undefined, "no-base");
+    base = (await readPull(request, route)).baseRef;
+  }
+  const comparison = await compare(request, repository, base, headSha);
+  if (comparison.inBase) {
+    need(route !== undefined && (await readPull(request, route)).head === headSha, "in-base");
+    return { pr, files: await readList(request, route, headSha) };
+  }
+  if (comparison.files.length < COMPARE_FILES_CAP) return { pr, files: comparison.files };
+  need(route !== undefined, "file-limit");
+  return { pr, files: await readList(request, route, headSha) };
+}
+
+/** The change's files at exactly `headSha`, or what could not be read. Never a partial list. */
 export async function readPullFiles(target: PullTarget, request: GitHubRequest): Promise<PullReading> {
   const headSha = target.headSha.toLowerCase();
-  if (!/^[\w-]+\/(?!\.\.?$)[\w.-]+$/.test(target.repository) || !/^[0-9a-f]{40}$/.test(headSha) ||
-      !Number.isSafeInteger(target.pr) || target.pr < 1) return { read: false, missing: "target" };
-  const repository = `repos/${target.repository}`;
-  const route = `${repository}/pulls/${target.pr}`;
+  if (!/^[\w-]+\/(?!\.\.?$)[\w.-]+$/.test(target.repository) || !/^[0-9a-f]{40}$/.test(headSha) || target.base === "" ||
+      (target.pr !== undefined && (!Number.isSafeInteger(target.pr) || target.pr < 1))) return { read: false, missing: "target" };
   try {
-    const before = await readPull(request, route);
-    need(before.head === headSha, "head");
-    need(before.count < PULL_FILES_CAP, "page-limit");
-    const { files, unproven } = await readFiles(request, route, headSha, before.count);
-    const after = await readPull(request, route);
-    need(after.head === headSha, "head");
-    need(after.base === before.base && after.count === before.count, "changed");
-    if (unproven) await confirmByComparison(request, `${repository}/compare/${before.base}...${headSha}`, files);
-    return { read: true, headSha, files: [...files.values()] };
+    const { pr, files } = await readChange(target, request, headSha);
+    need(files.length > 0, "empty");
+    return { read: true, headSha, pr, files };
   } catch (error) {
     if (error instanceof Unread) return { read: false, missing: error.missing };
     throw error;
