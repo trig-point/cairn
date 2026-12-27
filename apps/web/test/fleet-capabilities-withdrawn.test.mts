@@ -27,3 +27,12 @@ void test("a lost fleet connection withdraws the actions its machines offered", 
   source.setTransportState("down", "socket closed");
   assert.deepEqual(source.snapshot().feeds[0]?.actionCapabilities, []);
 });
+
+void test("a withdrawn image offer is awaited until the machine's status answers", () => {
+  const source = sourceWithFeed(undefined);
+  source.receive({ type: "agent.feed.status", nodeId: "machine-a", status: "feed-available", promptAttachments: true });
+  source.setTransportState("down", "socket closed");
+  assert.equal(source.snapshot().feeds[0]?.promptAttachmentsAwaited, true);
+  source.receive({ type: "agent.feed.status", nodeId: "machine-a", status: "feed-available" });
+  assert.equal(source.snapshot().feeds[0]?.promptAttachmentsAwaited, undefined);
+});

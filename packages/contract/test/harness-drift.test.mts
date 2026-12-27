@@ -2,23 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
 import {
-  HARNESS_DRIFT_FIELDS,
   HARNESS_DRIFT_STATES,
   HARNESS_UNKNOWN_REASONS,
+  classifyAgentConfig,
   classifyHarness,
+  HARNESS_DRIFT_FIELDS,
   type HarnessCliReading,
   type HarnessFieldDrift,
   type HarnessReading,
   type HarnessReport,
-  type HarnessRevision,
+  type HarnessAgentConfig,
 } from "../src/fleet/harness.ts";
 
 const commitA = "a".repeat(40);
 const commitB = "b".repeat(40);
-
-function revision(commit: string, generation: number | null, dirty = false): HarnessReading<HarnessRevision> {
-  return { status: "read", value: { commit, generation, dirty } };
-}
 
 function version(text: string): HarnessCliReading {
   return { status: "read", value: { version: text }, source: "pane" };
@@ -29,29 +26,15 @@ const notInstalled = { status: "unknown", reason: "not-installed" } as const;
 function report(overrides: Partial<HarnessReport> = {}): HarnessReport {
   return {
     cairn: { status: "read", value: { version: "0.1.0", build: commitA, generation: 900 } },
-    claudeConfig: revision(commitA, 712),
+    agentConfig: { status: "read", value: { result: "success", commit: commitA, time: "2026-12-26T21:00:00.000Z", reason: "" } },
     claudeCode: version("2.1.296"),
     codex: version("0.161.0"),
-    codexConfig: revision(commitB, 40),
     routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "endpoint", host: "127.0.0.1", port: 2455 } } },
     ...overrides,
   };
 }
 
 // Each row is written out by hand: (reference field, reported field, expected judgement of that field).
-const claudeConfigRows: ReadonlyArray<readonly [string, HarnessReading<HarnessRevision>, HarnessReading<HarnessRevision>, HarnessFieldDrift]> = [
-  ["same clean commit", revision(commitA, 712), revision(commitA, 712), { state: "current" }],
-  ["one commit behind", revision(commitA, 712), revision(commitB, 711), { state: "behind" }],
-  ["one commit ahead", revision(commitA, 712), revision(commitB, 713), { state: "ahead" }],
-  ["same commit, reported dirty", revision(commitA, 712), revision(commitA, 712, true), { state: "differs", reason: "local-changes" }],
-  ["same commit, only the reference dirty", revision(commitA, 712, true), revision(commitA, 712), { state: "current" }],
-  ["diverged at one generation", revision(commitA, 712), revision(commitB, 712), { state: "differs" }],
-  ["generation not counted", revision(commitA, null), revision(commitB, 712), { state: "differs" }],
-  ["reported not a checkout", revision(commitA, 712), { status: "unknown", reason: "not-a-checkout" }, { state: "unknown", reason: "not-a-checkout" }],
-  ["reference unreadable", { status: "unknown", reason: "git-missing" }, revision(commitA, 712), { state: "unknown", reason: "reference-unknown" }],
-  ["both unreadable", { status: "unknown", reason: "git-missing" }, { status: "unknown", reason: "timed-out" }, { state: "unknown", reason: "timed-out" }],
-];
-
 const claudeCodeRows: ReadonlyArray<readonly [string, HarnessCliReading, HarnessCliReading, HarnessFieldDrift]> = [
   ["same version", version("2.1.296"), version("2.1.296"), { state: "current" }],
   ["patch behind", version("2.1.296"), version("2.1.295"), { state: "behind" }],
@@ -61,13 +44,6 @@ const claudeCodeRows: ReadonlyArray<readonly [string, HarnessCliReading, Harness
   ["unreadable version", version("2.1.296"), { status: "unknown", reason: "command-failed" }, { state: "unknown", reason: "command-failed" }],
   ["not installed", version("2.1.296"), notInstalled, { state: "unknown", reason: "not-installed" }],
 ];
-
-void test("the Claude config judgement matches the hand-written table", () => {
-  for (const [name, referenceField, reportedField, expected] of claudeConfigRows) {
-    const drift = classifyHarness(report({ claudeConfig: referenceField }), report({ claudeConfig: reportedField, routing: { claude: { status: "unknown", reason: "unparsed" }, codex: { status: "read", value: { kind: "not-set" } } } }));
-    assert.deepEqual(drift, { cairn: { state: "current" }, claudeConfig: expected, claudeCode: { state: "current" }, codex: { state: "current" } }, name);
-  }
-});
 
 void test("the Claude Code judgement matches the hand-written table", () => {
   for (const [name, referenceField, reportedField, expected] of claudeCodeRows) {
@@ -86,33 +62,54 @@ void test("Cairn compares by release build and orders by generation", () => {
   assert.deepEqual(judge(release(commitA, 900), { status: "unknown", reason: "not-a-release" }), { state: "unknown", reason: "not-a-release" });
 });
 
-void test("Codex takes the worse of its CLI version and its config revision", () => {
-  const judge = (overrides: Partial<HarnessReport>) => classifyHarness(report(), report(overrides)).codex;
-  assert.deepEqual(judge({}), { state: "current" });
-  assert.deepEqual(judge({ codex: version("0.160.0") }), { state: "behind" });
-  assert.deepEqual(judge({ codexConfig: revision(commitA, 41) }), { state: "ahead" });
-  assert.deepEqual(judge({ codex: version("0.162.0"), codexConfig: revision(commitA, 39) }), { state: "behind" });
-  assert.deepEqual(judge({ codex: version("0.160.0"), codexConfig: notInstalled }), { state: "behind" });
-  assert.deepEqual(judge({ codexConfig: revision(commitB, 40, true) }), { state: "differs", reason: "local-changes" });
+const SYNCED = Date.parse("2026-12-26T21:00:00.000Z");
+const HOUR = 60 * 60_000;
+function judgeRun(run: Partial<HarnessAgentConfig> | "missing" | "unparsed", input: Readonly<{ fresh?: boolean; head?: string | null; requestedAt?: number; now?: number }> = {}) {
+  const agentConfig: HarnessReport["agentConfig"] = run === "missing" ? notInstalled
+    : run === "unparsed" ? { status: "unknown", reason: "unparsed" }
+      : { status: "read", value: { result: "success", commit: commitA, time: new Date(SYNCED).toISOString(), reason: "", ...run } };
+  return classifyAgentConfig({ report: report({ agentConfig }), fresh: input.fresh ?? true, now: input.now ?? SYNCED + HOUR,
+    head: input.head === null ? undefined : { commit: input.head ?? commitA, requestedAt: input.requestedAt ?? SYNCED + 1 } });
+}
+
+void test("the Agent config row takes the first state that matches", () => {
+  const failed = { result: "failed" } as const;
+  const rows: ReadonlyArray<readonly [string, HarnessFieldDrift, HarnessFieldDrift]> = [
+    ["a report that is not fresh", judgeRun(failed, { fresh: false }), { state: "unknown", reason: "report-stale" }],
+    ["no outcome file", judgeRun("missing"), { state: "unknown", reason: "not-installed" }],
+    ["an unreadable outcome file", judgeRun("unparsed"), { state: "unknown", reason: "unparsed" }],
+    ["a failed run of any age, before the head was read", judgeRun({ ...failed, commit: null }, { head: null, now: SYNCED + 100 * HOUR }), { state: "failed" }],
+    ["no head", judgeRun({}, { head: null }), { state: "unknown", reason: "head-unknown" }],
+    ["another commit, however old the run", judgeRun({ skipped: ["a"] }, { head: commitB, now: SYNCED + 100 * HOUR }), { state: "behind" }],
+    ["the same commit, installed after the head was asked for", judgeRun({}, { requestedAt: SYNCED - 1 }), { state: "current" }],
+    ["installed after the head was asked for", judgeRun({}, { head: commitB, requestedAt: SYNCED - 1 }), { state: "unknown", reason: "head-older" }],
+    ["paths left as they were", judgeRun({ skipped: ["codex/AGENTS.md"] }, { now: SYNCED + 100 * HOUR }), { state: "differs", reason: "local-changes" }],
+    ["a run older than two hours", judgeRun({}, { now: SYNCED + 2 * HOUR + 1 }), { state: "unknown", reason: "sync-old" }],
+    ["a run two hours old with nothing skipped", judgeRun({ skipped: [] }, { now: SYNCED + 2 * HOUR }), { state: "current" }],
+  ];
+  for (const [name, actual, expected] of rows) assert.deepEqual(actual, expected, name);
+  assert.deepEqual(classifyAgentConfig({ report: undefined, fresh: true, head: undefined, now: SYNCED }), { state: "unknown", reason: "not-reported" });
 });
+
+void test("Codex is judged by its CLI version alone", () => {
+  assert.deepEqual(classifyHarness(report(), report({ agentConfig: notInstalled })).codex, { state: "current" });
+  assert.deepEqual(classifyHarness(report(), report({ codex: version("0.160.0") })).codex, { state: "behind" });
+});
+
+const COMPARED_WITH_HOST = HARNESS_DRIFT_FIELDS.filter((field) => field !== "agentConfig");
 
 void test("a machine with no report reads unknown on every field", () => {
   const drift = classifyHarness(report(), undefined);
-  for (const field of HARNESS_DRIFT_FIELDS) assert.deepEqual(drift[field], { state: "unknown", reason: "not-reported" });
+  for (const field of COMPARED_WITH_HOST) assert.deepEqual(drift[field], { state: "unknown", reason: "not-reported" });
 });
 
 void test("a host with no report leaves every other machine unknown", () => {
   const drift = classifyHarness(undefined, report());
-  for (const field of HARNESS_DRIFT_FIELDS) assert.deepEqual(drift[field], { state: "unknown", reason: "reference-unknown" });
+  for (const field of COMPARED_WITH_HOST) assert.deepEqual(drift[field], { state: "unknown", reason: "reference-unknown" });
 });
 
 const unknownReading = fc.constantFrom(...HARNESS_UNKNOWN_REASONS).map((reason) => ({ status: "unknown", reason }) as const);
 const commit = fc.constantFrom(commitA, commitB, "c".repeat(40));
-const revisionReading: fc.Arbitrary<HarnessReading<HarnessRevision>> = fc.oneof(
-  unknownReading,
-  fc.record({ commit, generation: fc.option(fc.integer({ min: 0, max: 5 }), { nil: null }), dirty: fc.boolean() })
-    .map((value) => ({ status: "read", value }) as const),
-);
 const versionReading: fc.Arbitrary<HarnessReading<{ version: string }>> = fc.oneof(
   unknownReading,
   fc.tuple(fc.integer({ min: 0, max: 3 }), fc.integer({ min: 0, max: 3 }), fc.integer({ min: 0, max: 3 }), fc.constantFrom("", "-beta"))
@@ -125,25 +122,21 @@ const releaseReading: fc.Arbitrary<HarnessReport["cairn"]> = fc.oneof(
 );
 const harnessReport: fc.Arbitrary<HarnessReport> = fc.record({
   cairn: releaseReading,
-  claudeConfig: revisionReading,
+  agentConfig: fc.constant(report().agentConfig),
   claudeCode: versionReading,
   codex: versionReading,
-  codexConfig: revisionReading,
   routing: fc.constant(report().routing),
 });
 const maybeReport = fc.option(harnessReport, { nil: undefined });
 
-function hasUnknown(side: HarnessReport | undefined, field: (typeof HARNESS_DRIFT_FIELDS)[number]): boolean {
-  if (side === undefined) return true;
-  return field === "codex"
-    ? side.codex.status === "unknown" || side.codexConfig.status === "unknown"
-    : side[field].status === "unknown";
+function hasUnknown(side: HarnessReport | undefined, field: (typeof COMPARED_WITH_HOST)[number]): boolean {
+  return side === undefined || side[field].status === "unknown";
 }
 
 void test("an unknown on either side never classifies as current", () => {
   fc.assert(fc.property(maybeReport, maybeReport, (reference, reported) => {
     const drift = classifyHarness(reference, reported);
-    for (const field of HARNESS_DRIFT_FIELDS) {
+    for (const field of COMPARED_WITH_HOST) {
       if (hasUnknown(reference, field) || hasUnknown(reported, field)) assert.notEqual(drift[field].state, "current", field);
       assert.ok(HARNESS_DRIFT_STATES.includes(drift[field].state));
     }

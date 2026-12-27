@@ -5,6 +5,7 @@ import { PROTOCOL_VERSION_MAX, serverMessageSchema, type AgentFeedStatusMessage,
 import {
   CONNECTOR_PROTOCOL_VERSION,
   serializeFrame,
+  type AgentConfigHead,
   type ConnectorToSidecarFrame,
   type DaemonFeedSource,
   type FeedSourceLifecycle,
@@ -25,16 +26,16 @@ const MEMBER = { nodeId: "member", secret: "member-credential" };
 const commitA = "a".repeat(40);
 const commitB = "b".repeat(40);
 const SILENCE_MS = 1_000;
-const COMPARED = ["cairn", "claudeConfig", "claudeCode", "codex"] as const;
+const SYNCED = new Date().toISOString();
+const COMPARED = ["cairn", "claudeCode", "codex"] as const;
 const REFERENCE_UNKNOWN = { state: "unknown", reason: "reference-unknown" } as const;
 
-function harness(claudeCommit: string, generation: number, dirty = false): HarnessReport {
+function harness(commit: string, generation: number): HarnessReport {
   return {
-    cairn: { status: "read", value: { version: "0.1.0", build: commitA, generation: 1290 } },
-    claudeConfig: { status: "read", value: { commit: claudeCommit, generation, dirty } },
+    cairn: { status: "read", value: { version: "0.1.0", build: commit, generation } },
+    agentConfig: { status: "read", value: { result: "success", commit, time: SYNCED, reason: "" } },
     claudeCode: { status: "read", value: { version: "2.1.296" } },
     codex: { status: "read", value: { version: "0.161.0" } },
-    codexConfig: { status: "read", value: { commit: commitB, generation: 40, dirty: false } },
     routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "endpoint", host: "127.0.0.1", port: 2455 } } },
   };
 }
@@ -91,7 +92,8 @@ function fixture(hostFeed: HostFeed) {
     const localDaemon = new LocalDaemonFeed();
     const hostSource = hostFeed === "local daemon" ? localDaemon : server.feedSourceFor(HOST.nodeId);
     const consumerHolder: { current: FeedConsumer | undefined } = { current: undefined };
-    const status = composeHarnessStatus({ hostNodeId: HOST.nodeId, uplink: () => server, feed: () => consumerHolder.current });
+    const master: { head?: AgentConfigHead } = {};
+    const status = composeHarnessStatus({ hostNodeId: HOST.nodeId, uplink: () => server, feed: () => consumerHolder.current, agentConfigHead: () => master.head });
     holder.status = status;
     const consumer = new FeedConsumer([hostSource, server.feedSourceFor(MEMBER.nodeId)], {
       heartbeatSilenceMs: SILENCE_MS, harnessFor: status.harnessFor, onAvailabilityChange: () => status.inputsChanged(),
@@ -124,7 +126,11 @@ function fixture(hostFeed: HostFeed) {
         assert.equal(withdrawn, !hostUsable, `${step}: ${field} is ${JSON.stringify(memberDrift?.[field])} while the host row is ${host?.status}/${host?.harness?.freshness}`);
       }
     };
-    return { memory, server, latest, localDaemon, assertConsistent };
+    const readMaster = (commit: string): void => {
+      master.head = { commit, requestedAt: Date.now() + 60_000 };
+      status.inputsChanged();
+    };
+    return { memory, server, latest, localDaemon, assertConsistent, readMaster };
   };
 }
 
@@ -138,7 +144,7 @@ void test("an old connector's hello without the report reads unknown on every fi
     for (const field of COMPARED) {
       assert.deepEqual(status.drift[field], { state: "unknown", reason: "not-reported" }, field);
     }
-    assert.equal(latest(HOST.nodeId)?.harness?.drift.claudeConfig.state, "current");
+    assert.equal(latest(HOST.nodeId)?.harness?.drift.cairn.state, "current");
     return Promise.resolve();
   }, "old connector harness");
 });
@@ -147,12 +153,31 @@ void test("a machine one commit behind is flagged, and its next report clears it
   await withBoundedUplinkFixture(fixture("local daemon"), ({ memory, latest }) => {
     openLeg(memory, HOST.secret, harness(commitA, 712));
     const member = openLeg(memory, MEMBER.secret, harness(commitB, 711));
-    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.claudeConfig, { state: "behind" });
-    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.report, harness(commitB, 711));
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.cairn, { state: "behind" });
+    assert.equal(latest(MEMBER.nodeId)?.harness?.report?.cairn.status, "read");
     member.heartbeat("restored", harness(commitA, 712));
-    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.claudeConfig, { state: "current" });
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.cairn, { state: "current" });
     return Promise.resolve();
   }, "member drift clears");
+});
+
+void test("a new master commit reaches the browser without a connector report", async () => {
+  await withBoundedUplinkFixture(fixture("local daemon"), ({ memory, latest, readMaster }) => {
+    openLeg(memory, MEMBER.secret, harness(commitA, 712));
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.agentConfig, { state: "unknown", reason: "head-unknown" });
+    readMaster(commitA);
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.agentConfig, { state: "current" });
+    readMaster(commitB);
+    assert.deepEqual(latest(MEMBER.nodeId)?.harness?.drift.agentConfig, { state: "behind" });
+    return Promise.resolve();
+  }, "agent config head");
+});
+
+void test("the Agent config row is judged while the host's own machine is disconnected", () => {
+  const snapshot: HarnessSnapshot = { hostNodeId: HOST.nodeId, hostLegConnected: false, now: Date.now(),
+    agentConfigHead: { commit: commitB, requestedAt: Date.now() + 60_000 },
+    machines: new Map([[MEMBER.nodeId, { available: true, reading: { report: harness(commitA, 712), freshness: "current" } }]]) };
+  assert.deepEqual(deriveHarnessStatuses(snapshot).get(MEMBER.nodeId)?.drift.agentConfig, { state: "behind" });
 });
 
 void test("drift is a pure function of the snapshot: the host is a reference only with its leg up, its feed available and its report fresh", () => {
@@ -161,6 +186,8 @@ void test("drift is a pure function of the snapshot: the host is a reference onl
   const snapshot = (hostLegConnected: boolean, available: boolean, freshness: "current" | "stale"): HarnessSnapshot => ({
     hostNodeId: HOST.nodeId,
     hostLegConnected,
+    agentConfigHead: undefined,
+    now: 0,
     machines: new Map([[HOST.nodeId, { available, reading: { ...fresh, freshness } }], [MEMBER.nodeId, member]]),
   });
   for (const hostLegConnected of [true, false]) {
@@ -168,7 +195,7 @@ void test("drift is a pure function of the snapshot: the host is a reference onl
       for (const freshness of ["current", "stale"] as const) {
         const input = snapshot(hostLegConnected, available, freshness);
         const before = structuredClone(input);
-        const drift = deriveHarnessStatuses(input).get(MEMBER.nodeId)?.drift.claudeConfig;
+        const drift = deriveHarnessStatuses(input).get(MEMBER.nodeId)?.drift.cairn;
         const eligible = hostLegConnected && available && freshness === "current";
         assert.deepEqual(drift, eligible ? { state: "current" } : REFERENCE_UNKNOWN, JSON.stringify({ hostLegConnected, available, freshness }));
         assert.deepEqual(deriveHarnessStatuses(input), deriveHarnessStatuses(input), "same snapshot, same answer");
@@ -176,8 +203,8 @@ void test("drift is a pure function of the snapshot: the host is a reference onl
       }
     }
   }
-  const withoutHost: HarnessSnapshot = { hostNodeId: HOST.nodeId, hostLegConnected: true, machines: new Map([[MEMBER.nodeId, member]]) };
-  assert.deepEqual(deriveHarnessStatuses(withoutHost).get(MEMBER.nodeId)?.drift.claudeConfig, REFERENCE_UNKNOWN);
+  const withoutHost: HarnessSnapshot = { hostNodeId: HOST.nodeId, hostLegConnected: true, agentConfigHead: undefined, now: 0, machines: new Map([[MEMBER.nodeId, member]]) };
+  assert.deepEqual(deriveHarnessStatuses(withoutHost).get(MEMBER.nodeId)?.drift.cairn, REFERENCE_UNKNOWN);
 });
 
 void test("a pane-sourced reading with alternates reaches the browser from the hello and the heartbeat, and passes the browser validator", async () => {

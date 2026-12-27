@@ -177,7 +177,7 @@ A keel task whose ticket has no known status is **Not read** or **Not found** in
 
 ## What happened after each recorded step
 
-For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. Cairn does not say whether the two belong together. You read both and decide.
+For each project the board setting names, `cairn tracked-work show <item id>` lists the next steps of the last seven days. Steps still in force come first, then the newest. Under each step stands what Cairn saw on that ticket while the step was in force. The director's tool `tracked_work_ready_read` gives the same under `after` when `list` is `board`. The Tracked work page shows it in a project's Next steps tab. Cairn does not say whether the two belong together. You read both and decide.
 
 - **What can be missing.** The list shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A very short lane can be missed. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.
 - **"Nothing new seen".** Nothing in the list falls into the time of the step. A lane that ran the whole time can still have been there.
@@ -220,7 +220,7 @@ A stage exists for every ticket, but only a Done ticket gets past `not-done`. Th
 
 ## Who moves a ticket to Linear's In Review
 
-Cairn doesn't move a ticket to In Review. The lane or the orchestrator that queues a review round sets the ticket to In Review at that point, which is earlier than marking the PR ready (that comes after the round's findings are resolved). A fix round leaves it there, and the merge moves it to Done through Linear's GitHub automation. The page only reads that status from Linear (the membership read already stores it); it reads nothing from the review service.
+Cairn doesn't move a ticket to In Review. The lane or the orchestrator that queues the first review round sets the ticket to In Review at that point. In trig-point/cairn the PR is already ready then; other repositories mark it ready after the round's findings are resolved. A fix round leaves it there, and the merge moves it to Done through Linear's GitHub automation. The page only reads that status from Linear (the membership read already stores it); it reads nothing from the review service.
 
 Linear also has a no-code fallback. Each team has pull request automations under Settings > Teams > the team > Issues > Rules > "Pull request and commit automations". Setting "On PR open" to In Review and "On draft PR open" to In Progress would move a linked ticket on its own. See the "Workflow automation" section of Linear's GitHub integration docs.
 

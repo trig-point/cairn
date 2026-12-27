@@ -22,7 +22,7 @@ import { ClaudeSettingsFiles } from "./claude-settings-files.ts";
 import type { RelayClock } from "@cairn/model-relay";
 import { codexPaidProviderSettings, codexProviderSettings } from "./codex-default.ts";
 import { openLaneIngress, type LaneIngress, type LaneIngressOptions } from "./lane-ingress.ts";
-import { codexLbVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
+import { codexLbVerdict, geminiVerdict, teamClaudeTunnel, type TunnelReply } from "./acceptance.ts";
 
 /** Just above the hook's own deadline: Claude stops the prompt of a hook it had to end. */
 const PAID_HOOK_TIMEOUT_SECONDS = PAID_HOOK_WAIT_MILLISECONDS / 1000 + 1;
@@ -47,6 +47,11 @@ export type ReviewCodexRoute =
   | Readonly<{ route: CodexGatewayRoute; release: () => void }>
   | Readonly<{ refusal: string }>;
 
+/** One Gemini review seat's way to the pool: agy's environment, or why there is none. */
+export type ReviewGeminiRoute =
+  | Readonly<{ env: Readonly<Record<string, string>>; release: () => void }>
+  | Readonly<{ refusal: string }>;
+
 const UNSAFE_REVIEW_KEY = "The pool route is unusable: gateway-key-unsafe";
 export const CODEX_ROUTE_STOPPED = "The round stopped before the Codex gateway answered";
 export const CLAUDE_ROUTE_STOPPED = "The round stopped before the gateway answered";
@@ -64,6 +69,22 @@ export async function openReviewCodexRoute(
     ports: { codex: gateway.codex.port }, clientKeyPath: gateway.clientKeyPath,
     routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
   }).openLocalReviewCodexRoute(options);
+}
+
+/** For a local seat: opened only once the gateway accepts this machine's key. No model request is made. */
+export async function openReviewGeminiRoute(
+  connector: Parameters<typeof openReviewClaudeRoute>[0],
+  options: ReviewClaudeRouteOptions = {},
+): Promise<ReviewGeminiRoute> {
+  const gateway = connector.modelGateway;
+  if (gateway?.gemini === undefined) return { refusal: "This machine's config has no Gemini gateway route" };
+  const platform = options.platform ?? process.platform;
+  // The only seat on this route refuses on Windows, so no key file is judged there.
+  if (platform === "win32") return { refusal: "The Neon seat is unavailable on Windows" };
+  return await new GatewayLaunchRoute({
+    ports: { gemini: gateway.gemini.port }, clientKeyPath: gateway.clientKeyPath,
+    routeDirectory: gatewayRouteDirectories(connector.paths.stateRoot).profile, platform,
+  }).openLocalReviewGeminiRoute(options);
 }
 
 /** Writes nothing: the route directory is never created, so a restarted connector has nothing to adopt. */
@@ -483,6 +504,27 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
     if (verdict === "rejected") return { refusal: "The Codex gateway refused this machine's key" };
     if (verdict !== "accepted") return { refusal: "The Codex gateway gave no usable answer on its configured port" };
     return await this.openCodexReviewListener(target.upstreamPort);
+  }
+
+  public async openLocalReviewGeminiRoute(options: ReviewClaudeRouteOptions = {}): Promise<ReviewGeminiRoute> {
+    const upstreamPort = this.gatewayOptions.ports.gemini;
+    if (await this.reviewKeyFileIsUnsafe()) return { refusal: UNSAFE_REVIEW_KEY };
+    const unusable = this.unusable("gemini");
+    if (upstreamPort === undefined || unusable !== undefined) {
+      return { refusal: `The pool route is unusable: ${unusable ?? "missing-route-key"}` };
+    }
+    const key = this.ingressKey();
+    if (key === undefined) return { refusal: UNSAFE_REVIEW_KEY };
+    const verdict = await geminiVerdict(upstreamPort, key, options.timeoutMs, options.signal);
+    if (options.signal?.aborted) return { refusal: CLAUDE_ROUTE_STOPPED };
+    if (verdict === "rejected") return { refusal: "The Gemini gateway refused this machine's key" };
+    if (verdict !== "accepted") return { refusal: "The Gemini gateway gave no usable answer on its configured port" };
+    try {
+      const ingress = await openLaneIngress({ upstreamPort, protocol: "gemini", readKey: this.ingressKey });
+      return { env: geminiChildEnvironment(`http://127.0.0.1:${ingress.port}`).set, release: ingress.close };
+    } catch (error: unknown) {
+      return { refusal: listenerRefusal(error) };
+    }
   }
 
   private codexReviewTarget(): Readonly<{ upstreamPort: number; key: string }> | Readonly<{ refusal: string }> {
