@@ -748,6 +748,12 @@ void test("the proof job runs only on main in its environment, where one step re
   const { source, workflow } = await readWorkflow("build-proof.yml"), job = workflow.jobs.prove!;
   assert.deepEqual(Object.keys(workflow.on).sort(), ["schedule", "workflow_dispatch"]);
   assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["commit"]);
+  assert.deepEqual([workflow.on.schedule, job["timeout-minutes"]], [[{ cron: "23 * * * *" }], 15]);
+  // This job holds a private token: it runs main's own code and actions that can't change under their name.
+  const [checkout, node, prove] = job.steps;
+  assert.deepEqual(checkout!.with, { "persist-credentials": false });
+  for (const step of [checkout, node]) assert.match(step!.uses!, /^actions\/[a-z-]+@[0-9a-f]{40}$/u);
+  assert.equal(prove!.env!.BUILD_COMMIT, "${{ inputs.commit }}");
   assert.deepEqual([Object.keys(workflow.jobs), job.environment, job.permissions], [["prove"], "build-proof", { actions: "read", contents: "write" }]);
   assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency], Array(2).fill({ group: "clean-builds", "cancel-in-progress": false, queue: "max" }));
   const on = (ref: string) => evaluateJob(job, { github: { event_name: "workflow_dispatch", ref } });
@@ -810,7 +816,7 @@ jobs: {optional: {if: 'false'}, middle: {needs: optional, if: 'always()', output
 void test("Install route guard runs on scoped pull requests and nightly", async () => {
   const { workflow: { on, jobs } } = await readWorkflow("install-route-guard.yml");
   assert.deepEqual((on.pull_request as { paths: string[] }).paths, [
-    ...["build-archive", "install-hosted", "install-route-guard"].map(name => `.github/workflows/${name}.yml`),
+    ...["build-archive", "build-proof", "install-hosted", "install-route-guard"].map(name => `.github/workflows/${name}.yml`),
     ".github/actionlint.yaml", "ci/install-route-jobs.*", "ci/install-workflow-expressions.mts",
   ]);
   const inventory = jobs.inventory!;
