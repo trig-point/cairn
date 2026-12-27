@@ -68,10 +68,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
     let isPast = pastNoWayBack();
     if (failure !== undefined && step.noWayBack !== undefined) {
       // The step may have worked although it failed, now or before a break, and "can't tell" never goes back.
-      try {
-        isPast = await step.noWayBack();
-        if (isPast && await step.isDone()) failure = undefined;
-      } catch (error) {
+      try { isPast = await step.noWayBack(); } catch (error) {
         await recordFailure(index, "begun", error);
         return "again";
       }

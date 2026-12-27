@@ -1,0 +1,194 @@
+import { readdirSync } from "node:fs";
+
+/** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
+
+/** `fleet`, `roster`, `models` and `history` are files, and a path follows the file's own name. The other roots are folders. */
+export type HostStateRoot = "fleet" | "roster" | "models" | "history" | "state" | "account" | "connector" | "config" | "besideRoster" | "publisher" | "notify" | "launcher" | "commands" | "herdr";
+/** The account's own folder holds no host state, only things a way back leaves alone. */
+type PlaceRoot = HostStateRoot | "home";
+export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
+
+/** Where a path of the list is under its root. */
+export const hostStatePath = (root: PlaceRoot, at: string, path: string): string =>
+  ["fleet", "roster", "models", "history"].includes(root) ? at + path : `${at}/${path}`;
+
+export type HostStateEntry = Readonly<{
+  /** Its name in a saved set and in what the way back says. */
+  name: string;
+  root: HostStateRoot;
+  /** Path under the root; a `*` stands for part of one name. */
+  path: string;
+  /** More files that go or stay together with `path`. */
+  also?: readonly string[];
+  kind: "sqlite" | "file" | "folder";
+  /**
+   * What a way back does with a change made after the save.
+   * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
+   * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
+   * `goesBack`: why nothing a person entered is lost.
+   */
+  after: "refuses" | "stays" | Readonly<{ goesBack: string }>;
+  /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
+  inPlace?: true;
+  /** Holds keys: written back for this account only. */
+  keys?: true;
+  /** Its files never change once written and can reach gigabytes, so a save links them instead of copying. */
+  linked?: true;
+}>;
+
+const installer = { goesBack: "Only setup and the update write it." };
+const again = { goesBack: "The host writes it again." };
+const admission = { goesBack: "A new machine also gets a credential, which refuses." };
+const published = { goesBack: "Each installed release writes its own." };
+const tables = { goesBack: "Only when the update changed its tables." };
+
+export const HOST_STATE: readonly HostStateEntry[] = [
+  { name: "fleet-registry", root: "fleet", path: "", kind: "file", after: "refuses" },
+  { name: "tracked-work", root: "fleet", path: ".tracked-work", kind: "sqlite", after: "refuses" },
+  { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
+  { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
+  { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
+  { name: "lane-attempts", root: "fleet", path: ".lane-attempts.sqlite", kind: "sqlite", after: "refuses" },
+  { name: "ask-output", root: "fleet", path: ".operator-ask-output", kind: "sqlite", after: "stays" },
+  { name: "sender-identity", root: "fleet", path: ".sender-identity.sqlite", kind: "sqlite", after: "stays" },
+  { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
+  { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
+  { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
+  { name: "webhooks", root: "fleet", path: ".webhooks", kind: "sqlite", after: "stays" },
+  { name: "images", root: "fleet", path: ".sent-images", kind: "folder", after: "stays", linked: true },
+  { name: "review-line", root: "fleet", path: ".review-line.json", kind: "file", after: "stays" },
+  { name: "architecture", root: "fleet", path: ".architecture.json", kind: "file", after: "stays" },
+  { name: "machine-reports", root: "fleet", path: ".machine-reports.json", kind: "file", after: "stays" },
+  { name: "gateway-instance", root: "fleet", path: ".gateway-instance.json", kind: "file", after: again },
+  { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
+  { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
+  { name: "github-access", root: "state", path: "github-access", kind: "folder", after: "stays", keys: true },
+  { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", after: "stays", keys: true },
+  { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", after: "stays", keys: true },
+  { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
+  { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", after: "stays" },
+  { name: "machine-name", root: "config", path: "machine-name.json", kind: "file", after: "stays" },
+  { name: "dispatch-roster", root: "roster", path: "", kind: "file", after: "stays" },
+  { name: "model-settings", root: "models", path: "", also: [".installed.json"], kind: "file", after: "stays" },
+  { name: "agent-identities", root: "besideRoster", path: "agent-identities.json", kind: "file", after: "stays" },
+  { name: "agent-parent-links", root: "besideRoster", path: "agent-parent-links.json", kind: "file", after: "stays" },
+  { name: "start-attempts", root: "connector", path: "start-attempts-*.sqlite", kind: "sqlite", after: "stays" },
+  { name: "corpus-operations", root: "connector", path: "corpus-operations.db", kind: "sqlite", after: "stays" },
+  // These three are known from the code only: no machine has shown them yet.
+  { name: "connector-gateway-keys", root: "connector", path: "gateway-keys", kind: "folder", after: "stays", keys: true },
+  { name: "gateway-routes", root: "connector", path: "gateway-routes", kind: "folder", after: "stays" },
+  { name: "paid-sessions", root: "connector", path: "paid-sessions", kind: "folder", after: "stays" },
+  { name: "agent-profiles", root: "connector", path: "agent-profiles", kind: "folder", after: "stays" },
+  { name: "fleet-mode", root: "connector", path: "fleet-mode.json", kind: "file", after: installer },
+  { name: "notifications", root: "notify", path: "notifications.db", kind: "sqlite", after: "stays" },
+  { name: "review-places", root: "account", path: "review-admission/admission.sqlite", kind: "sqlite", after: tables, inPlace: true },
+  { name: "review-history", root: "history", path: "", kind: "sqlite", after: tables, inPlace: true },
+  // `resume_agents_on_restore`, all that Cairn writes here, is this file's form: a pair with the config's restartResume, which
+  // goes back. So the file goes back when the update changed that setting, and else keeps what a person changed in it.
+  { name: "herdr-config", root: "herdr", path: "config.toml", also: ["config.toml.cairn-member-restore.json"], kind: "file", after: "stays" },
+  { name: "config", root: "config", path: "config.json", kind: "file", after: admission, keys: true },
+  { name: "config-before-upgrade", root: "config", path: "config.json.pre-upgrade", kind: "file", after: installer, keys: true },
+  { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: installer },
+  { name: "tunnel-config", root: "config", path: "cloudflared.yml", kind: "file", after: installer },
+  { name: "publisher-config", root: "publisher", path: "config.json", kind: "file", after: installer, keys: true },
+  { name: "install-record", root: "state", path: "install-record.json", kind: "file", after: installer },
+  { name: "credentials", root: "state", path: "credentials", kind: "folder", after: "refuses", keys: true },
+  { name: "service-launchers", root: "state", path: "launchers", kind: "folder", after: installer },
+  { name: "command", root: "commands", path: "cairn.cmd", also: ["cairn", "cairn.mjs"], kind: "file", after: published },
+  { name: "other-commands", root: "commands", path: "cairn-connector.cmd", also: ["cairn-connector", "cairn-connector.mjs",
+    "cairn-review-credential-owner.cmd", "cairn-review-credential-owner", "cairn-review-credential-owner.mjs"], kind: "file", after: published },
+  { name: "command-record", root: "launcher", path: "tools/launcher.json", also: ["tools/checkout.json"], kind: "file", after: published },
+];
+
+const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, readonly string[]>>>) =>
+  Object.entries(places).flatMap(([root, paths]) => paths.map((path) => ({ root: root as PlaceRoot, path, why })));
+
+/** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
+export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
+  ...leftAlone("It holds the operator's yes.", { state: ["host-record.json"] }),
+  ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json"] }),
+  ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {
+    state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", ".cairn-corpus-sync-*"], publisher: ["id_ed25519*", "bin"],
+  }),
+  ...leftAlone("Setup's own progress.", { state: ["setup-lock.db*", "setup-parts.json", "setup-known-hosts.json"], config: ["final-check", "macos-screen-recording"] }),
+  ...leftAlone("Only setup writes it: the tunnel's key, and the WSL holder with its task.", { state: ["setup-cloudflare"], launcher: ["setup"] }),
+  ...leftAlone("The next install registers its own release there.", { home: [".claude.json", ".codex/config.toml"] }),
+  ...leftAlone("It names what other programs hold.", { state: ["mcp-registration.json"], launcher: ["git-credential-helpers.json", "bootstrap-installs.json", "install-receipt.jsonl"] }),
+  ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
+  ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
+  ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
+  ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
+  ...leftAlone("Review runs go on during an update.", { state: ["review-runs"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
+  ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
+  ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
+  ...leftAlone("Agents' own commands write it.", { state: ["ask-receipts"], connector: ["lane-starts.sqlite*"] }),
+  ...leftAlone("The agents' own hooks and tools write it.", {
+    account: ["agent-auth*", "agent-usage.json", "agent-start-hits.jsonl", "ask-gate", "codex-compaction", "context-usage", "heavy-*", "herdr-state-*"],
+  }),
+  ...leftAlone("Programs and releases beside the link.", { launcher: ["tools/*-*", "tools/gh", "tools/pnpm", "tools/cloudflared", "tools/bootstrap.lock", "tools/releases"], commands: ["herdr.pre-sign"], account: ["herdr-signing"] }),
+  ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
+  ...leftAlone("A host update runs only on Windows.", { home: ["Library/LaunchAgents", ".codex/hooks.json", ".codex/.cairn-profile"] }),
+  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", ".cache/cairn", ".cairn/setup-check", ".gemini/*"] }),
+  ...leftAlone("A lock.", {
+    state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
+    connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
+  }),
+  ...leftAlone("Left by a write that stopped.", { fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
+  ...leftAlone("Made at each start.", { connector: ["*.sock", "*-ingress-port", "env-probe.json", "pane-harness-*", "agy-settings*.json", "lane-bin"] }),
+  ...leftAlone("Running agents read it.", { connector: ["claude-settings", "gemini-windows"] }),
+  ...leftAlone("Nothing reads it any more.", { state: ["gemini-gateway-capabilities.json"] }),
+  ...leftAlone("The corpus publisher makes it again.", { connector: ["corpus-publication.json"] }),
+  // The rest is known from the code only: no machine has shown it yet.
+  ...leftAlone("Running agents read it.", { connector: ["claude-agent-profiles", "*-profile-*", "launchers-*", "attachments"] }),
+  ...leftAlone("Measurements made on demand.", { connector: ["lane-calibration"] }),
+  ...leftAlone("Only a member's move to another host writes it.", { state: ["member-handoff.json", "retained-member-ownership.json"] }),
+  ...leftAlone("The operator puts it there; Cairn only reads it.", { config: ["grafana-cloud.env"] }),
+];
+
+/** Cairn's own folders. The others are Herdr's or a person's, so an unknown name there says nothing. */
+const OWN_FOLDERS: readonly PlaceRoot[] = ["state", "account", "connector", "config", "publisher", "notify", "launcher", "commands", "home"];
+
+type FolderReader = (folder: string) => readonly Readonly<{ name: string; folder: boolean }>[];
+
+const readFolder: FolderReader = (folder) => {
+  try { return readdirSync(folder, { withFileTypes: true }).map((entry) => ({ name: entry.name, folder: entry.isDirectory() })); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+};
+
+const plain = (path: string): string => path.replaceAll("\\", "/");
+const matcher = (path: string, end = ""): RegExp =>
+  new RegExp(`^${path.split("*").map((part) => part.replace(/[.\\+?^${}()|[\]]/gu, "\\$&")).join("[^/]*")}${end}$`, "iu");
+
+/** What Cairn's folders hold that is on neither list. `home` is read only when it is given. A folder is opened only on the way to a listed path. */
+export function unlistedHostState(roots: HostStateRoots, read: FolderReader = readFolder): string[] {
+  const listed: RegExp[] = [], above = new Set<string>(), found: string[] = [], opened = new Set<string>();
+  const add = (root: PlaceRoot, path: string, end?: string): void => {
+    const at = roots[root];
+    if (at === undefined) return;
+    const names = plain(hostStatePath(root, at, path));
+    listed.push(matcher(names, end));
+    names.split("/").forEach((_name, index, all) => { above.add(all.slice(0, index).join("/")); });
+  };
+  for (const { root, path, also = [], kind } of HOST_STATE) for (const each of [path, ...also]) add(root, each, kind === "sqlite" ? "(?:-wal|-shm|-journal)?" : "");
+  for (const { root, path } of HOST_STATE_LEFT_ALONE) add(root, path);
+  const leads = [...above].map((path) => matcher(path));
+  const open = (folder: string, prefix = ""): void => {
+    if (opened.has(folder.toLowerCase())) return;
+    opened.add(folder.toLowerCase());
+    for (const entry of read(folder)) {
+      if (!entry.name.startsWith(prefix)) continue;
+      const path = `${folder}/${entry.name}`;
+      if (listed.some((expression) => expression.test(path))) continue;
+      if (entry.folder && leads.some((expression) => expression.test(path))) open(path);
+      else found.push(path);
+    }
+  };
+  for (const root of OWN_FOLDERS) if (roots[root] !== undefined) open(plain(roots[root]));
+  // The config can put the fleet file into a folder that is not Cairn's.
+  const [, folder, name] = /^(.*)\/(.*)$/u.exec(plain(roots.fleet ?? "")) ?? [];
+  if (folder !== undefined) open(folder, name);
+  return found;
+}
