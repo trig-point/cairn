@@ -98,13 +98,13 @@ function leftBehind(run: ProgramRun, entries: Entries): string[] {
   const old = own?.previousMachine ?? "the old machine", next = own?.machine ?? "the new machine";
   // This machine's own record is right already. A move of the host is run by the old host.
   const here = own?.role === "host" ? old : entries.findLast(({ role, outcome }) => role === "host" && outcome === "done")?.machine;
-  const mayStillSay = (machine: string, word: string, effect: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
+  const mayStillSay = (machine: string, effect: string, word: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
   const cannotStart = "It can't start then.";
-  if (own?.outcome === "done") return stateOf(run, "done") === "finished" ? [] : [...mayStillSay(next, "started", "It runs with that."), ...mayStillSay(old, "open", cannotStart)];
+  if (own?.outcome === "done") return stateOf(run, "done") === "finished" ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open")];
   const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back. `;
   return [
     ...stateOf(run, "start-old-again") === "undone" ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],
-    ...mayStillSay(next, "open", cannotStart),
+    ...mayStillSay(next, cannotStart, "open"),
   ];
 }
 
