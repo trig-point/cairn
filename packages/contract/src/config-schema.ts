@@ -23,6 +23,7 @@ import { askLabelField } from "./message-table.ts";
 import { LINEAR_CONNECTION_NAME_MAX, LINEAR_WORKSPACE_PATTERN } from "./linear-connections.ts";
 import { TRACKED_STATES } from "./tracked-work.ts";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
+import { isSafeLaneSkillName } from "./lane-skills.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 
@@ -746,10 +747,7 @@ export const configSchemaForHome = (home?: string) => zod
                   .trim()
                   .min(1)
                   .refine(
-                    (name) => !Array.from(name).some((character) => {
-                      const code = character.charCodeAt(0);
-                      return code <= 0x1f || code === 0x7f || character === "'" || character === '"';
-                    }),
+                    isSafeLaneSkillName,
                     "Skill names cannot contain quotes or control characters",
                   ),
               )

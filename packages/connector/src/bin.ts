@@ -680,7 +680,7 @@ export async function buildConnector(
         if (executable === undefined) throw new Error("Qualified Claude executable is unavailable.");
         const launch = await prepareMemberClaudeResume(connectorConfig, credential, {
           sessionId, cwd, paneId, permissionMode, executable, environment, signal, invoke, seedTrust, additionalFlags: flags,
-          ...(skillOverrides === undefined ? {} : { skillOverrides }),
+          skillOverrides,
           ownedGateway: modelGateway !== undefined,
           route: (pane, settings) => fleetGateway.launchRoute((account, kind, boundPane, waitMs, directory) => launchArgsWith(
             account, launchRouteTable, modelGateway, kind, boundPane, waitMs, claudeSettingsFiles,
@@ -737,7 +737,7 @@ export async function buildConnector(
       readinessWaitMs: CORPUS_RELAY_READINESS_WAIT_MS,
     },
     allowBypass: connectorConfig.allowBypass,
-    ...(connectorConfig.laneHiddenSkills === undefined ? {} : { laneHiddenSkills: connectorConfig.laneHiddenSkills }),
+    laneHiddenSkills: connectorConfig.laneHiddenSkills,
     restartResume: connectorConfig.restartResume,
     herdrUpgradeStateRoot: connectorConfig.paths.stateRoot,
     reviewRoundCheckpoint: configuredReviewRoundCheckpoint(connectorConfig.paths.reviewRoundTokenDirectory, environment),

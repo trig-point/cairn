@@ -365,7 +365,7 @@ function actionWorld(
     reviewRoundCheckpoint: options.reviewRoundCheckpoint,
     reviewRoundWrite: options.reviewRoundWrite,
     claudeResume: options.claudeResume,
-    ...(options.laneHiddenSkills === undefined ? {} : { laneHiddenSkills: options.laneHiddenSkills }),
+    laneHiddenSkills: options.laneHiddenSkills,
     ...options.records,
     ...options.workspaceTrust,
     maxBudgetMilliseconds: options.maxBudgetMilliseconds ?? MAX_BUDGET_MILLISECONDS,

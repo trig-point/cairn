@@ -55,7 +55,7 @@ type LaunchTarget = Readonly<{
   ownedGateway?: boolean;
   invoke?: (invocation: ClaudeInvocation) => Promise<number>;
   additionalFlags?: readonly string[];
-  skillOverrides?: Readonly<Record<string, "off">>;
+  skillOverrides?: Readonly<Record<string, "off">> | undefined;
   paneId?: string;
   route: Route;
 }>;

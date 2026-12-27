@@ -3,6 +3,7 @@ import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   CORPUS_MCP_TOOL_NAMES,
   INSTALLED_CORPUS_MCP_SERVER_NAMES,
+  isSafeLaneSkillName,
   normalizeRepositoryKey,
   SUPPORTED_AGENT_KINDS,
   type AgentEffortLevel,
@@ -178,19 +179,12 @@ export function mergeClaudeExtraSettings(
   return merged;
 }
 
-function isSafeSkillName(skill: unknown): skill is string {
-  return typeof skill === "string" && skill.length > 0 && !Array.from(skill).some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 0x1f || code === 0x7f || character === "'" || character === '"';
-  });
-}
-
 /**
  * Uses TOML single-quoted literal strings because Windows Codex launches pass through PowerShell 5.1,
  * which strips embedded double quotes from native arguments.
  */
 export function codexHiddenSkillFlags(skills: readonly string[]): readonly string[] {
-  const safe = skills.filter(isSafeSkillName);
+  const safe = skills.filter(isSafeLaneSkillName);
   if (safe.length === 0) return [];
   return ["-c", `skills.config=[${safe.map((skill) => `{name='${skill}',enabled=false}`).join(",")}]`];
 }

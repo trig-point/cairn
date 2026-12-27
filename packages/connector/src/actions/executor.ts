@@ -5885,7 +5885,7 @@ export class ActionExecutor {
     const routeFlags = route.flags;
     const repo = githubRepoForLaunch(github);
     const shellFlags = request.payload.kind === "codex" && repo !== undefined ? ["-c", "allow_login_shell=false"] : [];
-    const skillFlags = request.payload.kind === "codex" ? codexHiddenSkillFlags(hiddenSkills ?? []) : [];
+    const skillFlags = codexLaunchExtraFlags(request.payload.kind, hiddenSkills);
     // A profile start always gets --no-daemon (saved with the profile). The pane changes on each resume, so it is never saved.
     const ownPane = codexOwnPaneFlags(corpusFlags, request.payload.paneId, profile !== undefined);
     const profileFlags = [...routeFlags, ...request.payload.args, ...harnessFlags, ...corpusFlags];
@@ -9330,4 +9330,8 @@ function abortedOrSettled(first: AbortSignal, second: AbortSignal): Promise<void
 export function realActionTimer(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
   return () => clearTimeout(timer);
+}
+
+function codexLaunchExtraFlags(kind: string, hiddenSkills: readonly string[] | undefined): readonly string[] {
+  return kind === "codex" ? codexHiddenSkillFlags(hiddenSkills ?? []) : [];
 }

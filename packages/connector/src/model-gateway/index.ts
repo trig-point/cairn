@@ -426,6 +426,17 @@ export function launchArgsWith(
   }
   const route = table.launchArgs(kind);
   if (kind !== "claude" || !route.accepted) return route;
+  return resolveStaticClaudeLaunch(route, paneId, settingsFiles, profileSettings, extraSettings, onDiagnostic);
+}
+
+function resolveStaticClaudeLaunch(
+  route: Extract<LaunchRouteOutcome, { accepted: true }>,
+  paneId: string,
+  settingsFiles: ClaudeSettingsFiles,
+  profileSettings: Readonly<Record<string, unknown>> | undefined,
+  extraSettings: Readonly<Record<string, unknown>> | undefined,
+  onDiagnostic?: (message: string) => void,
+): LaunchRouteOutcome | Promise<LaunchRouteOutcome> {
   if (route.flags.includes("--settings")) {
     if (profileSettings !== undefined) return { accepted: false, reason: "Claude route settings cannot be composed." };
     if (extraSettings !== undefined) onDiagnostic?.("Claude static route brings its own --settings; starting lane without extra session settings.");
