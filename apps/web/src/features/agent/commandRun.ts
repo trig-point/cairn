@@ -5,7 +5,7 @@ import type { SendTransportContextValue } from "../send/index.ts";
 import { inputEpoch } from "./sendKeysForAgent.ts";
 
 export type CommandReply = Awaited<ReturnType<NonNullable<SendTransportContextValue["sendSessionCommand"]>>>;
-export type SessionCommand = "/compact" | "/clear";
+type SessionCommand = "/compact" | "/clear";
 export type SendCommand = (command: SessionCommand) => Promise<CommandReply>;
 /** What the page gives the buttons: the send, and a hold on the chat's transcript of the same session. */
 export interface CommandActions {
