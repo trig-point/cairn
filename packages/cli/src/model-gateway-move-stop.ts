@@ -36,6 +36,7 @@ type StopResult = Readonly<{ held: readonly HeldGateway[]; problems: readonly st
  * Blocks every gateway container and stops them together. It never starts one.
  * `save` is called twice: with the list before the first Docker change, and with the `stopping` marks before the stop signal.
  * It must have made the list durable when it resolves; if it rejects, nothing after it happens.
+ * The clean list is only returned, never passed to `save`: the caller stores it too, because removal needs it.
  * After the first call, a throw or a `problems` entry leaves that list to release. Pass the newest one as `saved` when this runs again.
  */
 export async function stopGatewaysForMove(run: StopRun, save: (held: readonly HeldGateway[]) => Promise<void>,
@@ -62,6 +63,8 @@ export async function stopGatewaysForMove(run: StopRun, save: (held: readonly He
   }
   const up = now.flatMap(({ entry, state, startedAt }) => entry.server !== undefined && isUp(state) ? [{ entry, startedAt, server: { ...entry.server, state } }] : []);
   const toStop = await waitForEarlierStops(run, up);
+  // A mark without a signal would make the next call wait for nothing.
+  if (run.signals.count > 0) return { held, problems: ["Interrupted."] };
   const marked = held.map((entry) => {
     const next = toStop.find((candidate) => candidate.entry.id === entry.id);
     return next === undefined ? entry : { ...entry, stopping: next.startedAt };
@@ -110,8 +113,12 @@ async function judgeStop(run: StopRun, held: readonly HeldGateway[]): Promise<St
   if (flushed.problems !== undefined) return { held: judged, problems: flushed.problems };
   // Saving can take a minute, so the volumes are checked after it.
   const foreign = await readForeign(run, ended, true);
+  // One can have started and ended while the files were saved.
+  const later = await readHeld(run, held);
+  const rerun = later.flatMap(({ state, startedAt }, index) => startedAt === ended[index]!.startedAt ? [] : [`${state.name} was started during the stop.`]);
   if (run.signals.count > 0) return { held: judged, problems: ["Interrupted."] };
   if (foreign !== undefined) return { held: judged, problems: [`${foreign.name} uses the gateway volume ${foreign.volume}.`] };
+  if (rerun.length > 0) return { held: judged, problems: rerun };
   // The runs that were judged, so removal refuses one that began later.
   return { held: judged.map((entry, index) => ({ ...entry, startedAt: ended[index]!.startedAt })), problems: [] };
 }
@@ -122,17 +129,24 @@ export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]
   const { found, gone } = await readPresent(run, held);
   const foreign = await readForeign(run, found, false);
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Stop it first.`);
+  const failed = new Map<string, string>();
   await installWait(run, "releasing the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
-      if (state.name !== entry.name) await docker(run.adapter, ["container", "rename", entry.id, entry.name], `Docker could not rename ${state.name}.`);
-      await docker(run.adapter, ["container", "update", "--restart", entry.restart, entry.id], `Docker could not release ${entry.name}.`);
+      try {
+        if (state.name !== entry.name) await docker(run.adapter, ["container", "rename", entry.id, entry.name], `Docker could not rename ${state.name}.`);
+        await docker(run.adapter, ["container", "update", "--restart", entry.restart, entry.id], `Docker could not release ${entry.name}.`);
+      } catch (error) {
+        if (!(error instanceof MoveProblem)) throw error;
+        failed.set(entry.id, error.message);
+      }
     }
   });
-  const servers: Server[] = (await readPresent(run, found.map(({ entry }) => entry))).found.flatMap((read) => {
+  const released = found.flatMap(({ entry }) => failed.has(entry.id) ? [] : [entry]);
+  const servers: Server[] = (await readPresent(run, released)).found.flatMap((read) => {
     const { server, wasDown } = asItRuns(read);
     return server !== undefined && wasDown === undefined ? [{ ...server, state: read.state }] : [];
   });
-  const problems = gone.map((name) => `${name} is gone.`);
+  const problems = [...gone.map((name) => `${name} is gone.`), ...failed.values()];
   if (servers.length === 0) return problems;
   // A stop that hit its limit can still be closing a server that Docker calls running.
   const ended = await waitForClosing(run, servers.filter((server) => isUp(server.state)));

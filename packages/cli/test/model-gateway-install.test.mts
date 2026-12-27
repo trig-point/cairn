@@ -6313,3 +6313,51 @@ void test("a gateway that ran again and ended during a move stop is named as sta
   const { problems } = await stopGatewaysForMove(gateway.run(), unsaved);
   assert.deepEqual(problems, ["codex-lb-moving was started during the stop."]);
 });
+
+void test("a gateway that started and died while WSL saved its files leaves a move stop unfinished", async (t) => {
+  const gateway = await moveGateway(t);
+  gateway.adapter.syncWsl = () => {
+    Object.assign(gateway.codex, { startedAt: "later", exitCode: 137 });
+    return Promise.resolve({ exitCode: 0, stdout: "" });
+  };
+  const { held, problems } = await stopGatewaysForMove(gateway.run(), unsaved);
+  assert.deepEqual(problems, ["codex-lb-moving was started during the stop."]);
+  assert.equal(held.some((entry) => entry.startedAt !== undefined), false);
+});
+
+void test("release goes on past a gateway Docker cannot release, and does not start it", async (t) => {
+  const gateway = await moveGateway(t);
+  const { held } = await stopGatewaysForMove(gateway.run(), unsaved);
+  gateway.adapter.restartUpdateResults.set(gateway.claude.containerId, { exitCode: 1, stdout: "" });
+  assert.deepEqual(await releaseGateways(gateway.run(), held), ["Docker could not release teamclaude."]);
+  assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always up", "teamclaude no down"]);
+});
+
+for (const [when, during, saves] of [["the port check", "probe", 1], ["the save of the marks", "save", 2]] as const) {
+  void test(`Ctrl+C during ${when} sends no move stop signal`, async (t) => {
+    const gateway = await moveGateway(t);
+    const signals = { count: 0 };
+    const probe = gateway.context.probe!;
+    const context = { ...gateway.context, probe: (...given: Parameters<typeof probe>) => { if (during === "probe") signals.count = 1; return probe(...given); } };
+    let saved = 0;
+    const save = () => { if (++saved === 2 && during === "save") signals.count = 1; return Promise.resolve(); };
+    const { problems } = await stopGatewaysForMove({ ...gateway.run(signals), context }, save);
+    assert.deepEqual([problems, saved, gatewayStops(gateway).length], [["Interrupted."], saves, 0]);
+  });
+}
+
+void test("a removal that failed on the second of three gateways finishes on the next call", async (t) => {
+  const gateway = await moveGateway(t);
+  const { adapter, codex } = gateway;
+  const owned = gateway.gateway.resources.map((entry) => entry.name === "codex-lb" ? { ...entry, containerId: "f".repeat(64), created: false } : entry);
+  Object.assign(gateway.gateway, { resources: owned });
+  const { held } = await stopGatewaysForMove(gateway.run(), unsaved);
+  const run = adapter.run.bind(adapter);
+  adapter.run = (argumentsList, mode) => argumentsList[1] === "rm" && argumentsList[2] === codex.containerId
+    ? Promise.resolve({ exitCode: 1, stdout: "" }) : run(argumentsList, mode);
+  await assert.rejects(removeHeldGateways(gateway.run(), held, ["codex-lb"]), { message: "Docker could not remove codex-lb-moving." });
+  assert.equal(adapter.containers.size, 2);
+  adapter.run = run;
+  assert.deepEqual(await removeHeldGateways(gateway.run(), held, ["codex-lb"]), { left: [] });
+  assert.equal(adapter.containers.size, 0);
+});
