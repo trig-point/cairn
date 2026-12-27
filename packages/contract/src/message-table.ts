@@ -166,7 +166,12 @@ const rulingEntryField = {
     id: nonEmptyStringField,
     kind: { kind: "enum", values: ["temporary", "standing", "work-bound"] },
     rule: nonEmptyStringField,
-    raw: { kind: "object", fields: { ...rulingWordsFields, session: { ...nonEmptyStringField, nullable: true } } },
+    raw: { kind: "object", fields: {
+      ...rulingWordsFields,
+      words: { ...nonEmptyStringField, optional: true },
+      option: { ...nonEmptyStringField, optional: true },
+      session: { ...nonEmptyStringField, nullable: true },
+    } },
     until: { ...nonEmptyStringField, optional: true },
     work: { kind: "array", items: nonEmptyStringField, optional: true },
     setAt: nonEmptyStringField,

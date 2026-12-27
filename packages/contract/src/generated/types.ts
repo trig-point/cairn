@@ -330,9 +330,10 @@ export type OperatorRulingRequestMessage = {
       kind: "temporary" | "standing" | "work-bound";
       rule: string;
       raw: {
-        words: string;
+        words?: string | undefined;
         at: string;
         session: string | null;
+        option?: string | undefined;
       };
       until?: string | undefined;
       work?: Array<string> | undefined;
@@ -395,9 +396,10 @@ export type OperatorRulingRequestMessage = {
       kind: "temporary" | "standing" | "work-bound";
       rule: string;
       raw: {
-        words: string;
+        words?: string | undefined;
         at: string;
         session: string | null;
+        option?: string | undefined;
       };
       until?: string | undefined;
       work?: Array<string> | undefined;
@@ -445,9 +447,10 @@ export type OperatorRulingResultMessage = {
         kind: "temporary" | "standing" | "work-bound";
         rule: string;
         raw: {
-          words: string;
+          words?: string | undefined;
           at: string;
           session: string | null;
+          option?: string | undefined;
         };
         until?: string | undefined;
         work?: Array<string> | undefined;
@@ -492,9 +495,10 @@ export type OperatorRulingResultMessage = {
       kind: "temporary" | "standing" | "work-bound";
       rule: string;
       raw: {
-        words: string;
+        words?: string | undefined;
         at: string;
         session: string | null;
+        option?: string | undefined;
       };
       until?: string | undefined;
       work?: Array<string> | undefined;
