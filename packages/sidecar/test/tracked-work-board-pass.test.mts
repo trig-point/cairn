@@ -274,10 +274,8 @@ void test("a ticket keeps its entry while any listed project may still have it",
 
 void test("a finished ticket with nothing left ends although another ticket of the plan stays unread, and not while a listed project may have it", async (context) => {
   const members: Members = { "CAI-1": "started", "CAI-2": "started", "CAI-4": "started" };
-  // CAI-9 is never read, so only a ticket that the plan holds is judged.
-  const planned = () => [...Object.keys(members).filter((key) => members[key] !== "completed"), "CAI-9"];
-  const it = board(context, members, planned());
-  const own = () => { it.run.poll(PROJECT, members, planned()); for (const key of ["CAI-1", "CAI-2", "CAI-4"]) if (members[key] === "completed") it.run.merged(key, Number(key.at(-1)), "merged"); else it.run.links(key); };
+  const it = board(context, members, ["CAI-9"]);
+  const own = () => { it.run.poll(); for (const key of ["CAI-1", "CAI-2", "CAI-4"]) if (members[key] === "completed") it.run.merged(key, Number(key.at(-1)), "merged"); else it.run.links(key); };
   it.second({ "CAI-2": "started" }, []);
   it.list(PROJECT, OTHER);
   it.reads = () => { own(); it.second({ "CAI-2": "started" }, []); };
@@ -289,7 +287,7 @@ void test("a finished ticket with nothing left ends although another ticket of t
   it.reads = () => { own(); it.run.fail(OTHER, { role: "membership" }); };
   await it.pass(2);
   assert.deepEqual(it.entries().slice(0, 4), [UNREAD, `${FIRST}7 cleared`, SECOND, LEFT], "the one that left may be in the other project now");
-  it.reads = () => { own(); it.run.fail(OTHER, { role: "membership" }); };
+  it.reads = () => { own(); it.run.poll(PROJECT, members, []); it.run.fail(OTHER, { role: "membership" }); };
   await it.pass(2);
   assert.equal(it.entries()[3], LEFT, "also when its own project was read whole");
 });

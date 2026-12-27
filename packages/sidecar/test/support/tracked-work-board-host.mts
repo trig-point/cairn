@@ -64,7 +64,7 @@ export function host(context: TestContext, members: Readonly<Record<string, Work
   const poll = (ref = PROJECT, holds = members, tasks = planned) => {
     commit(ref, { role: "project" }, { snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelSource: KEEL_SOURCE } });
     commit(ref, { role: "membership" }, { snapshot: { members: Object.entries(holds).map(([key, category]) => ({
-      issueRef: issue(key), presence: "present", identifier: run.renamed[key] ?? key, ...run.renamed[key] === undefined ? {} : { previousIdentifiers: [key] }, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
+      issueRef: issue(key), presence: "present", identifier: run.renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category, category,
       priorityRank: null, transitions: [], blockedBy: run.blocker === undefined ? [] : [{ issueRef: issue(run.blocker), identifier: run.blocker, category: run.blockerCategory, stateName: run.blockerCategory }], classLabels: run.classes,
       ...run.descriptionWait === undefined ? {} : { descriptionWait: run.descriptionWait }, sourceChangedAt: at(run.changed), completedAt: category === "completed" ? at(START) : null })) } });
     commit(ref, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: tasks.map((ticket, index) =>

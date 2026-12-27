@@ -233,6 +233,21 @@ void test("a ticket two projects list from reads started together is offered to 
   assert.equal(nameOf(run.facts()), "start-build");
 });
 
+void test("an unknown name in another plan changes nothing about a ticket that is started", async (context) => {
+  const rows: Readonly<Record<string, (run: ReturnType<typeof host>) => void>> = {
+    "with a pull request": (run) => { run.links("CAI-1", 7); run.status(7); run.reviews(7); },
+    "with a lane": (run) => { run.links("CAI-1"); run.see(fleetOf([laneOn("box", "CAI-1", "waiting")])); },
+  };
+  for (const [name, work] of Object.entries(rows)) await context.test(name, (inner) => {
+    const run = host(inner, { "CAI-1": "started", "CAI-2": "unstarted" }, ["CAI-2"]);
+    work(run);
+    const without = boardStep(run.facts(), SETTINGS);
+    assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
+    run.poll(OTHER, {}, ["CAI-9"]);
+    assert.deepEqual(boardStep(run.facts(), SETTINGS), without);
+  });
+});
+
 void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
   run.merged("CAI-4", 4, "merged");
