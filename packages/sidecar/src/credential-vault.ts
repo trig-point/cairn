@@ -115,13 +115,18 @@ export async function takeVaultWriteLock(directory: string, label: string, platf
   }
 }
 
+/** One Keychain entry's request text; the account keeps state directories apart. */
+function keychainRequest(stateDirectory: string, spec: CredentialVaultSpec): string {
+  const account = createHash("sha256").update(stateDirectory).digest("hex");
+  return `protocol=https\nhost=${spec.keychainName}.invalid\nusername=${account}\n`;
+}
+
 /** The vault for this platform, or undefined where there is none. */
 function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeOperations): CredentialVault | undefined {
   const { label } = spec;
   const directory = join(stateDirectory, spec.directory);
   if (operations.platform === "darwin") {
-    const account = createHash("sha256").update(stateDirectory).digest("hex");
-    const request = `protocol=https\nhost=${spec.keychainName}.invalid\nusername=${account}\n`;
+    const request = keychainRequest(stateDirectory, spec);
     const call = async (operation: "get" | "store" | "erase", value?: string) => {
       try {
         return await operations.keychain(request, operation, value);
@@ -193,9 +198,22 @@ export const linearWebhooksVault = (stateDirectory: string, operations?: Credent
 
 export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_VAULT, operations);
 export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_PROBE_VAULT, operations);
-/** Erases the Keychain entries uninstall must not leave; the vaults' files go with their folder. */
-export async function eraseUninstallVaults(stateDirectory: string, operations?: CredentialVaultOperations): Promise<void> {
-  for (const open of [githubAppsVault, githubAppsProbeVault]) await open(stateDirectory, operations)!.write("[]");
+/**
+ * Erases the Keychain entries uninstall must not leave; the vaults' files go with their folder. No read comes first,
+ * because over ssh macOS refuses to read an entry but lets it be erased.
+ */
+export async function eraseUninstallVaults(stateDirectory: string, operations: CredentialVaultOperations = nativeOperations): Promise<void> {
+  const failures: unknown[] = [];
+  for (const spec of [GITHUB_APPS_VAULT, GITHUB_APPS_PROBE_VAULT]) {
+    const request = keychainRequest(stateDirectory, spec);
+    try {
+      await operations.keychain(request, "erase");
+      if ((await operations.keychain(request, "get")).includes("password=")) failures.push(spec.keychainName);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw new CredentialVaultError("unavailable", `${GITHUB_APPS_VAULT.label} Keychain store unavailable`);
 }
 
 /** The part of a zod schema the reader uses. */
