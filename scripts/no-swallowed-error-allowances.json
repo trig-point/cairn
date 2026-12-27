@@ -1649,7 +1649,7 @@
   },
   "packages/host-service/src/cliproxy-install.ts": {
     "count": 3,
-    "reason": "volumeCommand: silent rejection handler; verifyConfig: catch without a binding; verifyConfig: silent rejection handler."
+    "reason": "volumeCommand: silent rejection handler; configOfKey: catch without a binding; configOfKey: silent rejection handler."
   },
   "packages/host-service/src/cliproxy-management.ts": {
     "count": 3,
