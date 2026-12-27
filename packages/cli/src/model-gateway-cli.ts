@@ -1,4 +1,5 @@
 import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
+import { emitCommandRun } from "./command-telemetry.ts";
 import { runModelGatewayLoginCommand } from "./commands.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
@@ -25,9 +26,9 @@ async function runModelGatewayEndpointCli(argumentList: readonly string[], adapt
   return runEndpointCommand(argumentList, { environment, adapter, signal, print: line => { process.stdout.write(`${line}\n`); } });
 }
 
-/** Every other subcommand is refused during a gateway move, a new one included. */
-function onlyReads([, command, action]: readonly string[]): boolean {
-  return command === "usage" || command === "endpoint" && action === "list";
+/** Reading, and `stop`, which starts nothing during a move. Every other subcommand is refused, a new one included. */
+function goesDuringMove([, command, action]: readonly string[]): boolean {
+  return command === "stop" || command === "usage" || command === "endpoint" && action === "list";
 }
 
 export async function runModelGatewayCli(argumentList: readonly string[], signal: AbortSignal,
@@ -37,9 +38,11 @@ export async function runModelGatewayCli(argumentList: readonly string[], signal
     createAdapter?: typeof createConfiguredGatewayDockerAdapter;
     warn?: (line: string) => void;
   }> = {}): Promise<number> {
-  const refusal = onlyReads(argumentList) ? undefined : await readGatewayMoveRefusal(environment);
+  const started = process.hrtime.bigint();
+  const refusal = goesDuringMove(argumentList) ? undefined : await readGatewayMoveRefusal(environment);
   if (refusal !== undefined) {
     warn(refusal);
+    await emitCommandRun("model-gateway-cli.ts", started, 1, environment);
     return 1;
   }
   const adapter = createAdapter(process.platform, environment);

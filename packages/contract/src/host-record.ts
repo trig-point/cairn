@@ -147,7 +147,7 @@ export async function readGatewayWritesPaused(environment: ConfigEnvironment = p
 export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
   try {
     const move = await readRunningMove(environment);
-    return move?.role === "gateways" ? `Gateways are moving to ${move.machine}. Try again after the move.` : undefined;
+    return move?.role === "gateways" ? `Gateways are moving to ${move.machine}. See: cairn role-move status` : undefined;
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;

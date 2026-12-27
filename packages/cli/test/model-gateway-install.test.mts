@@ -27,6 +27,7 @@ import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { GATEWAY_MOVE_STAYING, gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { GatewayKeyRecords } from "@cairn/connector/gateway-key-records";
 import { CODEX_LB_HOST_PORT } from "@cairn/contract/install-config";
+import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { withOutsideCommandStep } from "../src/outside-command.ts";
 import { SteppedClock } from "./support/setup-clock.mts";
@@ -5876,6 +5877,47 @@ for (const { label, arrange, args = ["stop", "--yes"], code, says, up, stopped }
     assert.deepEqual(gateway.output, says);
     assert.deepEqual(upNow(gateway), up);
     assert.deepEqual(gatewayStops(gateway), stopped === undefined ? [] : [stopped]);
+  });
+}
+
+const HELD_MOVE = { role: "gateways", number: 1, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
+const MOVE_LINE = "Gateways are moving to new. See: cairn role-move status";
+const heldRecords: readonly Readonly<{ label: string; line: RegExp; write: (environment: Stoppable["context"]["environment"]) => Promise<void> }>[] = [
+  { label: "an open move", line: new RegExp(`^Left stopped\\. ${MOVE_LINE}$`, "u"), write: async (environment) => { await recordOpenMove(HELD_MOVE, environment); } },
+  { label: "a started move", line: new RegExp(`^Left stopped\\. ${MOVE_LINE}$`, "u"), write: async (environment) => {
+    await recordOpenMove(HELD_MOVE, environment);
+    await recordMoveOutcome(HELD_MOVE, "started", environment);
+  } },
+  { label: "an unreadable record", line: /^Left stopped\. Can't read .*host-record\.json: /u, write: async (environment) => {
+    const { recordPath } = resolveHostRecordPaths(environment);
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    await writeFile(recordPath, "{", { mode: 0o600 });
+  } },
+];
+
+for (const { label, line, write } of heldRecords) {
+  void test(`gateway stop with ${label} starts nothing after a bad end`, async (t) => {
+    const gateway = await stoppable(t);
+    gateway.adapter.endings.set("codex-lb", { exitCode: 143 });
+    // Written while the question waits, so only a read after it sees the record.
+    const loginPrompt = async () => { await write(gateway.context.environment); return "y"; };
+    assert.equal(await runModelGatewayStopCommand(["stop"], { ...gateway.context, stdinIsTerminal: true, loginPrompt }), 1);
+    assert.deepEqual(upNow(gateway), []);
+    assert.match(gateway.output.find((output) => output.startsWith("Left stopped.")) ?? "", line);
+    assert.deepEqual(gateway.output.filter((output) => output.includes("cairn model-gateway start")), []);
+  });
+
+  void test(`gateway stop with ${label} stops cleanly and names no start`, async (t) => {
+    // In WSL a server can stay down after its restart, outside it none is started by itself: each has its own start hint.
+    for (const inWsl of [true, false]) {
+      const gateway = await stoppable(t);
+      gateway.codex.restart = "unless-stopped";
+      if (!inWsl) gateway.adapter.syncWsl = () => Promise.resolve(undefined);
+      await write(gateway.context.environment);
+      assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 0, gateway.output.join("\n"));
+      assert.deepEqual(upNow(gateway), []);
+      assert.deepEqual(gateway.output.filter((output) => output.includes("cairn model-gateway start")), []);
+    }
   });
 }
 

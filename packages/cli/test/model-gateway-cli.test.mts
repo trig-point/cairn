@@ -6,13 +6,13 @@ import test, { type TestContext } from "node:test";
 import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { runModelGatewayCli } from "../src/model-gateway-cli.ts";
 
-const CHANGING = [["login"], ["login", "gemini"], ["open", "gemini"], ["close", "gemini"], ["update", "--yes"], ["stop", "--yes"], ["start"],
+const CHANGING = [["login"], ["login", "gemini"], ["open", "gemini"], ["close", "gemini"], ["update", "--yes"], ["start"],
   ["remove", "gemini", "0123456789ab", "--yes"], ["replace", "gemini", "0123456789ab"],
   ["endpoint", "add", "one", "--base-url", "not-a-url", "--model", "m"], ["endpoint", "change", "one", "--model", "m"],
   ["endpoint", "key", "one"], ["endpoint", "on", "one"], ["endpoint", "off", "one"], ["endpoint", "remove", "one"], ["a-new-subcommand"]];
-const READING = [["usage", "gemini"], ["endpoint", "list"]];
+const GOING = [["usage", "gemini"], ["endpoint", "list"], ["stop", "--yes"]];
 const MOVE = { role: "gateways", number: 1, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
-const MOVING = "Gateways are moving to new. Try again after the move.";
+const MOVING = "Gateways are moving to new. See: cairn role-move status";
 
 /** A throwaway machine. Each run says how often a Docker adapter was made and what was warned. */
 async function machine(context: TestContext) {
@@ -42,16 +42,17 @@ async function assertRefused(run: Awaited<ReturnType<typeof machine>>["run"], li
 
 async function assertPassed(run: Awaited<ReturnType<typeof machine>>["run"], commands: readonly (readonly string[])[]) {
   for (const command of commands) {
-    const { adapters, warnings } = await run(command);
-    assert.deepEqual({ adapters, warnings }, { adapters: 1, warnings: [] }, command.join(" "));
+    const { code, adapters, warnings } = await run(command);
+    // The stand-in adapter answers nothing, so a command that is let through ends 1 on its own, or 2 for one it doesn't know.
+    assert.deepEqual({ code, adapters, warnings }, { code: ["a-new-subcommand", "remove", "replace"].includes(command[0]!) ? 2 : 1, adapters: 1, warnings: [] }, command.join(" "));
   }
 }
 
-void test("an open or started gateway move refuses every changing model-gateway command before Docker, and reading goes on", async (context) => {
+void test("an open or started gateway move refuses every changing model-gateway command before Docker, while reading and stop go on", async (context) => {
   const { environment, run } = await machine(context);
   await recordOpenMove(MOVE, environment);
   await assertRefused(run, MOVING);
-  await assertPassed(run, READING);
+  await assertPassed(run, GOING);
   await recordMoveOutcome(MOVE, "started", environment);
   await assertRefused(run, MOVING);
 });
@@ -67,7 +68,7 @@ void test("model-gateway commands work again after a move is done or went back, 
   await recordMoveOutcome(second, "done", environment);
   await assertPassed(run, CHANGING);
   await recordOpenMove({ ...MOVE, role: "host" }, environment);
-  await assertPassed(run, [["start"]]);
+  await assertPassed(run, CHANGING);
 });
 
 void test("an unreadable host record refuses a changing model-gateway command and names the file", async (context) => {
@@ -76,5 +77,5 @@ void test("an unreadable host record refuses a changing model-gateway command an
   await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
   await writeFile(recordPath, "{", { mode: 0o600 });
   await assertRefused(run, /^Can't read .*host-record\.json: /u);
-  await assertPassed(run, READING);
+  await assertPassed(run, GOING);
 });

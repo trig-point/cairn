@@ -1,6 +1,7 @@
 import { probeBalancerPort } from "@cairn/connector";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
@@ -14,7 +15,7 @@ const START = "cairn model-gateway start";
 const PORT_CHECK_MILLISECONDS = 3_000;
 const NOTHING_STOPPED = "Nothing was stopped. Do not stop WSL.";
 const NO_GATEWAY_STOPPED = "No gateway was stopped. Do not stop WSL.";
-const STOP_UNKNOWN = `Do not stop WSL. Run: ${START}`;
+const STOP_UNKNOWN = "Do not stop WSL.";
 const POLL_MILLISECONDS = 1_000;
 
 type AnswerProbe = (kind: ModelBalancerId, port: number, timeoutMilliseconds: number) => Promise<boolean>;
@@ -66,7 +67,7 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
     });
   } catch (error) {
     context.print(reason(error, `The gateway ${stopping ? "stop" : "start"} failed.`));
-    if (stopping) context.print(failed.line);
+    if (stopping) context.print(failed.line === STOP_UNKNOWN && !await staysDown(context) ? `${STOP_UNKNOWN} Run: ${START}` : failed.line);
     return 1;
   }
 }
@@ -81,6 +82,8 @@ export function stopRun(context: GatewayStopContext, { gateway, clock, progress 
 export const names = (servers: readonly Server[]) => servers.map((server) => server.state.name).join(", ");
 export const isUp = (state: ServerState) => ["running", "paused", "restarting", "removing"].includes(state.status);
 const endedBadly = (state: ServerState) => state.outOfMemory || state.exitCode !== 0;
+/** Read each time: a move can open while the question waits. During one, or with an unreadable record, nothing is started. */
+const staysDown = async ({ environment }: GatewayStopContext) => await readGatewayMoveRefusal(environment) !== undefined;
 
 async function stop(run: StopRun, agreed: boolean): Promise<number> {
   const { print } = run.context;
@@ -107,7 +110,7 @@ async function stop(run: StopRun, agreed: boolean): Promise<number> {
     const up = [...ran, ...looping];
     for (const { state } of servers) if (!isUp(state) && endedBadly(state)) print(`${state.name} was already down (exit code ${state.exitCode}).`);
     if (up.length === 0) return finish(run, [], servers, { ended: [], closing: [] });
-    print(`If this is interrupted, run: ${START}`);
+    if (!await staysDown(run.context)) print(`If this is interrupted, run: ${START}`);
     run.failed.line = STOP_UNKNOWN;
     const stopped = await stopAll(run, up);
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
@@ -154,8 +157,10 @@ async function finish(run: StopRun, ran: readonly Server[], servers: readonly Se
   }
   if (run.signals.count > 0) print("Interrupted.");
   for (const problem of problems) print(problem);
-  if (closing.length > 0) print(`${names(closing)}: Still closing. Do not stop WSL. Run ${START} once it has ended.`);
-  const damaged = await startAgain(run, judged, closing.length === 0);
+  const refusal = await readGatewayMoveRefusal(run.context.environment);
+  const startHint = refusal === undefined ? ` Run ${START} once it has ended.` : "";
+  if (closing.length > 0) print(`${names(closing)}: Still closing. Do not stop WSL.${startHint}`);
+  const damaged = refusal === undefined ? await startAgain(run, judged, closing.length === 0) : leaveDown(run, judged, closing.length === 0, refusal);
   if (damaged.length > 0) print(`Data may be damaged: ${names(damaged)}.`);
   return 1;
 }
@@ -171,14 +176,15 @@ async function allowStoppingWsl(run: StopRun, servers: readonly Server[]): Promi
   const { print } = run.context;
   const { problems, inWsl } = await saveStoppedFiles(run, servers);
   if (problems !== undefined) return problems;
+  const held = await staysDown(run.context);
   if (!inWsl) {
     print("Gateways stopped.");
-    print(`Start them with: ${START}`);
+    if (!held) print(`Start them with: ${START}`);
     return undefined;
   }
   print("You can stop WSL now.");
-  const staysDown = servers.filter((server) => server.state.restart !== "always");
-  if (staysDown.length > 0) print(`${names(staysDown)}: run ${START} when WSL is back.`);
+  const notRestarted = servers.filter((server) => server.state.restart !== "always");
+  if (!held && notRestarted.length > 0) print(`${names(notRestarted)}: run ${START} when WSL is back.`);
   return undefined;
 }
 
@@ -199,6 +205,14 @@ export async function saveStoppedFiles(run: StopRun, servers: readonly Pick<Serv
   return problems.length > 0 ? { inWsl, problems } : { inWsl };
 }
 
+const badlyEnded = (judged: readonly StoppedServer[]) => judged.filter(({ state }) => state !== undefined && endedBadly(state)).map(({ server }) => server);
+
+function leaveDown(run: StopRun, judged: readonly StoppedServer[], allEnded: boolean, refusal: string): readonly Server[] {
+  run.context.print(`Left stopped. ${refusal}`);
+  if (allEnded) run.context.print(`Run again: ${STOP}`);
+  return badlyEnded(judged);
+}
+
 /** The servers whose data the end or the new start gives a reason to doubt. */
 async function startAgain(run: StopRun, judged: readonly StoppedServer[], allEnded: boolean): Promise<readonly Server[]> {
   const { print } = run.context;
@@ -206,7 +220,7 @@ async function startAgain(run: StopRun, judged: readonly StoppedServer[], allEnd
   const silent = servers.length === 0 ? [] : await startAndWait(run, servers, servers);
   const answering = servers.filter((server) => !silent.includes(server));
   if (answering.length > 0) print(`Running again: ${names(answering)}.`);
-  const damaged = judged.filter(({ state }) => state !== undefined && endedBadly(state)).map(({ server }) => server);
+  const damaged = badlyEnded(judged);
   if (silent.length === 0) {
     if (allEnded) print(`Run again: ${STOP}`);
     return damaged;
