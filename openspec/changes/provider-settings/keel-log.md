@@ -106,3 +106,5 @@
 - 2026-12-27 | 4.77 | added | operator | He wants to see how much of the Gemini account's limits is used.
 - 2026-12-27 | 4.78 | added | operator | Provider rows must be right on a computer without a gateway.
 - 2026-12-27 | 4.79 | added | operator | Usage should show a computer's own Claude plan limits.
+- 2026-12-27 | 4.67 | dependency | other | It waits for nothing any more: all it named is on main.
+- 2026-12-27 | 4.69 | dependency | other | It now waits only for the two that are still open.
