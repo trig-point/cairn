@@ -227,7 +227,8 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
 
   public async switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload, link: object): Promise<SwitchStep> {
     // The end waits for the process to leave, so it gets what a start gets.
-    const budgetMs = payload.step === "end" ? this.#options.startDeadlineMs : this.#options.callDeadlineMs;
+    const budgetMs = payload.step === "end"
+      ? Math.min(this.#options.startDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS) : this.#options.callDeadlineMs;
     const step = await this.#write(nodeId, caller, "agent.switch", payload, budgetMs, undefined, undefined, undefined, 0, link);
     if (step.kind !== "done") return step;
     return step.switch === undefined ? { kind: "unknown" } : { kind: "done", switch: step.switch };

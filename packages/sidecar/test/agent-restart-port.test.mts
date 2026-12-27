@@ -309,6 +309,8 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   const saved = { id: "switch", permissionMode: "bypass", state: "waiting" } as const;
   const ended = rig.port.switchStep(NODE_ID, CALLER, { step: "end", switchId: "switch" }, leg);
   assert.equal(rig.sentFrames.length, 2, "the end was sent");
+  // The machine's uplink refuses an action that asks for more than a minute.
+  assert.ok(rig.sentFrames[1]!.budgetMs <= 60_000, `end budget ${String(rig.sentFrames[1]!.budgetMs)}`);
   rig.reply(rig.sentFrames[1]!, { outcome: "ok", result: { switch: saved } });
   assert.deepEqual(await ended, { kind: "done", switch: saved });
   const escaped = rig.port.escapeQuestion(NODE_ID, CALLER, at, leg);
