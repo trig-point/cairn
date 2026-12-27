@@ -51,7 +51,7 @@ const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.dir
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
 export type AskTarget = NonNullable<StoredAsk["target"]>;
-export type DeliveryResult = Pick<OperatorAsk, "deliveryPane" | "deliveryAgent" | "deliveryReason" | "retryableDelivery"> & {
+export type DeliveryResult = Pick<OperatorAsk, "deliveryPane" | "deliveryAgent" | "deliveryReason" | "retryableDelivery" | "deliveryInputLine"> & {
   delivery: Exclude<NonNullable<OperatorAsk["delivery"]>, "sending">;
 };
 type DirectorDelivery = ReturnType<typeof directorSchema.parse>;
@@ -422,7 +422,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
           if (!final && current.delivery === result.delivery) return true;
           const deliveryReason = result.delivery === "not-delivered" && final ? result.deliveryReason ?? "Delivery failed"
             : result.delivery === "unconfirmed" ? ("deliveryReason" in result ? result.deliveryReason : undefined) ?? (attachments && "Image submission unconfirmed") : undefined;
-          const updated = { ...current, ...result, deliveryReason, deliveryCheckedAt: final ? new Date().toISOString() : undefined };
+          const updated = { ...current, ...result, deliveryReason, deliveryCheckedAt: final ? new Date().toISOString() : undefined,
+            deliveryInputLine: "deliveryInputLine" in result ? result.deliveryInputLine : undefined };
           const record = director ? { ...latest, directorDelivery: updated } : updated;
           store.prepare("UPDATE asks SET record = ? WHERE id = ?").run(JSON.stringify(record), ask.id);
           return true;
@@ -587,7 +588,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
   function askDetail(database: DatabaseSync, ask: StoredAsk, operator: boolean): OperatorAsk {
     const run = askRunFor(latestRun(database, ask.id), operator);
     const refs = operator ? images.refs(database, ask.id) : [];
-    const detail = askSchema.parse({ ...ask, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
+    // The rows come from an agent's input line, so only the operator reads them.
+    const shown = operator ? ask : { ...ask, deliveryInputLine: undefined,
+      directorDelivery: ask.directorDelivery && { ...ask.directorDelivery, deliveryInputLine: undefined } };
+    const detail = askSchema.parse({ ...shown, run, answerImages: refs.length > 0 ? refs : undefined, deliveryPane: ask.deliveryPane ?? ask.target?.paneId });
     if (detail.directorDelivery?.delivery === "not-delivered" && delivery?.copiesCrew(ask.crew) !== true) {
       detail.directorDelivery.retryableDelivery = false;
     }
@@ -829,7 +833,7 @@ function recoverQueuedAsk(record: SQLOutputValue | undefined, sending: ReadonlyS
 
 function retryRecipient<TRecipient extends DirectorDelivery>(recipient: TRecipient, updatedAt: string): TRecipient | undefined {
   if (recipient.target === undefined || recipient.machine === undefined || recipient.delivery !== "not-delivered" || recipient.retryableDelivery === false) return undefined;
-  return { ...recipient, updatedAt, delivery: "sending", deliveryReason: undefined, deliveryCheckedAt: undefined, retryableDelivery: undefined };
+  return { ...recipient, updatedAt, delivery: "sending", deliveryReason: undefined, deliveryCheckedAt: undefined, retryableDelivery: undefined, deliveryInputLine: undefined };
 }
 
 function prepareRetry(ask: StoredAsk, updatedAt: string, sending: boolean, copyToDirector: boolean): AskOutcome {
