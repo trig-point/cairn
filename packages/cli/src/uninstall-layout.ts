@@ -183,12 +183,23 @@ export async function installedConfigFiles(paths: Paths, includePublisher: boole
   return files;
 }
 
-/** A folder of Cairn's inside one of the person's, which may be linked elsewhere or kept in Git: then it stays, and only it. */
-async function folderInsideTheirs(path: string, kept: KeptPath[]): Promise<StateEntry[]> {
+/** The launcher folder may be a link to one of the person's. Only the folder is resolved, so a launcher replaced by a link is never followed. */
+export async function realLauncherPath(path: string): Promise<string> {
+  return join(await resolvedPath(dirname(path), plainRealpath), basename(path));
+}
+
+async function launcherEntries(tools: string, platform: NodeJS.Platform, kept: KeptPath[]): Promise<StateEntry[]> {
+  const entries: StateEntry[] = [];
+  for (const path of await ownedLaunchers(tools, platform)) entries.push(...await insideTheirs(await realLauncherPath(path), "file", kept));
+  return entries;
+}
+
+/** A folder or file of Cairn's inside a folder of the person's, which may be linked elsewhere or kept in Git: then it stays, and only it. */
+async function insideTheirs(path: string, kind: StateEntry["kind"], kept: KeptPath[]): Promise<StateEntry[]> {
   try {
     if (await entryAt(path) === undefined) return [];
     await qualifyPath(dirname(path), []);
-    return [{ path, kind: "tree" }];
+    return [{ path, kind }];
   } catch (error) {
     kept.push(await refusedPath(path, error));
     return [];
@@ -225,7 +236,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     ...legacyProducerEntries(paths, platform, producerKeys),
     { path: join(home, SETUP_PROBE_DIRECTORY), kind: "tree" },
     { path: cacheFolder(home), kind: "tree" },
-    ...await folderInsideTheirs(agyAcpFolder(home), kept),
+    ...await insideTheirs(agyAcpFolder(home), "tree", kept),
     { path: join(cairnState, MCP_REGISTRATION_FILE), kind: "file" },
     ...namespaces.map((name) => ({ path: join(home, ".cm", name), kind: "tree" as const })),
     ...recordedPaths.map((path) => ({ path, kind: "tree" as const })),
@@ -235,7 +246,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
   if (configured.spawnRoot !== undefined && isAbsolute(configured.spawnRoot)) {
     try {
       const probe = join(await resolvedPath(configured.spawnRoot, plainRealpath), SETUP_PROBE_DIRECTORY);
-      if (!entries.some((entry) => key(entry.path) === key(probe))) entries.push(...await folderInsideTheirs(probe, kept));
+      if (!entries.some((entry) => key(entry.path) === key(probe))) entries.push(...await insideTheirs(probe, "tree", kept));
     } catch (error) { kept.push(await refusedPath(join(configured.spawnRoot, SETUP_PROBE_DIRECTORY), error)); }
   }
   let afterExit: AfterExitRemoval | undefined;
@@ -246,7 +257,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     const tools = await entryAt(bootstrap.tools);
     if (tools?.isDirectory() === true && !tools.isSymbolicLink()) afterExit = { tools: bootstrap.tools, bin: bootstrap.bin, root: bootstrap.root, launchers: await ownedLaunchers(bootstrap.tools, platform) };
   } else if (bootstrap !== undefined) {
-    entries.push(...(await ownedLaunchers(bootstrap.tools, platform)).map((path) => ({ path, kind: "file" as const })));
+    entries.push(...await launcherEntries(bootstrap.tools, platform, kept));
     entries.push({ path: bootstrap.tools, kind: "tree" });
   }
   if (bootstrap?.setup !== undefined) entries.push({ path: bootstrap.setup, kind: "tree" });

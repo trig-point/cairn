@@ -1,5 +1,9 @@
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { readGatewayWritesPaused, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import test from "node:test";
 import {
   CONNECTOR_PROTOCOL_VERSION,
@@ -751,4 +755,40 @@ void test("a Google sign-in is offered in the hello only over TLS or loopback wi
       assert.equal(taken, reached, `${uplinkUrl} ${debug}`);
     } finally { await connector.stop(); }
   }
+});
+
+void test("with neither HOME nor XDG_STATE_HOME a key write goes through, and a move recorded in the system's home refuses it", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "cairn-no-home-")));
+  const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  context.after(async () => {
+    for (const [name, value] of Object.entries(before)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    await rm(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  // Nothing may be written unless the record would land in the made-up home.
+  const { recordPath } = resolveHostRecordPaths({});
+  assert.ok(recordPath.startsWith(home), recordPath);
+  let added = 0;
+  const refuse = () => Promise.reject(new Error("unused"));
+  const store = { list: refuse, add: () => { added += 1; return Promise.resolve({ status: "unconfirmed" as const }); } };
+  const socket = fakeSocket();
+  const connector = connectorOn(socket, [], undefined, { request: () => Promise.resolve({ type: "ok" }) }, undefined, undefined, undefined,
+    undefined, undefined, undefined, { providerKeys: { gemini: store }, gatewaysMoving: () => readGatewayWritesPaused({}) });
+  const add = async (requestId: string) => {
+    socket.receive(JSON.stringify({ type: "connector.action.request", requestId, nodeId: CREDENTIAL.nodeId, budgetMs: 30_000, fence: 0,
+      daemonGeneration: 1, action: "balancer.providerKeys", payload: { balancer: "gemini", op: "add", key: "made-up-google-value-0123" } }));
+    assert.ok(await waitUntil(() => socket.sent.some((text) => text.includes(requestId)), CONNECTOR_TEST_HANG_CEILING_MS), requestId);
+    return socket.sent.find((text) => text.includes(requestId))!;
+  };
+  try {
+    connector.start();
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0 }));
+    assert.match(await add("no-record"), /unconfirmed/u);
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    await recordOpenMove({ role: "gateways", machine: "new", previousMachine: CREDENTIAL.nodeId, by: "test", how: "terminal" }, {});
+    assert.match(await add("moving"), /"reason":"moving"/u);
+    assert.equal(added, 1);
+  } finally { await connector.stop(); }
 });
