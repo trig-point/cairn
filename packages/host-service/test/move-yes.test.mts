@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
 import { movePlanDigest, readHostMove, readMoveYes, saveMoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import type { ProgramStep } from "../src/program-run.ts";
@@ -125,7 +126,8 @@ async function realHost(context: TestContext, each: (seconds: number, change: { 
   const environment = { HOME: root };
   const change: { plan: Partial<MovePlan> } = { plan: {} };
   let now = START;
-  const port = hostYesPort({ environment, refusal: () => Promise.resolve(undefined),
+  const statePath = resolveFleetStatePath(undefined, environment);
+  const port = hostYesPort({ environment, role: "gateways", statePath,
     draft: (madeAt) => Promise.resolve({ ...REAL_PLAN, away: { minutes: 5, measuredAt: madeAt }, ...change.plan, madeAt, copyCheckedAt: madeAt }) });
   const step = waitForYesStep(port, () => undefined, { now: () => now, wait: async (milliseconds) => {
     now += milliseconds;
@@ -133,7 +135,13 @@ async function realHost(context: TestContext, each: (seconds: number, change: { 
     await each((now - START) / 1_000, change, environment);
   } });
   const sayYes = async () => { await saveMoveYes({ digest: movePlanDigest((await readHostMove(environment))!.plan), by: "operator", how: "button", at: iso(now) }, environment); };
-  return { step, environment, sayYes };
+  /** The sidecar's file of what the machines reported: one of them knows this number for the gateways. */
+  const saveReport = async (number: number) => {
+    const path = resolveMachineReportsPath(statePath);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ machines: [{ nodeId: "one", credentialGeneration: 1, build: "build", roles: [{ role: "gateways", number, machine: "third" }] }] }));
+  };
+  return { step, environment, sayYes, saveReport, clearReport: () => rm(resolveMachineReportsPath(statePath)) };
 }
 
 void test("on the host's files, busy agents and new measuring times keep the plan, anything else makes a new one, and the entry comes from the plan and its yes", async (context) => {
@@ -161,4 +169,23 @@ void test("on the host's files, a yes for a plan that is no longer shown makes n
   await step.run();
   await saveMoveYes({ digest: "0".repeat(64), by: "operator", how: "button", at: iso(START) }, environment);
   await assert.rejects(agreedEntry(7, environment), { message: "There is no yes for this plan." });
+});
+
+void test("while a machine knows a newer number than the host's record there is no plan, and one that turns up after the plan refuses the yes", async (context) => {
+  const refusal = "one knows third for gateways (number 4); this host's record has no entry.";
+  const { step, environment, sayYes, saveReport, clearReport } = await realHost(context, async (seconds) => {
+    if (seconds === 5) { await saveReport(4); await sayYes(); }
+    if (seconds === 6) {
+      assert.equal((await readHostMove(environment))?.lastRefusal, refusal);
+      assert.equal(await readMoveYes(environment), undefined);
+      await clearReport();
+    }
+    if (seconds === 20) await sayYes();
+  });
+  await saveReport(4);
+  await assert.rejects(step.run(), { message: refusal });
+  assert.equal(await readHostMove(environment), undefined);
+  await clearReport();
+  await step.run();
+  assert.equal((await agreedEntry(5, environment)).at, iso(START + 20_000));
 });

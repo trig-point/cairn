@@ -1,6 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
+import { readMoveRefusal } from "@cairn/contract/host-record";
 import type { MoveEntry } from "./move-record.ts";
 import type { ProgramStep } from "./program-run.ts";
 
@@ -104,10 +105,13 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
   };
 }
 
-/** The plan and the yes in the host's files, where the web app shows the one and saves the other. */
-export function hostYesPort({ refusal, draft, environment }: Readonly<{ environment: ConfigEnvironment }> & Pick<YesPort<MovePlan, MoveYes>, "refusal" | "draft">): YesPort<MovePlan, MoveYes> {
+/**
+ * The plan and the yes in the host's files, where the web app shows the one and saves the other. `statePath` is the fleet
+ * state file, whose place the Cairn config can set.
+ */
+export function hostYesPort({ role, statePath, draft, environment }: Readonly<{ role: MovePlan["role"]; statePath: string; environment: ConfigEnvironment }> & Pick<YesPort<MovePlan, MoveYes>, "draft">): YesPort<MovePlan, MoveYes> {
   return {
-    refusal,
+    refusal: () => readMoveRefusal(role, statePath, environment),
     draft,
     keep(shown, current) {
       const { madeAt, copyCheckedAt, away: { measuredAt } } = shown;
