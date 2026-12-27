@@ -40,6 +40,14 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 - **Started or finished work wins.** A started ticket's task is in flight and still shows the event. A finished task is done and does not.
 - **How to clear it.** Remove `waitsFor` from the row. The next accepted keel read makes the task ready when its prerequisites are done. Cairn never clears it by itself.
 
+## Ready tasks
+
+A task with a ticket reads **Ready** only when the plan's order, the ticket's Linear blockers and the start of its description all allow it (`rowVerdicts`, `packages/sidecar/src/tracked-work-page.ts`). The count "N ready" counts the same rows.
+
+- **Held.** An open blocker, or a description that starts with "Waits for:" or "Trigger:", makes the task **Waiting**.
+- **Cannot be judged.** When the blockers or the description have not been read, the task is **Not read**: "Not read yet". When the plan or the tickets are not up to date, it is **Not read**: "Last answer too old".
+- A task without a ticket follows the plan's order alone.
+
 ## Tickets outside the plan
 
 When a project has a plan, Cairn tells its orchestrator about open tickets that the plan does not name. The message is typed into the orchestrator's pane, starts with "Automated notice:", and is sent as one message per project (`dueTickets`, `packages/sidecar/src/tracked-work-keel-notices.ts`).
