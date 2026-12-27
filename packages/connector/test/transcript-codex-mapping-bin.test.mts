@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
 import { CONNECTOR_PROTOCOL_VERSION, serializeFrame } from "@cairn/contract/fleet";
+import { unlistedHostState } from "@cairn/contract/host-state-list";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 
 import { buildConnector } from "../src/bin.ts";
@@ -302,6 +304,10 @@ void test("a connector built from config serves transcript.read at the configure
           socket.destroy();
         }
         await new Promise<void>((resolve) => daemon.server.close(() => resolve()));
+      },
+      async () => {
+        const left = existsSync(join(fixtureRoot, "state")) ? await readdir(join(fixtureRoot, "state")) : [];
+        assert.deepEqual(unlistedHostState(left, "connector"), [], "add these to packages/contract/src/host-state-list.ts");
       },
       () => rm(fixtureRoot, { force: true, recursive: true }),
     ], testFailure);

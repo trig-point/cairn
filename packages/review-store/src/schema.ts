@@ -219,6 +219,9 @@ export const revision5Schema = defineTables({
   },
 });
 
+/** The revisions this build changes by itself when it opens the history. An update from one of them saves the history first. */
+export const REVIEW_HISTORY_CHANGED_FROM: readonly string[] = [];
+
 export function verifySchema(database: DatabaseSync): "2" | "5" {
   const table = database.prepare("SELECT type FROM pragma_table_list(?) WHERE schema = 'main'");
   const columns = database.prepare("SELECT name, pk, upper(type) AS type, [notnull] AS required FROM pragma_table_info(?, 'main')");

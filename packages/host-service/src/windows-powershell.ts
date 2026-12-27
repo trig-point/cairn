@@ -867,6 +867,30 @@ try {
   return { value: present ? value : undefined, ...warning === "" ? {} : { warning } };
 }
 
+/** Each task's definition as Task Scheduler exports it; a task that does not exist is left out. */
+export async function readTaskXml(names: readonly string[], runTool: ToolRunner = runToolProcess): Promise<Readonly<{ tasks: Readonly<Record<string, string>> }> | StepFailure> {
+  const body = `${ASCII_EMIT}$present = @(Get-ScheduledTask -TaskPath '\\' | ForEach-Object { $_.TaskName })
+$tasks = @{}
+foreach ($name in @(${names.map(quote).join(", ")})) { if ($present -contains $name) { $tasks[$name] = [string](Export-ScheduledTask -TaskPath '\\' -TaskName $name) } }
+Emit @{ tasks = $tasks }`;
+  const outcome = await runScript(runTool, "read-task-xml", body, undefined, names);
+  if ("failure" in outcome) return outcome.failure;
+  const { tasks } = outcome.answer;
+  if (typeof tasks !== "object" || tasks === null || !Object.values(tasks).every((xml) => typeof xml === "string" && xml !== "")) {
+    return { step: "read-task-xml", message: "the task answer is malformed" };
+  }
+  return { tasks: tasks as Readonly<Record<string, string>> };
+}
+
+/** Registers each definition for this user, who needs no password for their own task, and removes the tasks in `gone`. */
+export async function putTaskXml(tasks: Readonly<Record<string, string>>, gone: readonly string[], runTool: ToolRunner = runToolProcess): Promise<StepFailure | undefined> {
+  const register = Object.entries(tasks).map(([name, xml]) =>
+    `Register-ScheduledTask -TaskPath '\\' -TaskName ${quote(name)} -Xml ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(xml).toString("base64")}'))) -Force | Out-Null`);
+  const remove = gone.map((name) => `Unregister-ScheduledTask -TaskPath '\\' -TaskName ${quote(name)} -Confirm:$false`);
+  const outcome = await runScript(runTool, "put-task-xml", `${[...register, ...remove].join("\n")}\nEmit @{ status = 'done' }`, undefined, [...Object.keys(tasks), ...gone]);
+  return "failure" in outcome ? outcome.failure : undefined;
+}
+
 /**
  * The user Path entries inside `root`, as written (unexpanded). With `remove`, they are also taken out of the user Path,
  * keeping its value kind, and the change is announced so new windows see it.
