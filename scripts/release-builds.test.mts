@@ -132,7 +132,8 @@ void test("an old proven build stays with its proof while an unproven build of t
 void test("only the 10 newest proven builds are held: an older one loses its proof, and its build too once it is past the newest builds", async context => {
   context.mock.method(console, "log", () => undefined);
   const fake = fakeGitHub();
-  for (let index = 1; index <= 12; index += 1) { addBuild(fake, index, index); addProof(fake, index); }
+  // Build 2 is uploaded last, but its commit stays the second oldest on main.
+  for (let index = 1; index <= 12; index += 1) { addBuild(fake, index, index === 2 ? 13 : index); addProof(fake, index); }
   await cleanBuilds(fake.github, 11);
   assert.deepEqual(Array.from({ length: 12 }, (_, index) => left(fake, index + 1)), [0, 4, ...Array.from({ length: 10 }, () => 5)]);
   const deleted = fake.state.calls.filter(call => call.startsWith("DELETE")).map(call => Number(call.split("/").at(-1)));
@@ -145,6 +146,8 @@ void test("the clean-up deletes nothing when a proof cannot be read or does not 
     ["a field is missing", { ...proofOf(1), needs: undefined }, /proof\.json: it is not a valid proof/u],
     ["a run has no attempt", { ...proofOf(1), runs: { ...proofOf(1).runs, install: { id: 5 } } }, /it is not a valid proof/u],
     ["the build's number is missing", { ...proofOf(1), commitCount: undefined }, /it is not a valid proof/u],
+    ["the build's number is 0", { ...proofOf(1), commitCount: 0 }, /it is not a valid proof/u],
+    ["the build's number is a text", { ...proofOf(1), commitCount: "7001" }, /it is not a valid proof/u],
     ["a later schema", { ...proofOf(1), schemaVersion: 2 }, /it is not a valid proof/u],
     ["another commit", proofOf(2), /does not match the build's files/u],
     ["other archive bytes", { ...proofOf(1), archiveSha256: "a".repeat(64) }, /does not match the build's files/u],

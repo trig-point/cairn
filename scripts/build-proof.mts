@@ -72,10 +72,10 @@ async function testedBuild({ command, report }: ProofSources, { platforms }: Pri
   return builds.size === 1 ? { build: [...builds][0]!, from } : undefined;
 }
 
-type Published = Readonly<{ files: readonly ReleaseFile[]; proven: readonly ProvenBuild[]; oldestKept: number }>;
+type Published = Readonly<{ files: readonly ReleaseFile[]; proven: readonly ProvenBuild[] }>;
 
-/** The newest passed start and update run of each published build that has no proof and would keep one. */
-async function newStarts(sources: ProofSources, { files, proven, oldestKept }: Published, requested?: string): Promise<Map<string, PrivateRun & { from: UpdatedFrom }>> {
+/** The newest passed start and update run of each published build that has no proof. */
+async function newStarts(sources: ProofSources, { files, proven }: Published, requested?: string): Promise<Map<string, PrivateRun & { from: UpdatedFrom }>> {
   const used = new Set(proven.map(({ proof }) => String(proof.runs.startAndUpdate.id)));
   const startOf = new Map<string, PrivateRun & { from: UpdatedFrom }>();
   for (const run of (await passedRuns(sources, START_AND_UPDATE)).filter(run => !used.has(run.id))) {
@@ -85,7 +85,7 @@ async function newStarts(sources: ProofSources, { files, proven, oldestKept }: P
     if (startOf.has(build) || requested !== undefined && build !== requested) continue;
     if (proven.some(({ commit }) => commit === build) || missingBuildFiles(files, build, sources.github.author).length > 0) continue;
     // A run older than the build's newest file cannot have tested these bytes.
-    if (run.created < buildDate(files, build) || buildDate(files, build) <= oldestKept) continue;
+    if (run.created < buildDate(files, build)) continue;
     startOf.set(build, { ...run, from });
   }
   return startOf;
@@ -117,11 +117,8 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   };
   if (proven.some(({ commit }) => commit === requested)) { report(`Already proven: ${requested}`); return undefined; }
   if (requested !== undefined && missingBuildFiles(files, requested, github.author).length > 0) return nothing("the build is not published");
-  // A proof past the kept ones would be deleted by the next clean-up and written again an hour later.
-  const oldestKept = proven[KEEP_PROVEN - 1]?.built ?? -Infinity;
-  if (requested !== undefined && buildDate(files, requested) <= oldestKept) return nothing(`${KEEP_PROVEN} newer builds are already proven`);
 
-  const startOf = await newStarts(sources, { files, proven, oldestKept }, requested);
+  const startOf = await newStarts(sources, { files, proven }, requested);
   if (startOf.size === 0) return nothing(`no new start and update run passed in ${RUN_DAYS} days`);
 
   const installOf = installFinder(sources, files);
@@ -134,6 +131,8 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
     const { needs, commitCount } = await sources.readFacts(await downloadBuildArchive(github, files, commit), commit);
     if (needs === undefined) { reason = "the build does not say what it needs"; continue; }
     if (commitCount === undefined) { reason = "the build does not say how new it is"; continue; }
+    // A proof past the kept ones would be deleted by the next clean-up and written again an hour later.
+    if (commitCount <= (proven[KEEP_PROVEN - 1]?.proof.commitCount ?? 0)) { reason = `${KEEP_PROVEN} newer builds are already proven`; continue; }
     const digest = (name: string) => files.find(file => file.name === name)!.digest!.replace("sha256:", "");
     const proof: BuildProof = {
       schemaVersion: BUILD_PROOF_VERSION, commit, commitCount, archiveSha256: digest(archiveName(commit)), bootstrapSha256: digest(bootstrapName(commit)),

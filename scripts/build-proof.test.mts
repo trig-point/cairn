@@ -169,8 +169,8 @@ void test("the newest build that passed everything wins, and a person can name a
 });
 
 void test("a build older than the 10 kept proofs is not proven again", async () => {
-  const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)]);
-  for (let index = 11; index <= 20; index += 1) { addBuild(job.fake, index, 3); addProof(job.fake, index); }
+  const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)], { commitCount: 7002 });
+  for (let index = 11; index <= 20; index += 1) { addBuild(job.fake, index, 1); addProof(job.fake, index); }
   assert.equal(await job.prove(), undefined);
   await assert.rejects(job.prove(commit(2)), /10 newer builds are already proven/u);
   assert.equal(job.published().length, 10);

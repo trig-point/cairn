@@ -228,7 +228,7 @@ export async function readPushRuns(github: GitHub, workflow: string, commit: str
   return runs.filter(run => run.path === `.github/workflows/${workflow}` && run.event === "push" && run.head_branch === "main" && run.head_sha === commit);
 }
 
-export type ProvenBuild = Readonly<{ commit: string; built: number; proof: BuildProof; file: ReleaseFile }>;
+export type ProvenBuild = Readonly<{ commit: string; proof: BuildProof; file: ReleaseFile }>;
 
 /** The build's files that the list does not hold at all. */
 const absentBuildFiles = (files: readonly ReleaseFile[], commit: string) => buildFileNames(commit).filter(name => !files.some(file => file.name === name));
@@ -239,7 +239,7 @@ function isOrphanProof(file: ReleaseFile, files: readonly ReleaseFile[]): boolea
   return commit !== undefined && absentBuildFiles(files, commit).length === buildFileNames(commit).length;
 }
 
-/** Every proof the workflow uploaded for a build that is still there, newest build first. One that cannot be read or does not fit its build throws. */
+/** Every proof the workflow uploaded for a build that is still there, newest build on main first, whenever it was uploaded. One that cannot be read or does not fit its build throws. */
 export async function readProofs(github: GitHub, files: readonly ReleaseFile[]): Promise<ProvenBuild[]> {
   const uploaded = files.filter(file => file.state === "uploaded" && file.uploader?.login === (github.author ?? WORKFLOW_AUTHOR));
   const digestOf = (name: string) => uploaded.find(file => file.name === name)?.digest;
@@ -257,9 +257,9 @@ export async function readProofs(github: GitHub, files: readonly ReleaseFile[]):
     if (proof.commit !== commit || digestOf(archiveName(commit)) !== `sha256:${proof.archiveSha256}` || digestOf(bootstrapName(commit)) !== `sha256:${proof.bootstrapSha256}`) {
       throw new Error(`${file.name} does not match the build's files`);
     }
-    proven.push({ commit, built: buildDate(uploaded, commit), proof, file });
+    proven.push({ commit, proof, file });
   }
-  return proven.toSorted((left, right) => right.built - left.built);
+  return proven.toSorted((left, right) => right.proof.commitCount - left.proof.commitCount);
 }
 
 /** The pre-release for a clean-up. A missing one is an error: read as empty, it would mean that no build is proven. */
