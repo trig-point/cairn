@@ -230,7 +230,7 @@ void test("a canceled record ends the echo of its own send only, and a later rec
   store.begin({ requestId: "second", kind: "prompt", nodeId: "machine-a", sessionId, text: "same prompt" });
   const sends = () => chatSentPrompts(store.list("machine-a", sessionId));
   const takenBack = receipt(requestId);
-  const picture = { id: "picture-1", type: "image/png", sizeBytes: 1, state: "kept" } as const;
+  const picture = { id: "picture-1", type: "png", sizeBytes: 1, state: "kept" } as const;
   store.receivePage({ ...takenBack, items: takenBack.items.map((item) => ({ ...item, canceled: true, images: [picture] })) });
   assert.equal(store.get(requestId)?.status, "canceled");
   assert.deepEqual(store.get(requestId)?.pageImageIds, ["picture-1"]);
