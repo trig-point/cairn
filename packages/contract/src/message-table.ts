@@ -1309,6 +1309,34 @@ export const wireMessageTable = {
       reason: { ...nonEmptyStringField, optional: true },
     },
   },
+  "director.crew.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // By name: a crew that closed can still be taken off.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          add: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+          remove: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+        },
+      },
+    },
+  },
+  "director.crew.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
   "director.inbox.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -1431,6 +1459,7 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
+        "set-crew-repositories": { repositories: { kind: "array", items: nonEmptyStringField } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1535,6 +1564,12 @@ export const wireMessageTable = {
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
+          crewAdds: { kind: "array", optional: true, items: { kind: "object", fields: {
+            crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, by: { ...nonEmptyStringField, nullable: true }, at: nonEmptyStringField,
+          } } },
+          crewRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
+          // Sent only to a page that may change the list.
+          knownRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
           candidates: { kind: "array", items: { kind: "object", fields: {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },

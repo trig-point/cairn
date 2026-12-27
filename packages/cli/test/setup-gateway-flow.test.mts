@@ -68,7 +68,7 @@ async function gatewayRuntime(testContext: TestContext, readings: SetupCheck[], 
   let installs = 0, looks = 0;
   const runtime = createSetupHostRuntime(context, (line) => { lines.push(line); }, { clock,
     install: (_request, installation) => { installs += 1; asked.push(installation.modelGatewayRuntime?.loginPrompt, installation.modelGatewayRuntime?.dashboardBrowser);
-      installation.print?.("Gateways running. Add accounts with: cairn model-gateway login"); return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
+      installation.print?.("Gateways running. Add accounts with: cairn model-gateway login"); installation.print?.("Add a Gemini key with: cairn model-gateway login gemini"); return Promise.resolve({ status: "written", configPath: "/fixture", role: "host", nodeId: "host" }); },
     gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve().then(() => look(looks += 1)) });
   const request = setupHostRequest(answers, cloud);
   const finish = (cancel = signal) => runtime.gateway!.finish(request, () => runtime.install(request, () => undefined, cancel), cancel);
@@ -125,7 +125,7 @@ async function memberGateway(testContext: TestContext, readings: SetupCheck[], l
   const context = { ...await scratchContext(testContext), answers: gatewayMember }, lines: string[] = [], clock = new SteppedAdmissionClock();
   let installs = 0, looks = 0;
   const real = createSetupMemberRuntime(context, false, { clock, gatewayCheck: () => Promise.resolve(readings.length > 1 ? readings.shift()! : readings[0]!), keyCheck: () => Promise.resolve().then(() => look(looks += 1)) });
-  const install: SetupMemberRuntime["install"] = (_request, _signal, print) => { installs += 1; print("Gateways running. Add accounts with: cairn model-gateway login"); return Promise.resolve(outcome); };
+  const install: SetupMemberRuntime["install"] = (_request, _signal, print) => { installs += 1; print("Gateways running. Add accounts with: cairn model-gateway login"); print("Add a Gemini key with: cairn model-gateway login gemini"); return Promise.resolve(outcome); };
   const steps = setupMemberSteps({ print: (line) => { lines.push(line); }, runtime: () => ({ ...real, install }) }).filter((step) => step.id === "member-gateway");
   const result = await runSetupSteps(steps, context, { mode: "answers", isTTY: false, print: () => undefined });
   return { result, lines, installs, looks, waited: clock.now() };

@@ -44,7 +44,7 @@ void test("default gateway commands leave CLIProxyAPI unloaded", async () => {
 
 void test("install kind selection accepts explicit Gemini alongside legacy kinds", async () => {
   assert.deepEqual(parseGatewayKinds("claude,codex"), ["claude", "codex"]);
-  assert.deepEqual(await chooseGatewayKinds(undefined, ["gemini"]), ["gemini"]);
+  assert.deepEqual(await chooseGatewayKinds(["claude"], ["gemini"]), ["gemini"]);
   assert.deepEqual(await chooseGatewayKinds(["claude", "gemini"], undefined, () => Promise.resolve("")), ["claude", "gemini"]);
   assert.throws(() => parseGatewayKinds("gemini,gemini"), /comma-separated/u);
 });
