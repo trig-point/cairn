@@ -6782,6 +6782,12 @@ const cancelCases: readonly Readonly<{
   { title: "Cancel closes the typed history when the agent was quicker", keys: ["up", "down"],
     queues: [stillWaiting, { waiting: [], popped: [] }], screens: [[""], "no box"],
     result: { accepted: true, cancel: "already-received" } },
+  { title: "Cancel still answers canceled when the line cannot be cleared after popAll", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
+    screens: [[""], ["take me"], ["take me"]], result: { accepted: true, cancel: "canceled", inputLine: { rows: ["take me"] } } },
+  { title: "Cancel reads again when popAll is recorded before the box shows the text", keys: ["up", "ctrl+u"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
+    screens: [[""], [""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled" } },
 ];
 
 for (const scenario of cancelCases) {

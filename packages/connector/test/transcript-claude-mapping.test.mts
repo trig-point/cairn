@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -988,5 +988,37 @@ void test("a taken-back message does not split the reply it arrived inside", asy
     await write([await prompt("Start."), await reply("First block.", "msg_one"), popped!, await reply("Second block.", "msg_one")]);
     const items = await readAll(reader);
     assert.deepEqual(items.map((item) => item.kind), ["you", "agent", "you"]);
+  });
+});
+
+void test("a poll with nothing new in the file reads no records again and still says what waits", async () => {
+  let bytesRead = 0;
+  const fileSystem = {
+    readdir, lstat,
+    open: async (filePath: string) => {
+      const handle = await open(filePath, "r");
+      return {
+        stat: () => handle.stat({ bigint: true }),
+        read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+          const read = await handle.read(buffer, offset, length, position);
+          bytesRead += read.bytesRead;
+          return read;
+        },
+        close: () => handle.close(),
+      };
+    },
+  } as unknown as ClaudeFileSystem;
+  await withSession({ fileSystem }, async ({ reader, write }) => {
+    const enqueued = { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` };
+    await write([...chain([await prompt("first"), await reply("answer")]), enqueued]);
+    const request = { sessionId: SESSION_ID, limit: 10, signal };
+    const newest = await reader.read({ ...request, direction: "before" });
+    const before = bytesRead;
+    const poll = await reader.read({ ...request, direction: "after", cursor: newest.cursor });
+    assert.equal(bytesRead, before);
+    await reader.readQueue(SESSION_ID);
+    assert.equal(bytesRead, before);
+    const older = await reader.read({ ...request, direction: "before", cursor: newest.cursor });
+    assert.deepEqual([newest.waiting, poll.waiting, older.waiting], [[SENT], [SENT], undefined]);
   });
 });

@@ -63,7 +63,7 @@ import {
   type ClaudeRawRecord,
   type ReadClaudeSessionAfterResult,
 } from "./file-reader.ts";
-import { claudeQueue, unwrapPastes, type ClaudeQueue } from "./waiting.ts";
+import { ClaudeQueueTracker, unwrapPastes, type ClaudeQueue } from "./waiting.ts";
 import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
 import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
 
@@ -149,6 +149,8 @@ type ParsedRecord = Readonly<{
   parentKey: string | undefined;
   recordedAt: string | null;
   body: ParsedBody;
+  /** The whole line of a queue operation, unmasked: the queue matches entries by their text. */
+  queueLine?: string;
   drops: readonly string[];
   sentIdProblems: readonly string[];
 }>;
@@ -203,6 +205,7 @@ class ClaudeSessionIndex {
   public permissionModeAt: number | undefined;
   public newestRecordAt: number | undefined;
   private readonly records = new RecordChain();
+  public readonly queue = new ClaudeQueueTracker();
   private readonly itemsById = new Map<string, IndexedItem>();
   private readonly agentByMessage = new Map<string, IndexedItem>();
   private lastPromptOffset = -1;
@@ -239,6 +242,7 @@ class ClaudeSessionIndex {
       return;
     }
     this.records.append(record.startOffset, record.digest, nextOffset);
+    if (record.queueLine !== undefined) this.queue.apply(record.queueLine);
     for (const kind of record.drops) {
       this.countDrop(kind);
     }
@@ -462,6 +466,8 @@ type SessionState = {
   lastReadAt: number;
 };
 
+const waitingIds = (state: SessionState): readonly (string | undefined)[] => state.index.queue.snapshot().waiting.map(({ sendId }) => sendId);
+
 function permissionState(state: SessionState): SessionState {
   if (state.permissionOnly) return state;
   const index = new ClaudeSessionIndex(0, true);
@@ -494,9 +500,6 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   fileSystem?: ClaudeFileSystem;
   toolResultsFileSystem?: ClaudeToolResultsFileSystem;
 }>;
-
-/** A message waits at most one turn, so its entry is among the newest records. */
-const QUEUE_SCAN_RECORDS = 2_000;
 
 export class ClaudeTranscriptReader implements TranscriptReader {
   private readonly options: ClaudeTranscriptReaderOptions;
@@ -540,25 +543,23 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         return { entries: [], cursor: CURSOR_CODEC.emptyCursor, reachedEnd: true };
       }
       if (request.direction === "before") {
-        return pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
+        const older = pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
+        // What waits belongs to the newest end of the chat; an older page says nothing about it.
+        return cursor?.kind === "position" ? older : { ...older, waiting: waitingIds(state) };
       }
       const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
       const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
       if (skipped > 0) {
         this.options.onDiagnostic(`claude transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
       }
-      return page;
+      return { ...page, waiting: waitingIds(state) };
     });
   }
 
-  /** What the session's queue holds now, by its newest records; undefined when the file cannot be read. */
+  /** What the session's queue holds now, following the file from where it was last read; undefined when it cannot be. */
   public async readQueue(sessionId: string): Promise<ClaudeQueue | undefined> {
     try {
-      const { records } = await readClaudeSessionBackwards({
-        claudeHome: this.options.claudeHome, sessionId, limit: QUEUE_SCAN_RECORDS,
-        ...(this.options.fileSystem === undefined ? {} : { fileSystem: this.options.fileSystem }),
-      });
-      return claudeQueue(records.toSorted((first, second) => first.startOffset - second.startOffset).map((record) => record.raw).join("\n"));
+      return await this.withSessionLock(sessionId, async () => (await this.refresh(sessionId, this.options.openMask()))?.index.queue.snapshot());
     } catch (error: unknown) {
       this.options.onDiagnostic(`claude transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
       return undefined;
@@ -875,7 +876,10 @@ function appendClipped(base: ClippedText | null, addition: ClippedText, clipByte
 
 /** Maps one raw line to what the index needs. It never throws: a line it cannot use is a counted drop. */
 function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMask | undefined): ParsedRecord {
-  const base = { startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex") };
+  const base = {
+    startOffset: raw.startOffset, digest: createHash("sha256").update(raw.raw).digest("hex"),
+    ...(mask !== undefined && raw.raw.includes('"queue-operation"') ? { queueLine: raw.raw } : {}),
+  };
   let record: unknown;
   try {
     record = JSON.parse(raw.raw);

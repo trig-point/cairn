@@ -1,3 +1,4 @@
+import type { ClaudeQueue } from "./claude/waiting.ts";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -62,6 +63,8 @@ export type TranscriptReaderPage = Readonly<{
   entries: readonly TranscriptReaderEntry[];
   cursor: string;
   reachedEnd: boolean;
+  /** The send ID of each message waiting at the agent, undefined for one that is not the operator's own. */
+  waiting?: readonly (string | undefined)[];
 }>;
 
 export type TranscriptItemReadRequest = Readonly<{
@@ -85,7 +88,7 @@ export type TranscriptItemOutput = Readonly<{ bytes: MaskedBytes; totalBytes: nu
 
 export interface TranscriptReader {
   /** Present only for a kind whose record proves a take-back. */
-  readQueue?(sessionId: string): Promise<import("./claude/waiting.ts").ClaudeQueue | undefined>;
+  readQueue?(sessionId: string): Promise<ClaudeQueue | undefined>;
   read(request: TranscriptReadRequest): Promise<TranscriptReaderPage>;
   readItem?(request: TranscriptItemReadRequest): Promise<TranscriptItemOutput>;
 }

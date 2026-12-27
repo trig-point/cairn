@@ -1,4 +1,4 @@
-import { parsePromptSenderHeaders } from "@cairn/contract";
+import { MAX_WAITING_SENDS, parsePromptSenderHeaders } from "@cairn/contract";
 
 /** One message still in Claude's queue: the id of an operator's own send, or undefined for anything else. */
 type WaitingEntry = Readonly<{ content: string; sendId: string | undefined; unreadable?: unknown }>;
@@ -36,29 +36,44 @@ function takeOut(waiting: WaitingEntry[], content: string | undefined): void {
   if (index >= 0) waiting.splice(index, 1);
 }
 
+/** A Cancel reads only what was just taken back. */
+const KEPT_POPPED = MAX_WAITING_SENDS;
+
 /**
- * What waits now by Claude's own record: every `enqueue` that no later `dequeue`, `remove` or `popAll`
- * took out, less task notifications, which Up leaves in the queue. A line that cannot be read may have
- * queued anything, so it counts as something foreign.
+ * What waits now by Claude's own record, fed one line at a time: every `enqueue` that no later `dequeue`,
+ * `remove` or `popAll` took out, less task notifications, which Up leaves in the queue. A line that
+ * cannot be read may have queued anything, so it counts as something foreign.
  */
-export function claudeQueue(record: string): ClaudeQueue {
-  const waiting: WaitingEntry[] = [];
-  const popped: PoppedEntry[] = [];
-  for (const line of record.split("\n")) {
-    if (!line.includes('"queue-operation"')) continue;
+export class ClaudeQueueTracker {
+  private readonly waiting: WaitingEntry[] = [];
+  private readonly popped: PoppedEntry[] = [];
+
+  public apply(line: string): void {
+    if (!line.includes('"queue-operation"')) return;
     const entry = parseEntry(line);
     if ("unreadable" in entry) {
-      waiting.push({ content: "", sendId: undefined, unreadable: entry.unreadable });
-      continue;
+      this.waiting.push({ content: "", sendId: undefined, unreadable: entry.unreadable });
+      return;
     }
-    if (entry.type !== "queue-operation") continue;
+    if (entry.type !== "queue-operation") return;
     const content = typeof entry.content === "string" ? entry.content : undefined;
     if (entry.operation === "enqueue") {
-      waiting.push({ content: content ?? "", sendId: content === undefined ? undefined : operatorSendId(content) });
+      this.waiting.push({ content: content ?? "", sendId: content === undefined ? undefined : operatorSendId(content) });
     } else if (entry.operation === "dequeue" || entry.operation === "remove" || entry.operation === "popAll") {
-      takeOut(waiting, content);
-      if (entry.operation === "popAll") popped.push({ sendId: operatorSendId(content ?? ""), at: Date.parse(String(entry.timestamp)) });
+      takeOut(this.waiting, content);
+      if (entry.operation !== "popAll") return;
+      this.popped.push({ sendId: operatorSendId(content ?? ""), at: Date.parse(String(entry.timestamp)) });
+      this.popped.splice(0, this.popped.length - KEPT_POPPED);
     }
   }
-  return { waiting: waiting.filter((entry) => !entry.content.startsWith("<task-notification>")), popped };
+
+  public snapshot(): ClaudeQueue {
+    return { waiting: this.waiting.filter((entry) => !entry.content.startsWith("<task-notification>")), popped: [...this.popped] };
+  }
+}
+
+export function claudeQueue(record: string): ClaudeQueue {
+  const tracker = new ClaudeQueueTracker();
+  for (const line of record.split("\n")) tracker.apply(line);
+  return tracker.snapshot();
 }

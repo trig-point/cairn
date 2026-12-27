@@ -756,10 +756,9 @@ function gotShorter(before: readonly string[], after: readonly string[]): boolea
 }
 
 /** The sends a page may offer to cancel: every waiting message must be an operator's own, or none is offered. */
-async function waitingSends(reader: ReturnType<TranscriptReaderRegistry["readerFor"]>, sessionId: string): Promise<string[] | undefined> {
-  const queue = await reader.readQueue?.(sessionId);
-  const ids = queue?.waiting.map(({ sendId }) => sendId) ?? [];
-  return ids.length === 0 || ids.length > MAX_WAITING_SENDS || !ids.every((id) => id !== undefined) ? undefined : ids;
+function waitingSends(waiting: readonly (string | undefined)[] | undefined): string[] | undefined {
+  const ids = waiting ?? [];
+  return ids.length === 0 || ids.length > MAX_WAITING_SENDS || !ids.every((id) => id !== undefined) ? undefined : [...ids];
 }
 
 function cancelAnswer(cancel: CancelOutcome, rows?: readonly string[]): AcceptedActionResult {
@@ -1987,7 +1986,7 @@ export class ActionExecutor {
       );
       throw new ActionRefusalError("internal", "the transcript page does not fit the reply frame");
     }
-    const waiting = await waitingSends(reader, sessionId);
+    const waiting = waitingSends(page.waiting);
     const whole = { ...fitted.result, ...(waiting === undefined ? {} : { waiting }) };
     // The list only drives a button; it is never a reason to refuse the page.
     return frameBytes(whole) <= transcripts.replyFrameBytes ? whole : fitted.result;
@@ -2416,21 +2415,42 @@ export class ActionExecutor {
       const queue = await readQueue();
       popped = queue?.popped.filter(({ at }) => at >= pressedAt) ?? [];
       gone = queue !== undefined && !queue.waiting.some(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
-    } while (popped.length === 0 && !gone && this.hasTimeToClear(entry));
-    const line = await this.inputLineOf(entry, paneId);
-    const rows = line.state === "text" ? line.rows : [];
+      // Claude writes one popAll line per message, so the first one is not the whole answer.
+    } while (popped.length < sendIds.length && !gone && this.hasTimeToClear(entry));
     if (popped.length === 0) {
-      if (!gone) return cancelAnswer("unknown", rows);
+      const line = await this.inputLineOf(entry, paneId);
+      if (!gone) return cancelAnswer("unknown", line.state === "text" ? line.rows : []);
       // Up with nothing waiting opens the typed history, which Down leaves again.
       if (line.state !== "empty") await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["down"] }, "ok");
       return cancelAnswer("already-received");
     }
-    if (popped.length !== sendIds.length || !popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId))) {
-      return cancelAnswer("partly", rows);
+    const exact = popped.length === sendIds.length && popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
+    const outcome: CancelOutcome = exact ? "canceled" : "partly";
+    let rows: readonly string[] = [];
+    try {
+      rows = await this.rowsTakenBack(entry, paneId);
+      if (!exact || rows.length === 0) return cancelAnswer(outcome, rows);
+      const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } });
+      return cancelAnswer(outcome, cleared.inputLine !== undefined && "rows" in cleared.inputLine ? cleared.inputLine.rows : undefined);
+    } catch (error: unknown) {
+      // The agent no longer holds these, so the page must still put them back.
+      this.onDiagnostic("Cancel took the messages back but could not finish clearing the line", error);
+      const line = await this.inputLineOf(entry, paneId).catch((unread: unknown) => {
+        this.onDiagnostic("The input line could not be read after Cancel", unread);
+        return undefined;
+      });
+      return cancelAnswer(outcome, line === undefined ? rows : line.state === "text" ? line.rows : line.state === "empty" ? [] : rows);
     }
-    if (rows.length === 0) return cancelAnswer("unknown");
-    const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } });
-    return cancelAnswer("canceled", cleared.inputLine !== undefined && "rows" in cleared.inputLine ? cleared.inputLine.rows : undefined);
+  }
+
+  /** Claude records the take-back before its box shows the text, so an empty box is read again while time lasts. */
+  private async rowsTakenBack(entry: PendingAction, paneId: string): Promise<readonly string[]> {
+    for (let reads = 1; ; reads += 1) {
+      const line = await this.inputLineOf(entry, paneId);
+      if (line.state === "text") return line.rows;
+      if (reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry)) return [];
+      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
+    }
   }
 
   private async requireClearTarget(entry: PendingAction, target: ClaudeOccupant & Readonly<{ terminalId: string }>): Promise<void> {
