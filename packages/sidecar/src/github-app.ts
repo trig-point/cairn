@@ -2,7 +2,7 @@ import { createPrivateKey, randomBytes, randomInt } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema,
-  githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
+  CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
@@ -18,7 +18,7 @@ export const GITHUB_APP_MARK_LIFETIME_MS = 60 * 60 * 1000;
 export const GITHUB_APP_EXCHANGE_ATTEMPTS = 3;
 const SAVE_ATTEMPTS = 3;
 const NAME_MAX = 34;
-const PROJECT_PAGE = "https://github.com/trig-point/cairn";
+const PROJECT_PAGE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`;
 /** The owner approves any later addition on GitHub, so every right is asked for now. */
 const APP_PERMISSIONS = {
   checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read",
@@ -116,10 +116,12 @@ export async function createRepositoryToken(
     if (!found.ok) return { kind: "unverified" };
     const { id } = githubRepositoryInstallationSchema.parse(await found.json());
     const created = await dependencies.fetch(new URL(`/app/installations/${id}/access_tokens`, GITHUB_API_ORIGIN), {
-      method: "POST", headers, signal, redirect: "error", body: JSON.stringify({ repositories: [name], permissions }),
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, signal, redirect: "error", body: JSON.stringify({ repositories: [name], permissions }),
     });
     if (!created.ok) return { kind: "unverified" };
-    const { token, expires_at } = githubRepositoryTokenSchema.parse(await created.json());
+    const { token, expires_at, repositories } = githubRepositoryTokenSchema.parse(await created.json());
+    // The list says what the key reaches.
+    if (repositories.length !== 1 || repositories[0]!.name.toLowerCase() !== name.toLowerCase()) return { kind: "unverified" };
     return { kind: "token", token, expiresAt: expires_at };
   } catch (error) {
     // The name only: a fetch or parse message can quote what it was given.
@@ -179,13 +181,20 @@ export class GitHubAppRoutes {
 
   async #begin({ kind, owner }: Extract<GitHubAppChange, { operation: "begin" }>, { request, live, signal }: SettingsChangeContext): Promise<Reply> {
     const rows = await savedApps(this.#vault);
-    const lookup = await this.#dependencies.fetch(new URL(`/users/${owner}`, GITHUB_API_ORIGIN), {
-      headers: githubHeaders(), redirect: "error",
-      signal: AbortSignal.any([signal, this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)]),
-    });
-    if (lookup.status === 404) return refusal(409, "No GitHub account has this name");
-    if (!lookup.ok) return refusal(503, "GitHub did not answer. Try again");
-    const account = githubAccountSchema.parse(await lookup.json());
+    const unanswered = refusal(503, "GitHub did not answer. Try again");
+    let account;
+    try {
+      const lookup = await this.#dependencies.fetch(new URL(`/users/${owner}`, GITHUB_API_ORIGIN), {
+        headers: githubHeaders(), redirect: "error",
+        signal: AbortSignal.any([signal, this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)]),
+      });
+      if (lookup.status === 404) return refusal(409, "No GitHub account has this name");
+      if (!lookup.ok) return unanswered;
+      account = githubAccountSchema.parse(await lookup.json());
+    } catch (error) {
+      this.#dependencies.diagnostics(`GitHub app account lookup failed: ${error instanceof Error ? error.name : "unknown"}`);
+      return unanswered;
+    }
     if (rows.some(row => row.accountId === account.id)) return ALREADY_SAVED;
     if (rows.length >= GITHUB_APPS_MAX) return refusal(409, "GitHub app limit reached");
     if (!await this.#storeTakes(rows)) return refusal(503, "This computer could not store a GitHub app key");
@@ -198,7 +207,7 @@ export class GitHubAppRoutes {
     const state = randomBytes(24).toString("base64url");
     this.#pending.set(state, { kind, owner, accountId: account.id, origin, expiresAt: now + GITHUB_APP_MARK_LIFETIME_MS, attempts: 0 });
     const page = account.type === "Organization" ? `/organizations/${owner}/settings/apps/new` : "/settings/apps/new";
-    const action = new URL(page, "https://github.com");
+    const action = new URL(page, GITHUB_WEB_ORIGIN);
     action.searchParams.set("state", state);
     return {
       code: 200,

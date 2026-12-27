@@ -391,7 +391,7 @@ async function applyNamedState(plan: UninstallPlan, context: UninstallContext): 
   if (root !== undefined && (plan.bootstrap?.unresolvedHelpers.length ?? 0) > 0) state.remove.splice(0, state.remove.length, ...state.remove.filter((path) => path !== join(root, HELPER_RECORD)));
   const released = await releaseStoppedRunIndexLock(resolveCorpusSyncPaths(context.environment), plan.retained);
   if (released !== undefined) context.print(released);
-  await eraseVaults(state, plan.paths.cairnState, context.platform, context.vaultOperations, context.print);
+  await eraseVaults(state, plan.paths.cairnState, context.platform, context.eraseVaultEntries, context.print);
   await applyState(splitAtLock(state, plan.paths.lockPath)[0], plan.protectedRoots, context.print, state.folders, plan.retained);
 }
 

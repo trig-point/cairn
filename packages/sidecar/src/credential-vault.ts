@@ -84,7 +84,7 @@ function keychainCall(request: string, operation: "get" | "store" | "erase", val
   });
 }
 
-export const nativeVaultOperations: CredentialVaultOperations = {
+const nativeOperations: CredentialVaultOperations = {
   platform: process.platform,
   keychain: keychainCall,
   userData: windowsUserData,
@@ -116,7 +116,7 @@ export async function takeVaultWriteLock(directory: string, label: string, platf
 }
 
 /** The vault for this platform, or undefined where there is none. */
-function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeVaultOperations): CredentialVault | undefined {
+function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeOperations): CredentialVault | undefined {
   const { label } = spec;
   const directory = join(stateDirectory, spec.directory);
   if (operations.platform === "darwin") {
@@ -193,8 +193,10 @@ export const linearWebhooksVault = (stateDirectory: string, operations?: Credent
 
 export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_VAULT, operations);
 export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_PROBE_VAULT, operations);
-/** The vaults whose Keychain entry uninstall erases; their files go with their folder. */
-export const UNINSTALL_ERASED_VAULTS = [githubAppsVault, githubAppsProbeVault] as const;
+/** Erases the Keychain entries uninstall must not leave; the vaults' files go with their folder. */
+export async function eraseUninstallVaults(stateDirectory: string, operations?: CredentialVaultOperations): Promise<void> {
+  for (const open of [githubAppsVault, githubAppsProbeVault]) await open(stateDirectory, operations)!.write("[]");
+}
 
 /** The part of a zod schema the reader uses. */
 export type VaultRowsSchema<Rows> = Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: Rows }> | Readonly<{ success: false }> }>;

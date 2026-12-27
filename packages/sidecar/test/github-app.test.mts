@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, githubAppListSchema } from "@cairn/contract";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppListSchema } from "@cairn/contract";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import { nativeHandleIdentity } from "@cairn/host-service";
 import { githubAppsProbeVault, githubAppsVault, takeVaultWriteLock, type CredentialVault, type CredentialVaultOperations } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
-import { ALLOWED_ORIGIN, sidecarConfig, VALID_TOKEN } from "./helpers.mts";
+import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
 const directory = await mkdtemp(join(tmpdir(), "cairn-github-app-test-"));
 after(() => rm(directory, { recursive: true, force: true }));
@@ -26,24 +28,25 @@ const ACCOUNT = 4242;
 const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: null, client_secret: "not-stored" });
 
 /** The fields of an answer that these tests read. */
-type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; apps?: { kind?: string }[]; statuses?: { status: string }[] };
+type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; apps?: { appId?: number; kind?: string }[]; statuses?: { status: string }[] };
 
 /** GitHub as these routes see it; each test changes what a call answers. */
 function fakeGitHub() {
-  const calls: { method: string; path: string; authorization: string | null; body: string }[] = [];
+  const calls: { method: string; path: string; authorization: string | null; type: string | null; body: string }[] = [];
   const answers = {
     account: () => Response.json({ id: ACCOUNT, type: "Organization" }),
     conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
     installations: ((): Response => Response.json([])) as (page: string) => Response,
+    token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }] }, { status: 201 }),
   };
   const request: typeof fetch = async (input, options) => {
     const url = input as URL;
-    calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), body: typeof options?.body === "string" ? options.body : "" });
+    calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), type: new Headers(options?.headers).get("content-type"), body: typeof options?.body === "string" ? options.body : "" });
     if (url.pathname.startsWith("/users/")) return answers.account();
     if (url.pathname.startsWith("/app-manifests/")) return answers.conversion(options!.signal!);
     if (url.pathname === "/app/installations") return answers.installations(url.searchParams.get("page")!);
     if (url.pathname.endsWith("/installation")) return Response.json({ id: 9 });
-    return Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z" }, { status: 201 });
+    return answers.token();
   };
   return { calls, answers, request };
 }
@@ -72,7 +75,7 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
   const clock = { now: 1_000_000 };
   const logged: string[] = [];
   const deadlines: AbortController[] = [];
-  const config = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN, "https://other.example"] };
+  const config = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN, UNTRUSTED_ORIGIN] };
   const routes = new GitHubAppRoutes(config, saved.vault, probe.vault, {
     fetch: github.request, now: () => clock.now, diagnostics: (message) => logged.push(message),
     deadline: () => { const controller = new AbortController(); deadlines.push(controller); return controller.signal; },
@@ -116,11 +119,11 @@ async function using(options: Parameters<typeof harness>[0], body: (use: Awaited
 void test("GitHub app begin answers GitHub's address and a private form with every right and no webhook", () => using({}, async ({ send, probe, saved }) => {
   const answer = await send({ operation: "begin", kind: "checks", owner: "Trig-Point" });
   const action = new URL(answer.body.action as string);
-  assert.equal(action.origin + action.pathname, "https://github.com/organizations/trig-point/settings/apps/new");
+  assert.equal(action.origin + action.pathname, `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new`);
   const manifest = answer.body.manifest as Record<string, unknown>;
   assert.match(manifest.name as string, /^Tidewaiter trig-point [a-z0-9]{4}$/u);
   assert.deepEqual({ ...manifest, name: "" }, {
-    name: "", url: "https://github.com/trig-point/cairn", public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: "https://github.com/trig-point/cairn", active: false },
+    name: "", url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, active: false },
     default_permissions: { checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read" },
   });
   assert.equal(probe.state.writes.length, 2);
@@ -149,7 +152,7 @@ void test("GitHub app finish saves only the app's number, name, client id and ke
 void test("GitHub app finish refuses a wrong, old or used mark and another page's address", () => using({}, async ({ begin, finish, clock, exchanges }) => {
   const state = await begin();
   assert.equal((await finish("wrong")).status, 409);
-  assert.equal((await finish(state, { origin: "https://other.example" })).status, 409);
+  assert.equal((await finish(state, { origin: UNTRUSTED_ORIGIN })).status, 409);
   clock.now += GITHUB_APP_MARK_LIFETIME_MS;
   assert.equal((await finish(state)).status, 409);
   assert.equal(exchanges(), 0);
@@ -263,12 +266,14 @@ void test("GitHub app begin refuses a second app for a saved account and a store
   assert.equal(probe.state.value, undefined);
 }));
 
-void test("GitHub app remove deletes the named app's key only", () => using({}, async ({ begin, finish, send, saved }) => {
+void test("GitHub app remove deletes the named app's key only", () => using({}, async ({ begin, finish, send, github, saved }) => {
   await finish(await begin());
+  github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
+  github.answers.conversion = () => Response.json({ ...conversion(ACCOUNT + 1), id: 78 }, { status: 201 });
+  await finish(await begin("other-owner"));
   assert.equal((await send({ operation: "remove", appId: 1 })).status, 409);
-  assert.notEqual(saved.state.value, undefined);
-  assert.deepEqual((await send({ operation: "remove", appId: 77 })).body, { apps: [] });
-  assert.equal(saved.state.value, undefined);
+  assert.deepEqual((await send({ operation: "remove", appId: 77 })).body.apps!.map(app => app.appId), [78]);
+  assert.deepEqual((JSON.parse(saved.state.value!) as { appId: number }[]).map(row => row.appId), [78]);
 }));
 
 void test("GitHub app list names saved apps without asking GitHub, and status reads each installation", () => using({}, async ({ begin, finish, send, github, deadlines }) => {
@@ -280,7 +285,7 @@ void test("GitHub app list names saved apps without asking GitHub, and status re
 
   const status = async () => (await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![0]!.status;
   const installation = (changes: object) => () => Response.json([{ account: { id: ACCOUNT }, repository_selection: "all", suspended_at: null, ...changes }]);
-  const more = { headers: { link: '<https://api.github.com/app/installations?page=2>; rel="next"' } };
+  const more = { headers: { link: `<${GITHUB_API_ORIGIN}/app/installations?page=2>; rel="next"` } };
   for (const [answer, expected] of [
     [() => Response.json([]), "not-installed"],
     [installation({}), "all"],
@@ -308,10 +313,38 @@ void test("a short-lived key names one repository and its rights, and nothing is
   const dependencies = { fetch: github.request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined };
   assert.deepEqual(await createRepositoryToken(saved.vault, "Trig-Point/cairn", { checks: "write" }, dependencies),
     { kind: "token", token: SHORT_KEY, expiresAt: "2030-01-01T00:00:00Z" });
+  const sent = github.calls.at(-1)!;
+  assert.deepEqual([sent.method, sent.path], ["POST", "/app/installations/9/access_tokens"]);
   assert.deepEqual(JSON.parse(github.calls.at(-1)!.body), { repositories: ["cairn"], permissions: { checks: "write" } });
   github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
   assert.deepEqual(await createRepositoryToken(saved.vault, "someone/else", { checks: "write" }, dependencies), { kind: "no-app" });
   assert.equal(saved.state.writes.length, before);
+}));
+
+const keyDependencies = (request: typeof fetch) => ({ fetch: request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined });
+
+void test("a short-lived key request says its body is JSON", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, keyDependencies(github.request));
+  assert.equal(github.calls.at(-1)!.type, "application/json");
+}));
+
+void test("a short-lived key is refused when GitHub did not limit it to chosen repositories", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  for (const repositories of [undefined, [{ name: "cairn" }, { name: "other" }], [{ name: "other" }]]) {
+    github.answers.token = () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories }, { status: 201 });
+    assert.deepEqual(await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, keyDependencies(github.request)), { kind: "unverified" });
+  }
+}));
+
+void test("GitHub app begin says GitHub did not answer when the account lookup fails", () => using({}, async ({ send, github, logged, probe }) => {
+  for (const account of [() => { throw new TypeError("offline"); }, () => Response.json({ unexpected: true })]) {
+    github.answers.account = account;
+    const answer = await send({ operation: "begin", kind: "checks", owner: "trig-point" });
+    assert.deepEqual([answer.status, answer.body], [503, { error: "GitHub did not answer. Try again" }]);
+  }
+  assert.equal(logged.length, 2);
+  assert.deepEqual(probe.state.writes, []);
 }));
 
 void test("a short-lived key finds the app of a renamed account by its number", () => using({}, async ({ begin, finish, github, saved }) => {
@@ -348,7 +381,6 @@ void test("the app vault keeps its key across a restart on macOS and Windows, ap
   for (const platform of ["darwin", "win32"] as const) {
     const state = await mkdtemp(join(directory, "state-"));
     const keychain = new Map<string, string>();
-    const files = new Map<string, string>();
     const operations: CredentialVaultOperations = {
       platform,
       keychain: (request, operation, value) => {
@@ -358,15 +390,19 @@ void test("the app vault keeps its key across a restart on macOS and Windows, ap
         return Promise.resolve(operation === "get" && stored !== undefined ? `password=${stored}\n` : "");
       },
       userData: (_operation, value) => Promise.resolve(value),
-      inspectFile: () => Promise.reject(new Error("not read on this host")),
-      createPrivateDirectory: () => Promise.resolve(),
-      replaceFile: (file, value) => { files.set(file, value); return Promise.resolve(); },
+      inspectFile: async (file) => {
+        const identity = nativeHandleIdentity(await stat(file, { bigint: true }));
+        return { kind: "read", identity, owner: "S-1-5-21-1000", user: "S-1-5-21-1000", reparse: false, private: true, realPath: file };
+      },
+      createPrivateDirectory: async (path) => void await mkdir(path, { recursive: true }),
+      replaceFile: (file, value) => writeFile(file, value),
     };
     const rows = JSON.stringify([{ privateKey: pem }]);
-    await githubAppsVault(state, operations)!.write(rows);
+    const first = githubAppsVault(state, operations)!;
+    (await first.takeWriteLock())!.release();
+    await first.write(rows);
     await githubAppsProbeVault(state, operations)!.write("x".repeat(rows.length));
     await githubAppsProbeVault(state, operations)!.write("[]");
-    if (platform === "darwin") assert.equal(await githubAppsVault(state, operations)!.read(), rows);
-    else assert.equal(files.get(join(state, "github-apps", "apps.dpapi")), rows);
+    assert.equal(await githubAppsVault(state, operations)!.read(), rows);
   }
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import type { CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
+import { eraseUninstallVaults, type CredentialVaultOperations } from "@cairn/sidecar/credential-vault";
 import { put, sandbox, uninstall } from "./support/uninstall-fixture.mts";
 
 /** A Keychain holding both of the app vault's entries, keyed by the request text. */
@@ -20,14 +20,14 @@ function fakeKeychain(failing = false) {
     },
     userData: unused, inspectFile: unused, createPrivateDirectory: unused, replaceFile: unused,
   };
-  return { entries, operations };
+  return { entries, eraseVaultEntries: (state: string) => eraseUninstallVaults(state, operations) };
 }
 
 void test("uninstall erases the GitHub app keys from the Keychain with their folder, and nothing else there", async () => sandbox(async (fixture) => {
   const folder = join(fixture.paths.cairnState, "github-apps");
   await put(join(folder, "write.sqlite"), "");
   const keychain = fakeKeychain();
-  assert.equal(await uninstall(fixture, { vaultOperations: keychain.operations }), 0, fixture.output.join("\n"));
+  assert.equal(await uninstall(fixture, { eraseVaultEntries: keychain.eraseVaultEntries }), 0, fixture.output.join("\n"));
   assert.deepEqual([...keychain.entries.keys()], ["cairn-github-access"]);
   await assert.rejects(lstat(folder), { code: "ENOENT" });
 }));
@@ -35,7 +35,7 @@ void test("uninstall erases the GitHub app keys from the Keychain with their fol
 void test("uninstall fails and keeps the app vault's folder when the Keychain entry cannot be erased", async () => sandbox(async (fixture) => {
   const folder = join(fixture.paths.cairnState, "github-apps");
   await put(join(folder, "write.sqlite"), "");
-  for (const extra of [{ vaultOperations: fakeKeychain(true).operations }, {}]) {
+  for (const extra of [{ eraseVaultEntries: fakeKeychain(true).eraseVaultEntries }, {}]) {
     assert.equal(await uninstall(fixture, extra), 1, fixture.output.join("\n"));
     assert.equal((await lstat(folder)).isDirectory(), true);
   }
