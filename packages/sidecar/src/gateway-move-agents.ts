@@ -1,4 +1,4 @@
-import { displayedLiveness, type AgentStateMessage, type GatewayMoveAgentsRequestMessage, type GatewayMoveAgentsResultMessage } from "@cairn/contract";
+import { displayedLiveness, type GatewayMoveAgentsRequestMessage, type GatewayMoveAgentsResultMessage } from "@cairn/contract";
 import { type LaunchRoutes, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { FeedConsumer, ListedAgent } from "./feed/consumer.ts";
 import { agentKindForSnapshot, displayNameForSnapshot, usableSessionId } from "./feed/mapping.ts";
