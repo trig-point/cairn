@@ -8,6 +8,7 @@ import { createLaunchdServiceManager, createWindowsTaskServiceManager } from "@c
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import { applyServicePlan, HostServiceFailure, markApplicationPending, planService, verifyPlannedAntigravity, type InstallRecord, type ServicePlan } from "../src/host-install-record.ts";
 import { herdrConsentRefusal } from "../src/install-herdr-lanes.ts";
+import { ownedDefinitions } from "../src/uninstall-services.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import { plutilStyle } from "./support/plutil-layout.mts";
 
@@ -109,6 +110,28 @@ void test("final paired verification keeps the Herdr invocation proved before re
   reloaded = true;
   await verifyPlannedAntigravity(manager, [plan], record);
   assert.equal(saved.antigravityInvocation, currentInvocation);
+});
+
+void test("a Mac whose start folder is gone stays Cairn's: the connector is replaced, Herdr only started, and both can be removed", { skip: process.platform === "win32" }, async () => {
+  const digest = "a".repeat(64);
+  const renderer = createLaunchdServiceManager({ platform: "darwin", userId: 501, agentsDirectory: "/fixture/agents" });
+  const outcomes = [];
+  for (const [label, restartHerdr, home] of [["cairn.connector", false, "/fixture"], ["cairn.herdr", false, "/fixture"], ["cairn.herdr", true, "/fixture"], ["cairn.connector", false, "/elsewhere"]] as const) {
+    const target = { kind: "launchd", label } as const;
+    const spec: ServicePlan["spec"] = { target, program: "/fixture/node", arguments: ["/fixture/bin.js"], workingDirectory: "/fixture", environment: { HOME: "/fixture" }, agentCommands: [], run: { kind: "always" } };
+    const rendered = await renderer.render(spec);
+    assert.ok(rendered.status === "rendered");
+    const start = `${home}/.local/state/cairn/services/${label}/current/${label.replace(".", "-")}`;
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${label}</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/>`
+      + `<key>ProgramArguments</key><array><string>${start}</string></array></dict></plist>\n`;
+    const inspection: ServiceInspection = { status: "present", name: label, definitions: [{ path: rendered.definitions[0]!.path, text }], loaded: true, running: true, pid: 2101, loadedProgram: start };
+    const saved = { target, recorded: rendered.definitions, pending: null, adopted: false, appliedDigest: digest };
+    const record: InstallRecord = { version: 1, services: { [label]: saved }, pendingRestarts: [], tunnelDigest: null };
+    const problems: string[] = [];
+    const plan = await planService(renderer, spec, digest, record, false, problems, inspection, restartHerdr);
+    outcomes.push([plan?.operation, problems.length, ownedDefinitions(saved, undefined, inspection) === inspection.definitions]);
+  }
+  assert.deepEqual(outcomes, [["replace", 0, true], ["start", 0, true], ["replace", 0, true], [undefined, 1, false]]);
 });
 
 void test("an unverified pair replaces an unchanged service but refuses a kept-winner connector", async () => {
@@ -228,6 +251,59 @@ async function launchdRestoreDiagnostic(context: TestContext, restore: "no PID" 
   const reason = restore === "write fails" ? "definition write failed" : "definition restored, not running";
   assert.equal(diagnostic, `step=bootstrap; previousJob=lost; recovery=${reason}`);
 }
+
+void test("a failed launchd update prints what became of the previous release and no supervisor text", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-previous-release-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const target = { kind: "launchd", label: "cairn.connector" } as const;
+  const plan: ServicePlan = { operation: "replace", adopted: false, digest: "a".repeat(64), definitions: [{ path: "/fixture/cairn.connector.plist", text: "proposed" }],
+    spec: { target, program: "/fixture/node", arguments: [], workingDirectory: "/fixture", environment: {}, agentCommands: [], run: { kind: "always" } } };
+  const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
+  markApplicationPending(record, [plan]);
+  const said = "could not confirm that the previous release runs";
+  const unexpected = () => assert.fail("unexpected call");
+  const manager: ServiceManager = { render: unexpected, register: unexpected, remove: unexpected, start: unexpected,
+    replace: () => Promise.resolve({ outcome: "failed", name: target.label, step: "start", message: `did not start; ${said}: Private supervisor detail`, previousRelease: said,
+      previousJob: "lost", recovery: "definition restored, activation unconfirmed" }),
+    inspect: () => Promise.resolve({ status: "absent", name: target.label }) };
+  await assert.rejects(applyServicePlan(manager, plan, record, join(directory, "record.json")), (error: unknown) => {
+    assert.ok(error instanceof HostServiceFailure);
+    assert.equal(error.diagnostic, `${said}; step=start; previousJob=lost; recovery=definition restored, activation unconfirmed`);
+    return true;
+  });
+});
+
+void test("a good launchd change is read again when one reading fails, and is called unread when none works", async context => {
+  const target = { kind: "launchd", label: "cairn.sidecar" } as const;
+  const definitions = [{ path: "/fixture/cairn.sidecar.plist", text: "proposed" }];
+  const unexpected = () => assert.fail("unexpected call");
+  for (const operation of ["replace", "start"] as const) for (const failures of [2, Infinity]) {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-read-again-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const plan: ServicePlan = { operation, adopted: false, digest: "a".repeat(64), definitions,
+      spec: { target, program: "/fixture/node", arguments: [], workingDirectory: "/fixture", environment: {}, agentCommands: [], run: { kind: "always" } } };
+    const record: InstallRecord = { version: 1, services: { [target.label]: { target, recorded: definitions, pending: null, adopted: false, appliedDigest: "b".repeat(64) } }, pendingRestarts: [], tunnelDigest: null };
+    const clock = new SteppedAdmissionClock();
+    let readings = 0;
+    const manager: ServiceManager = { render: unexpected, register: unexpected, remove: unexpected,
+      start: () => Promise.resolve({ outcome: "started", name: target.label, definitionPath: definitions[0]!.path }),
+      replace: () => Promise.resolve({ outcome: "replaced", name: target.label, definitionPath: definitions[0]!.path, path: "/fixture" }),
+      inspect: () => { readings += 1; return Promise.resolve(readings <= failures ? { status: "unreadable", name: target.label, message: "launchctl print incomplete service block" }
+        : { status: "present", name: target.label, definitions, loaded: true, running: true, pid: 2101 }); } };
+    const applying = applyServicePlan(manager, plan, record, join(directory, "record.json"), undefined, undefined, { clock });
+    if (failures === 2) {
+      await applying;
+      assert.equal(readings, 3);
+    } else {
+      const failure = await applying.catch((error: unknown) => error);
+      assert.ok(failure instanceof HostServiceFailure);
+      assert.equal(failure.inspection, "state-unreadable");
+      assert.equal(failure.diagnostic, operation === "start" ? "launchctl print incomplete service block"
+        : "could not read the service after the change; step=readiness; previousJob=lost; recovery=not attempted");
+      assert.equal(clock.now(), MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS);
+    }
+  }
+});
 
 void test("launchd replacement distinguishes a restored definition from a failed write", async context => {
   await launchdRestoreDiagnostic(context, "no PID");
