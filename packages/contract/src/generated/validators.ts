@@ -2854,6 +2854,7 @@ export const transcriptPageSchema = zod.object({
       "state": zod.enum(["kept", "gone", "not-kept"]),
     }).strip()).optional(),
     "sends": zod.array(zod.string().min(1)).optional(),
+    "canceled": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("agent"),
     "itemId": zod.string().min(1),

@@ -40,6 +40,7 @@ export {
   type GeminiWaitingReason,
   RESTART_UNFINISHED_REASONS,
   RESTARTING_REASON,
+  SWITCH_OPEN_REASON,
   WAITING_REASON,
   type AgentRestartOutcome,
 } from "./agent-restart.ts";

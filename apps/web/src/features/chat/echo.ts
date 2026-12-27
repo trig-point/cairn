@@ -14,7 +14,7 @@ interface SendRecordFields {
 }
 
 /** Statuses that end the wait for a receipt: refused, received, or past the time limit. */
-const SETTLED_STATUSES: ReadonlySet<string> = new Set(["failed", "seen", "not-received"]);
+const SETTLED_STATUSES: ReadonlySet<string> = new Set(["failed", "seen", "not-received", "canceled"]);
 
 /**
  * The composer's prompts still waiting for a receipt. A slash command is an instruction to the
