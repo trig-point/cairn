@@ -106,6 +106,7 @@ import {
   type GatewayKeysReconcileActionPayload,
   type GatewayKeysReconcileActionResult,
 } from "./gateway-keys.ts";
+import { roleNumberOf, roleReportsOf, type RoleNumber, type RoleReport } from "./role-number.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
 import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
@@ -517,6 +518,15 @@ export const EXPECTED_REPOSITORY_REFUSALS = {
   unreadable: "Git could not read this folder.",
 } as const;
 
+/** Why an agent without a repository can't start on Cairn's GitHub token. */
+export const GITHUB_WITHOUT_REPOSITORY_REFUSALS = {
+  settingUnknown: 'connector.githubForAgentsWithoutRepository must be "machine" or "cairn".',
+  settingUnreadable: "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+  relayUnavailable: "GitHub Git relay unavailable.",
+  cliMissing: "GitHub CLI not found on this machine",
+  gitMissing: "Git not found on this machine",
+} as const;
+
 const GEMINI_UNEXPLAINED_REFUSAL = "Gemini gateway start refused.";
 
 /** Every reason a Gemini gateway start or resume can be refused for, as the one sentence a person reads. */
@@ -613,6 +623,7 @@ const START_REFUSAL_CAUSES = Object.freeze([
   "Herdr refused the launch.",
   ...Object.values(EXPECTED_REPOSITORY_REFUSALS),
   ...Object.values(AGENT_SWITCH_REFUSALS),
+  ...Object.values(GITHUB_WITHOUT_REPOSITORY_REFUSALS),
 ] as const);
 
 /** The one cause with a name in it: the paid key a resume has to be given. */
@@ -2052,6 +2063,8 @@ export type ConnectorHelloFrame = Readonly<{
   slashCommands?: MachineSlashCommands;
   /** The gateway machine's TeamClaude public CA, PEM; absent on every other machine. */
   gatewayCa?: string;
+  /** Who holds each role as far as this machine knows; absent when it knows no number. A refusal comes with the heartbeats. */
+  roles?: readonly RoleReport[];
 }>;
 
 const HELLO_BYPASS_VALUES = ["allowed", "not-allowed"] as const;
@@ -2091,11 +2104,12 @@ export type ConnectorHelloAckFrame = Readonly<{
 
 /**
  * Chosen once at host install for the whole fleet (CAI-2562). `claudeCa` is the gateway machine's
- * TeamClaude public CA, absent until that machine has reported it.
+ * TeamClaude public CA, absent until that machine has reported it. `recorded` is the number of the
+ * operator's yes for that machine, absent while host-record.json has no entry for the gateways.
  */
 type FleetModelGateway =
   | Readonly<{ mode: "own-logins" }>
-  | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[] }>;
+  | Readonly<{ mode: "gateway"; relayUrl: string; gatewayNodeId: string; claudeCa?: string; balancersUnavailable?: true; balancers?: readonly ModelBalancerId[]; recorded?: RoleNumber }>;
 
 export type MemberLaunchVersions = Readonly<{ fence: number; claudeVersion: string; codexVersion: string }>;
 
@@ -2156,6 +2170,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   slashCommands?: MachineSlashCommands;
   /** Carried so a key the balancers stopped accepting is replaced without a reconnect. */
   gatewayKey?: GatewayKeyReport;
+  /** Carried so the host sees that this machine followed a move, or refused it, without a reconnect. */
+  roles?: readonly RoleReport[];
 }>;
 
 export type HeartbeatCorpusPublication =
@@ -2376,6 +2392,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   memberLaunchVersions?: MemberLaunchVersions;
   slashCommands?: MachineSlashCommands | undefined;
   gatewayKey?: GatewayKeyReport | undefined;
+  roles?: readonly RoleReport[] | undefined;
 }>): string {
   const { corpusPublication, reviewCapacityProbe, reviewCapacity, providerUsageProbe, gatewayHealth, laneCredentials, reviewCredentials, signInPairRequest, ...frame } = heartbeat;
   const pair = parseSignInPairRequest(signInPairRequest);
@@ -4115,6 +4132,15 @@ function droppableGatewayCaOf(record: Record<string, unknown>, onDropped?: Launc
   catch { onDropped?.(["gatewayCa: not a certificate bundle"]); return undefined; }
 }
 
+// Advisory on every frame, so a bad report costs only itself.
+function roleReportField(record: Record<string, unknown>, onDropped?: LaunchModelsDroppedListener): { roles?: readonly RoleReport[] } {
+  if (record.roles === undefined) return {};
+  const roles = roleReportsOf(record.roles);
+  if (roles !== undefined) return { roles };
+  onDropped?.(["roles: invalid role report"]);
+  return {};
+}
+
 // A malformed choice reads as the host saying nothing, never as a mode, and the ack still admits.
 function droppableFleetModelGatewayOf(record: Record<string, unknown>, onDropped?: LaunchModelsDroppedListener): FleetModelGateway | undefined {
   try { return optionalFleetModelGatewayOf(record, onDropped); }
@@ -4187,7 +4213,7 @@ function parseQualificationGateway(record: Record<string, unknown>): FleetModelG
   if (record.modelGateway === undefined) return undefined;
   const gateway = asRecord(record.modelGateway, "Member qualification gateway");
   const allowed = gateway.mode === "own-logins" ? ["mode"]
-    : ["mode", "relayUrl", "gatewayNodeId", "claudeCa", "balancers", "balancersUnavailable"];
+    : ["mode", "relayUrl", "gatewayNodeId", "claudeCa", "balancers", "balancersUnavailable", "recorded"];
   refuseUnknownFields(gateway, allowed, "Member qualification gateway");
   if ("balancersUnavailable" in gateway && gateway.balancersUnavailable !== true) {
     throw new UplinkWireError("Invalid qualification gateway availability");
@@ -4258,7 +4284,9 @@ function optionalFleetModelGatewayOf(record: Record<string, unknown>, onDropped?
   // A malformed CA reads as not yet reported, so the member waits rather than losing the whole choice.
   try { claudeCa = optionalGatewayCaOf(choice, "claudeCa"); }
   catch { onDropped?.(["modelGateway.claudeCa: not a certificate bundle"]); claudeCa = undefined; }
-  return { mode: "gateway", relayUrl, gatewayNodeId, ...(claudeCa === undefined ? {} : { claudeCa }), ...(balancers === undefined ? {} : { balancers: balancers as readonly ModelBalancerId[] }), ...(invalidBalancers || choice.balancersUnavailable === true ? { balancersUnavailable: true } : {}) };
+  const recorded = choice.recorded === undefined ? undefined : roleNumberOf(choice.recorded, "gateways");
+  if (choice.recorded !== undefined && recorded === undefined) onDropped?.(["modelGateway.recorded: not a record number for the gateways"]);
+  return { mode: "gateway", relayUrl, gatewayNodeId, ...(recorded === undefined ? {} : { recorded }), ...(claudeCa === undefined ? {} : { claudeCa }), ...(balancers === undefined ? {} : { balancers: balancers as readonly ModelBalancerId[] }), ...(invalidBalancers || choice.balancersUnavailable === true ? { balancersUnavailable: true } : {}) };
 }
 
 function optionalGatewayKeyReportOf(record: Record<string, unknown>): GatewayKeyReport | undefined {
@@ -5847,6 +5875,7 @@ function parseHelloFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...(claudeSessionStatus === undefined ? {} : { claudeSessionStatus }),
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
+    ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
@@ -6006,6 +6035,7 @@ function parseHeartbeatFrame(
     ...(harness === undefined ? {} : { harness }),
     ...(record.slashCommands === undefined ? {} : { slashCommands: agentFeedStatusSchema.shape.slashCommands.unwrap().unwrap().parse(record.slashCommands) }),
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
+    ...roleReportField(record, options.onLaunchStatusDropped),
   } as const;
   if (record.corpusPublication === undefined) {
     return heartbeat;

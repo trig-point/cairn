@@ -103,6 +103,7 @@ export type FeedConsumerOptions = Readonly<{
   harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
   slashCommandsFor?: (nodeId: string) => MachineSlashCommands | undefined;
   updateFor?: (nodeId: string) => MachineUpdate | undefined;
+  hostUpdateFor?: (nodeId: string) => ContractAgentFeedStatusMessage["hostUpdate"];
   /** Called after a machine's feed becomes available or unavailable, once its status is published. */
   onAvailabilityChange?: (nodeId: string) => void;
   fleetDefaultsSourceFor?: (nodeId: string) => ContractAgentFeedStatusMessage["fleetDefaultsSource"];
@@ -2280,11 +2281,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand"> {
+  private fleetStatusFields(machine: MachineState): Pick<ContractAgentFeedStatusMessage, "fleetSettings" | "fleetDefaultsSource" | "harness" | "slashCommands" | "updateCommand" | "hostUpdate"> {
     const fleetSettings = this.options.fleetSettingsFor?.(machine.source.nodeId);
     const harness = this.options.harnessFor?.(machine.source.nodeId);
     const slashCommands = this.options.slashCommandsFor?.(machine.source.nodeId);
     const update = this.options.updateFor?.(machine.source.nodeId);
+    const hostUpdate = this.options.hostUpdateFor?.(machine.source.nodeId);
     const fleetDefaultsSource = this.options.fleetDefaultsSourceFor?.(machine.source.nodeId);
     return {
       ...(fleetSettings === undefined ? {} : { fleetSettings: {
@@ -2294,6 +2296,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       ...(harness === undefined ? {} : { harness }),
       ...(slashCommands === undefined ? {} : { slashCommands }),
       ...(update === undefined ? {} : { updateCommand: update.command }),
+      ...(hostUpdate === undefined ? {} : { hostUpdate }),
     };
   }
 

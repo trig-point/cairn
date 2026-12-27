@@ -1,6 +1,6 @@
 import * as nodeFs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { isAbsolute, join, posix, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, win32 } from "node:path";
 
 /** A release folder name that agent-config's verifyConnectorPath accepts: lowercase hex only. */
 const RELEASE_FOLDER_NAME = /^cairn-[0-9a-f]{40}$/u;
@@ -348,7 +348,25 @@ function filesIn(folder: string, pattern: RegExp): string[] {
   return nodeFs.readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && pattern.test(entry.name)).map((entry) => join(folder, entry.name));
 }
 
-function referenceFiles(platform: string, environment: NodeJS.ProcessEnv, home: string, tools: string, bin: string): string[] {
+/**
+ * The jobs behind the start links packages/host-service/src/launchd-start.ts writes: neither the service file nor its
+ * link names a release. A link that leads nowhere throws, since the release it stood for is then unknown.
+ */
+function startDefinitions(services: string): string[] {
+  if (nodeFs.statSync(services, { throwIfNoEntry: false }) === undefined) return [];
+  // A killed update can leave a half-made folder or link; its name begins with a dot.
+  const named = (folder: string) => nodeFs.readdirSync(folder).filter((name) => !name.startsWith("."));
+  return named(services).flatMap((label) => {
+    for (const link of ["current", "confirmed"].map((name) => join(services, label, name))) {
+      if (nodeFs.lstatSync(link, { throwIfNoEntry: false }) !== undefined && nodeFs.statSync(join(link, "service.plist"), { throwIfNoEntry: false }) === undefined) {
+        throw new Error(`${link} leads to no service`);
+      }
+    }
+    return named(join(services, label)).map((folder) => join(services, label, folder, "service.plist"));
+  });
+}
+
+function referenceFiles(platform: string, environment: NodeJS.ProcessEnv, home: string, tools: string, bin: string, launchDaemons: string): string[] {
   const configHome = environment.XDG_CONFIG_HOME || join(home, ".config");
   const config = join(configHome, "cairn", "config.json");
   const codexHomes = [environment.CODEX_HOME || join(home, ".codex")];
@@ -358,12 +376,14 @@ function referenceFiles(platform: string, environment: NodeJS.ProcessEnv, home: 
   }
   // Launch files can outlive the install record.
   const launchFolder = platform === "darwin" ? join(home, "Library", "LaunchAgents") : platform === "linux" ? join(configHome, "systemd", "user") : undefined;
+  const record = installRecordPath({ ...environment, HOME: home }, home);
   return [
-    installRecordPath({ ...environment, HOME: home }, home), config, join(home, ".config", "aidb-corpus", "config.json"), join(tools, "checkout.json"),
+    record, config, join(home, ".config", "aidb-corpus", "config.json"), join(tools, "checkout.json"),
     ...["cairn", "cairn-connector", "cairn-review-credential-owner"].map((name) => join(bin, `${name}.mjs`)),
     join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json"),
     ...codexHomes.flatMap((codex) => [join(codex, "config.toml"), join(codex, "hooks.json"), ...filesIn(join(codex, ".cairn-profile"), /^dispatch.*\.mjs$|\.json$/u)]),
     ...(launchFolder === undefined ? [] : filesIn(launchFolder, /cairn/iu)),
+    ...(platform === "darwin" ? [...filesIn(launchDaemons, /cairn/iu), ...startDefinitions(join(dirname(record), "services"))] : []),
   ];
 }
 
@@ -388,6 +408,7 @@ export type UpgradePrune = Readonly<{
   checkout: string; previous: string | undefined;
   launcher: OldLauncher;
   listProcesses: () => Promise<string>;
+  launchDaemons?: string;
   fs?: ReleaseLinkFileSystem;
 }>;
 
@@ -410,7 +431,8 @@ export async function pruneAfterUpgrade(inputs: UpgradePrune): Promise<readonly 
     const folder = join(inputs.tools, "releases");
     if (!nodeFs.lstatSync(folder).isDirectory()) return ["Kept old releases: the releases folder is not a real folder"];
     const releases = nodeFs.realpathSync.native(folder);
-    const named = [...inputs.launcher.names, ...namedInFiles(referenceFiles(inputs.platform, inputs.environment, home, inputs.tools, inputs.bin))];
+    const named = [...inputs.launcher.names, ...namedInFiles(referenceFiles(inputs.platform, inputs.environment, home, inputs.tools, inputs.bin,
+      inputs.launchDaemons ?? "/Library/LaunchDaemons"))];
     for (const { command, startedAt, node } of parseProcessList(inputs.platform, await inputs.listProcesses())) {
       const running = releaseNames(command ?? "");
       named.push(...running);

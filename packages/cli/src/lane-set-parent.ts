@@ -141,7 +141,7 @@ export type LanePlaneSources = Readonly<{
   open: typeof openPlaneConnectionWithRetry;
 }>;
 
-const LANE_PLANE_SOURCES: LanePlaneSources = {
+export const LANE_PLANE_SOURCES: LanePlaneSources = {
   readNodeId: async environment => (await loadConfig({ environment, onWarning: () => undefined })).daemon.nodeId,
   loadEndpoint: (environment, signal) => loadLanePlaneEndpoint(environment, signal, ROSTER_FRAME_MAX_BYTES),
   open: openPlaneConnectionWithRetry,
