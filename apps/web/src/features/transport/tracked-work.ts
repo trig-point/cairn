@@ -103,7 +103,8 @@ export interface TrackedWorkReader {
    */
   register: (project: string) => Promise<TrackedWorkRegisterOutcome>;
   /** Removes a tracked project and reads the page again. Resolves false when it was refused, never sent or unanswered. */
-  remove: (itemId: string) => Promise<boolean>;
+  /** The item IDs the host deleted, or null when nothing was removed. */
+  remove: (itemId: string) => Promise<readonly string[] | null>;
   /** Names the project's orchestrator, or none with null, and reads the page again unless the save was refused. */
   setOrchestrator: (itemId: string, name: string | null) => Promise<OrchestratorSave>;
   /** One slice of a summary's Completed or PR list. Never rejects: no slice, however it was lost, is `failed`. */
@@ -161,6 +162,12 @@ function decodeSummaryReply(frame: unknown) {
   return envelope.success ? decodeTrackedWorkSummaryTolerant(envelope.data.summary) : null;
 }
 
+/** The items the host says it deleted, or null when the reply is not a removal. */
+function deletedItems(frame: unknown): readonly string[] | null {
+  const reply = trackedWorkRemovedSchema.safeParse(frame);
+  return reply.success ? reply.data.itemIds : null;
+}
+
 export function createTrackedWorkReader(send: (text: string) => boolean, now = () => performance.now()) {
   let active = false;
   let connection: "connecting" | "connected" | "offline" = "connecting";
@@ -185,7 +192,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     outcome: Promise<TrackedWorkRegisterOutcome>;
     resolve: (outcome: TrackedWorkRegisterOutcome) => void;
   } | undefined;
-  const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (removed: boolean) => void }>();
+  const removals = new Map<string, { itemId: string; timer: ReturnType<typeof setTimeout>; resolve: (deleted: readonly string[] | null) => void }>();
   const orchestratorSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (outcome: OrchestratorSave) => void }>();
   const listeners = new Set<() => void>();
 
@@ -384,14 +391,15 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     }
   }
 
-  function settleRemove(requestId: string, removed: boolean): void {
+  /** `deleted` is null when nothing was removed, and otherwise the items the host deleted. */
+  function settleRemove(requestId: string, deleted: readonly string[] | null): void {
     const removal = removals.get(requestId);
     if (removal === undefined) return;
     clearTimeout(removal.timer);
     removals.delete(requestId);
-    removal.resolve(removed);
-    if (!removed) return;
-    dropFromCache(removal.itemId);
+    removal.resolve(deleted);
+    if (deleted === null) return;
+    dropFromCache(removal.itemId, deleted);
     if (lastPage()?.selection.kind === "none") showSelection();
     sendCurrent();
   }
@@ -405,12 +413,15 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     if (outcome !== "refused") sendCurrent();
   }
 
-  /** The removed project, or every project of the removed initiative, is dropped from the kept pages immediately, so neither a disconnect before the fresh page nor a click can show it. */
-  function dropFromCache(itemId: string): void {
+  /** What the host deleted is dropped from the kept pages immediately, so neither a disconnect before the fresh page nor a click can show it. A project that outlived its removed initiative loses its group. */
+  function dropFromCache(removedId: string, deleted: readonly string[]): void {
+    // The asked ID too: one that was already gone is in no list of deleted items.
+    const gone = new Set([removedId, ...deleted]);
     const without = (page: TrackedWorkShown): TrackedWorkShown => {
       const shown = page.selection.kind === "project" ? page.selection.detail.itemId : page.selection.kind === "too-large" ? page.selection.itemId : null;
-      const gone = new Set(page.rail.filter((entry) => entry.itemId === itemId || entry.initiative?.id === itemId).map((entry) => entry.itemId));
-      return { ...page, rail: page.rail.filter((entry) => !gone.has(entry.itemId)), selection: shown !== null && gone.has(shown) ? { kind: "none" } : page.selection } as TrackedWorkShown;
+      const rail = page.rail.filter((entry) => !gone.has(entry.itemId))
+        .map((entry) => (entry.initiative?.id === removedId ? { ...entry, initiative: undefined } : entry));
+      return { ...page, rail, initiatives: page.initiatives?.filter(({ id }) => id !== removedId), selection: shown !== null && gone.has(shown) ? { kind: "none" } : page.selection } as TrackedWorkShown;
     };
     if (latest !== null) {
       latest = without(latest);
@@ -429,7 +440,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       return true;
     }
     if ((frame.type === "tracked-work.removed" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${removePrefix}-`)) {
-      settleRemove(requestId, trackedWorkRemovedSchema.safeParse(frame).success);
+      settleRemove(requestId, deletedItems(frame));
       return true;
     }
     if ((frame.type === "tracked-work.orchestrator.saved" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${orchestratorPrefix}-`)) {
@@ -545,9 +556,9 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     remove: (itemId) => {
       const requestId = createClientRequestId(removePrefix);
       const message: TrackedWorkRemoveMessage = { type: "tracked-work.remove", requestId, version: "1", itemId };
-      return new Promise<boolean>((resolve) => {
-        removals.set(requestId, { itemId, timer: setTimeout(() => settleRemove(requestId, false), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
-        if (!trySend(message)) settleRemove(requestId, false);
+      return new Promise<readonly string[] | null>((resolve) => {
+        removals.set(requestId, { itemId, timer: setTimeout(() => settleRemove(requestId, null), TRACKED_WORK_REQUEST_DEADLINE_MS), resolve });
+        if (!trySend(message)) settleRemove(requestId, null);
       });
     },
     setOrchestrator: (itemId, name) => {
@@ -584,7 +595,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       endAllSlices();
       endAllBoards();
       settleRegister({ kind: "unknown" });
-      for (const requestId of [...removals.keys()]) settleRemove(requestId, false);
+      for (const requestId of [...removals.keys()]) settleRemove(requestId, null);
       for (const requestId of [...orchestratorSaves.keys()]) settleOrchestrator(requestId, "unknown");
       if (active) publish({ kind: "disconnected", last: lastPage() });
     },

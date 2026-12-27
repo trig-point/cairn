@@ -20,6 +20,7 @@
  * corpus layer, so no quarantined write can surface through any of these.
  * Bodies are redacted before they leave the process (design §4).
  */
+import {createHash} from "node:crypto";
 import {lstat, readFile, realpath} from "node:fs/promises";
 import nodePath from "node:path";
 import {join, relative, sep} from "node:path";
@@ -559,6 +560,8 @@ export interface GetDocResult {
 	/** Count of redacted runs (0 = clean). Surfaced so the reader knows the body
 	 *  was scrubbed. */
 	redactions: number;
+	/** sha256 of the file's bytes, for aidb_update's expected_sha256. */
+	sha256?: string;
 	/** Derived from the same bytes as `content` and `h1`. */
 	provenance: DocProvenance;
 	snapshotCommit: SnapshotCommit;
@@ -602,7 +605,8 @@ async function resolveExistingDoc(root: string, relPath: string): Promise<string
 
 async function readMarkdownDoc(cleanRel: string, corpus: Corpus, typed: boolean | undefined): Promise<GetDocResult> {
 	const abs = await resolveExistingDoc(corpus.root, cleanRel);
-	const raw = await readFile(abs, "utf8");
+	const bytes = await readFile(abs);
+	const raw = bytes.toString("utf8");
 	const redact = typed ? redactPinnedSecrets : redactSecrets;
 	const {text: content, count: redactions} = redact(raw);
 	const doc = corpus.docs.find((d) => d.path === cleanRel);
@@ -614,6 +618,8 @@ async function readMarkdownDoc(cleanRel: string, corpus: Corpus, typed: boolean 
 		mtimeMs: doc?.mtimeMs ?? 0,
 		content,
 		redactions,
+		// A redacted read is not the text a writer would replace, so it names none.
+		...(redactions === 0 ? {sha256: createHash("sha256").update(bytes).digest("hex")} : {}),
 		provenance: readProvenance(cleanRel, raw),
 		snapshotCommit: null,
 		corpusFreshness: corpus.freshness,

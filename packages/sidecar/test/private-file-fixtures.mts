@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmod, lstat, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
+import { unlistedHostState } from "@cairn/contract/host-state-list";
 import { inspectNativeFile, isPrivateNativeReading } from "@cairn/host-service";
 
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
@@ -19,12 +20,18 @@ export async function useTemporaryStateHome(context: TestContext): Promise<strin
   // Set the one key in place: a plain copy of process.env loses Windows' case-insensitive lookup (SYSTEMROOT vs SystemRoot).
   const previous = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = stateHome;
-  context.after(() => {
+  context.after(async () => {
     if (previous === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = previous;
-    return rm(stateHome, { recursive: true, force: true });
+    try { assertHostStateListed(join(stateHome, "cairn", "fleet-revocation.json")); }
+    finally { await rm(stateHome, { recursive: true, force: true }); }
   });
   return stateHome;
+}
+
+/** Everything a sidecar leaves in its state folder is on the list that a failed host update puts back, or named there as left alone. */
+export function assertHostStateListed(statePath: string): void {
+  assert.deepEqual(unlistedHostState({ fleet: statePath, state: dirname(statePath), account: dirname(statePath) }), [], "add these to packages/contract/src/host-state-list.ts");
 }
 
 /** Owner-only as the platform defines it: mode 0600 or 0700 on POSIX, the owner-and-administrators access list on Windows. A link never counts. */
