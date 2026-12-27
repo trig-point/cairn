@@ -1,6 +1,4 @@
-import type { CorpusApprovalMessage, ServerMessage } from "@cairn/contract";
-
-type CorpusApprovalResultMessage = Extract<ServerMessage, { type: "corpus.approval.result" }>;
+import type { CorpusApprovalMessage, CorpusApprovalResultMessage, ServerMessage } from "@cairn/contract";
 import { createClientRequestId } from "./hello.ts";
 
 type Target = { nodeId: string; controlEpoch: string };
