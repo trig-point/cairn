@@ -23,7 +23,7 @@ import { HANG_CEILING_MS } from "../support/processes.mts";
 import { harnessRoot } from "../support/driver-entry.mts";
 import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachineCheck, macHostInstallStages, runBrowserCases, writeRunEvidence } from "../support/install-macos.mts";
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
-import { previousReceipt, previousReleaseMode, savePreviousReceipt, selectPreviousRelease } from "../support/install-previous-release.mts";
+import { choosePreviousInstall, previousReceipt, previousReleaseMode, savePreviousReceipt, selectPreviousRelease, uninstallEntry } from "../support/install-previous-release.mts";
 import { publishWindowsInstallEvidence, setupCommandLogEvidence, skipPreviousWindowsStep, windowsAccountEvidenceSecrets, windowsSignInPaths, windowsStepRows } from "../support/install-windows.mts";
 import { resolveConfigFilePath, SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -749,15 +749,15 @@ const CANDIDATE = "c".repeat(40), DOWNLOADS = "https://localhost/downloads", DIG
 type Listed = { tag: string; commit: string; draft?: boolean; prerelease?: boolean; digest?: string; state?: string };
 
 /** GitHub's answers for a release list; `apart` names the commits that the candidate does not contain. */
-function releaseSource(listed: readonly Listed[], { apart = [] as string[], checksum = DIGEST, served = DIGEST, status = 200 } = {}) {
+function releaseSource(listed: readonly Listed[], { apart = [] as readonly string[], compare = "diverged", list = "", checksum = DIGEST, served = DIGEST, status = 200 } = {}) {
   const archive = (commit: string) => `cairn-${commit}.tar.gz`;
   const request = (_program: string, args: string[]) => {
     const call = args.join(" ");
-    if (call.includes("--slurp")) return Promise.resolve(JSON.stringify([listed.map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
+    if (call.endsWith("--slurp repos/trig-point/cairn/releases?per_page=100")) return list ? Promise.reject(new Error(list)) : Promise.resolve(JSON.stringify([listed.map(({ tag, commit, draft = false, prerelease = false, digest = DIGEST, state = "uploaded" }) => ({
       tag_name: tag, target_commitish: commit, draft, prerelease, assets: [{ name: archive(commit), state, digest: `sha256:${digest}` }] }))]));
-    const compared = /compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/u.exec(call);
-    if (compared) return Promise.resolve(compared[1] === compared[2] ? "identical\n" : apart.includes(compared[1]!) ? "diverged\n" : "ahead\n");
-    const release = listed.find(({ tag }) => call.startsWith(`release download ${tag} `));
+    const compared = /compare\/([0-9a-f]{40})\.\.\.c{40}$/u.exec(call)?.[1];
+    if (compared) return Promise.resolve(apart.includes(compared) ? `${compare}\n` : "ahead\n");
+    const release = listed.find(({ tag, commit }) => call === `release download ${tag} --repo trig-point/cairn --pattern ${archive(commit)}.sha256 --output -`);
     if (release) return Promise.resolve(`${checksum}  ${archive(release.commit)}\n`);
     return Promise.reject(new Error(`Unexpected request: ${call}`));
   };
@@ -765,7 +765,7 @@ function releaseSource(listed: readonly Listed[], { apart = [] as string[], chec
     const name = /^https:\/\/localhost\/downloads\/build-[0-9a-f]{40}\/(cairn-[0-9a-f]{40}\.tar\.gz)\.sha256$/u.exec(url as string)?.[1];
     return Promise.resolve(new Response(`${served}  ${name}\n`, { status }));
   };
-  return () => selectPreviousRelease({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile);
+  return { select: () => selectPreviousRelease({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile), choose: () => choosePreviousInstall({ build: CANDIDATE, downloads: DOWNLOADS }, request, fetchFile) };
 }
 
 void test("the previous release is the highest public version below the candidate that the candidate contains", async () => {
@@ -777,12 +777,17 @@ void test("the previous release is the highest public version below the candidat
     ["a later patch of an older candidate is not older", [high, own("v0.26.3"), middle], [], middle, ["v0.26.10 is above the candidate's version", "v0.26.3 is the candidate"]],
     ["a release the candidate does not contain", [high, middle, low], [high.commit], middle, ["v0.26.10 is not in the candidate's history"]],
     ["drafts, pre-releases and build entries", [{ ...high, draft: true }, { ...middle, prerelease: true }, { tag: `build-${releaseCommit(4)}`, commit: releaseCommit(4) }, low], [], low, []],
-  ] as const) assert.deepEqual(await releaseSource(listed, { apart: [...apart] })(), { ...expected, digest: DIGEST, passedOver }, name);
+  ] as const) for (const compare of ["diverged", "behind", "identical"]) assert.deepEqual(await releaseSource(listed, { apart, compare }).select(), { ...expected, digest: DIGEST, passedOver }, name);
   const none = `previous-release: no public release is older than ${CANDIDATE}`;
-  for (const listed of [[], [builds]]) await assert.rejects(releaseSource(listed)(), { message: none });
-  await assert.rejects(releaseSource([own("v0.1.0"), low], { apart: [low.commit] })(), { message: `${none}; v0.9.9 is above the candidate's version; v0.1.0 is the candidate` });
-  await assert.rejects(releaseSource([low], { apart: [low.commit] })(), { message: `${none}; v0.9.9 is not in the candidate's history` });
-  await assert.rejects(releaseSource([{ tag: "v0.26.2", commit: "main" }])(), { message: "previous-release: v0.26.2 names no commit" });
+  for (const listed of [[], [builds]]) await assert.rejects(releaseSource(listed).select(), { message: none });
+  await assert.rejects(releaseSource([own("v0.1.0"), low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is above the candidate's version; v0.1.0 is the candidate` });
+  await assert.rejects(releaseSource([low], { apart: [low.commit] }).select(), { message: `${none}; v0.9.9 is not in the candidate's history` });
+  for (const [name, listed, answers, message] of [
+    ["an unknown answer", [own("v0.26.11"), high], { apart: [high.commit], compare: "" }, "cannot verify v0.26.10: GitHub compare returned an unknown status: ; v0.26.11 is the candidate"],
+    ["a branch in place of the commit", [{ ...middle, commit: "main" }], {}, "cannot verify v0.26.2: it names no commit"],
+    ["an unreadable list", [middle], { list: "gh api failed" }, "cannot read the public releases: gh api failed"],
+  ] as const) await assert.rejects(releaseSource(listed, answers).select(), { message: `previous-release: ${message}` }, name);
+  await assert.rejects(releaseSource([own("v0.26.11"), middle], { status: 404 }).select(), /cannot verify v0\.26\.2: .*HTTP 404; v0\.26\.11 is the candidate$/u);
 });
 
 void test("a previous release whose files don't name one digest stops the run, also with an older one behind it", async () => {
@@ -794,11 +799,25 @@ void test("a previous release whose files don't name one digest stops the run, a
     ["malformed checksum file", newest, { checksum: "no digest" }, /checksum is malformed/u],
     ["the installer's checksum", newest, { served: other }, /names another digest/u],
     ["the installer's file is gone", newest, { status: 404 }, /HTTP 404/u],
-  ] as const) await assert.rejects(releaseSource([listed, older], answers)(), (error: Error) => {
+  ] as const) await assert.rejects(releaseSource([listed, older], answers).select(), (error: Error) => {
     assert.match(error.message, /^previous-release: cannot verify v0\.26\.2: /u, name);
     assert.match(error.message, reason, name);
     return true;
   });
+});
+
+void test("the stage says which release it installs, and the candidate uninstalls it", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-previous-entry-")), launcher = join(root, "cairn"), said: string[] = [];
+  context.after(() => rm(root, { recursive: true, force: true }));
+  context.mock.method(console, "log", (line: string) => { said.push(line); });
+  const commit = releaseCommit(2), previous = await releaseSource([{ tag: "v0.26.3", commit: CANDIDATE }, { tag: "v0.26.2", commit }]).choose();
+  assert.deepEqual(previous, { release: { tag: "v0.26.2", commit, digest: DIGEST, passedOver: ["v0.26.3 is the candidate"] }, head: CANDIDATE });
+  assert.deepEqual(said, [`Previous release: v0.26.2 (${commit}), the newest one older than ${CANDIDATE}; v0.26.3 is the candidate`]);
+  const candidate = { build: CANDIDATE, downloads: DOWNLOADS }, environment = { CAIRN_INSTALL_BUILD: CANDIDATE, CAIRN_INSTALL_DOWNLOADS: DOWNLOADS };
+  assert.deepEqual(uninstallEntry(undefined, launcher, environment), { candidate }, "no launcher");
+  await writeFile(launcher, "");
+  assert.deepEqual(uninstallEntry(previous, launcher, environment), { candidate });
+  assert.deepEqual(uninstallEntry(undefined, launcher, environment), { launcher });
 });
 
 void test("previous-release mode is explicit and its receipt names the release and both commits", async context => {

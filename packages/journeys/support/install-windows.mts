@@ -30,7 +30,7 @@ import { createInterface } from "node:readline";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn } from "./stand-in-model.mts";
 import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
-import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, type PreviousInstall } from "./install-previous-release.mts";
+import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
@@ -620,10 +620,10 @@ export async function recordWindowsHealth(record: WindowsStageWriter | undefined
   }
 }
 
-async function windowsUninstallEntry(newBuild: boolean): Promise<string> {
-  const launcher = join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd");
-  return !newBuild && existsSync(launcher) ? quote(launcher)
-    : `${quote(process.execPath)} ${quote(await publishedCli(publishedBuild(), runDirectory(), commandWithOutput))}`;
+async function windowsUninstallEntry(previous: PreviousInstall | undefined): Promise<string> {
+  const entry = uninstallEntry(previous, join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd"));
+  return "launcher" in entry ? quote(entry.launcher)
+    : `${quote(process.execPath)} ${quote(await publishedCli(entry.candidate, runDirectory(), commandWithOutput))}`;
 }
 
 async function runInstalledCairn(entry: string, argumentsText: string, ceiling: number): Promise<{ code: number; output: string }> {
@@ -665,7 +665,7 @@ async function runProductUninstall(state: State): Promise<void> {
   errors.push(...await collectFailures([async () => {
     await persist(state);
     // Resolved first, so a download timeout is not read as the uninstall stopping.
-    const entry = await windowsUninstallEntry(state.previous !== undefined);
+    const entry = await windowsUninstallEntry(state.previous);
     const result = await runInstalledCairn(entry, "uninstall --yes", WINDOWS_UNINSTALL_CEILING_MS)
       .catch((error: unknown) => stoppedAtCeiling(error, WINDOWS_UNINSTALL_CEILING_MS));
     if ("stoppedMs" in result) state.uninstallStoppedMs = result.stoppedMs; else state.uninstallCode = result.code;

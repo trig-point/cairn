@@ -24,7 +24,7 @@ import { proveSwapRecovery, recoverSwapAtStageEntry, withStageRecovery, withSwap
 import { PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, startFixtureProxy, type FixtureProxy } from "./install-fixture-identity.mts";
 import { pathToFileURL } from "node:url";
 import type { approveMember } from "./install-member.mts";
-import { previousReleaseMode, savePreviousReceipt, type PreviousInstall } from "./install-previous-release.mts";
+import { previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 
 import type { MacInputs as Inputs } from "./install-inputs.mts";
 type Archive = { volume: string; files: string[]; sha256: string; bytes: number; image: string };
@@ -717,10 +717,10 @@ async function uninstall(state: State): Promise<void> {
   const launcher = join(home, ".local", "bin", "cairn");
   const argumentsList = ["uninstall", "--yes", "--remove-agent-clis"];
   const record = macStageReceipts();
-  const installedLauncher = !state.previous && existsSync(launcher);
   state.outcomes["product-uninstall"] = "failure";
-  const { result, removed } = await recordMacUninstall(async () => installedLauncher ? command(launcher, argumentsList)
-    : command(process.execPath, [await publishedCli(publishedBuild(), stateDirectory, command), ...argumentsList]), installedLauncher, record);
+  const entry = uninstallEntry(state.previous, launcher);
+  const { result, removed } = await recordMacUninstall(async () => "launcher" in entry ? command(entry.launcher, argumentsList)
+    : command(process.execPath, [await publishedCli(entry.candidate, stateDirectory, command), ...argumentsList]), "launcher" in entry, record);
   state.outcomes["product-uninstall"] = (record ? removed : result.code === 0) ? "success" : "failure";
   await appendFile(summary, `Product uninstall: ${state.outcomes["product-uninstall"]}\n`);
   state.uninstallLog = join(stateDirectory, `uninstall-${state.run}.log`);
