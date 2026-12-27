@@ -2,7 +2,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
-import type { HasTeam } from "./tracked-work-plan-reading.ts";
+import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
 import { BOARD_RULES_VERSION, BOARD_STOPS, boardStep, endsWithTicket, groupAndAction, isStopGone, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
 import { BOARD_PASS_MISSED_AFTER_MS, BOARD_STOP_COUNTS_AFTER_MS } from "./tracked-work-limits.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
@@ -123,8 +123,14 @@ export class BoardPasses {
   #keepTickets({ projectRef }: TrackedItem, memory: Memory, { judged }: Run, finished?: Facts["finished"]): void {
     const { store } = this.#options;
     const keep = (issue: string) => { if (finished?.get(issue) !== "nothing-left") judged.add(issue); };
-    const named = new Set((newestConfirmed(store.listObservations("keel", projectRef))?.snapshot?.tasks ?? []).map(({ ticket }) => ticket?.toUpperCase()));
-    for (const { subject, projects, ticketKey } of memory.open.values()) if (ticketKey !== null && (isIn(projects, projectRef) || named.has(ticketKey.toUpperCase()))) keep(refKey(subject.ref));
+    // The plan may name a ticket by an earlier key, so its names are turned into issues like everywhere else.
+    const entries = store.listItems().map((item) => ({ item, evidence: { membership: store.listObservations("membership", item.projectRef) } }));
+    const naming = ticketNaming(entries, projectRef.connectionId, store.outsideTickets(projectRef.connectionId), { now: this.#now(), staleAfterMs: null, hasTeam: this.#options.hasTeam });
+    const named = new Set((newestConfirmed(store.listObservations("keel", projectRef))?.snapshot?.tasks ?? []).flatMap(({ ticket }) => {
+      const found = ticket === null ? undefined : naming.named(ticket);
+      return found?.kind === "issue" ? [refKey(found.issueRef)] : [];
+    }));
+    for (const { subject, projects, ticketKey } of memory.open.values()) if (ticketKey !== null && (isIn(projects, projectRef) || named.has(refKey(subject.ref)))) keep(refKey(subject.ref));
     const members = newestConfirmed(store.listObservations("membership", projectRef))?.snapshot?.members ?? [];
     for (const { issueRef, presence } of members) if (presence === "present") keep(refKey(issueRef));
   }

@@ -145,7 +145,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   }
 
   function inputOf(ticket: Ticket): BoardInput {
-    const { issueRef, ref, key, keys } = ticket;
+    const { issueRef, ref, key } = ticket;
     const { seen, open, doubt } = lanesOf(ticket);
     const { pullRequests, delivery, mergedMs } = work.get(ref)!;
     const machines = (wanted: boolean) => [...off].filter(([node]) => open.has(node) === wanted).map(([, machine]) => machine).sort();

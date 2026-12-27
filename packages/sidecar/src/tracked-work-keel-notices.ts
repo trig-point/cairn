@@ -390,7 +390,9 @@ export class KeelNotices {
       const member = members.get(refKey(issueRef));
       // While a ticket moves to another team, the plan can still name its old key.
       const key = member?.identifier ?? planKey;
-      const settled = asks.filter(({ ticket }) => ticket === key.toUpperCase() || ticket === planKey).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
+      // A question may have been asked under an earlier key.
+      const names = new Set([key, planKey, ...member?.previousIdentifiers ?? []].map((name) => name.toUpperCase()));
+      const settled = asks.filter(({ ticket }) => names.has(ticket.toUpperCase())).map(({ settledAt }) => settledAt === null ? Infinity : Date.parse(settledAt));
       const owedFrom = Math.max(Date.parse(since), ...settled) + KEEL_NOTICE_FIRST_AFTER_MS;
       if (evaluatedAt < owedFrom || (member === undefined && this.#toldElsewhere(item, issueRef)) || hasMergedPullRequest(store, issueRef)) return [];
       const fresh: KeelNoticeRow = { kind: "ready", issueId: issueRef.externalId, outsideSince: since, crew: null, toldTimes: 0, directorToldAt: null, lastNoticeAt: null };

@@ -3,6 +3,7 @@ import { BOARD_AFTER_LIMITS_TEXT, BOARD_AFTER_MAX_BYTES, BOARD_AFTER_MAX_STEPS, 
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import type { BoardEntry, BoardStep } from "./tracked-work-board-record.ts";
 import { refKey } from "./tracked-work-keys.ts";
+import { newestConfirmed } from "./tracked-work-state.ts";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { pullKey } from "./tracked-work-review-tokens.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -147,6 +148,12 @@ const wholeReadingOf = (row: Row & Readonly<{ confirmed: Read | null }> | { outc
 function keysByTicket(store: TrackedWorkStore, steps: readonly BoardEntry[]): ReadonlyMap<string, ReadonlySet<string>> {
   const keys = new Map(steps.map(({ subject }) => [refKey(subject.ref), new Set<string>()]));
   for (const { subject, ticketKey } of steps) keys.get(refKey(subject.ref))!.add(ticketKey!.toUpperCase());
+  for (const { projectRef } of store.listItems()) {
+    for (const member of newestConfirmed(store.listObservations("membership", projectRef))?.snapshot?.members ?? []) {
+      if (member.presence !== "present") continue;
+      for (const name of [member.identifier, ...member.previousIdentifiers ?? []]) keys.get(refKey(member.issueRef))?.add(name.toUpperCase());
+    }
+  }
   for (const { itemId } of store.listItems()) for (const { issueRef, planKey } of store.readyWaits(itemId)) keys.get(refKey(issueRef))?.add(planKey.toUpperCase());
   for (const connectionId of new Set(steps.map(({ subject }) => subject.ref.connectionId))) for (const [key, { answer }] of store.outsideTickets(connectionId)) {
     const own = answer?.ticket ? keys.get(refKey({ connectionId, externalId: answer.ticket.issueId })) : undefined;
