@@ -313,6 +313,31 @@ describe("write tools and the host's forwarder", () => {
 		await host.close();
 	});
 
+	it.each([
+		["a Windows path", String.raw`Another account can change D:\homes\ann smith\policy`, "Another account can change [path redacted]"],
+		["a macOS path", "The policy directory is not private: /Volumes/Ann Smith/policy", "The policy directory is not private: [path redacted]"],
+		["a system error", "ENOENT: no such file or directory, lstat '/Volumes/Ann Smith/policy'", "Filesystem operation failed."],
+		["very long", "x".repeat(900), "x".repeat(200)],
+		["empty", "", "No reason was given"],
+	])("a staged answer carries no host details for %s", async (_name, raw, shown) => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		vi.stubEnv("AIDB_ROOT", realpathSync.native(aidbRoot));
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test",
+			resolveReadRoot: () => Promise.resolve({root: aidbRoot, source: "test"}),
+			admitDirectPublish: (refused) => { refused(raw); return Promise.resolve(undefined); }});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		const host = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), host.connect(clientTransport)]);
+
+		const text = getResponseText(await host.callTool({name: "aidb_write", arguments: {relative_path: "shown.md", content: "# Shown\n"}}));
+
+		expect(text.split("\n")[0]).toBe(`Waiting for approval, because Cairn could not confirm that approval is off: ${shown}`);
+		await host.close();
+	});
+
 	it.skipIf(process.platform === "win32")("says a topic may have been written when its save is unconfirmed", async () => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
 		await authorizeRoot(aidbRoot);

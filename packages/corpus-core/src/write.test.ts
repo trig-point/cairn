@@ -8,7 +8,7 @@ import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {loadCorpus, loadTopics} from "./corpus.ts";
 import {WriteError} from "./errors.ts";
 import {aidbWrite} from "./write.ts";
-import {PUBLISH_POLICY_FILENAME, readDirectPublishAdmission, type PublishPrivacy} from "./publish-policy.ts";
+import {PUBLISH_POLICY_FILENAME, RIGHTS_CHECK_MILLISECONDS, readDirectPublishAdmission, type PublishPrivacy} from "./publish-policy.ts";
 import {corpusConfigPath} from "./corpus-write-guard.ts";
 let root: string;
 const policyPath = () => join(dirname(corpusConfigPath()), PUBLISH_POLICY_FILENAME);
@@ -746,7 +746,7 @@ describe("direct agent publication", () => {
 		let said: string | undefined;
 		const admission = readDirectPublishAdmission(root, silent, (cause) => { said = cause; });
 		await checking;
-		remaining -= 10_000;
+		remaining -= RIGHTS_CHECK_MILLISECONDS;
 		limit.abort();
 		expect(await admission).toBeUndefined();
 		const staged = await aidbWrite({relativePath: "slow.md", content: "# Slow\n", source: "mcp:test", aidbRoot: root,

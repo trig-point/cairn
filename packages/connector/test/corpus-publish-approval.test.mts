@@ -228,6 +228,27 @@ for (const [name, damage] of brokenPolicies) {
   });
 }
 
+for (const [name, raw, shown] of [
+  ["a Windows path", String.raw`Another account can change D:\homes\ann smith\policy`, "Another account can change [path redacted]"],
+  ["a macOS path", "The policy directory is not private: /Volumes/Ann Smith/policy", "The policy directory is not private: [path redacted]"],
+  ["a system error", "ENOENT: no such file or directory, lstat '/Volumes/Ann Smith/policy'", "Filesystem operation failed."],
+  ["very long", "x".repeat(900), "x".repeat(200)],
+  ["empty", "", "No reason was given"],
+] as const) {
+  void test(`the page gets a reason without host details: ${name}`, { skip: unsupported }, async (context) => {
+    const privacy: PublishPrivacy = {
+      assertDirectory: () => Promise.resolve(),
+      assertFile: () => Promise.resolve(),
+      assertApprovalOff: () => Promise.reject(new Error(raw)),
+    };
+    const { service, request, path, root } = await fixture(context, privacy);
+    assert.deepEqual(await service.save(request, admitted, admitted), { outcome: "refused", reason: shown });
+    await writeFile(path, JSON.stringify({ version: 1, authoringRoot: await realpath(root), approvalRequired: false }), { mode: 0o600 });
+    const reading = await service.read(caller, admitted);
+    assert.equal(reading.outcome === "state" ? reading.unproved : JSON.stringify(reading), shown);
+  });
+}
+
 void test("an unsafe policy folder refuses turning approval on and says why", async (context) => {
   let safe = true;
   const privacy: PublishPrivacy = { ...trusting(() => Promise.resolve()),
@@ -351,7 +372,7 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
     assert.deepEqual((await readdir(policyDirectory)).filter((name) => name.endsWith(".tmp")), []);
   });
 
-  await suite.test("on Windows the connector's service stays unsupported and admission stays refused", async (context) => {
+  await suite.test("on Windows a service given no rights check stays unsupported, while admission admits a stored off", async (context) => {
     const { root, options, environment, request, store, stored } = await windowsFixture(context);
     await store(false);
     assert.equal((await stored()).kind, "valid");
@@ -398,7 +419,7 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
           return real.commitWithoutReplacing(temporary, target, baseline);
         },
       } });
-      assert.deepEqual(await service.save({ ...request, approvalRequired: true }, admitted, admitted), { outcome: "refused" });
+      assert.deepEqual(await service.save({ ...request, approvalRequired: true }, admitted, admitted), { outcome: "unknown" });
       if (name === "fails") {
         await assert.rejects(readFile(path), { code: "ENOENT" });
         assert.deepEqual(await healthy.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: true });

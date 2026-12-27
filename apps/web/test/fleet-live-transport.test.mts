@@ -1794,7 +1794,8 @@ void test("Settings says nothing about the inbox until the machines are known", 
   assert.equal(waitingDocumentsText(waitingListing(false, undefined, undefined, "idle"), 0), undefined);
   assert.equal(waitingDocumentsText(waitingListing(true, undefined, undefined, "idle"), 0), "Could not list the inbox");
   assert.equal(waitingDocumentsText(waitingListing(true, "host-a", undefined, "refused"), 0), undefined);
-  assert.equal(waitingDocumentsText(waitingListing(true, "host-a", true, "listed"), 2), "2 documents still wait in the inbox");
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-b", { nodeId: "host-a", sent: true }, "listed"), 2), undefined);
+  assert.equal(waitingDocumentsText(waitingListing(true, "host-a", { nodeId: "host-a", sent: true }, "listed"), 2), "2 documents still wait in the inbox");
 });
 
 void test("the empty inbox says where agent documents go only when the setting is known", () => {

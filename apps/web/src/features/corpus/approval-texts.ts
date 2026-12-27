@@ -9,11 +9,13 @@ export function emptyInboxText(reading: PublishApprovalReading): string {
 }
 
 /** Which listing state Settings speaks for: none until the machines are known, "unsent" where none can be asked. */
-export function waitingListing(known: boolean, nodeId: string | undefined, sent: boolean | undefined,
+export function waitingListing(known: boolean, nodeId: string | undefined, asked: Readonly<{ nodeId: string; sent: boolean }> | undefined,
   listing: CorpusInboxListingState["kind"]): CorpusInboxListingState["kind"] | "unsent" {
   if (!known) return "idle";
-  if (nodeId === undefined || sent === false) return "unsent";
-  return sent === undefined ? "idle" : listing;
+  if (nodeId === undefined) return "unsent";
+  // Until this machine was asked, the shared listing can still be another one's.
+  if (asked?.nodeId !== nodeId) return "idle";
+  return asked.sent ? listing : "unsent";
 }
 
 /** What Settings says about documents still waiting; an unread listing never counts as none. */

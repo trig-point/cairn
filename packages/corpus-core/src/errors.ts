@@ -8,6 +8,7 @@
 import nodePath from "node:path";
 
 import {NO_CORPUS_CONFIGURED_MESSAGE} from "@cairn/contract";
+import {redactSecrets} from "./redact.ts";
 
 export {CorpusWriteRefusedError, WriteError, type CorpusWriteRefusalCode, type WriteErrorCode} from "./inbox/write-errors.ts";
 
@@ -49,6 +50,21 @@ export function sanitizeFilesystemRefusalValue(value: unknown): unknown {
 	return Object.fromEntries(
 		Object.entries(value).map(([fieldName, fieldValue]) => [fieldName, sanitizeFilesystemRefusalValue(fieldValue)]),
 	);
+}
+
+export const SHOWN_REASON_LIMIT = 200;
+const HOST_PATH_START = /[A-Za-z]:[\\/]|\\\\|(?<![\w./])\/(?=[^\s/])/u;
+
+/** A failure reason as an agent or the page may see it. The caller logs the full text. */
+export function shownReason(reason: string): string {
+	// A parser error can quote the file it was reading.
+	if (/\bJSON\b/u.test(reason)) return "The file is not valid JSON";
+	const line = reason.replace(/\s+/gu, " ").trim();
+	// Everything from the first path goes: a name with spaces in it can outlast a narrower cut.
+	const start = line.search(HOST_PATH_START);
+	const cut = start < 0 ? line : `${line.slice(0, start).trimEnd()} [path redacted]`;
+	const safe = redactSecrets(sanitizeFilesystemRefusalMessage(cut)).text.slice(0, SHOWN_REASON_LIMIT);
+	return safe === "" ? "No reason was given" : safe;
 }
 
 export function formatCorpusRefusal(code: string, message: string): string {

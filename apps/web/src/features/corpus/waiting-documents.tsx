@@ -10,11 +10,11 @@ export function WaitingDocuments(): React.JSX.Element | null {
   const { nodeId, known } = useCanonicalInbox();
   const { ready, requestInbox } = useCorpusInboxTransport();
   const { listing, entries } = useCorpusInbox();
-  const [sent, setSent] = useState<boolean>();
+  const [asked, setAsked] = useState<{ nodeId: string; sent: boolean }>();
   useEffect(() => {
-    if (nodeId !== undefined && ready) setSent(requestInbox(nodeId) !== null);
+    if (nodeId !== undefined && ready) setAsked({ nodeId, sent: requestInbox(nodeId) !== null });
   }, [nodeId, ready, requestInbox]);
-  const text = waitingDocumentsText(waitingListing(known, nodeId, sent, listing.kind), entries.length);
+  const text = waitingDocumentsText(waitingListing(known, nodeId, asked, listing.kind), entries.length);
   return text === undefined ? null : <WaitingDocumentsNotice text={text} />;
 }
 

@@ -9,6 +9,7 @@ import {
   type PublishPolicyBinding, type PublishPrivacy, type StoredPublishPolicy,
 } from "@cairn/corpus-core";
 import { corpusConfigPath } from "@cairn/corpus-core/corpus-write-guard";
+import { shownReason, SHOWN_REASON_LIMIT } from "@cairn/corpus-core/errors";
 import { ConfigPublicationError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations, type WindowsPrivateWriteOperations } from "@cairn/host-service";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably, type writeFileDurablyExclusive } from "../durable-write.ts";
@@ -43,9 +44,9 @@ function rootIdentity(binding: PublishPolicyBinding): string {
   return createHash("sha256").update(JSON.stringify([binding.root, binding.identity.dev, binding.identity.ino])).digest("hex");
 }
 
-function refusal(error: unknown): CorpusApprovalResult {
-  console.error("[cairn-connector] corpus approval binding failed:", error);
-  return { outcome: "refused", reason: error instanceof Error ? error.message : String(error) };
+function refusal(error: unknown, step = "binding"): CorpusApprovalResult {
+  console.error(`[cairn-connector] corpus approval ${step} failed:`, error);
+  return { outcome: "refused", reason: shownReason(error instanceof Error ? error.message : String(error)) };
 }
 
 function state(binding: PublishPolicyBinding, approvalRequired: boolean): CorpusApprovalResult {
@@ -177,7 +178,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       console.error("[cairn-connector] corpus approval read failed:", policy);
       // Documents wait, and the box stays usable so that turning approval on can replace the file.
       return { outcome: "state", rootId: rootIdentity(binding), approvalRequired: false,
-        unproved: policy.kind === "wrong-root" ? "The setting belongs to another corpus folder" : policy.reason ?? "The setting file is damaged" };
+        unproved: policy.kind === "wrong-root" ? "The setting belongs to another corpus folder" : shownReason(policy.reason ?? "The setting file is damaged") };
     });
   }
 
@@ -222,13 +223,10 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     // The audit records only a proved old value; turning approval on goes ahead whatever the proof says.
     const proved = await readBoundPublishPolicy(binding);
     const policy = requested ? await currentPolicy(binding, true) : proved;
-    const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown): CorpusApprovalResult => {
-      console.error("[cairn-connector] corpus approval check failed:", error);
-      return { outcome: "refused" };
-    });
+    const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown) => refusal(error, "check"));
     const intent: AuditIntent = { saveId, time: new Date().toISOString(), accessIdentity, root: binding.root,
       rootId, old: "approvalRequired" in proved ? proved.approvalRequired : null, requested };
-    const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested });
+    const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested, reason: "x".repeat(SHOWN_REASON_LIMIT) });
     if (Buffer.byteLength(largestOutcome) > PUBLISH_FILE_BYTE_LIMIT) return { outcome: "refused" };
     const audit = this.#options.audit;
     const windows = this.#windowsWrites();
@@ -307,6 +305,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     check: () => void, operations: WindowsPrivateWriteOperations): Promise<CorpusApprovalResult> {
     const contents = JSON.stringify({ version: 1, authoringRoot: binding.root, approvalRequired });
     let current = before;
+    let removed = false;
     const assertCurrent = () => {
       assertPolicyTarget(binding, current, destination);
       check();
@@ -319,6 +318,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
           // The writer will not touch a file others can change. Removing it is safe: no policy means "approval required".
           assertCurrent();
           rmSync(destination);
+          removed = true;
           current = { kind: "missing", approvalRequired: true };
           return undefined;
         });
@@ -337,7 +337,9 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         });
       return state(binding, approvalRequired);
     } catch (error) {
-      console.error("[cairn-connector] corpus approval save failed:", error);
+      console.error(`[cairn-connector] corpus approval save failed${removed ? " after the old policy file was removed" : ""}:`, error);
+      // With the old file gone, "refused" would claim nothing changed.
+      if (removed) return { outcome: "unknown" };
       return { outcome: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" ? "unknown" : "refused" };
     }
   }

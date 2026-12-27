@@ -2705,6 +2705,23 @@ void test("the approval switch is offered and built on every host system", async
   assert.deepEqual(corpusApprovalHello(true, options as unknown as Parameters<typeof corpusApprovalHello>[1]), { corpusPublishApprovalAccess: true });
 });
 
+void test("on a Windows host the built approval service is given a rights check", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-host-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const config = {
+    connector: { uplink: { url: "ws://127.0.0.1:1/connect" }, corpusApprovalAccess: { teamDomain: ["a-team", "example", "test"].join("."), audienceTag: "tag" } },
+    sidecar: {},
+  } as unknown as Parameters<typeof canonicalApprovalOptions>[0];
+  const build = () => canonicalApprovalOptions(config, true, "node-a", { HOME: home, USERPROFILE: home }, undefined, () => undefined);
+  await build();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  context.after(() => { Object.defineProperty(process, "platform", platform); });
+  const { corpusApproval } = await build();
+  const reading = await corpusApproval!.read({ accessIdentity: "person" } as Parameters<NonNullable<typeof corpusApproval>["read"]>[0], () => undefined);
+  assert.notEqual(reading.outcome, "unsupported");
+});
+
 void test("the connector's gateway parts read this machine's own record for whether the gateways move", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-moving-gateways-")));
   context.after(() => rm(root, { recursive: true, force: true }));
