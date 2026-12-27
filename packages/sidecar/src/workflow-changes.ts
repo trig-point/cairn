@@ -47,7 +47,8 @@ const summary = ({ id, version, repository, branch, title, files, state, updated
 type Owner = Readonly<{ keys: readonly string[]; name: string | undefined }>;
 
 function send(db: DatabaseSync, operation: Extract<Operation, { action: "send" }>, owner: Owner, now: Date): Result {
-  const { action: _action, ...change } = operation;
+  const { repository, branch, head, title, ticket, reason, files } = operation;
+  const change: WorkflowChange = { repository, branch, head, title, ticket, reason, files };
   const problem = workflowChangeProblem(change);
   if (problem !== undefined) return refuse("invalid", problem);
   return inTransaction(db, () => {

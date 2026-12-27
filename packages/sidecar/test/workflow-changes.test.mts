@@ -27,6 +27,7 @@ import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness
 import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
 
 const host = "test-host";
+const storeFile = "changes-store";
 type Operation = WorkflowChangeRequestMessage["operation"];
 type Send = Extract<Operation, { action: "send" }>;
 type Result = WorkflowChangeResultMessage["result"];
@@ -42,7 +43,7 @@ async function fixture(context: TestContext) {
   hostFeed.emit(agentList([rawAgent("owner"), rawAgent("other")]));
   const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => undefined });
   const failures: unknown[] = [];
-  const open = () => workflowChangeDisposition({ path: join(directory, "changes.sqlite"), hosted: true, feed, identities,
+  const open = () => workflowChangeDisposition({ path: join(directory, storeFile), hosted: true, feed, identities,
     onError: error => { failures.push(error); } });
   let store = open();
   const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: timeout }), () => undefined, {});
@@ -80,7 +81,7 @@ async function fixture(context: TestContext) {
     return reply.result as Extract<Result, { kind: Kind }>;
   }
   const stored = () => {
-    const database = new DatabaseSync(join(directory, "changes.sqlite"), { readOnly: true });
+    const database = new DatabaseSync(join(directory, storeFile), { readOnly: true });
     try { return database.prepare("SELECT record FROM changes").all().map(row => String(row.record)).join("\n"); }
     finally { database.close(); }
   };
