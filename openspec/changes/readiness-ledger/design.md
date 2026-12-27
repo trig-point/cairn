@@ -32,15 +32,15 @@ Decided by the operator on Dec 27, 2026:
 
 ## Decisions
 
-**1. The host counts, agents add.** The panel's command sends the reviewers' answers, and the host reads each verdict from the text again. What an orchestrator decides (a HOLD it declined, a finding it calls wrong or critical) is stored beside the count, with name and reason, and both are shown. The caller picks the reviewers and writes their brief, and today one chosen reviewer who says SHIP is a passed panel. So the run also stores the brief and what was read, and the host decides from its own list whether that was a quick or a full review. A brief has a size limit, so a large change is reviewed on a prepared commit whose base already holds the left-out files. That commit never reaches GitHub; the record names the pull request's own. Rejected: signed records. All agents work under one login, so a signature would prove little; a record only the host can write does the job.
+**1. The host counts, agents add.** The panel's command sends the reviewers' answers, and the host reads each verdict from the text again. What an orchestrator decides (a HOLD it declined, a finding it calls wrong or critical) is stored beside the count, with name and reason. Both are shown, and the result with those decisions is the one that counts, as today. The caller picks the reviewers and writes their brief, and today one chosen reviewer who says SHIP is a passed panel. So the run also stores the brief and what was read, and the host decides from its own list whether that was a quick or a full review. A brief has a size limit, so a large change is reviewed with named files left out, on the pull request's real commit, and the record lists those files. Rejected: signed records. All agents work under one login, so a signature would prove little; a record only the host can write does the job.
 
 **2. The ledger reads required checks by name.** GitHub's combined result would contain the ledger's own check, which would then wait for itself. It also stays red after a failed check was replaced by a green one. Rejected: reading the combined result and subtracting our own. The required checks come from two places Cairn's key can read: the branch's active rules, and the summary in GitHub's plain answer about the branch. The full page of the older branch protection needs an administrator's key, which lanes don't have on purpose.
 
-**3. The stop is a required check on GitHub, not a script.** Agents run the merge script themselves, and nothing makes them use it. A required check from Cairn's own app holds for every way to merge, and GitHub ties it to the exact commit, so a new push clears it. "Could not read" is sent as a failure, since GitHub counts "skipped" and "neutral" as passed. For the same reason the trial's check has a name of its own: on the day the real one becomes required, no old neutral result can count for it. While another required check still runs, the ledger's stays open, so nobody chases a failure that isn't one. Rejected: a commit status from the host's token. It needs no app, but GitHub can't pin a required status to that sender as it does with an app.
+**3. The stop is a required check on GitHub, not a script.** Agents run the merge script themselves, and nothing makes them use it. A required check from Cairn's own app holds for every way to merge, and GitHub ties it to the exact commit, so a new push clears it. "Could not read" is sent as a failure, since GitHub counts "skipped" and "neutral" as passed. For the same reason the trial's check has a name of its own: on the day the real one becomes required, no old neutral result can count for it. The host uses the real name as soon as GitHub's rule asks for it, so that rule is the only switch for merges. While another required check still runs, the ledger's stays open, so nobody chases a failure that isn't one. Rejected: a commit status from the host's token. It needs no app, but GitHub can't pin a required status to that sender as it does with an app.
 
-**4. The answer belongs to one repository, pull request, base branch, commit and rule version.** A yes can get old without a new commit: somebody objects later, or a ticket loses its approval. So the host asks again when a fact changes and takes the yes back. GitHub ties a check to the commit only. A pull request that moves to another base branch keeps its old green check until the host has asked again, so a changed base is a changed fact.
+**4. The answer belongs to one repository, pull request, base branch, commit and rule version.** A yes can get old without a new commit: somebody objects later, or a required check runs again and fails. So the host asks again when a fact changes and takes the yes back. GitHub ties a check to the commit only. A pull request that moves to another base branch keeps its old green check until the host has asked again, so a changed base is a changed fact.
 
-**5. The start is checked in the host's own start code.** Command line, web and MCP all end there. A check in each caller is forgotten by the next caller. It records first. The check in agent-config stays until the host really refuses; otherwise nothing would stop in between.
+**5. The start is checked in the host's own start code.** Command line, web and MCP all end there. A check in each caller is forgotten by the next caller. It records first. The check in agent-config stays until the host really refuses; otherwise nothing would stop in between. The operator switches the refusal on in Settings. An answer that couldn't be read is recorded and refuses nothing, because a busy host or a slow Linear would otherwise hold every start.
 
 **6. A lifted stop is for one pull request at one commit, or for one ticket's start.** It has a reason, covers only the reasons shown when it was given, and ends with the next commit. Rejected: switching the ledger off for an hour, which would let unrelated changes through.
 
@@ -48,7 +48,7 @@ Decided by the operator on Dec 27, 2026:
 
 **8. How much review a change needs comes from the review service.** The ledger asks for the level of the commit and checks that this much review is there. "Could not decide" means the full panel.
 
-**9. The merge script asks once more.** GitHub can't take back a green check while the host is down. Our agents merge through one script in agent-config, so that script asks the ledger right before it merges and stops when there is no answer. The required check holds for every other way to merge.
+**9. The merge script asks once more.** GitHub can't take back a green check while the host is down. Our agents merge through one script in agent-config, so that script asks the ledger right before it merges, for the exact commit it then merges, and stops when there is no answer. Whether the stops are on it reads from GitHub's rule, since a host that is down can't say so. The required check holds for every other way to merge.
 
 ## Risks / Trade-offs
 
@@ -57,10 +57,10 @@ Decided by the operator on Dec 27, 2026:
 - **[An agent switches the GitHub rule off with an admin login]** → CAI-4804 has to be done before task 5.4. Until then the ledger stops mistakes, not an agent that wants around it.
 - **[A cleared commit merges while the host is down]** → The merge script stops, because it gets no answer. On GitHub's own page the button still works for a commit that had every proof when it was judged; no check can prevent that.
 - **[The host is down, so its page is too]** → The line "Ledger can't be read, merges wait" shows only while the host runs. On GitHub the check stays open, which says the same.
-- **[The ledger breaks and its own repair can't merge]** → The host goes back to the Cairn version before, or runs the repair from its branch, and the repair then merges the normal way with the rule still on. Task 5.4 is done only when that was tried once. The rule on GitHub belongs to the operator, who can always take it off there; Cairn offers no switch for it, and the page shows when it is off.
+- **[The ledger breaks and its own repair can't merge]** → The host goes back to the Cairn version before, and the repair then merges the normal way with the rule still on. Task 5.4 is done only when that was tried once. The rule itself belongs to the operator on GitHub. Cairn offers no switch for it and doesn't count it as a way back, and the page shows when it is off.
 - **[Private repositories]** → GitHub refuses single checks there to the kind of key Cairn holds today. They read "not read" until Cairn's app is connected.
 - **[A repository with a merge queue]** → GitHub then checks a commit of its own that no reviewer has seen. The first version says "merge queue, not supported" there and can't be made required.
-- **[GitHub skips a required check]** → GitHub lets it pass, also when the job was skipped because an earlier one failed. The ledger waits and says "skipped". The trial counts these apart, and the operator decides with those numbers.
+- **[GitHub skips a required check]** → GitHub lets it pass, also when the job was skipped because an earlier one failed. The ledger waits and says "skipped". The trial counts these apart, without drafts, and the operator decides with those numbers.
 - **[Too many wrong stops]** → Nothing stops before the trial. A stop that nearly always gets lifted is removed.
 
 ## Migration Plan
@@ -68,9 +68,9 @@ Decided by the operator on Dec 27, 2026:
 1. Record and read (tasks 1.1 to 1.3, 2.1 to 2.3, 3.1, 3.2). Nothing changes for anybody who merges.
 2. The answer, its check on GitHub and lifting a stop, all visible and stopping nothing.
 3. The last 200 merges run through the part about required checks. They have no stored reviews, so for that part the count starts with the first stored one. Then it only watches, with one planted mistake every day.
-4. The operator makes the check required, one repository at a time, and switches on the refusal at a start.
+4. The operator makes the check required, one repository at a time, a private one only once its checks can be read by name, and switches on the refusal at a start.
 
-Way back at every point: take the check out of GitHub's rule. The records stay.
+Way back: until step 4 nothing stops, so there is nothing to undo. After it, the host goes back to the version before. The records stay.
 
 A person who installs Cairn gets step 2. They switch the stops on themselves.
 
