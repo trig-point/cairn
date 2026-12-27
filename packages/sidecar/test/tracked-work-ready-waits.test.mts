@@ -45,7 +45,7 @@ function host(context: TestContext) {
     assert.ok(opened.kind === "opened");
     return opened.store;
   };
-  const start = () => new ReadyWaits({ hasTeam: () => true, store: run.store, now: () => state.now, diagnostics: (message) => diagnostics.push(String(message)),
+  const start = () => new ReadyWaits({ hasTeam: (_connection, prefix) => prefix !== "GONE", store: run.store, now: () => state.now, diagnostics: (message) => diagnostics.push(String(message)),
     fleet: () => { if (state.fleet instanceof Error) throw state.fleet; return state.fleet; } });
   const run = { state, diagnostics, store: open(), waits: undefined as unknown as ReadyWaits };
   run.waits = start();
@@ -943,4 +943,63 @@ void test("a blocker on a ticket another project holds blocks readiness, an unkn
   run.store.saveOutsideTickets("linear", new Map([["PER-7", { failure: null, answer: { readAt: at(run.state.now), ticket: { issueId: "uuid-PER-7", key: "PER-7", url: `${LINEAR}/cai/issue/PER-7`, statusName: "Todo", category: "unstarted", blockedBy: [], descriptionWait: null } } }]]));
   run.pass();
   assert.deepEqual([run.answer(itemId).waits, run.waits.answer(run.store.item(itemId)!, STALE_MS).judged], [[], "readiness-not-confirmed"], "ambiguous task whose plan state is unknown is not read");
+});
+
+/** Linear's answer to a plan key that no tracked ticket has: the issue behind it, or none. */
+const linearAnswers = (run: ReturnType<typeof host>, name: string, key: string | null) => run.store.saveOutsideTickets("linear", new Map([[name, { failure: null,
+  answer: { readAt: at(run.state.now), ticket: key === null ? null : { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: "Todo", category: "unstarted" as const, blockedBy: [], descriptionWait: null } } }]]));
+
+void test("a plan key of a renamed team leaves tickets without a row in doubt until Linear names the ticket, which then is held", async (context) => {
+  for (const [name, prefix] of [["not asked yet", "OLD"], ["not found under a prefix no team has", "GONE"]] as const) await context.test(name, (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.keel("board", [{ ticket: `${prefix}-1`, waitsFor: "A release." }]);
+    run.links("CAI-1");
+    if (prefix === "GONE") linearAnswers(run, "GONE-1", null);
+    run.pass();
+    assert.deepEqual([run.answer(itemId).waits, run.waits.answer(run.store.item(itemId)!, STALE_MS).judged], [[], "readiness-not-confirmed"]);
+    linearAnswers(run, `${prefix}-1`, "CAI-1");
+    run.pass();
+    assert.deepEqual([run.answer(itemId).waits, run.answer(itemId).cannotTell], [[], []], "the plan holds it");
+  });
+});
+
+void test("two tasks that name one ticket, by its old key and its new one, hold it when either does", async (context) => {
+  const held = { ticket: "OLD-1", waitsFor: "A release." };
+  for (const [name, tasks] of [["the holding task first", [held, { ticket: "CAI-1" }]], ["the holding task last", [{ ticket: "CAI-1" }, held]]] as const) await context.test(name, (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board");
+    run.membership("board", { "CAI-1": "unstarted" }, {}, { "CAI-1": { previousIdentifiers: ["OLD-1"] } });
+    run.keel("board", tasks);
+    run.links("CAI-1");
+    run.pass();
+    assert.deepEqual([run.answer(itemId).waits, run.answer(itemId).cannotTell], [[], []]);
+  });
+});
+
+void test("a plan's old key stands for the project's own ticket on the page and in the waits", async (context) => {
+  for (const [name, renamed] of [["renamed in the project's own read", true], ["renamed only in another project's newer read", false]] as const) await context.test(name, (inner) => {
+    const run = waiting(inner);
+    run.later(5);
+    if (renamed) run.membership("board", { "CAI-1": "unstarted" }, { "CAI-1": "WEB-4" });
+    else {
+      run.register("other", false);
+      run.membership("other", { "CAI-1": "unstarted" }, { "CAI-1": "WEB-4" });
+    }
+    run.pass();
+    const { keel, taskMapping } = pageDetail(run, run.itemId);
+    assert.deepEqual([keel?.tasks.map(({ ticket, state }) => [ticket?.where, state]), taskMapping.length, run.answer(run.itemId)], [[["here", "ready"]], 1, WAITS_SINCE_NOW]);
+  });
+});
+
+void test("a lane that began under a ticket's old key counts on it without a row", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.membership("board", { "CAI-1": "unstarted" }, {}, { "CAI-1": { previousIdentifiers: ["OLD-1"] } });
+  run.keel("board", []);
+  run.links("CAI-1");
+  run.state.fleet = fleetOf([agent({ id: "lane-a", ticket: "OLD-1" })]);
+  run.pass();
+  assert.deepEqual([run.answer(itemId).waits, run.answer(itemId).cannotTell], [[], []]);
 });

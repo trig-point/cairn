@@ -1116,3 +1116,17 @@ void test("detail, blocker and outside batches parse leading Waits for and Trigg
     { issueId: "b2", identifier: "CAI-2", category: "started" },
   ]]);
 });
+
+void test("a stored ticket from before earlier keys were kept is read again", async () => {
+  const first = await linear({ issues: [issue("a")] }).read();
+  const baseline = baselineOf(first);
+  const old = { ...baseline, members: baseline.members.map((member) => {
+    const { previousIdentifiers, ...stored } = member as typeof member & { previousIdentifiers?: string[] };
+    return stored as typeof member;
+  }) };
+  for (const [stored, reread] of [[baseline, false], [old, true]] as const) {
+    const again = linear({ issues: [issue("a")] });
+    await again.read(stored);
+    assert.equal(again.calls.some(({ name }) => name === "IssueDetails"), reread);
+  }
+});

@@ -1530,3 +1530,10 @@ void test("a project's failed reads name another project's plan that was never r
   assert.deepEqual(detail(page([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
     [{ read: "keel", subject: `Tracker: ${KEEL_SOURCE.changeId}`, failure: "forbidden" }]);
 });
+
+void test("a plan's names are still asked of Linear after its link broke", () => {
+  const rows = evidence([member("CAI-1", "todo")]);
+  const broken = { ...rows, keel: planOf(["1.1", "PER-9"]), project: rows.project.map((read) => !("latest" in read) ? read
+    : { ...read, latest: { ...read.latest, outcome: "failed" as const, failure: "source-error" } }) };
+  assert.deepEqual([...plannedTickets([{ item: keeled, evidence: broken }]).outside], ["PER-9"]);
+});
