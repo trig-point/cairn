@@ -1042,6 +1042,16 @@ void test("a plan's old key stands for the project's own ticket on the page and 
   });
 });
 
+void test("a neighbour's plan that writes a ticket's old key keeps it out of this project's outside-the-plan list", (context) => {
+  const run = waiting(context);
+  run.register("other");
+  run.membership("other", {});
+  run.keel("other", [{ ticket: "CAI-2" }]);
+  run.later(5);
+  run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }, { "CAI-2": "WEB-4" });
+  assert.deepEqual(pageDetail(run, run.itemId).keelNotes.notInKeel, []);
+});
+
 void test("a lane that began under a ticket's old key counts on it without a row", (context) => {
   const run = host(context);
   const itemId = run.register("board");

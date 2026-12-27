@@ -211,9 +211,11 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
       const holder = matches.find((match) => !sameProject(match.item, item));
       return holder === undefined ? { where: "own" } : { where: "tracked", holder };
     },
-    namedElsewhere: new Set((membersByItem.get(item.itemId) ?? []).flatMap(({ identifier }) => {
-      const key = keyOf(item, identifier);
-      return holders.get(key)?.size === 1 && names.get(key)?.some((referrer) => !sameProject(referrer, item)) ? [identifier.toUpperCase()] : [];
+    namedElsewhere: new Set((membersByItem.get(item.itemId) ?? []).flatMap(({ identifier, previousIdentifiers = [] }) => {
+      // Another plan may still write an earlier key, which counts only while no ticket has it now.
+      const namedBy = [identifier, ...previousIdentifiers.filter((earlier) => !holders.has(keyOf(item, earlier)))];
+      const named = namedBy.some((name) => names.get(keyOf(item, name))?.some((referrer) => !sameProject(referrer, item)));
+      return holders.get(keyOf(item, identifier))?.size === 1 && named ? [identifier.toUpperCase()] : [];
     })),
   });
 }
