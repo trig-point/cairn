@@ -27,6 +27,8 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
+import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
+import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
 import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -37,6 +39,7 @@ import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-revie
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
+import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
@@ -270,6 +273,8 @@ export type ComposeSidecarOptions = Readonly<{
   stateEnvironment?: ConfigEnvironment;
   /** This machine's number in the host record, served on the join page. */
   hostNumber?: number;
+  /** When the host record named this machine, for the notice about a machine that stopped as host. */
+  hostSince?: string;
   /** The gateways' machine and number in the host record, announced to every member. */
   announcedGateways?: AnnouncedRole | undefined;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
@@ -929,6 +934,14 @@ async function deleteOldTextLock(path: string | undefined, diagnostics: (message
   });
 }
 
+function savedStart(store: DurableRevocationStore, statePath: string, diagnostics: (message: string) => void): string | undefined {
+  if (store.startId === undefined) {
+    const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
+    diagnostics(`This start could not be saved in ${holderPath}; no move can start until Cairn restarts`);
+  }
+  return store.startId;
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -962,6 +975,7 @@ async function composeStartedSidecar(
   let revocationStore: RevocationStore;
   let closeRevocationStore: () => Promise<void>;
   let leftOverLockPath: string | undefined;
+  let startId: string | undefined;
   if (injectedStore === undefined && configuredUplink === undefined) {
     // No fleet uplink means no machine can be admitted here, so there is no revocation to remember.
     // Opening a store anyway would take the shared state lock, and every sidecar composed
@@ -969,10 +983,11 @@ async function composeStartedSidecar(
     revocationStore = new MemoryRevocationStore();
     closeRevocationStore = (): Promise<void> => Promise.resolve();
   } else if (injectedStore === undefined) {
-    const durableStore = new DurableRevocationStore({ statePath, command: "cairn sidecar" });
+    const durableStore = new DurableRevocationStore({ statePath, command: SERVER_LOCK_COMMAND });
     // The lock before anything else: a second sidecar on this state directory must refuse to start
     // rather than reach the point where two processes replace one document.
     await durableStore.open();
+    startId = savedStart(durableStore, statePath, diagnostics);
     revocationStore = durableStore;
     closeRevocationStore = (): Promise<void> => durableStore.close();
     leftOverLockPath = resolveFleetStateLockPaths(statePath).textLockPath;
@@ -1040,6 +1055,7 @@ async function composeStartedSidecar(
     path: resolveMachineReportsPath(statePath),
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
     onDiagnostic: (message) => diagnostics(message),
+    start: startId,
   });
   /** One check at a time, and none after close. */
   const moveCheck = { last: Promise.resolve(), closed: false };
@@ -1119,6 +1135,7 @@ async function composeStartedSidecar(
   const profile = composeProfile(config, options, diagnostics);
   const { readSpawnProfile } = profile;
   const laneRoute: { serve?: (lane: UplinkLane) => void } = {};
+  const roleFaultAlerts: { current?: RoleFaultAlerts | undefined } = {};
   let shuttingDown = false;
   const uplink = configuredUplink === undefined || !fleetStateReadable
     ? undefined
@@ -1155,6 +1172,7 @@ async function composeStartedSidecar(
         },
         joinDestination: hostJoinDestination(config),
         hostNumber: options.hostNumber,
+        onRoleFault: (nodeId, report) => roleFaultAlerts.current?.take(nodeId, report),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,
@@ -1376,6 +1394,7 @@ async function composeStartedSidecar(
       // Also at start, whose reload drops the machines removed while this host was stopped.
       sayMoveRefusal();
       machineUpdates.current?.keepAdmitted();
+      roleFaultAlerts.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
     addMachine: (nodeId) => {
@@ -1868,6 +1887,8 @@ async function composeStartedSidecar(
       knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)) },
     terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
+  roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince },
+    { asks, admission: currentReviewAdmission, nameOf: nodeId => machineNameFor(nodeId) ?? nodeId, onError: diagnostics });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
     authority: machineAuthority, terminal: terminalOperator, deadlineMs: config.spawn.daemonCallTimeoutMilliseconds,

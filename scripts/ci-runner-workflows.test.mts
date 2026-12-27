@@ -258,7 +258,7 @@ void test("only a sharded test step marks its coverage folder", async (context) 
 
 void test("the macOS job splits its test files into shards, names a cut-off run's files, and a platform that is required fails on a failed shard", async () => {
   const job = (await readWorkflow("ci.yml")).workflow.jobs.macos!;
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2] } });
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3] } });
   assert.equal(job["continue-on-error"], undefined);
   const tests = job.steps.find(step => step.id === "tests")!;
   assert.equal(tests.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");

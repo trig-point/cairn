@@ -1,5 +1,6 @@
 import type { RunLock } from "@cairn/host-service";
 import { ConfigResolutionError, loadConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
+import { hostStandingProblem, readFaultTaker, readHostStanding } from "@cairn/contract/host-record";
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { runSetupPlaneProbe, type SetupFinalOptions } from "./setup-final-check.ts";
@@ -38,9 +39,22 @@ async function installedHostMachines(environment: ConfigEnvironment): Promise<Se
   return { nodeId: config.daemon.nodeId, destination: { hostNodeId: config.daemon.nodeId } };
 }
 
+/** Whether this machine's record stops it as host, and whether the host took its report. */
+async function stoppedHost(environment: ConfigEnvironment, print: (line: string) => void): Promise<boolean> {
+  const standing = await readHostStanding(environment);
+  if (standing.kind === "host" || standing.kind === "no-entry") return false;
+  print(`check: ${hostStandingProblem(standing)}`);
+  if (standing.kind === "fault") {
+    const taker = await readFaultTaker(standing, environment).catch((error: unknown): undefined => { print(`check: ${error instanceof Error ? error.message : String(error)}`); });
+    print(`Reported to ${taker ?? standing.machine}: ${taker === undefined ? "not yet" : "yes"}`);
+  }
+  return true;
+}
+
 /** `cairn setup check`: refuses before starting any agent if it cannot finish, runs the plane probe, then asks the person. */
 export async function runSetupCheck(options: SetupCheckOptions): Promise<number> {
   const { answers, print, signal } = options;
+  if (await stoppedHost(options.environment, print)) return 1;
   const progress = options.finalCheck?.progress === false ? undefined : options.finalCheck?.progress ?? bindInstallProgress();
   const unattended = options.machineOnly || options.machine !== undefined;
   const wait = <Result>(label: string, operation: (endLine: () => void) => Promise<Result>) => installWait({ progress, signal, heartbeat: unattended }, label, options.finalCheck?.clock ?? admissionClock, operation);
