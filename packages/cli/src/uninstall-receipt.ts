@@ -282,7 +282,7 @@ async function planPaths(loaded: LoadedReceipt, base: ReplayBase, entries: reado
   const folders: { path: string }[] = [];
   const notCreated: KeptPath[] = [];
   const paths = entries.filter((entry): entry is Entry<"folder" | "file"> => (entry.kind === "folder" || entry.kind === "file") && entry.path !== loaded.path);
-  for (const entry of paths) {
+  for (const entry of await withRealLaunchers(paths, base, platform)) {
     if (await base.retained?.inside(entry.path) || base.kept.some((kept) => kept.volume !== undefined && kept.path === entry.path)) continue;
     if (entry.ownership !== "created") notCreated.push({ path: entry.path, reason: keptReason(entry.ownership) });
     if (entry.ownership === "pre-existing") continue;
@@ -294,6 +294,12 @@ async function planPaths(loaded: LoadedReceipt, base: ReplayBase, entries: reado
   }
   return planState({ platform, entries: layoutEntries, folders: folders.sort((left, right) => right.path.length - left.path.length), protectedRoots: base.protectedRoots, retained: base.retained, removedEarlier: base.planned,
     kept: [...base.kept, ...notCreated, ...loaded.path === undefined ? [] : [{ path: loaded.path, reason: "the install receipt, removed last" }]] });
+}
+
+/** The receipt of a CLI-only install decides the launchers itself: each one still Cairn's at its real path, as its folder may be a link. */
+async function withRealLaunchers<Path extends Entry<"folder" | "file">>(entries: readonly Path[], base: ReplayBase, platform: NodeJS.Platform): Promise<Path[]> {
+  const owned = new Set(base.receiptOnly ? base.launchers?.owned.map((path) => launcherKey(platform, path)) : []);
+  return Promise.all(entries.map(async (entry) => owned.has(launcherKey(platform, entry.path)) ? { ...entry, path: await resolvedPath(entry.path, plainRealpath) } : entry));
 }
 
 const keptReason = (ownership: ReceiptEntry["ownership"]) => ownership === "shared" ? "Cairn shares it" : "it was there before Cairn";
