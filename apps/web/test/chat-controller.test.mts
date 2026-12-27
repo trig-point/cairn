@@ -380,6 +380,15 @@ void test("newest, history, older and poll reads keep a split turn at both page 
   linked([...older, ...split("t4")]);
 });
 
+void test("a newest page without a list takes the waiting away", () => {
+  const harness = createHarness();
+  harness.controller.setActive(true);
+  harness.sent.at(-1)?.settle({ kind: "page", items: [], cursor: "c", reachedEnd: true, waiting: ["send-a"] });
+  harness.clock.advance(60_000);
+  harness.sent.at(-1)?.settle({ kind: "page", items: [], cursor: "c", reachedEnd: true });
+  assert.equal(harness.controller.getState().waiting, undefined);
+});
+
 void test("a chat read again from nothing forgets what was waiting", () => {
   const harness = createHarness();
   harness.controller.setActive(true);

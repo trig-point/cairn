@@ -336,8 +336,9 @@ export class SendStateStore {
   }
 
   /** A send is received once the host's page of its own machine and session names its ID. */
-  public receivePage({ nodeId, sessionId, items, waiting = [] }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items" | "waiting">): void {
-    this.holdWaiting(nodeId, sessionId, waiting);
+  public receivePage({ nodeId, sessionId, items, waiting }: Pick<TranscriptPageMessage, "nodeId" | "sessionId" | "items" | "waiting">): void {
+    // A page that does not say what waits changes nothing about it.
+    if (waiting !== undefined) this.holdWaiting(nodeId, sessionId, waiting);
     const mine = (canceled: boolean): SendRecord[] => items
       .flatMap((item) => (item.kind === "you" && (item.canceled === true) === canceled ? item.sends ?? [] : []))
       .flatMap((requestId) => this.records.get(requestId) ?? [])

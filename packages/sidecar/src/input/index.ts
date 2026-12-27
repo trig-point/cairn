@@ -155,7 +155,7 @@ export const STOP_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
   ["stop-menu-open", "A menu is open"],
 ]);
 
-export type CancelReceipt = Readonly<{ cancel: CancelOutcome; inputLine?: InputLineRows }>;
+export type CancelReceipt = Readonly<{ cancel: CancelOutcome; inputLine: InputLineRows }>;
 
 export type InputAdmissionValidator = Readonly<{
   guardedStop?: true;

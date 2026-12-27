@@ -243,7 +243,7 @@ function ComposerDraftsPage(): React.JSX.Element {
           {/* Only once a Cancel is out: the other cases' phone layouts have no room for them. */}
           {cancelAsked ? (
             <>
-              <button onClick={() => answerCancel.current({ cancel: "canceled" })} type="button">Answer the Cancel</button>
+              <button onClick={() => answerCancel.current({ cancel: "canceled", inputLine: { rows: [] } })} type="button">Answer the Cancel</button>
               <button onClick={() => answerCancel.current({ failed: "Cancel unconfirmed" })} type="button">Lose the Cancel answer</button>
               <button onClick={() => answerCancel.current({ failed: "Not sent" })} type="button">Answer the Cancel not sent</button>
               <output data-story-cancel-requests>{cancelRequests}</output>
@@ -286,7 +286,7 @@ function ComposerDraftsPage(): React.JSX.Element {
                 setCancelRequests((count) => count + 1);
                 return new Promise((resolve) => { answerCancel.current = resolve; });
               }
-              return Promise.resolve(sendIds.length > 1 ? { cancel: "canceled" } : { cancel: "refused" });
+              return Promise.resolve(sendIds.length > 1 ? { cancel: "canceled", inputLine: { rows: [] } } : { cancel: "refused", inputLine: { rows: [] } });
             }}
             onClearLine={(rows) => {
               setCleared((previous) => [...previous, rows]);

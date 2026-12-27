@@ -2,7 +2,7 @@ import { createContext, type MutableRefObject } from "react";
 import type { CancelOutcome, InputLineRows } from "@cairn/contract";
 
 /** What the machine answered to Cancel, or why the outcome is unclear. */
-export type CancelReply = Readonly<{ cancel: CancelOutcome; inputLine?: InputLineRows }> | Readonly<{ failed: string }>;
+export type CancelReply = Readonly<{ cancel: CancelOutcome; inputLine: InputLineRows }> | Readonly<{ failed: string }>;
 
 /** A message to put back in the box: the page's own copy, never what the terminal shows. */
 export type CanceledSend = Readonly<{ sendId: string; text: string; images?: readonly string[] }>;

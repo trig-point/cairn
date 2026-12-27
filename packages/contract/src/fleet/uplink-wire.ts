@@ -4506,6 +4506,7 @@ function parsePromptActionResult(value: unknown): PromptActionResult {
 
 function parseAcceptedActionResult(value: unknown): AcceptedActionResult {
   const result = asRecord(value, "Uplink action result");
+  if (result.cancel !== undefined && result.inputLine === undefined) throw new UplinkWireError("Uplink Cancel result carries no input line");
   return { accepted: requiredBoolean(result, "accepted"), ...presentFields({ stopNotice: optionalText(result, "stopNotice") }),
     ...(result.inputLine === undefined ? {} : { inputLine: parseInputLine(result.inputLine) }),
     ...(result.cancel === undefined ? {} : { cancel: oneOf(result, "cancel", CANCEL_OUTCOMES, "Uplink action result") }) };

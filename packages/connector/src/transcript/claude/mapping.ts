@@ -205,7 +205,7 @@ class ClaudeSessionIndex {
   public permissionModeAt: number | undefined;
   public newestRecordAt: number | undefined;
   private readonly records = new RecordChain();
-  public readonly queue = new ClaudeQueueTracker();
+  public queue = new ClaudeQueueTracker();
   private readonly itemsById = new Map<string, IndexedItem>();
   private readonly agentByMessage = new Map<string, IndexedItem>();
   private lastPromptOffset = -1;
@@ -464,11 +464,14 @@ type SessionState = {
   followCursor: FollowCursor;
   /** Bytes of a last record still being written, which nothing has read yet. */
   heldBytes: number;
+  /** The process start the queue was built for; undefined when not known, and then the queue is not either. */
+  queueSince?: number | undefined;
   toolResults: ClaudeToolResults;
   lastReadAt: number;
 };
 
-const waitingIds = (state: SessionState): readonly (string | undefined)[] => state.index.queue.snapshot().waiting.map(({ sendId }) => sendId);
+const waitingPart = (state: SessionState): Readonly<{ waiting?: readonly (string | undefined)[] }> =>
+  state.queueSince === undefined ? {} : { waiting: state.index.queue.snapshot().waiting.map(({ sendId }) => sendId) };
 
 function permissionState(state: SessionState): SessionState {
   if (state.permissionOnly) return state;
@@ -499,6 +502,8 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   /** Records per backward read while a session is first indexed. */
   recordPageLimit?: number;
   now?: () => number;
+  /** When the session's running process started. Without it no queue is offered. */
+  processStartedAt?: (sessionId: string) => Promise<number | undefined>;
   fileSystem?: ClaudeFileSystem;
   toolResultsFileSystem?: ClaudeToolResultsFileSystem;
 }>;
@@ -547,14 +552,14 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       if (request.direction === "before") {
         const older = pageBefore(state, cursor, request.limit, CURSOR_CODEC, toTranscriptItem);
         // What waits belongs to the newest end of the chat; an older page says nothing about it.
-        return cursor?.kind === "position" ? older : { ...older, waiting: waitingIds(state) };
+        return cursor?.kind === "position" ? older : { ...older, ...waitingPart(state) };
       }
       const room = itemRoom(this.options.replyFrameBytes ?? MAX_TRANSCRIPT_REPLY_FRAME_BYTES, request.envelopeBytes);
       const { page, skipped } = pageAfter(state, cursor, request.limit, room, CURSOR_CODEC, toTranscriptItem);
       if (skipped > 0) {
         this.options.onDiagnostic(`claude transcript ${request.sessionId}: skipped ${skipped} repeated item(s) too large for the reply frame beside the anchor`);
       }
-      return { ...page, waiting: waitingIds(state) };
+      return { ...page, ...waitingPart(state) };
     });
   }
 
@@ -565,7 +570,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         let state = await this.refresh(sessionId, this.options.openMask());
         if (state !== undefined && state.heldBytes > 0) state = await this.refresh(sessionId, this.options.openMask());
         // The unfinished record may be the very queue line that decides the answer.
-        return state === undefined || state.heldBytes > 0 ? undefined : state.index.queue.snapshot();
+        return state === undefined || state.heldBytes > 0 || state.queueSince === undefined ? undefined : state.index.queue.snapshot();
       });
     } catch (error: unknown) {
       this.options.onDiagnostic(`claude transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
@@ -653,8 +658,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
 
   private async refresh(sessionId: string, mask: TextMask): Promise<SessionState | undefined> {
     const held = this.sessions.get(sessionId);
-    const state = held === undefined || held.permissionOnly
-      ? await this.build(sessionId, mask)
+    const since = await this.options.processStartedAt?.(sessionId);
+    // Entries already counted for another process cannot be told apart, so the file is indexed again.
+    const state = held === undefined || held.permissionOnly || held.queueSince !== since
+      ? await this.build(sessionId, mask, since)
       : await this.follow(sessionId, held, mask);
     touchLruSession(this.sessions, sessionId, state, this.now(), this.options.maxSessions ?? DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS);
     if (state !== undefined && this.permissionSessions.has(sessionId)) {
@@ -663,10 +670,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     return state;
   }
 
-  private async build(sessionId: string, mask: TextMask | undefined): Promise<SessionState | undefined> {
+  private async build(sessionId: string, mask: TextMask | undefined, since?: number): Promise<SessionState | undefined> {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await this.buildOnce(sessionId, mask);
+        return await this.buildOnce(sessionId, mask, since);
       } catch (error: unknown) {
         // The file was replaced while it was being indexed; index the new one from its start.
         if (error instanceof ClaudeFileReaderError && error.code === "cursor-stale" && attempt < BUILD_ATTEMPTS) {
@@ -677,7 +684,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     }
   }
 
-  private async buildOnce(sessionId: string, mask: TextMask | undefined): Promise<SessionState | undefined> {
+  private async buildOnce(sessionId: string, mask: TextMask | undefined, since: number | undefined): Promise<SessionState | undefined> {
     const permissionOnly = mask === undefined;
     const parsed: ParsedRecord[] = [];
     let followCursor: FollowCursor | undefined;
@@ -708,8 +715,10 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       beforeCursor = page.beforeCursor;
     }
     const index = new ClaudeSessionIndex(this.options.inlineClipBytes, permissionOnly);
+    index.queue = new ClaudeQueueTracker(since);
     applyAll(index, parsed.reverse(), followCursor.offset);
     const state: SessionState = {
+      queueSince: since,
       permissionOnly,
       index,
       device: followCursor.device,
@@ -740,7 +749,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       });
     } catch (error: unknown) {
       if (error instanceof ClaudeFileReaderError && (error.code === "cursor-stale" || error.code === "not-found")) {
-        return await this.build(sessionId, mask);
+        return await this.build(sessionId, mask, state.queueSince);
       }
       throw refusalFor(error);
     }
@@ -802,8 +811,10 @@ export function claudeTranscriptReaderFromConfig(
   onDiagnostic: (message: string) => void,
   openMask: OpenMask,
   environment: NodeJS.ProcessEnv = process.env,
+  processStartedAt?: (sessionId: string) => Promise<number | undefined>,
 ): ClaudeTranscriptReader {
   return new ClaudeTranscriptReader({
+    ...(processStartedAt === undefined ? {} : { processStartedAt }),
     claudeHome: resolveClaudeHome(transcript.claudeHome, environment, homeDirectory).path,
     inlineClipBytes: transcript.inlineClipBytes,
     ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),

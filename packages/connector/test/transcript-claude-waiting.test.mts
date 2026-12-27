@@ -34,3 +34,14 @@ void test("a send Claude recorded as a paste with a picture is still the operato
   const record = [queued("enqueue", pasted("[Image #1] \n\n")), queued("enqueue", pasted("typed ahead of it\n"))].join("\n");
   assert.deepEqual(claudeQueue(record).waiting.map((entry) => entry.sendId), [FIRST, undefined]);
 });
+
+void test("what an earlier Claude process queued is not waiting, so a dequeue takes this process's entry", () => {
+  const at = (timestamp: string, operation: string, content?: string): string =>
+    queued(operation, content).replace("2026-12-27T09:55:00.000Z", timestamp);
+  const record = [
+    at("2026-12-27T08:00:00.000Z", "enqueue", "left over from before the restart"),
+    at("2026-12-27T09:55:00.000Z", "enqueue", own(FIRST)), at("2026-12-27T09:55:00.000Z", "enqueue", own(SECOND)),
+    at("2026-12-27T09:56:00.000Z", "dequeue"),
+  ].join("\n");
+  assert.deepEqual(claudeQueue(record, Date.parse("2026-12-27T09:00:00.000Z")).waiting.map((entry) => entry.sendId), [SECOND]);
+});

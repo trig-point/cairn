@@ -259,4 +259,8 @@ void test("a send the machine names as waiting outlives the receipt limit and ke
   assert.equal(store.get(requestId)?.status, "not-received");
   named(requestId);
   assert.deepEqual([store.get(requestId)?.status, store.attachmentsFor(requestId)?.length], ["sent", 1]);
+  // A page that does not say what waits starts no limit.
+  store.receivePage({ nodeId: "machine-a", sessionId, items: [] });
+  pass();
+  assert.equal(store.get(requestId)?.status, "sent");
 });

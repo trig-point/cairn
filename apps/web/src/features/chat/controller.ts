@@ -459,8 +459,8 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       return;
     }
     // An older page says nothing about what waits now.
-    const waiting = outcome.waiting ?? [];
-    publish({ connectionNote: null, ...(purpose === "older" || state.waiting?.join() === waiting.join() ? {} : { waiting }) });
+    const { waiting } = outcome;
+    publish({ connectionNote: null, ...(purpose === "older" || state.waiting?.join() === waiting?.join() ? {} : { waiting }) });
     if (state.status === "failed") {
       retrying = false;
       publish({ status: "ready", failure: null });

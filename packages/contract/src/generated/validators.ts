@@ -804,6 +804,7 @@ export const operatorAskResultSchema = zod.object({
       "deliveryInputLine": zod.object({
         "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
         "tooLong": zod.literal(true).optional(),
+        "unread": zod.literal(true).optional(),
         "sessionId": zod.string().min(1).optional(),
         "occurrenceId": zod.string().min(1).optional(),
       }).strip().optional(),
@@ -817,6 +818,7 @@ export const operatorAskResultSchema = zod.object({
         "deliveryInputLine": zod.object({
           "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
           "tooLong": zod.literal(true).optional(),
+          "unread": zod.literal(true).optional(),
           "sessionId": zod.string().min(1).optional(),
           "occurrenceId": zod.string().min(1).optional(),
         }).strip().optional(),
@@ -1896,6 +1898,7 @@ export const errorSchema = zod.object({
   "inputLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),
+    "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
   "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
@@ -3148,6 +3151,7 @@ const keysAcceptedValidator = zod.object({
   "inputLine": zod.object({
     "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
     "tooLong": zod.literal(true).optional(),
+    "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "sessionId": zod.string().min(1).optional(),
   "occurrenceId": zod.string().min(1).optional(),

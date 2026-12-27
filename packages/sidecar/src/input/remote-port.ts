@@ -180,7 +180,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const result = await this.#dispatch(nodeId, paneId, "pane.keys", payload, admission);
     if (admission.cancelSendIds !== undefined) {
       const { cancel, inputLine } = (result ?? {}) as Partial<CancelReceipt>;
-      return cancel === undefined ? undefined : { cancel, ...(inputLine === undefined ? {} : { inputLine }) };
+      return cancel === undefined || inputLine === undefined ? undefined : { cancel, inputLine };
     }
     if (admission.clearLineRows !== undefined) return (result as { inputLine?: InputLineRows } | undefined)?.inputLine;
     return admission.guardedStop && typeof result === "object" && result !== null && "stopNotice" in result

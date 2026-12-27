@@ -465,7 +465,6 @@ export async function buildConnector(
   let reportLockFailure: (() => void) | undefined;
   const sharedCodexAppServer = codexAppServer ?? createCodexAppServer(connectorConfig.transcript, onDiagnostic, undefined, [], undefined, environment);
   const openMask = transcriptMask([credential.secret], { path: connectorConfig.modelGateway?.clientKeyPath, onDiagnostic });
-  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const claudeSessionStatus = claudeSessionStatusReaderFor({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     platform: process.platform,
@@ -474,6 +473,8 @@ export async function buildConnector(
     heartbeatIntervalMs: config.feed.heartbeatIntervalMilliseconds,
     onDiagnostic,
   });
+  const claudeReader = claudeTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask, process.env,
+    async (sessionId) => await claudeSessionStatus?.processStartedAt(sessionId));
   const geminiReader = geminiTranscriptReaderFromConfig(connectorConfig.transcript, homedir(), onDiagnostic, openMask);
   const sessionSettings = createSessionSettingsReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,

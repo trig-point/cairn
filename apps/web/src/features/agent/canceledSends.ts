@@ -2,8 +2,6 @@
  * The one place a canceled message comes back into the box. It writes into the draft Cancel was pressed
  * on, so the text reaches that agent even when another one is open by then.
  */
-import type { InputLineRows } from "@cairn/contract";
-
 import { CANCEL_NOTICES, fileOfPicture, type CancelReply, type CanceledSend, type SendStateStore } from "../send/index.ts";
 import type { ComposerDraft } from "./composerDrafts.ts";
 
@@ -51,26 +49,20 @@ function putBackWhenRecorded(draft: ComposerDraft, sends: readonly CanceledSend[
   });
 }
 
-/** A refusal that shows rows is about the input line; one without is about what else waits. */
-function noticeFor(reply: Exclude<CancelReply, Readonly<{ failed: string }>>): string {
-  if (reply.cancel === "refused" && reply.inputLine !== undefined) return "Input line has text";
-  return CANCEL_NOTICES[reply.cancel as keyof typeof CANCEL_NOTICES];
-}
+type Answer = Exclude<CancelReply, Readonly<{ failed: string }>>;
 
-/** An unread line is said together with the outcome, so neither notice replaces the other. */
-function sayOutcome(draft: ComposerDraft, reply: Exclude<CancelReply, Readonly<{ failed: string }>>): void {
-  const unread = reply.inputLine?.unread === true;
+/** The answer's line replaces what is shown, and the outcome and an unread line are said in one notice. */
+function takeAnswer(draft: ComposerDraft, { cancel, inputLine }: Answer): void {
+  const unread = inputLine.unread === true;
+  const hasText = inputLine.tooLong === true || (inputLine.rows?.length ?? 0) > 0;
+  const shown = hasText ? inputLine : undefined;
+  draft.inputLine = shown;
+  draft.box?.inputLine(shown);
   // A refusal over an unread line has no other reason to give.
-  const outcome = reply.cancel === "canceled" || (reply.cancel === "refused" && unread) ? undefined : noticeFor(reply);
+  const outcome = cancel === "canceled" || (cancel === "refused" && unread) ? undefined
+    : cancel === "refused" && hasText ? "Input line has text" : CANCEL_NOTICES[cancel];
   const notices = [outcome, unread ? "Input line not read" : undefined].filter((notice) => notice !== undefined);
   if (notices.length > 0) say(draft, notices.join(". "));
-  if (reply.inputLine !== undefined && !unread) showLine(draft, reply.inputLine);
-}
-
-/** Rows that stand in the input line go to the line's own notice. */
-function showLine(draft: ComposerDraft, line: InputLineRows): void {
-  draft.inputLine = line;
-  draft.box?.inputLine(line);
 }
 
 export function cancelSends({ draft, sends, route, store, request }: Readonly<{
@@ -93,7 +85,7 @@ export function cancelSends({ draft, sends, route, store, request }: Readonly<{
       return;
     }
     if (reply.cancel === "canceled") putBack(draft, sends, route);
-    sayOutcome(draft, reply);
+    takeAnswer(draft, reply);
     if (reply.cancel === "unknown" && store !== undefined) putBackWhenRecorded(draft, sends, route, store);
   });
 }

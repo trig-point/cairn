@@ -1070,7 +1070,7 @@ export function createLiveFleetSocketBridge(
     const cancelled = message.requestId === undefined ? undefined : pendingCancels.get(message.requestId);
     if (cancelled !== undefined) {
       if (message.type === "error") cancelled({ failed: message.message });
-      else cancelled(message.cancel === undefined ? UNCONFIRMED_CANCEL : { cancel: message.cancel, ...(message.inputLine === undefined ? {} : { inputLine: message.inputLine }) });
+      else cancelled(message.cancel === undefined || message.inputLine === undefined ? UNCONFIRMED_CANCEL : { cancel: message.cancel, inputLine: message.inputLine });
       return true;
     }
     const settle = message.requestId === undefined ? undefined : pendingLineClears.get(message.requestId);

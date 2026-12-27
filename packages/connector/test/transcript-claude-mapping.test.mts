@@ -44,6 +44,8 @@ type SessionOptions = Readonly<{
   fileSystem?: ClaudeFileSystem;
   recordPageLimit?: number;
   replyFrameBytes?: number;
+  /** No start: the session's process is not known. */
+  unknownStart?: true;
 }>;
 
 async function withSession(options: SessionOptions, run: (session: Session) => Promise<void>): Promise<void> {
@@ -59,6 +61,7 @@ async function withSession(options: SessionOptions, run: (session: Session) => P
     claudeHome,
     inlineClipBytes: options.inlineClipBytes ?? DEFAULT_INLINE_CLIP_BYTES,
     onDiagnostic: (line) => diagnostics.push(line),
+    ...(options.unknownStart === true ? {} : { processStartedAt: () => Promise.resolve(0) }),
     ...(options.maxSessions === undefined ? {} : { maxSessions: options.maxSessions }),
     ...(options.idleMilliseconds === undefined ? {} : { idleMilliseconds: options.idleMilliseconds }),
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -1033,5 +1036,13 @@ void test("a queue line still being written makes the queue unreadable rather th
     assert.equal(await reader.readQueue(SESSION_ID), undefined);
     await appendFile(sessionPath, 'nal"}\n');
     assert.equal((await reader.readQueue(SESSION_ID))?.waiting.length, 2);
+  });
+});
+
+void test("a session whose process start is not known offers no queue", async () => {
+  await withSession({ unknownStart: true }, async ({ reader, write }) => {
+    await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
+    assert.equal((await reader.read({ sessionId: SESSION_ID, limit: 10, signal, direction: "before" })).waiting, undefined);
   });
 });
