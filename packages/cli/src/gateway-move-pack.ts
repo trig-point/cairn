@@ -121,7 +121,7 @@ async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, file
     yield* dataFrames(bytes);
     yield* jsonFrame(FRAME.itemEnd, { sha256: sha256(bytes) });
   }
-  // A gateway that ran in between may have changed what was already sent, and so may the connector a file.
+  // A gateway running in between may have changed what was already sent, and the connector may have changed a file.
   await needStopped(inputs);
   if (JSON.stringify(fileSums(await readFiles(inputs))) !== JSON.stringify(manifest.files)) throw new PackProblem("A gateway file changed while it was packed.");
   yield* frame(FRAME.end, Buffer.from(sha256(listed)));
