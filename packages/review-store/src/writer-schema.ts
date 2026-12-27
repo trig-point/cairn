@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { ReviewHistoryError } from "./history-path.ts";
-import { historySchema, revision5Schema, verifySchema } from "./schema.ts";
+import { REVIEW_HISTORY_REVISION, historySchema, revision5Schema, verifySchema } from "./schema.ts";
 import type { HistoryTable } from "./types.ts";
 
 const roundForeignKeys = {
@@ -54,7 +54,7 @@ export function verifyWriterSchema(database: DatabaseSync, operation: "round" | 
       ],
     };
   const schemaObjects = operation === "round" ? roundObjects : operation === "legacy" ? legacyObjects : {};
-  const tables = verifySchema(database) === "5" ? revision5Schema : historySchema;
+  const tables = verifySchema(database) === REVIEW_HISTORY_REVISION ? revision5Schema : historySchema;
   const columns = database.prepare("SELECT name, [notnull] AS required, hidden FROM pragma_table_xinfo(?, 'main')");
   const keys = database.prepare(`SELECT id, seq, [table], [from], [to], on_update, on_delete, [match]
     FROM pragma_foreign_key_list(?, 'main') ORDER BY id, seq`);

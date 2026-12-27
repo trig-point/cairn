@@ -254,6 +254,7 @@ export function validateRound(round: ReviewRoundInput): string[] {
   problems.push(...census.problems);
   problems.push(...selectedRosterProblemsForRound(round, census.seatIds));
   problems.push(...expectedSeatProblems(round.expectedSeats, round.census.length));
+  if (round.neonVotes !== undefined && typeof round.neonVotes !== "boolean") problems.push("neonVotes must be a boolean");
   const findingIds = new Set<string>();
   for (const [index, finding] of round.findings.entries()) {
     const rawId: unknown = isObject(finding) ? finding.id : undefined;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { rollupGroup } from "../src/features/fleet/rollup.ts";
+import { laneLineParts } from "../src/features/fleet/railCardWords.ts";
 import { retainUnreachableAgents } from "../src/shared/fleet/pendingRows.ts";
 import type { AgentRow } from "../src/shared/fleet/model.ts";
 
@@ -55,18 +55,6 @@ void test("a retained parent stub reaches no rollup bucket beside a live lane", 
   const stub = retained.find((agent) => agent.id === "named-parent");
 
   assert.equal(stub?.liveness, "unknown");
-  // rollupGroup has no unknown bucket, so deepEqual asserts that the stub goes
-  // uncounted: laneCount drops it and every reading count stays on the lanes.
-  assert.deepEqual(rollupGroup(retained), {
-    laneCount: 2,
-    liveCount: 1,
-    idleCount: 0,
-    questionCount: 0,
-    blockedCount: 0,
-    pendingCount: 1,
-    startingCount: 0,
-    quietMaxSeconds: 12,
-    quietMaxCount: 1,
-    staleCount: 1,
-  });
+  // The stub is no lane: the total drops it and each count stays on the lanes.
+  assert.deepEqual(laneLineParts(retained).map((part) => part.text), ["2 lanes:", "1 stale", "1 idle"]);
 });

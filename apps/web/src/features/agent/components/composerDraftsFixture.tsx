@@ -6,6 +6,7 @@ import type { AgentRow, DepartedAgent, FleetSnapshot, MachineFeed } from "../../
 import { FleetSourceProvider, type FleetSource } from "../../../shared/fleet/source.ts";
 import type { LeaseState } from "../../lease/index.ts";
 import { SendStateStore } from "../../send/index.ts";
+import { Toaster } from "../../../shared/ui/index.ts";
 
 /**
  * The composer's drafts across agent switches and feed events, with the app's own draft releaser
@@ -202,6 +203,7 @@ function ComposerDraftsPage(): React.JSX.Element {
   return (
     <FleetSourceProvider source={source}>
       <ComposerDraftReleaser />
+      <Toaster />
       <div className="grid h-screen min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
         <nav className="flex flex-wrap gap-2 p-2">
           {snapshot.agents.map((agent) => (

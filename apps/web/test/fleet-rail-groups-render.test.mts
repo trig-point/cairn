@@ -119,7 +119,8 @@ const orchestrator = agent("orchestrator", "web-orch", { role: "orchestrator" })
 const linkedOrchestrator = { ...orchestrator, parentRef: { kind: "name", node: "mac", name: director.name } } as const;
 const lane = agent("lane", "web-lane", { parentRef: { kind: "name", node: "mac", name: orchestrator.name } });
 
-void test("the rail shows working lane counts only while the orchestrator is collapsed", ceiling, () => {
+// Test contract corrected because: CAI-7167 keeps the lane counts on an open card, and the card's word speaks only of itself.
+void test("a card counts its lanes open or closed, and its own word speaks only of itself", ceiling, () => {
   const rows: AgentRow[] = [
     { ...orchestrator, agentKind: "claude", livePermissionMode: "bypass" },
     { ...lane, assignment: "working" },
@@ -127,13 +128,13 @@ void test("the rail shows working lane counts only while the orchestrator is col
   const collapsed = render(rows, undefined, { expandedGroupIds: [] });
   const expanded = render(rows);
 
-  assert.match(collapsed, />1 lane working</u);
   assert.doesNotMatch(collapsed, /data-agent-name="web-lane"/u);
   assert.match(expanded, /data-agent-name="web-lane"/u);
-  assert.doesNotMatch(expanded, /1 lane working/u);
   for (const markup of [collapsed, expanded]) {
+    assert.match(markup, />1 live</u);
     assert.match(markup, /title="idle">idle</u);
-    assert.match(markup, /class="fleet-rail__bypass-mark">Bypass</u);
+    assert.match(markup, /class="fleet-rail__bypass-mark" data-drop="0">Bypass</u);
+    assert.doesNotMatch(markup, /lanes? working/u);
   }
 });
 
@@ -167,16 +168,21 @@ void test("the shared grouping default retains the flat director group", ceiling
 
 void test("a collapsed director shows nested question and stale alerts", ceiling, () => {
   const staleLane = { ...lane, feed: "dropped", assignment: "question", questionId: "open-question" } as const;
-  const markup = render([staleLane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
+  // Test contract corrected because: CAI-7167 counts a lane once, by its row word, so a stale lane is not also a question.
+  const asking = { ...lane, id: "term_asking", name: "asking-lane", assignment: "question", questionId: "live-question" } as const;
+  const markup = render([staleLane, asking, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
   assert.match(markup, />1 question</u);
   assert.match(markup, />1 stale</u);
-  assert.match(markup, />frozen</u);
+  // Test contract corrected because: CAI-7167 removes the frozen tag; the stale count says it.
+  assert.doesNotMatch(markup, />frozen</u);
   assert.doesNotMatch(markup, /data-agent-name="web-lane"/u);
+  const blocked = render([{ ...linkedOrchestrator, assignment: "blocked" }, director], undefined, { expandedGroupIds: [] });
+  assert.match(blocked, />1 blocked</u);
 });
 
 void test("a collapsed director counts a lane two levels down once", ceiling, () => {
   const markup = render([lane, linkedOrchestrator, director], undefined, { expandedGroupIds: [] });
-  assert.match(markup, />2 lanes</u);
+  assert.match(markup, />1 lane:</u);
 });
 
 let browser: Browser;
@@ -198,6 +204,7 @@ interface RailHarness {
   readonly RailGroupsStore: typeof import("../src/features/fleet/state/railGroupsStore.ts").RailGroupsStore;
   readonly RailGroupsContext: { readonly Provider: unknown };
   readonly RailWithGroups: unknown;
+  readonly FleetRail: unknown;
   readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
   readonly createRoot: (container: HTMLElement) => { readonly render: (children: unknown) => void };
 }
@@ -216,13 +223,13 @@ const orderedRows = [
 const storedGroup = { id: "g", name: "example", memberIds: [first, away, second, last], expanded: true };
 
 /** The rail with one named group, on a host the test answers by hand. */
-async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGroupsSnapshotMessage["groups"] = [storedGroup], rows: readonly AgentRow[] = orderedRows): Promise<Page> {
+async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGroupsSnapshotMessage["groups"] = [storedGroup], rows: readonly AgentRow[] = orderedRows, railWidth?: number): Promise<Page> {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, ...context })).newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const origin = sharedWebTestServerUrl();
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`);
-  await page.evaluate(async ({ origin, rows, machineFeeds, groups }) => {
+  await page.evaluate(async ({ origin, rows, machineFeeds, groups, railWidth }) => {
     const harness = await import(`${origin}/rail-groups-browser-harness.js`) as RailHarness;
     const { RailRowMenu } = await import(`${origin}/src/features/fleet/components/RailRowMenu.tsx`) as
       typeof import("../src/features/fleet/components/RailRowMenu.tsx");
@@ -234,9 +241,10 @@ async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGr
     );
     const root = harness.createRoot(document.getElementById("root")!);
     const show = (next: readonly AgentRow[]) => root.render(harness.createElement(harness.RailGroupsContext.Provider, { value: store },
-      harness.createElement(harness.RailWithGroups, {
+      harness.createElement(railWidth === undefined ? harness.RailWithGroups : harness.FleetRail, {
         rows: next,
         machineFeeds,
+        ...(railWidth === undefined ? {} : { railWidth }),
         renderRowShell: (row: AgentRow, rowElement: unknown, items: unknown) => row.name === "renaming"
           ? harness.createElement("div", { className: "fleet-rail__row" },
             harness.createElement("input", { defaultValue: row.name }))
@@ -247,7 +255,7 @@ async function openRail(context: BrowserContextOptions = {}, groups: FleetRailGr
     store.connect();
     store.receive({ type: "fleet.rail-groups.snapshot", requestId: sent[0]!.requestId, groups });
     show(rows);
-  }, { origin, rows, machineFeeds: feeds, groups });
+  }, { origin, rows, machineFeeds: feeds, groups, railWidth });
   await page.locator('[data-agent-name="scratch"]').waitFor();
   return page;
 }
@@ -275,7 +283,8 @@ void test("rail names align by depth and status sits below the name", ceiling, a
       assert.ok((await name("web-orch")).x > top);
       const laneStart = (await name("web-lane-one")).x;
       assert.equal((await name("web-lane-two")).x, laneStart);
-      assert.ok(laneStart > (await name("web-orch")).x);
+      // Test contract corrected because: CAI-7167 starts lane names in their orchestrator's name column.
+      assert.equal(laneStart, (await name("web-orch")).x);
       assert.equal((await name("unparented")).x, top);
       for (const agentName of ["standalone", "top-orch", "web-orch", "scratch"]) {
         const label = await name(agentName);
@@ -296,10 +305,12 @@ void test("rail chevron and menu are compact and take their own taps", ceiling, 
     const toggle = page.locator(".fleet-rail__group-toggle[aria-label$='web-orch']");
     const row = page.locator('[data-agent-name="web-orch"]');
     const menuButton = row.locator("..").getByRole("button", { name: "Row menu" });
-    for (const control of [toggle, menuButton]) {
-      const box = await control.boundingBox();
-      assert.deepEqual([box?.width, box?.height], [28, 28]);
-    }
+    const menuBox = await menuButton.boundingBox();
+    assert.deepEqual([menuBox?.width, menuBox?.height], [28, 28]);
+    // Test contract corrected because: CAI-7167 gives the chevron the whole height of its card.
+    const toggleBox = await toggle.boundingBox();
+    const cardHeight = (await row.boundingBox())?.height ?? 0;
+    assert.deepEqual([toggleBox?.width, toggleBox?.height], [28, cardHeight]);
     const expanded = await toggle.getAttribute("aria-expanded");
     await toggle.tap();
     await toggle.and(page.locator(`[aria-expanded="${expanded !== "true"}"]`)).waitFor();
@@ -323,7 +334,7 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
   try {
     const longName = "A long orchestrator name that exceeds the available rail width";
     const parentRef = { kind: "name", node: "mac", name: longName } as const;
-    const lanes = (["working", "question", "blocked"] as const).map((assignment) => agent(assignment, assignment, { assignment, parentRef }));
+    const lanes = (["working", "question", "blocked", "waiting", "waiting"] as const).map((assignment, index) => agent(`crowd-${index}`, `crowd-${index}`, { assignment, parentRef, ...(index === 4 ? { liveness: "pending" } : {}) }));
     await page.evaluate((rows) => window.railWire.show(rows), [
       ...orderedRows, agent("crowded", longName, { role: "orchestrator", quietSeconds: 720 }), ...lanes,
     ]);
@@ -332,11 +343,92 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
     const clipped = (selector: string) => row.locator(selector).evaluate((element) =>
       element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis");
     assert.equal(await clipped(".fleet-rail__row-name"), true);
-    assert.equal(await clipped(".fleet-rail__summary"), true);
-    assert.equal(await clipped(".fleet-rail__row-status"), false);
-    assert.match(await row.locator(".fleet-rail__summary").getAttribute("title") ?? "", /3 lanes/u);
+    // Test contract corrected because: CAI-7167 shortens the lane line by whole words; question and blocked stay.
+    const shown = await row.locator(".fleet-rail__line-part:not(.fleet-rail__hidden-text)").allTextContents();
+    assert.deepEqual(shown.slice(0, 2), ["1 question", "1 blocked"]);
+    assert.ok(!shown.includes("5 lanes:") && !shown.includes("1 starting"), shown.join(" | "));
+    assert.match(await row.locator(".fleet-rail__lane-line").getAttribute("title") ?? "", /5 lanes/u);
   } finally {
     await page.context().close();
+  }
+});
+
+/** What is meant to be read on a row's lines but reaches past its line and is clipped. The name may end in dots. */
+const clippedText = (page: Page) => page.locator(".fleet-rail__card-head, .fleet-rail__row-primary, .fleet-rail__row-meta").evaluateAll((lines) => lines.flatMap((line) => {
+  const edge = line.getBoundingClientRect();
+  const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  const clipped: string[] = [];
+  for (let node = texts.nextNode(); node !== null; node = texts.nextNode()) {
+    if (node.parentElement!.closest(".fleet-rail__hidden-text, .fleet-rail__row-name, .fleet-rail__card-dot, .fleet-rail__group-disclosure") !== null) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    if ([...range.getClientRects()].some((box) => box.width > 0 && (box.left < edge.left - 0.5 || box.right > edge.right + 0.5))) clipped.push(node.textContent!);
+  }
+  return clipped;
+}));
+
+/** The rail alone at one width and one text size of the settings page, every group open. */
+async function openSizedRail(width: number, zoom: number, rows: readonly AgentRow[]): Promise<Page> {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [], rows, width);
+  await page.addStyleTag({ content: `:root { --ui-zoom: ${zoom} } #root { width: ${width}px }` });
+  const closed = page.locator(".fleet-rail__group-toggle[aria-expanded=\"false\"]");
+  while (await closed.count() > 0) await closed.first().click();
+  // The new size reaches the lines through their observers, a frame later.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return page;
+}
+
+const under = (name: string) => ({ parentRef: { kind: "name", node: "mac", name } as const });
+const sizedRows = [
+  agent("boss", "boss", { role: "director", agentKind: "claude", livePermissionMode: "bypass" }),
+  agent("deep", "deep-orch", { role: "orchestrator", paidKey: "work", ...under("boss") }),
+  agent("asks", "asks", { assignment: "question", ...under("deep-orch") }),
+  agent("stuck", "stuck", { assignment: "blocked", ...under("deep-orch") }),
+  agent("reads", "reads", { assignment: "unknown", inputUnknownReason: "screen-pending", ...under("deep-orch") }),
+  agent("unread", "release-orchestrator", { role: "orchestrator", agentKind: "claude", livePermissionMode: "bypass", assignment: "unknown", inputUnknownReason: "not-observed" }),
+  agent("busy", "busy", { assignment: "working", quietSeconds: 20, ...under("release-orchestrator") }),
+  // openRail waits for this row.
+  agent("term_e", "scratch"),
+];
+
+void test("at the narrowest rail and large text, what needs the operator is all on screen", ceiling, async () => {
+  const page = await openSizedRail(180, 1.5, sizedRows);
+  try {
+    assert.equal(await page.locator("aside.fleet-rail").getAttribute("data-rail-band"), "narrow");
+    const card = page.locator('[data-agent-id="deep"]');
+    assert.deepEqual(await clippedText(page), []);
+    for (const part of ["paid", "question", "blocked", "checking the screen"]) {
+      assert.equal(await card.locator(`[data-part="${part}"]:not(.fleet-rail__hidden-text)`).count(), 1, part);
+    }
+    assert.equal(await page.locator('[data-agent-id="boss"] .quieter.fleet-rail__hidden-text').textContent(), "Director", "the role gives way first");
+    // A screen reader hears the name before the dot's word, and why a screen is unread.
+    const unread = page.locator('[data-agent-id="unread"]');
+    assert.ok((await unread.locator(".fleet-rail__card-head").textContent())!.startsWith("release-orchestrator"), "the name is read first");
+    for (const [row, mark] of [[unread, ".fleet-rail__card-dot"], [page.locator('[data-agent-id="reads"]'), ".state"]] as const) {
+      const reason = (await row.locator(mark).getAttribute("title"))!;
+      assert.ok((await row.textContent())!.includes(reason), reason);
+    }
+    // What the line has no room for, or says only in a hover, is in the button's name.
+    assert.match(await page.locator('[data-agent-id="boss"]').textContent() ?? "", /Bypass/u);
+    assert.match(await card.textContent() ?? "", /Paid key: work[^]*3 lanes:/u);
+  } finally {
+    await page.context().close();
+  }
+});
+
+void test("on a card's first line the word gives way to a dot before the name is cut", ceiling, async () => {
+  for (const zoom of [1, 1.5]) {
+    const page = await openSizedRail(300, zoom, sizedRows);
+    try {
+      const card = page.locator('[data-agent-id="unread"]');
+      assert.deepEqual(await clippedText(page), [], `text size ${zoom}`);
+      assert.ok((await card.locator(".fleet-rail__row-name").boundingBox())!.width > 40, "the name keeps a readable part");
+      assert.equal(await card.locator(".fleet-rail__card-head .state.fleet-rail__hidden-text").count(), 1);
+      assert.ok(await card.locator(".fleet-rail__card-dot").isVisible());
+      if (zoom === 1) assert.ok(!await page.locator('[data-agent-id="deep"] .fleet-rail__card-dot').isVisible(), "no dot beside a word with room");
+    } finally {
+      await page.context().close();
+    }
   }
 });
 
@@ -366,9 +458,10 @@ void test("long rail notes spare the status and clipped group names have a title
   try {
     const row = page.locator('[data-agent-name="scratch"]');
     const status = row.locator(".fleet-rail__row-status");
-    const note = row.locator("[data-shared-conversation]");
+    // Test contract corrected because: CAI-7167 shortens the shared-conversation note to "shared", with the names in the hover.
+    const note = row.locator('[data-part="shared"]');
     assert.ok(await status.evaluate((element) => element.clientWidth > 0 && element.clientWidth >= element.scrollWidth));
-    assert.ok(await note.evaluate((element) => element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis"));
+    assert.ok(await note.evaluate((element) => element.scrollWidth <= element.clientWidth));
     const tooltip = await row.locator(".fleet-rail__row-meta").getAttribute("title");
     assert.ok(tooltip?.includes("idle") && tooltip.includes(otherName));
     const group = page.locator("[data-rail-group-header] .fleet-rail__row-name");

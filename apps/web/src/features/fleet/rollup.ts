@@ -5,21 +5,6 @@ import { statusWord, type StatusWord } from "../../shared/fleet/statusWord.ts";
 import { displayedLiveness } from "./startingAge.ts";
 import type { AgentGroup, AgentRow } from "./types.js";
 
-export interface GroupRollup {
-  laneCount: number;
-  liveCount: number;
-  idleCount: number;
-  questionCount: number;
-  blockedCount: number;
-  pendingCount: number;
-  startingCount: number;
-  quietMaxSeconds: number | null;
-  quietMaxCount: number;
-  staleCount: number;
-}
-
-type LaneRollup = Omit<GroupRollup, "laneCount">;
-
 export function fleetGroupExpansionId(group: AgentGroup): string {
   return group.id;
 }
@@ -78,107 +63,6 @@ function parentStub(parentRef: FleetParentRef, child: AgentRow): AgentRow {
     isParentStub: true,
     // The connector proves a parent absent only by its Cairn agent ID; a terminal id proves nothing (CAI-2036).
     ...(parentRef.kind === "id" && CAIRN_AGENT_ID_PATTERN.test(parentRef.id) ? { isOrphanedParent: true } : {}),
-  };
-}
-
-export function rollupGroup(lanes: AgentRow[]): GroupRollup {
-  const visibleLanes = lanes.filter((lane) => lane.isParentStub !== true && lane.role !== "director");
-  const totals: LaneRollup = {
-    liveCount: 0,
-    idleCount: 0,
-    questionCount: 0,
-    blockedCount: 0,
-    pendingCount: 0,
-    startingCount: 0,
-    quietMaxSeconds: null,
-    quietMaxCount: 0,
-    staleCount: 0,
-  };
-
-  for (const lane of visibleLanes) {
-    const laneRollup = rollupLane(lane);
-    totals.liveCount += laneRollup.liveCount;
-    totals.idleCount += laneRollup.idleCount;
-    totals.questionCount += laneRollup.questionCount;
-    totals.blockedCount += laneRollup.blockedCount;
-    totals.pendingCount += laneRollup.pendingCount;
-    totals.startingCount += laneRollup.startingCount;
-    totals.staleCount += laneRollup.staleCount;
-    if (laneRollup.quietMaxSeconds !== null) {
-      if (totals.quietMaxSeconds === null || laneRollup.quietMaxSeconds > totals.quietMaxSeconds) {
-        totals.quietMaxSeconds = laneRollup.quietMaxSeconds;
-        totals.quietMaxCount = laneRollup.quietMaxCount;
-      } else if (laneRollup.quietMaxSeconds === totals.quietMaxSeconds) {
-        totals.quietMaxCount += laneRollup.quietMaxCount;
-      }
-    }
-  }
-
-  return {
-    laneCount: visibleLanes.length,
-    ...totals,
-  };
-}
-
-function rollupLane(lane: AgentRow): LaneRollup {
-  let liveCount = 0;
-  let idleCount = 0;
-  let questionCount = 0;
-  let blockedCount = 0;
-  let pendingCount = 0;
-  let startingCount = 0;
-  let quietMaxSeconds: number | null = null;
-  let quietMaxCount = 0;
-  let staleCount = 0;
-  const liveness = displayedLiveness(lane);
-
-  // Assignment and liveness are independent readings, so both counts can include the same lane.
-  if (lane.assignment === "question") {
-    questionCount += 1;
-  }
-  if (lane.assignment === "blocked") {
-    blockedCount += 1;
-  }
-  if (liveness === "pending") {
-    pendingCount += 1;
-  }
-  if (liveness === "starting") {
-    startingCount += 1;
-  }
-  if (lane.feed !== "live") {
-    staleCount += 1;
-    return {
-      liveCount,
-      idleCount,
-      questionCount,
-      blockedCount,
-      pendingCount,
-      startingCount,
-      quietMaxSeconds,
-      quietMaxCount,
-      staleCount,
-    };
-  }
-  if (liveness === "live") {
-    liveCount += 1;
-  }
-  if (liveness === "idle") {
-    idleCount += 1;
-  }
-  if (lane.quietSeconds !== null) {
-    quietMaxSeconds = lane.quietSeconds;
-    quietMaxCount = 1;
-  }
-  return {
-    liveCount,
-    idleCount,
-    questionCount,
-    blockedCount,
-    pendingCount,
-    startingCount,
-    quietMaxSeconds,
-    quietMaxCount,
-    staleCount,
   };
 }
 

@@ -38,6 +38,7 @@
       "@cairn/contract/protocol": ["packages/contract/src/protocol.ts"],
       "@cairn/contract/review-panel": ["packages/contract/src/review-panel.ts"],
       "@cairn/contract/tracked-work-page/testing": ["packages/contract/src/tracked-work-page.testing.ts"],
+      "@cairn/contract/web-content-policy": ["packages/contract/src/web-content-policy.ts"],
       "@cairn/core": ["packages/core/src/index.ts"],
       "@cairn/corpus-core": ["packages/corpus-core/src/index.ts"],
       "@cairn/corpus-core/aidb-root": ["packages/corpus-core/src/aidb-root.ts"],

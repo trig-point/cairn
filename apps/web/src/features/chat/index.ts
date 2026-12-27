@@ -11,7 +11,7 @@ export {
   useChatTranscriptTransport,
 } from "./transport.ts";
 export { chatAvailability, fullOutputAvailability } from "./availability.ts";
-export { chatTranscriptCacheFor, chatTranscriptListing, resetChatTranscriptCaches } from "./transcriptCache.ts";
+export { chatTranscriptCacheFor, chatTranscriptListing, resetChatTranscriptCaches, type ChatTranscriptHold } from "./transcriptCache.ts";
 export { chatSentPrompts } from "./echo.ts";
 export { chatInputState } from "./liveStatus.ts";
 export {
