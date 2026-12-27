@@ -33,6 +33,7 @@ export class GatewayPause {
 
   /** Undefined while the gateways move. Held before the record is read, so a move opened meanwhile still sees it. */
   public async begin(name: string, longestMilliseconds: number): Promise<GatewayWrite | undefined> {
+    this.#dropEnded();
     const held = { name, until: this.#now() + longestMilliseconds, lost: false };
     this.#held.add(held);
     let paused = true;
@@ -45,13 +46,17 @@ export class GatewayPause {
     };
   }
 
-  public async state(): Promise<GatewayPauseState> {
-    if (!await this.#paused()) return { state: "none", waitingOn: [] };
+  #dropEnded(): void {
     const now = this.#now();
     for (const held of this.#held) if (held.lost && now >= held.until) this.#held.delete(held);
+  }
+
+  public async state(): Promise<GatewayPauseState> {
+    if (!await this.#paused()) return { state: "none", waitingOn: [] };
+    this.#dropEnded();
     const waiting = new Set([...this.#held].map(({ name }) => name));
     // A write sent before this sidecar started is in no memory here; only its deadline ends the doubt.
-    if (now - this.#startedAt < LONGEST_WRITE_MILLISECONDS) waiting.add("restart");
+    if (this.#now() - this.#startedAt < LONGEST_WRITE_MILLISECONDS) waiting.add("restart");
     return { state: waiting.size === 0 ? "reached" : "waiting", waitingOn: [...waiting] };
   }
 }
