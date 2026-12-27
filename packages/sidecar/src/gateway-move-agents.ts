@@ -31,12 +31,13 @@ function routeOf(snapshot: RawAgentSnapshot, routes: LaunchRoutes | undefined): 
 
 /**
  * Whether the last list proves a resting row. A status change remaps without the session file and run
- * stamps; a Gemini task strip is on a screen that isn't kept; a Claude's own "busy" outranks its screen.
+ * stamps; a Gemini task strip is on a screen that isn't kept; a Claude rests only on its own "idle".
  */
-function restProven({ snapshot, mappedFromList, mappedWithSessionStatus }: ListedAgent): boolean {
+function restProven({ snapshot, mappedFromList, mappedWithSessionStatus, screenMessage }: ListedAgent): boolean {
   const kind = agentKindForSnapshot(snapshot);
-  if (!mappedFromList || kind === "gemini") return false;
-  return kind !== "claude" || mappedWithSessionStatus && snapshot.claude_session_status !== "busy";
+  // A screen reading kept beside the row means only Herdr's word says it rests.
+  if (!mappedFromList || screenMessage !== undefined || kind === "gemini") return false;
+  return kind !== "claude" || mappedWithSessionStatus && snapshot.claude_session_status === "idle";
 }
 
 /** From the state Cairn itself shows: undefined is rest, and only proven rest; "unknown" is anything else it can't say. */

@@ -2711,6 +2711,25 @@ void test("CAI-7412: a pane that closes after a replaced connection's first part
   assert.deepEqual(named(whole.busy), ["staying"]);
 });
 
+void test("CAI-7412: a waiting that only Herdr's word gives isn't proven rest", async (context) => {
+  const world = await startWorld(context, undefined, { screenOf: () => "a screen nothing recognizes" });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  world.control.send(moveList([moveSnapshot("codex-unread-screen", "codex", "idle", { interactive_ready: true })]));
+  await shownWaiting(lane, ["codex-unread-screen"]);
+  const reply = await askMove(lane);
+  assert.ok(reply.kind === "busy");
+  assert.deepEqual(named(reply.notKnown), ["codex-unread-screen"]);
+});
+
+void test("CAI-7412: a ready Claude with no session reading is not known", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true });
+  const lane = await openLane(world);
+  world.control.send(moveList([moveSnapshot("claude-asking", "claude", "idle", { agent_session: null, interactive_ready: true })]));
+  const reply = await askUntil(lane, "busy", result => !result.machines.includes(LANE_NODE_ID) && !result.machines.includes("lane-host"));
+  assert.deepEqual(named(reply.notKnown), ["claude-asking"]);
+});
+
 void test("CAI-7412: a host that can't read who belongs to the fleet says so instead of listing", async (context) => {
   const releases: Array<() => void | Promise<void>> = [];
   context.after(async () => { for (const release of releases.reverse()) await release(); });

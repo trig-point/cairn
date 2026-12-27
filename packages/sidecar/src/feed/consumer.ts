@@ -342,7 +342,7 @@ type MachineState = {
   droppedEventCount: number;
 };
 
-export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "mappedFromList" | "mappedWithSessionStatus">;
+export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -843,8 +843,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   public listedAgents(nodeId: string): readonly ListedAgent[] | undefined {
     const machine = this.machines.get(nodeId);
     if (machine?.available !== true || !machine.rosterComplete || machine.replacement !== undefined) return undefined;
-    return Array.from(machine.agents.values(), ({ snapshot, message, mappedFromList, mappedWithSessionStatus }) =>
-      ({ snapshot, message, mappedFromList, mappedWithSessionStatus }));
+    return Array.from(machine.agents.values(), ({ snapshot, message, screenMessage, mappedFromList, mappedWithSessionStatus }) =>
+      ({ snapshot, message, screenMessage, mappedFromList, mappedWithSessionStatus }));
   }
 
   /** Startup asks read the screen-only rows of a complete roster. */
