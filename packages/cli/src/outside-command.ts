@@ -171,18 +171,28 @@ async function runAttempts<Value>(request: OutsideCommandRequest, operation: Com
 }
 
 function commandRedactor(argumentsList: readonly string[]): (text: string) => string {
-  const secrets: string[] = [];
+  const secrets = new Map<string, string>();
+  const cover = (secret: string | undefined) => { if (secret !== undefined && secret !== "") secrets.set(secret, "[redacted]"); };
   for (const [index, argument] of argumentsList.entries()) {
-    if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) {
-      const secret = argumentsList[index + 1];
-      if (secret !== undefined && secret !== "") secrets.push(secret);
+    // An `--env` value is covered whatever its name. Scripts follow `-e` too, so there only a plain name and "=" counts.
+    const flag = argumentsList[index - 1];
+    const given = argument.startsWith("--env=") ? argument.slice(6)
+      : flag === "--env" || flag === "-e" && /^[A-Za-z_]\w*=/u.test(argument) ? argument : "";
+    const at = given.indexOf("=");
+    const value = at < 0 ? "" : given.slice(at + 1);
+    if (value !== "") {
+      secrets.set(given, `${given.slice(0, at)}=[redacted]`);
+      // A shorter value alone would also blank ordinary numbers and words in the line.
+      if (value.length >= 4) cover(value);
     }
-    const assigned = argument.match(/(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*[=:](.+)$/iu)?.[1];
-    if (assigned !== undefined) secrets.push(assigned);
+    if (/^--?[\w-]*(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*$/iu.test(argument)) cover(argumentsList[index + 1]);
+    cover(argument.match(/(?:token|secret|password|credential|api[_-]?key|authorization)[\w-]*[=:](.+)$/iu)?.[1]);
   }
+  // Longest first, or a short value cuts a longer one and leaves its rest.
+  const ordered = [...secrets].sort(([left], [right]) => right.length - left.length);
   return (text) => {
     let safe = text;
-    for (const secret of secrets) safe = safe.replaceAll(secret, "[redacted]");
+    for (const [secret, shown] of ordered) safe = safe.replaceAll(secret, () => shown);
     return redactCommandText(safe);
   };
 }

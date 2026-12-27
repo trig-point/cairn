@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 
 /** Resolves only when this machine's running connector refuses management on a relay stream. */
@@ -9,6 +10,9 @@ export type DockerCommandResult = Readonly<{ exitCode: number; stdout: string; s
 export type DockerOutputMode = "capture" | "discard" | "inherit";
 export type DockerProgramRunner = (program: string, argumentsList: readonly string[], outputMode: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
 
+/** `result` settles after `output` is complete; on a failure `output` errors instead of ending. */
+export type DockerStream = Readonly<{ output: Readable; result: Promise<DockerCommandResult> }>;
+
 export type ModelGatewayDockerAdapter = Readonly<{
   commandPrefix?: string;
   unavailableReason?: string | undefined;
@@ -16,6 +20,8 @@ export type ModelGatewayDockerAdapter = Readonly<{
   run: (argumentsList: readonly string[], outputMode?: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
   /** An output callback replaces terminal output; `input` supplies the one line written to stdin before it closes. */
   runWithInput?: (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<DockerCommandResult>;
+  /** Binary output, with `input` as binary stdin. */
+  stream?: (argumentsList: readonly string[], input?: Readable, signal?: AbortSignal) => Promise<DockerStream>;
   /** `run` for work that must still reach Docker after the caller cancelled. */
   runCleanup?: ModelGatewayDockerAdapter["run"];
   /** Writes WSL's cached files to disk; undefined when Docker does not run in WSL. */

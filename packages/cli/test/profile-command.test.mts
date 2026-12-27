@@ -108,7 +108,7 @@ void test("imports workflow markdown as a private proposal and refuses an approv
   await writeFile(configPath, JSON.stringify({ corpusHome: join(home, "snapshot"), fetchIntervalMinutes: 5,
     freshnessWindowMinutes: 15, canonical: { host: shortHostname(), authoringRoot } }));
   const store = new AgentProfileStore({ authoringRoot, hostId: "fixture-host",
-    env: { AIDB_CORPUS_CONFIG: configPath, CAIRN_CORPUS_WRITE_LOCK_DB: join(home, "lock.db") } });
+    env: { HOME: home, AIDB_CORPUS_CONFIG: configPath, CAIRN_CORPUS_WRITE_LOCK_DB: join(home, "lock.db") } });
   const propose = (bytes: Buffer) => {
     const { base, files } = JSON.parse(bytes.toString("utf8")) as { base: AgentProfileHead; files: AgentProfileDraft["files"] };
     return store.submitProposal(base, { author: "fixture", files });
