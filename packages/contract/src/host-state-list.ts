@@ -37,6 +37,7 @@ export type HostStateEntry = Readonly<{
 }>;
 
 const installer = { goesBack: "Only setup and the update write it." };
+const followed = { goesBack: "Setup and a followed move write it; the next greeting corrects it." };
 const again = { goesBack: "The host writes it again." };
 const admission = { goesBack: "A new machine also gets a credential, which refuses." };
 const published = { goesBack: "Each installed release writes its own." };
@@ -79,7 +80,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-routes", root: "connector", path: "gateway-routes", kind: "folder", after: "stays" },
   { name: "paid-sessions", root: "connector", path: "paid-sessions", kind: "folder", after: "stays" },
   { name: "agent-profiles", root: "connector", path: "agent-profiles", kind: "folder", after: "stays" },
-  { name: "fleet-mode", root: "connector", path: "fleet-mode.json", kind: "file", after: installer },
+  { name: "fleet-mode", root: "connector", path: "fleet-mode.json", kind: "file", after: again },
   { name: "notifications", root: "notify", path: "notifications.db", kind: "sqlite", after: "stays" },
   { name: "review-places", root: "account", path: "review-admission/admission.sqlite", kind: "sqlite", after: tables, inPlace: true },
   { name: "review-history", root: "history", path: "", kind: "sqlite", after: tables, inPlace: true },
@@ -88,7 +89,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "herdr-config", root: "herdr", path: "config.toml", also: ["config.toml.cairn-member-restore.json"], kind: "file", after: "stays" },
   { name: "config", root: "config", path: "config.json", kind: "file", after: admission, keys: true },
   { name: "config-before-upgrade", root: "config", path: "config.json.pre-upgrade", kind: "file", after: installer, keys: true },
-  { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: installer },
+  { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: followed },
   { name: "tunnel-config", root: "config", path: "cloudflared.yml", kind: "file", after: installer },
   { name: "publisher-config", root: "publisher", path: "config.json", kind: "file", after: installer, keys: true },
   { name: "install-record", root: "state", path: "install-record.json", kind: "file", after: installer },
@@ -119,6 +120,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
   ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
   ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
+  ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
   ...leftAlone("Review runs go on during an update.", { state: ["review-runs"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
   ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
   ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
