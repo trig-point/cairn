@@ -294,6 +294,7 @@ export async function registerAgentIdentity(
       const refreshed = replaceLaunchFields(record, {
         ...launch, launchSettings: { ...earlier, ...(sameLaunch && paidKey !== undefined ? { paidKey } : {}),
           ...candidate.launchSettings },
+        ...(candidate.hiddenSkills === undefined && record.hiddenSkills !== undefined ? { hiddenSkills: record.hiddenSkills } : {}),
         ...(sameLaunch ? { launchId: observedLaunchId, launchProcess,
           ...(record.launchedAtMs === undefined ? {} : { launchedAtMs: record.launchedAtMs }) } : {}),
         ...(sameLaunch && record.githubRepoVerified ? { githubRepoVerified: true as const } : {}),
@@ -877,10 +878,15 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
 
 function storedHiddenSkills(value: unknown): readonly string[] | undefined | null {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || !value.every((skill) => typeof skill === "string" && skill.length > 0 && !/[\0\r\n'"]/u.test(skill))) {
+  const safe = (skill: unknown): skill is string => typeof skill === "string" && skill.length > 0
+    && !Array.from(skill).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 0x1f || code === 0x7f || character === "'" || character === '"';
+    });
+  if (!Array.isArray(value) || !value.every(safe)) {
     return null;
   }
-  return value as readonly string[];
+  return value;
 }
 
 /** Never dropped alone: a lost switch would leave its agent away with nothing said. */

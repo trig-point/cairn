@@ -7,7 +7,7 @@ import { GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_REFUSALS, sameManagedRoute, type Ag
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PAID_KEY_PREFIX, paidModel, SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRouteUnusableReason, type SupportedAgentKind } from "@cairn/contract";
-import { GEMINI_GATEWAY_SETTINGS, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { GEMINI_GATEWAY_SETTINGS, mergeClaudeExtraSettings, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { writeFileDurably } from "../durable-write.ts";
 import { geminiRefusal } from "../gemini-refusal.ts";
 import { PAID_KEY_SETTING, PAID_MARKER_SETTING, settingsPaid, type PaidPort } from "./paid-panes.ts";
@@ -332,7 +332,7 @@ export class GatewayLaunchRoute extends ClaudeSettingsFiles {
       this.gatewayOptions.onDiagnostic?.(`model gateway: no lane port (${errorReason(error)})`);
       return refuse("route-target-unreadable");
     }
-    const settings = { ...extraSettings, ...profileSettings, ...this.claudeSettings(ingress.port), ...paidFields };
+    const settings = { ...mergeClaudeExtraSettings(profileSettings, extraSettings), ...this.claudeSettings(ingress.port), ...paidFields };
     let name: string | undefined;
     try {
       name = this.writeSettingsFile(paneId, settings, (gone) => {

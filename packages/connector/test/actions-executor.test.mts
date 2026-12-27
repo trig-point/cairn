@@ -82,6 +82,7 @@ import { quote, runScript, withSharedPowerShell } from "@cairn/host-service";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { checkCodexHookTrust } from "../src/actions/codex-hook-trust.ts";
+import { claudeProfileLaunchSettings } from "../src/claude-profile-launch.ts";
 import { CODEX_HOOK_TRUST_BYPASS_FLAG } from "../src/actions/launch-flags.ts";
 import { codexConfigurationPath } from "../src/trust/codex-trust.ts";
 import { fakeThreadServers, standardReply } from "./support/fake-app-server.mts";
@@ -7064,6 +7065,10 @@ void test("pinned Claude resume for a lane includes skillOverrides in its verifi
   await until(() => replies(world.link).length === 2);
   assert.equal(replies(world.link)[1]?.outcome, "ok", JSON.stringify(replies(world.link)[1]));
   assert.deepEqual(observedOverrides, [{ "alpha-skill": "off" }]);
+  const builtSettings = claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }],
+    observedOverrides[0] as Record<string, "off">);
+  assert.deepEqual(builtSettings.skillOverrides, { "alpha-skill": "off" });
+  assert.equal(Object.hasOwn(claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command: "node hook.js" }]), "skillOverrides"), false);
 });
 
 const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");

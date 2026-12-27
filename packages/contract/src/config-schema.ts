@@ -745,7 +745,13 @@ export const configSchemaForHome = (home?: string) => zod
                   .string()
                   .trim()
                   .min(1)
-                  .refine((name) => !/[\0\r\n'"]/u.test(name), "Skill names cannot contain quotes or line breaks"),
+                  .refine(
+                    (name) => !Array.from(name).some((character) => {
+                      const code = character.charCodeAt(0);
+                      return code <= 0x1f || code === 0x7f || character === "'" || character === '"';
+                    }),
+                    "Skill names cannot contain quotes or control characters",
+                  ),
               )
               .default([]),
             keepInRepositories: zod.array(scheduledReviewRepositorySchema).default([]),

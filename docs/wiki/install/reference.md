@@ -142,14 +142,15 @@ neither flag keeps what the machine has.
 ## Lane hidden skills
 
 By default, every lane sees all skills installed on its machine. To hide selected skills from
-coding lanes on a machine, set `connector.laneHiddenSkills` in its config (empty by default):
+connector-started coding lanes on a machine, set `connector.laneHiddenSkills` in its config
+(empty by default; standalone `cairn lane direct start` runs keep the full list):
 
 - `skills`: list of skill names to hide for Claude Code and Codex `lane` sessions.
 - `keepInRepositories`: list of GitHub repositories (`owner/repo`) where those skills stay listed.
 
-A lane that starts outside a repository gets the short list. Resuming a lane keeps the list it
-started with, while orchestrators, directors, unknown-role sessions and Gemini lanes always keep
-the full list. Restart the connector after editing the config.
+A lane that starts outside a repository gets the short list. Resuming a recorded lane keeps the
+list it started with, while orchestrators, directors, unknown-role sessions and Gemini lanes always
+keep the full list. Restart the connector after editing the config.
 
 ## Admission from a macOS host
 

@@ -9,7 +9,7 @@ import { SUPPORTED_AGENT_KINDS, type LaunchRoute, type LaunchRoutes, type Suppor
 import type { CairnConfig } from "@cairn/contract/config";
 import type { DaemonFeedSource } from "@cairn/contract/fleet";
 import { systemClock, type RelayClock } from "@cairn/model-relay";
-import type { LaunchRouteOutcome } from "../actions/launch-flags.ts";
+import { mergeClaudeExtraSettings, type LaunchRouteOutcome } from "../actions/launch-flags.ts";
 import { HerdrRestoreGate } from "./herdr-restore-gate.ts";
 import type { LaunchRouteTable } from "../launch-routes.ts";
 import { describeRefusal } from "./bridge.ts";
@@ -432,7 +432,7 @@ export function launchArgsWith(
     return route;
   }
   // A lane never inherits the user's fullscreen renderer, which leaves Herdr no scrollback (CAI-5695).
-  return settingsFiles.launch(paneId, { ...extraSettings, ...profileSettings, tui: "default" }, profileSettings !== undefined);
+  return settingsFiles.launch(paneId, { ...mergeClaudeExtraSettings(profileSettings, extraSettings), tui: "default" }, profileSettings !== undefined);
 }
 
 async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId: string,
@@ -441,7 +441,7 @@ async function launchManagedStatic(table: LaunchRouteTable, kind: string, paneId
   const selected = kind === "claude" || kind === "codex" || kind === "muse" || kind === "gemini" ? table.managedSelection(kind) : undefined;
   if (selected === undefined) return { accepted: false, reason: "Launch route cannot be confirmed" };
   const settings = selected.settings === undefined ? undefined
-    : extraSettings === undefined ? selected.settings : { ...extraSettings, ...selected.settings };
+    : extraSettings === undefined ? selected.settings : mergeClaudeExtraSettings(selected.settings, extraSettings);
   const outcome = settings === undefined ? await legacyLaunch() : await files.launch(paneId, settings);
   return outcome.accepted ? { ...outcome, managedRoute: selected.route } : outcome;
 }

@@ -157,12 +157,40 @@ export function claudeSkillOverrideSettings(skills: readonly string[]): Readonly
   return { skillOverrides: Object.fromEntries(skills.map((skill) => [skill, "off" as const])) };
 }
 
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Applies lane `extraSettings` over route/profile base settings so hidden `skillOverrides` take
+ * precedence without replacing unrelated override entries on either object.
+ */
+export function mergeClaudeExtraSettings(
+  base: Readonly<Record<string, unknown>> | undefined,
+  extra: Readonly<Record<string, unknown>> | undefined,
+): Readonly<Record<string, unknown>> {
+  if (extra === undefined) return base ?? {};
+  if (base === undefined) return extra;
+  const merged = { ...base, ...extra };
+  if (isPlainRecord(base.skillOverrides) && isPlainRecord(extra.skillOverrides)) {
+    return { ...merged, skillOverrides: { ...base.skillOverrides, ...extra.skillOverrides } };
+  }
+  return merged;
+}
+
+function isSafeSkillName(skill: unknown): skill is string {
+  return typeof skill === "string" && skill.length > 0 && !Array.from(skill).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 0x1f || code === 0x7f || character === "'" || character === '"';
+  });
+}
+
 /**
  * Uses TOML single-quoted literal strings because Windows Codex launches pass through PowerShell 5.1,
  * which strips embedded double quotes from native arguments.
  */
 export function codexHiddenSkillFlags(skills: readonly string[]): readonly string[] {
-  const safe = skills.filter((skill) => skill.length > 0 && !/[\0\r\n'"]/u.test(skill));
+  const safe = skills.filter(isSafeSkillName);
   if (safe.length === 0) return [];
   return ["-c", `skills.config=[${safe.map((skill) => `{name='${skill}',enabled=false}`).join(",")}]`];
 }

@@ -345,3 +345,19 @@ void test("a switch that stopped after its start line was written can be cancell
   await saveAgentSwitch(path, { ...switchCandidate, switch: { ...wish, state: "stopped", reason: "start-unconfirmed", written: true, endSentAtMs: 5 } });
   assert.equal((await cancelAgentSwitch(path, "switch-1")).kind, "cancelled");
 });
+
+void test("registerAgentIdentity preserves hiddenSkills on refresh when candidate omits it", async (t) => {
+  const path = await scratchStore(t);
+  const initial: AgentIdentityRecord = {
+    ...claudeRecord(FIRST_ID, "session-1"),
+    launchTerminalId: "term-1",
+    launchId: "launch-1",
+    launchSettings: { permissionMode: "default", agentRole: "lane" },
+    hiddenSkills: ["alpha-skill"],
+  };
+  assert.deepEqual(await recordAgentIdentity(path, initial, []), { kind: "recorded" });
+  const { hiddenSkills: _omitted, ...candidate } = initial;
+  const refreshed = await registerAgentIdentity(path, candidate, [], "launch-1");
+  assert.deepEqual(refreshed.hiddenSkills, ["alpha-skill"]);
+  assert.deepEqual((await readAgentIdentities(path)), { kind: "ok", records: [refreshed] });
+});

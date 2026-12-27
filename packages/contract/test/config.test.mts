@@ -916,6 +916,7 @@ void test("connector.laneHiddenSkills parses optional defaults and rejects malfo
     { skills: ["bad'skill"] },
     { skills: ['bad"skill'] },
     { skills: ["bad\nskill"] },
+    { skills: ["bad\u0007skill"] },
     { keepInRepositories: ["example/repo.git"] },
     { keepInRepositories: ["not-a-slug"] },
     { skills: [], extra: true },

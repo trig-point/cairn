@@ -190,6 +190,15 @@ function memberGatewayFollower(connector: NonNullable<CairnConfig["connector"]>,
   });
 }
 
+export function claudeProfileLaunchSettings(
+  denyTools: readonly string[],
+  hooks: readonly { tool: string; command: string }[],
+  skillOverrides?: Readonly<Record<string, "off">>,
+): Readonly<Record<string, unknown>> {
+  const blocking = claudeBlockingSettings(denyTools, hooks);
+  return skillOverrides === undefined ? blocking : { ...blocking, skillOverrides };
+}
+
 export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<StartClaude> {
   if (target.permissionMode !== "default" && target.permissionMode !== "bypass") {
     throw new Error("Claude permission mode is unqualified.");
@@ -222,7 +231,7 @@ export async function prepareClaudeProfileLaunch(target: LaunchTarget): Promise<
   const command = hookCommand(node.path, pin.dispatcherPath, descriptor.path, descriptor.digest, descriptor.handler, "WebFetch");
   const sessionId = resume?.sessionId ?? randomUUID();
   const blocking = claudeBlockingSettings(["WebFetch"], [{ tool: "WebFetch", command }]);
-  const settings = target.skillOverrides === undefined ? blocking : { ...blocking, skillOverrides: target.skillOverrides };
+  const settings = claudeProfileLaunchSettings(["WebFetch"], [{ tool: "WebFetch", command }], target.skillOverrides);
   const route = await target.route(target.paneId ?? sessionId, settings);
   if (!route.accepted) throw new Error(route.reason);
   try {

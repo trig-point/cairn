@@ -2184,13 +2184,17 @@ void test("launchArgsWith passes lane skillOverrides on gateway, paid, own-login
   assert.ok(ownOutcome.accepted && ownOutcome.verifySettings === undefined);
   assert.deepEqual(JSON.parse(readFileSync(ownOutcome.flags[1]!, "utf8")), { ...extraSettings, tui: "default" });
 
-  writeFileSync(paths.settingsPath, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" } }));
+  writeFileSync(paths.settingsPath, JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    skillOverrides: { "alpha-skill": "default", "other-skill": "off" },
+  }));
   const staticTable = new LaunchRouteTable({ claude: { label: "Static route", settingsFile: paths.settingsPath } });
   const managedStatic = await launchArgsBilling(null, staticTable, undefined, "claude", "w1:p4", 1000, paths.files, paths.root,
     undefined, undefined, undefined, true, undefined, extraSettings);
   assert.ok(managedStatic.accepted && managedStatic.managedRoute?.label === "Static route");
   assert.deepEqual(JSON.parse(readFileSync(managedStatic.flags[1]!, "utf8")), {
-    ...extraSettings, env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:43111" },
+    skillOverrides: { "alpha-skill": "off", "beta-skill": "off", "other-skill": "off" },
   });
 
   const diagnostics: string[] = [];
