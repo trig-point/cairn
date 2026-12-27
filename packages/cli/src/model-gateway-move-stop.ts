@@ -99,10 +99,8 @@ async function judgeStop(run: StopRun, held: readonly HeldGateway[]): Promise<St
   const ended = await readHeld(run, held);
   const judged = ended.map(asItRuns);
   const problems = ended.flatMap(({ entry, state, startedAt }, index) => {
-    if (isUp(state)) {
-      if (entry.stopping !== undefined && entry.stopping !== startedAt) return [`${state.name} was started during the stop.`];
-      return [`${state.name} is still ${entry.server === undefined ? "running" : "closing"}.`];
-    }
+    if (entry.stopping !== undefined && entry.stopping !== startedAt) return [`${state.name} was started during the stop.`];
+    if (isUp(state)) return [`${state.name} is still ${entry.server === undefined ? "running" : "closing"}.`];
     return entry.server === undefined || judged[index]!.wasDown !== undefined ? [] : problemOf({ server: { ...entry.server, state }, state });
   });
   if (run.signals.count > 0) problems.push("Interrupted.");

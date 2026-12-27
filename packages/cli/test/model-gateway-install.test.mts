@@ -6076,9 +6076,11 @@ void test("a move stop blocks and stops every gateway, releases twice, stops aga
   const { adapter, run } = gateway;
   let saved: readonly HeldGateway[] = [];
   let changesAtSave = -1;
-  const save = (held: readonly HeldGateway[]) => { saved = held; if (changesAtSave < 0) changesAtSave = adapter.calls.filter((call) => isChange(call.argumentsList)).length; return Promise.resolve(); };
+  const stopsAtSave: (readonly [number, boolean])[] = [];
+  const save = (held: readonly HeldGateway[]) => { saved = held; stopsAtSave.push([gatewayStops(gateway).length, held.every((entry) => entry.stopping !== undefined)]); if (changesAtSave < 0) changesAtSave = adapter.calls.filter((call) => isChange(call.argumentsList)).length; return Promise.resolve(); };
   assert.deepEqual((await stopGatewaysForMove(run(), save)).problems, []);
   assert.equal(changesAtSave, 0);
+  assert.deepEqual(stopsAtSave, [[0, false], [0, true]]);
   assert.deepEqual(saved.map((entry) => entry.stopping), ["first", "first", "first"]);
   assert.deepEqual(containerStates(gateway), HELD);
   assert.deepEqual(gatewayStops(gateway).map((stop) => stop.length), [3]);
@@ -6298,4 +6300,16 @@ void test("a move stop refuses when Docker keeps a restart policy", async (t) =>
   gateway.adapter.restartUpdateResults.set(gateway.codex.containerId, { exitCode: 0, stdout: "" });
   await assert.rejects(stopGatewaysForMove(gateway.run(), unsaved), { message: "Docker could not block codex-lb." });
   assert.equal(gatewayStops(gateway).length, 0);
+});
+
+void test("a gateway that ran again and ended during a move stop is named as started", async (t) => {
+  const gateway = await moveGateway(t);
+  const run = gateway.adapter.run.bind(gateway.adapter);
+  gateway.adapter.run = async (argumentsList, mode) => {
+    const result = await run(argumentsList, mode);
+    if (argumentsList[1] === "stop") gateway.codex.startedAt = "later";
+    return result;
+  };
+  const { problems } = await stopGatewaysForMove(gateway.run(), unsaved);
+  assert.deepEqual(problems, ["codex-lb-moving was started during the stop."]);
 });
