@@ -339,16 +339,17 @@ export class SenderIdentityStore {
     return written;
   }
 
-  /** Removes only the director's rows. False when there was none to remove and the operator's choice stands. */
-  public clearDirectorRole(refs: readonly AgentRoleRef[]): boolean {
+  /** Removes only the director's rows, and says what it found when there was none. */
+  public clearDirectorRole(refs: readonly AgentRoleRef[]): "cleared" | "none" | "operator-set" {
     const db = this.#store();
-    let done = true;
+    let found: "cleared" | "none" | "operator-set" = "none";
     inTransaction(db, () => {
       const writers = refs.map(ref => this.#roleWriter(ref));
-      done = writers.includes("director") || !writers.includes("operator");
+      if (writers.includes("director")) found = "cleared";
+      else if (writers.includes("operator")) found = "operator-set";
       for (const ref of refs) this.#dropDirectorRole(ref);
     });
-    return done;
+    return found;
   }
 
   /** Records that the director started an agent, under the Cairn ID the start recorded. */

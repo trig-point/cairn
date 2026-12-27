@@ -58,6 +58,7 @@ void test("the named director gives an agent the role Orchestrator and takes it 
   assert.deepEqual(rows(), [["cairn-a-lane", "orchestrator", "maple"]]);
   assert.equal(identities.roleForRef(cairn("a-lane"), { explicitOnly: true }), "orchestrator", "the director inbox reads this");
   assert.equal(await send("maple", "clear", "a-lane"), "done");
+  assert.equal(await send("maple", "clear", "a-lane"), "done: no role to take back");
   assert.deepEqual([rows(), published()], [[], 2]);
 });
 
@@ -106,6 +107,25 @@ void test("a store from before opens with its roles as the operator's", { timeou
       .run(`${NODE}::cairn:cairn-a-lane`, JSON.stringify(cairn("a-lane")));
     db.close();
   });
+  assert.deepEqual(rows(), [["cairn-a-lane", "lane", "operator"]]);
+  assert.equal(await send("maple", "set", "a-lane"), "refused: the operator set this role");
+});
+
+void test("the director cannot set a role while the agent's ID is unconfirmed", { timeout }, async context => {
+  const { identities, roster, send, rows } = await host(context);
+  identities.setRole(cairn("a-lane"), "lane");
+  const { nodeId, message } = agent("a-lane");
+  roster[1] = { nodeId, message: { ...message, sessionId: "session-new", cairnAgentIdStatus: "unproven" } };
+  assert.equal(await send("maple", "set", "a-lane"), "refused: the agent's ID is not confirmed yet, try again");
+  assert.deepEqual(rows(), [["cairn-a-lane", "lane", "operator"]]);
+});
+
+void test("a later write that keeps set_by ends the director's mark", { timeout }, async context => {
+  const { send, rows, path } = await host(context);
+  assert.equal(await send("maple", "set", "a-lane"), "done");
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE agent_roles SET role = 'lane', updated_at = '2030-01-01T00:00:00.000Z'");
+  db.close();
   assert.deepEqual(rows(), [["cairn-a-lane", "lane", "operator"]]);
   assert.equal(await send("maple", "set", "a-lane"), "refused: the operator set this role");
 });

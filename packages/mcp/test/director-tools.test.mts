@@ -52,8 +52,8 @@ const LANE = {type: "agent.state", nodeId: "member", agentId: "agent-one", occur
 	paneId: "w1:p2", parentAgentId: null, questionId: null, state: "waiting", agentKind: "claude"};
 /** The agent list, the reply that ends it, and then the command's lease notice ahead of its answer. */
 const LEASE_NOTICE = {type: "lease.released", nodeId: "member", sessionId: "session-one", epoch: 1, reason: "released"};
-const commandPlane = (answer: Record<string, unknown>) => (frame: Record<string, unknown>) =>
-	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [LEASE_NOTICE, {type: "agent.command.result", ...answer}];
+const commandPlane = (answer: Record<string, unknown>, notices: Record<string, unknown>[] = [LEASE_NOTICE]) => (frame: Record<string, unknown>) =>
+	frame.type === "agent.feed.subscribe" ? LANE : frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : [...notices, {type: "agent.command.result", ...answer}];
 const restarts = (...machines: Record<string, unknown>[]) => ({type: ["agent", "restarts", "result"].join("."), machines});
 const startups = (value: Record<string, unknown>) => ({type: "director.startup-asks.result", result: value});
 const ready = (name?: string) => ({name: "tracked_work_ready_read", arguments: name === undefined ? {} : {name}});
@@ -710,8 +710,8 @@ void test("agent_command behind a Mac host's shared process names the CLI comman
 });
 
 void test("director_role_set sends the caller's pane for the named agent, and a Mac host's shared process names the CLI command", async context => {
-	const sidecar = await host(context, frame => frame.type === "agent.feed.subscribe" ? LANE
-		: frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "none"} : {type: "director.role.result", outcome: "done"});
+	// A role request takes no lease, so no lease notice comes ahead of its answer.
+	const sidecar = await host(context, commandPlane({type: ["director", "role", "result"].join("."), outcome: "done"}, []));
 	const request = {name: "director_role_set", arguments: {agent: "lane-one", action: "set"}};
 	const {call} = await machine(context, sidecar.port);
 	assert.deepEqual(await call(request), {text: "Orchestrator set. Its rights change now; its MCP tools only after a new start.", isError: false});

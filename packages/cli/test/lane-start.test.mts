@@ -217,6 +217,12 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.partialDeepStrictEqual(requests.at(-1), { orchestrator: true, senderPane: "w1:p7" });
       assert.deepEqual(warnings, ["cairn: started, role not set"]);
       requests.pop();
+      warnings.length = 0;
+      hooks.reply = { relay: 1, outcome: "delivery-unconfirmed", nodeId: "member", paneId: "w1:p2" };
+      assert.equal(await runLaneStartCommand([...args, "--standalone", "--orchestrator"], inPane), 1);
+      hooks.reply = usual;
+      assert.equal(warnings[0], "cairn: role not confirmed; run cairn director role set worker --machine member");
+      requests.pop();
       warnings.length = output.length = 0;
     });
     for (const facts of [{}, { nodeId: "member" }, { nodeId: "member", paneId: "w1:p2", code: "spawn-failed", message: "The shell on member took too long to start." }]) {
@@ -593,6 +599,28 @@ void test("a ticketed --orchestrator start names the director's pane on the offe
     const inPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" } };
     assert.equal(await runLaneStartCommand([...args.map(value => value === "worker" ? "new-crew" : value), "--managed", "--ticket", "CAI-4200", "--standalone", "--orchestrator"], inPane), 0);
     assert.deepEqual(requests.slice(before).map(request => [request.orchestrator, request.senderPane]), [[true, "w1:p7"], [true, "w1:p7"]]);
+  } finally { Object.assign(hooks, { onRelay, fenceSettled }); }
+}));
+
+void test("an --orchestrator start sends nothing more once its pane cannot be proven", () => withSharedPowerShell(async () => {
+  const { requests, hooks, facts, lastPlacement, placementOffer, args, environment, options, warnings } = managedStarts();
+  const { onRelay, fenceSettled } = hooks;
+  hooks.fenceSettled = true;
+  const before = requests.length;
+  hooks.onRelay = () => {
+    const { placement } = lastPlacement();
+    hooks.reply = placement.confirmation === undefined
+      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
+      : { ...facts, outcome: "started" };
+  };
+  try {
+    let checks = 0;
+    const movedPane = { ...options, environment: { ...environment, HERDR_PANE_ID: "w1:p7" },
+      checkPane: () => Promise.resolve(checks++ === 0 ? undefined : { refusal: "not-in-pane" as const }) };
+    assert.equal(await runLaneStartCommand([...args.map(value => value === "worker" ? "moved-crew" : value),
+      "--managed", "--ticket", "CAI-4200", "--standalone", "--orchestrator"], movedPane), 1);
+    assert.deepEqual([requests.length - before, warnings.at(-1)],
+      [1, `cairn: --orchestrator needs the director's own pane: ${CALLER_PANE_REFUSALS["not-in-pane"]}`]);
   } finally { Object.assign(hooks, { onRelay, fenceSettled }); }
 }));
 

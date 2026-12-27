@@ -5,7 +5,7 @@
 import {randomUUID} from "node:crypto";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
-import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorRoleToolInputSchema, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
+import {AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_COMMANDS, AGENT_RESTARTS_REQUEST_MILLISECONDS, agentCommandToolInputSchema, agentRestartsRequestSchema, askMayStart, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, MAX_USAGE_REPLY_BYTES, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, mayStartNotRead, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsResultSchema, trackedWorkDirectorRequestSchema, trackedWorkMayStartGetSchema, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type MayStartAnswer, type ProviderEndpointChange, type ProviderEndpointsWrite, type ServerMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage} from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
 import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, readFleetRoster} from "@cairn/contract/fleet";
@@ -230,8 +230,9 @@ function roleAnswer(reply: ServerMessage, action: "set" | "clear") {
 	}
 	if (reply.type !== "director.role.result") return failure("invalid-reply");
 	if (reply.outcome === "refused") return {...line(`refused: ${reply.reason ?? "no reason given"}`), isError: true as const};
-	// A running agent keeps the tools it started with.
-	return line(`${action === "set" ? "Orchestrator set." : "Your role was taken back."} Its rights change now; its MCP tools only after a new start.`);
+	// The host gives a reason with "done" only when a clear found nothing of the director's.
+	if (action === "clear" && reply.reason !== undefined) return line("No role to take back.");
+	return line(`${action === "set" ? "Orchestrator set." : "Your role was taken back."} ${ROLE_TOOLS_NOTE}`);
 }
 
 async function setRole(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorRoleToolInputSchema.parse>) {

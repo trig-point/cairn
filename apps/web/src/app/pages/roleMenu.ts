@@ -2,6 +2,7 @@ import { createElement, useCallback, useContext, useState, useSyncExternalStore 
 
 import { PROMPT_SENDER_ROLE_LABELS } from "@cairn/chat-view/sender";
 import type { RailRowSubmenu } from "../../features/fleet/index.ts";
+import { formatEastern } from "../../shared/easternTime.ts";
 import { AgentRolesContext, agentRoleRefs, storedRoleEntry, type AgentRoleEntry, type AgentRoleRef, type AgentRolesView, type StoredAgentRole } from "../../shared/fleet/agent-roles.ts";
 import { markedRole } from "../../shared/fleet/roleMarks.ts";
 import { RoleSymbol } from "../../shared/ui/RoleMark.tsx";
@@ -11,11 +12,9 @@ const ROLE_CHOICES: readonly (readonly [string, StoredAgentRole | null])[] = [
   ...(["director", "orchestrator", "lane"] as const).map((role) => [PROMPT_SENDER_ROLE_LABELS[role], role] as const),
   ["Use name", null],
 ];
-const SET_AT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
-
 function setByLine({ setByDirector, updatedAt }: AgentRoleEntry): string {
   const by = setByDirector === undefined ? "you" : `director ${setByDirector.name ?? ""}`.trim();
-  return `Set by ${by}, ${SET_AT.format(new Date(updatedAt))}`;
+  return `Set by ${by}, ${formatEastern(updatedAt)}`;
 }
 
 function roleChoiceSymbol(role: StoredAgentRole | null): React.ReactNode {

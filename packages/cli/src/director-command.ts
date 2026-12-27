@@ -92,15 +92,19 @@ async function parseOperation(args: readonly string[]): Promise<Operation> {
   throw new DirectorError("invalid", "See cairn director --help");
 }
 
+function hostRefused(error: unknown): boolean {
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  return (cause !== undefined && "status" in cause && [401, 403].includes(cause.status))
+    || (error instanceof Error && error.message.startsWith("plane refused the hello"));
+}
+
 async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, signal: AbortSignal): Promise<Exclude<Result, { kind: "error" }>> {
   const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 4 * 1024 * 1024).catch(() => {
     signal.throwIfAborted();
     throw new DirectorError("not-configured", "Could not load the Cairn connection");
   });
   const connection = await openPlaneConnection(endpoint, signal).catch((error: unknown) => {
-    const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
-    if ((cause && "status" in cause && [401, 403].includes(cause.status))
-        || (error instanceof Error && error.message.startsWith("plane refused the hello"))) {
+    if (hostRefused(error)) {
       throw new DirectorError("refused", "The host refused the connection");
     }
     throw error;
@@ -153,13 +157,22 @@ async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo)
 }
 
 async function runRole(args: readonly string[], io: DirectorIo): Promise<number> {
-  const [{ runDirectorRoleCommand }, { connectLanePlane }] = await Promise.all([import("./director-role-command.ts"), import("./lane-set-parent.ts")]);
+  const [{ runDirectorRoleCommand, RoleConnectError }, { connectLanePlane, LANE_PLANE_SOURCES }] = await Promise.all([
+    import("./director-role-command.ts"), import("./lane-set-parent.ts")]);
+  const notConfigured = (cause: unknown): never => { throw new RoleConnectError(EXIT["not-configured"], "Could not load the Cairn connection", { cause }); };
+  const sources = { ...LANE_PLANE_SOURCES,
+    readNodeId: (environment: NodeJS.ProcessEnv) => LANE_PLANE_SOURCES.readNodeId(environment).catch(notConfigured),
+    loadEndpoint: (environment: NodeJS.ProcessEnv, signal: AbortSignal) => LANE_PLANE_SOURCES.loadEndpoint(environment, signal).catch(notConfigured),
+    open: (...args: Parameters<typeof LANE_PLANE_SOURCES.open>) => LANE_PLANE_SOURCES.open(...args).catch((error: unknown) => {
+      if (!hostRefused(error)) throw error;
+      throw new RoleConnectError(EXIT.refused, "The host refused the connection", { cause: error });
+    }) };
   const started = process.hrtime.bigint();
   const written: Promise<void>[] = [];
   const exitCode = await runDirectorRoleCommand(args, {
     environment: io.environment, warn: io.warn, checkPane: io.checkPane, print: line => { written.push(io.print(`${line}\n`)); },
     progress: { write: text => { process.stderr.write(text); }, isTerminal: process.stderr.isTTY === true },
-    connect: (signal, report) => connectLanePlane(io.environment, signal, report),
+    connect: (signal, report) => connectLanePlane(io.environment, signal, report, sources),
   });
   // The process exits on return, so a line still on its way to stdout would be lost.
   await Promise.all(written);

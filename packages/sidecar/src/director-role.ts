@@ -13,6 +13,9 @@ const REFUSALS: Readonly<Record<DirectorRefusal, string>> = {
 };
 const OPERATOR_SET = "the operator set this role";
 
+type Answer = Readonly<{ outcome: "done" | "refused"; reason?: string }>;
+const refused = (reason: string): Answer => ({ outcome: "refused", reason });
+
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster">;
   identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "setDirectorRole" | "clearDirectorRole" | "recordDirectorStart">;
@@ -57,7 +60,7 @@ export function directorStarts(options: Options): DirectorStarts {
       const notSet = orchestrator ? "not-set" : undefined;
       // The relay's answer can carry a terminal ID where the Cairn ID is missing, so only a recorded one is kept.
       if (cairnAgentIdStatus !== "recorded" || cairnAgentId === undefined) {
-        options.onError(new Error(`The director's start on ${nodeId} recorded no Cairn ID, so nothing was kept about it`));
+        if (orchestrator) options.onError(new Error(`The new orchestrator on ${nodeId} has no recorded Cairn ID, so its role is not set`));
         return notSet;
       }
       try {
@@ -80,32 +83,41 @@ export function directorStarts(options: Options): DirectorStarts {
 
 /** `director.role.request`: the named director gives a running agent the role Orchestrator, or takes its own back. */
 export function directorRoleDisposition(options: Options): RouterDispositionTable["director.role.request"] {
-  /** Why the request is refused, or undefined once it is done. */
-  function write(context: RouterHandlerContext, paneId: string, action: "set" | "clear", nodeId: string, occurrenceId: string): string | undefined {
+  function write(context: RouterHandlerContext, paneId: string, action: "set" | "clear", nodeId: string, occurrenceId: string): Answer {
     const director = checkNamedDirector(context, paneId, options);
-    if ("refused" in director) return REFUSALS[director.refused];
+    if ("refused" in director) return refused(REFUSALS[director.refused]);
     const roster = options.feed.getRoster({ completedOnly: true });
     const target = roster.find(entry => entry.nodeId === nodeId && entry.message.occurrenceId === occurrenceId);
-    if (target === undefined) return "no such agent";
+    if (target === undefined) return refused("no such agent");
     const [first, ...rest] = agentRefs(toGroupable(target));
-    if (first === undefined) return "the agent has no session yet";
+    if (first === undefined) return refused("the agent has no session yet");
     const refs = [first, ...rest] as const;
     const caller = roster.find(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId);
     const own = new Set([director.ref, ...(caller === undefined ? [] : agentRefs(toGroupable(caller)))].map(keyOf));
-    if (refs.some(ref => own.has(keyOf(ref)))) return "the director cannot set its own role";
-    const done = action === "set" ? options.identities.setDirectorRole(refs, director) : options.identities.clearDirectorRole(refs);
-    if (!done) return OPERATOR_SET;
+    if (refs.some(ref => own.has(keyOf(ref)))) return refused("the director cannot set its own role");
+    // Until the ID is confirmed, a role the operator stored under it cannot be found.
+    const { cairnAgentIdStatus } = target.message;
+    if (action === "set" && (cairnAgentIdStatus === "unproven" || cairnAgentIdStatus === "store-unreadable")) {
+      return refused("the agent's ID is not confirmed yet, try again");
+    }
+    if (action === "set") {
+      if (!options.identities.setDirectorRole(refs, director)) return refused(OPERATOR_SET);
+    } else {
+      const cleared = options.identities.clearDirectorRole(refs);
+      if (cleared === "operator-set") return refused(OPERATOR_SET);
+      if (cleared === "none") return { outcome: "done", reason: "no role to take back" };
+    }
     publish(options);
-    return undefined;
+    return { outcome: "done" };
   }
   return { kind: "handler", handle({ requestId, paneId, operation }, context) {
-    let reason: string | undefined;
+    let answer: Answer;
     try {
-      reason = write(context, paneId, operation.action, operation.nodeId, operation.occurrenceId);
+      answer = write(context, paneId, operation.action, operation.nodeId, operation.occurrenceId);
     } catch (error: unknown) {
       options.onError(new Error("A director's role change failed", { cause: error }));
-      reason = "the role could not be saved";
+      answer = refused("the role could not be saved");
     }
-    context.send({ type: "director.role.result", requestId, ...(reason === undefined ? { outcome: "done" } : { outcome: "refused", reason }) });
+    context.send({ type: "director.role.result", requestId, ...answer });
   } };
 }

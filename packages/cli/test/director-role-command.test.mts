@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { ClientMessage, DirectorRoleResultMessage } from "@cairn/contract";
+import { runDirectorCommand } from "../src/director-command.ts";
 import { runDirectorRoleCommand } from "../src/director-role-command.ts";
 import { agent, fakePlane, HERE } from "./fake-lane-plane.mts";
 
@@ -20,8 +24,18 @@ void test("director role sends the caller's pane and says rights change now and 
   const done = await run(["set", "crew-orch"]);
   assert.deepEqual([done.code, done.printed], [0, ["crew-orch is an orchestrator. Its rights change now; its MCP tools only after a new start."]]);
   assert.partialDeepStrictEqual(done.sent, [{ paneId: "w1:p1", operation: { action: "set", nodeId: HERE, occurrenceId: "occurrence-crew" } }]);
+  assert.deepEqual((await run(["clear", "crew-orch"], { reason: "no role to take back" })).printed, ["No role to take back for crew-orch."]);
   const refusal = await run(["clear", "crew-orch"], { outcome: "refused", reason: "the operator set this role" });
   assert.deepEqual([refusal.code, refusal.warned], [5, ["cairn director: refused: the operator set this role"]]);
+});
+
+void test("director role exits 3 when Cairn is not configured", async context => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-director-role-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const warned: string[] = [];
+  const code = await runDirectorCommand(["role", "set", "crew-orch"], { environment: { HOME: home, XDG_CONFIG_HOME: home, HERDR_PANE_ID: "w1:p1" },
+    print: () => Promise.resolve(), warn: line => warned.push(line) });
+  assert.deepEqual([code, warned.at(-1)], [3, "cairn director: Could not load the Cairn connection"]);
 });
 
 void test("director role sends nothing without a proven pane, a known agent or a valid command", async () => {

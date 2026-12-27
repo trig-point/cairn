@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
+import { ROLE_TOOLS_NOTE } from "@cairn/contract";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "@cairn/host-service/plane-client";
 import { installProgressClock, installWait, type ProgressContext } from "./install-progress.ts";
@@ -9,8 +10,14 @@ import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 
 export const DIRECTOR_ROLE_USAGE = "  cairn director role set|clear <agent> [--machine <node>]\n"
   + "  The named director gives an agent the role Orchestrator, or takes it back.";
-/** Said wherever a running agent's role changes. */
-export const ROLE_TOOLS_NOTE = "Its rights change now; its MCP tools only after a new start.";
+/** Why the host was never asked, with the exit code the other director verbs give it. */
+export class RoleConnectError extends Error {
+  readonly exitCode: number;
+  constructor(exitCode: number, message: string, options: ErrorOptions) {
+    super(message, options);
+    this.exitCode = exitCode;
+  }
+}
 
 const REPLY_MILLISECONDS = 10_000;
 const EXIT = { done: 0, usage: 2, unreachable: 4, refused: 5, "not-found": 6 };
@@ -43,7 +50,8 @@ async function send({ action, agent, machine }: ReturnType<typeof parse>, paneId
       return EXIT["not-found"];
     }
     // Last before the send, because the pane can change hands while the connection opens.
-    const refused = await (runtime.checkPane ?? createPaneCheck(runtime.environment))(paneId);
+    const refused = await installWait(progress, "checking the pane", installProgressClock,
+      () => (runtime.checkPane ?? createPaneCheck(runtime.environment))(paneId));
     if (refused !== undefined) {
       runtime.warn(`cairn director: ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
       return EXIT.usage;
@@ -64,7 +72,9 @@ async function send({ action, agent, machine }: ReturnType<typeof parse>, paneId
       runtime.warn(`cairn director: refused: ${reply.reason ?? "no reason given"}`);
       return EXIT.refused;
     }
-    runtime.print(`${action === "set" ? `${agent} is an orchestrator.` : `Took back your role for ${agent}.`} ${ROLE_TOOLS_NOTE}`);
+    // The host gives a reason with "done" only when a clear found nothing of the director's.
+    if (action === "clear" && reply.reason !== undefined) runtime.print(`No role to take back for ${agent}.`);
+    else runtime.print(`${action === "set" ? `${agent} is an orchestrator.` : `Took back your role for ${agent}.`} ${ROLE_TOOLS_NOTE}`);
     return EXIT.done;
   } finally { plane.close(); }
 }
@@ -83,6 +93,10 @@ export async function runDirectorRoleCommand(args: readonly string[], runtime: D
   }
   try { return await send(command, caller.paneId, runtime); }
   catch (error) {
+    if (error instanceof RoleConnectError) {
+      runtime.warn(`cairn director: ${error.message}`);
+      return error.exitCode;
+    }
     // The request may have reached the host; setting or clearing again is safe.
     runtime.warn(`cairn director: no answer from the host: ${messageOf(error)}`);
     return EXIT.unreachable;
