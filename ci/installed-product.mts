@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isEntry } from "../packages/journeys/support/driver-entry.mts";
+import { withoutCodex } from "../packages/journeys/support/only-claude.mts";
 import { isInstallMachine, parseReceiptJson, parseStageReceipt, readReceiptFile, sameInstallMachine, writeInstallJson, writeReceiptFile, type InstallMachine, type InstallPlatform } from "../packages/journeys/support/install-stage-receipts.mts";
 
 export const productStages = ["access", "browser-claude", "browser-codex", "agent-start-stop", "cli-lifecycle"] as const;
@@ -245,7 +246,7 @@ export async function installedProductResults(directory: string, env = process.e
   const selected = await Promise.all((["macos", "windows"] as const).flatMap(platform => {
     const machine = platform === "macos" ? productMachine(parseReceiptJson(env.MACOS_MACHINE ?? ""), platform, env) : undefined;
     const artifact = join(directory, `product-receipts-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${platform}`);
-    return productStages.map(async stage => {
+    return productStages.filter(stage => stage !== "browser-codex" || !withoutCodex(env)).map(async stage => {
       const receipt = machine && env.RECEIPT_DOWNLOAD === "success"
         ? parseProductReceipt(await readReceiptFile(join(artifact, `${stage}.json`)), stage, machine) : undefined;
       const detail = platform === "windows" ? fixtureUnavailable : receipt?.injected ? "forced" : receipt?.errorCode ?? "";

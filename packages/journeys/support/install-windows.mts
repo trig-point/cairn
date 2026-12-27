@@ -33,7 +33,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
-import { onlyClaude, removeCodex } from "./only-claude.mts";
+import { removeCodex, withoutCodex } from "./only-claude.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -162,15 +162,13 @@ async function cleanInventory(): Promise<void> {
 
 async function inventory(): Promise<State> {
   const inputs = parseWindowsReplicaInputs(JSON.parse(await readFile(required("CAIRN_WINDOWS_REPLICA_INPUT"), "utf8")));
-  const selected = process.env.CAIRN_INSTALLED_AGENT;
-  if (selected !== undefined && !onlyClaude()) throw new Error(`Windows can leave out only Codex, not run with CAIRN_INSTALLED_AGENT=${selected}`);
   await session(inputs);
   await cleanInventory();
   const run = attempt(), owned = ownedRun({ run });
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
-  if (onlyClaude()) await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
-  await pointAgentsAtStandIn(home, onlyClaude() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
+  if (withoutCodex()) await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
+  await pointAgentsAtStandIn(home, withoutCodex() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);
@@ -733,7 +731,7 @@ async function withStandIn(stage: string, state: State, operation: () => Promise
     await appendFile(required("GITHUB_STEP_SUMMARY"), `${stage} stand-in requests: ${JSON.stringify(seen ?? "unreadable")}; replies served: ${replies?.length ?? "unreadable"}\n`).catch(reported("summary"));
     for (const line of replies ?? []) console.log(line);
   }
-  const agents: ("claude" | "codex")[] = onlyClaude() ? ["claude"] : ["claude", "codex"];
+  const agents = installedAgents();
   const failures = standInFailures(standIn.healthy, seen, setupOnly ? [] : agents, {}, setupOnly ? agents : []);
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
@@ -1069,7 +1067,7 @@ export async function publishWindowsInstallEvidence(staging: string, upload: str
       }
     }
   }
-  const paneProblems = await publishBrowserScreens(upload, paneCapture);
+  const paneProblems = await publishBrowserScreens(upload, paneCapture, installedAgents());
   const withheld = await publish(staging, upload, secrets, { requireReadableStaging: true });
   if (withheld === undefined) throw new Error("Install evidence incomplete: the secret check could not run");
   if (captures && delivery && !withheld.includes(failureReceipt)) {
@@ -1235,8 +1233,7 @@ async function reportWindowsReadiness(stage: "preflight" | "resume-preflight", a
 async function main(): Promise<void> {
   const actionsSummary = process.env.GITHUB_STEP_SUMMARY;
   if (process.env.CAIRN_PRODUCT_PAIR === "windows-host") process.env.GITHUB_STEP_SUMMARY = join(required("RUNNER_TEMP"), `pair-summary-${randomUUID()}.log`);
-  // GitHub passes an input that nobody set as an empty string.
-  if (process.env.CAIRN_INSTALLED_AGENT === "") delete process.env.CAIRN_INSTALLED_AGENT;
+  if (withoutCodex()) process.env.CAIRN_INSTALLED_AGENT = "claude";
   const stage = process.argv[2], started = Date.now();
   if (!stage) throw new Error("Windows install stage is required");
   switch (stage) {

@@ -1,12 +1,14 @@
 import { rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { AgentCliResolution } from "@cairn/host-service";
 
 type GuestCommand = (program: string, args: string[]) => Promise<unknown>;
 
-/** This run sets up a machine that has Claude and no Codex. */
-export function onlyClaude(environment = process.env): boolean {
-  return environment.CAIRN_INSTALLED_AGENT === "claude";
+/** The run's own choice to set up a machine without Codex. GitHub passes an input that nobody set as an empty string. */
+export function withoutCodex(environment = process.env): boolean {
+  const choice = environment.CAIRN_RUN_WITHOUT_CODEX || "false";
+  if (choice !== "true" && choice !== "false") throw new Error(`CAIRN_RUN_WITHOUT_CODEX must be true or false, not ${choice}`);
+  return choice === "true";
 }
 
 /** Setup's own search, loaded late because the Mac sweep runs before any workspace package is built. */
@@ -28,14 +30,19 @@ export function requireThrowawayGuest(environment = process.env, platform = proc
   if (environment.CAIRN_WINDOWS_GUEST_RESET_ATTEMPT !== attempt) throw refuse(`CAIRN_WINDOWS_GUEST_RESET_ATTEMPT is not this attempt, ${attempt}`);
 }
 
-/** Removes every Codex that setup would find, and its folder in the home directory. `run` rejects when a command fails. */
+/** Removes every Codex that setup would find, and its folder in the home directory. Guests got it from npm or, on Windows, from OpenAI's installer; any other copy stops the run. `run` rejects when a command fails. */
 export async function removeCodex(home: string, run: GuestCommand, search = setupSearch, platform = process.platform): Promise<void> {
   requireThrowawayGuest(process.env, platform);
   const cleared = new Set<string>();
+  const installer = platform === "win32" && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Programs", "OpenAI", "Codex") : undefined;
   for (let found = await search(); found.found || found.absent !== true; found = await search()) {
     if (!found.found) throw new Error(`Codex search failed: ${found.detail}`);
-    if (cleared.has(found.directory)) throw new Error(`Codex is still in ${found.directory} after npm removed it`);
+    if (cleared.has(found.directory)) throw new Error(`Codex is still in ${found.directory} after its removal`);
     cleared.add(found.directory);
+    if (installer !== undefined && relative(join(installer, "bin"), found.directory) === "") {
+      await rm(installer, { recursive: true, force: true });
+      continue;
+    }
     // npm puts programs in its prefix on Windows and in the prefix's bin elsewhere.
     await run("npm", ["uninstall", "--global", "--prefix", platform === "win32" ? found.directory : dirname(found.directory), "@openai/codex"]);
   }

@@ -8,12 +8,12 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
-import { browserFailureEvidence, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
+import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { onlyClaude, removeCodex } from "./only-claude.mts";
+import { removeCodex, withoutCodex } from "./only-claude.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
@@ -22,7 +22,7 @@ import { publishedBuild } from "./install-download.mts";
 import { installStages, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
-import { bundleStatus, isStagedPane, publishBrowserScreens } from "../../../ci/install-screens.mts";
+import { browserAgents, bundleStatus, isStagedPane, publishBrowserScreens } from "../../../ci/install-screens.mts";
 import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireLocalCaptureCommand,
   LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, TUNNEL_UNCONFIRMED, TUNNEL_UNCONFIRMED_EXIT } from "./install-macos-capture.mts";
 
@@ -241,10 +241,11 @@ export const guestAgents = (config: GuestConfig): ("claude" | "codex")[] => conf
 /** The run's own choice beats the machine's configuration. */
 export function chooseGuestAgent(config: Pick<GuestConfig, "agent">, environment = process.env): void {
   if (environment.CAIRN_PRODUCT_BROWSER_FAILURE) config.agent = "both";
-  if (!environment.CAIRN_INSTALLED_AGENT) return;
-  if (!onlyClaude(environment)) throw new Error(`A run can choose only claude, not CAIRN_INSTALLED_AGENT=${environment.CAIRN_INSTALLED_AGENT}`);
-  config.agent = "claude";
+  if (withoutCodex(environment)) config.agent = "claude";
 }
+/** Which agents the guest has, and apart from that whether this run chose to remove Codex. */
+export const guestAgentEnvironment = (config: Pick<GuestConfig, "agent">) => ({ ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }),
+  CAIRN_RUN_WITHOUT_CODEX: String(withoutCodex()) });
 export const names = (config: GuestConfig) => ({ base: `${config.namePrefix}base`, guest: `${config.namePrefix}run` });
 const tartEnv = (config: GuestConfig) => ({ ...process.env, CAIRN_TART_ROOT: config.root, TART_HOME: join(config.root, "tart-home"), TMPDIR: join(config.root, "runtime-tmp"),
   TART_NO_AUTO_PRUNE: "1", CAIRN_MAC_GUEST_WORKDIR: config.workDirectory });
@@ -375,7 +376,7 @@ export async function prepareMacRunner(machine: string, load: () => Promise<Gues
 
 /** Gives a guest its agents. Its image and configuration may hold a Codex older than the version Cairn starts agents with. */
 export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "codex" | "provision">, output: number, left: () => number, run: typeof execute = execute,
-  search?: Parameters<typeof removeCodex>[2]): Promise<void> {
+  search?: Parameters<typeof removeCodex>[2], platform = process.platform): Promise<void> {
   const step = async (name: string, program: string, args: string[], options: Parameters<typeof execute>[2] = { output }) => {
     const failure = await run(program, args, { ...options, timeoutMs: left() }).then(({ code }) => code === 0 ? undefined : `exit ${code}`,
       (error: Error) => error.cause instanceof Error && error.cause.name === "TimeoutError" ? "timed out" : error.message);
@@ -384,8 +385,8 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "cod
   await mkdir(join(config.home, ".codex"), { recursive: true, mode: 0o700 });
   // Named by program only: a configured argument may hold a secret.
   for (const [index, command] of config.provision.entries()) await step(`Provisioning command ${index + 1} (${basename(command[0]!)})`, command[0]!, command.slice(1));
-  if (onlyClaude()) {
-    await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search);
+  if (withoutCodex()) {
+    await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search, platform);
     await pointAgentsAtStandIn(config.home, "no-codex");
     return;
   }
@@ -549,10 +550,8 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
   await writeFile(join(folder, "carried"), "", { mode: 0o600 });
   const inputs = JSON.parse((await privateFile(required("CAIRN_REPLICA_INPUT"))).toString()) as { answersFile: string; cloudflareTokenFile?: string };
   const answers = JSON.parse((await privateFile(inputs.answersFile)).toString()) as { answers: { nodeId: string; agents: string[]; gatewayKinds: string[]; destination: { hostNodeId: string; modelGatewayMachine: unknown }; cloudflare?: { relayHostname?: string } } };
-  Object.assign(answers.answers, { agents: guestAgents(config), gatewayKinds: [] });
-  answers.answers.destination.modelGatewayMachine = null;
+  chooseAgentsWithoutGateway(answers.answers, guestAgents(config));
   if (capture) answers.answers.destination.hostNodeId = answers.answers.nodeId = captureNodeId(capture);
-  delete answers.answers.cloudflare?.relayHostname;
   const access = join(config.home, ".config/cairn-replica-access/access.json");
   const archive = join(folder, "workspace.tar.gz");
   await packHarness(archive);
@@ -567,7 +566,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
     ...(deployedSignInEnabled() ? { CAIRN_DEPLOYED_JOURNEY_SIGN_IN: "1" } : {}),
     CAIRN_INSTALL_BUILD: required("CAIRN_INSTALL_BUILD"), CAIRN_INSTALL_DOWNLOADS: required("CAIRN_INSTALL_DOWNLOADS"),
     ...(previous ? { CAIRN_PREVIOUS_INSTALL: JSON.stringify(previous) } : {}),
-    CAIRN_MACOS_GUEST: "1", ...(config.agent === "both" ? {} : { CAIRN_INSTALLED_AGENT: config.agent }) } };
+    CAIRN_MACOS_GUEST: "1", ...guestAgentEnvironment(config) } };
   for (const [target, contents] of [[work(config, "workspace.tar.gz"), await readFile(archive)],
     [work(config, "answers.json"), JSON.stringify(answers)], [work(config, "cloudflare-token"), await privateFile(inputs.cloudflareTokenFile ?? process.env.CAIRN_CLOUDFLARE_FILE ?? required("NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE"))],
     [access, await privateFile(required("CAIRN_REPLICA_ACCESS_FILE"))], [work(config, "task.json"), JSON.stringify(task)],
@@ -1113,7 +1112,7 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
   const base = browserStageFailed(exported.report) ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), "panes-browser.log") : undefined;
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
-  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base,
+  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, withoutCodex() ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
   if (problems.length) await writeFile(join(staging, "bundle-status.txt"), bundleStatus(problems), { mode: 0o600 });
@@ -1531,8 +1530,8 @@ if (isEntry(import.meta.url, "install-macos-host-guest") && process.argv[2] === 
     else {
       if (process.platform !== "darwin") throw new Error("The Mac guest controller requires macOS");
       const config = await loadConfig("CAIRN_MACOS_GUEST_CONFIG");
+      chooseGuestAgent(config);
       if (process.argv[2] === "run") {
-        chooseGuestAgent(config);
         const id = identity();
         await runLeg(config, id).catch(async (error: unknown) => { await launchFailed(jobFolder(config, id), error); throw error; });
       }

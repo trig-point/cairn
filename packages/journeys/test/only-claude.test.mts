@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeCodex, requireThrowawayGuest } from "../support/only-claude.mts";
+import { claudeSettings, claudeState, pointAgentsAtStandIn } from "../support/stand-in-model.mts";
+import { fakeWindowsMachine } from "./support/windows-machine.fixture.mts";
 
 const environment = (context: TestContext, values: Record<string, string>) => {
   const before = Object.keys(values).map(name => [name, process.env[name]] as const);
@@ -36,11 +38,26 @@ void test("a guest loses every Codex that setup would find, and its folder", asy
   }
 });
 
+void test("a Windows guest loses the Codex from OpenAI's installer without npm, and then the one from npm", async context => {
+  const home = await temporaryHome(context), local = join(home, "AppData", "Local"), installer = join(local, "Programs", "OpenAI", "Codex");
+  environment(context, { ...windowsGuest, LOCALAPPDATA: local });
+  const program = join(home, ".codex", "packages", "standalone", "current", "bin");
+  await mkdir(program, { recursive: true });
+  await mkdir(installer, { recursive: true });
+  await symlink(program, join(installer, "bin"), "junction");
+  const commands: string[] = [];
+  const search = () => stat(join(installer, "bin")).then(() => at(join(installer, "bin")), () => commands.length === 0 ? at("D:\\tools\\npm") : absent);
+  await removeCodex(home, (name, args) => { commands.push([name, ...args].join(" ")); return Promise.resolve(); }, search, "win32");
+  assert.deepEqual(commands, ["npm uninstall --global --prefix D:\\tools\\npm @openai/codex"]);
+  assert.deepEqual(await readdir(join(local, "Programs", "OpenAI")), []);
+  await assert.rejects(stat(join(home, ".codex")), { code: "ENOENT" });
+});
+
 void test("a Codex that npm can't remove, or a search that fails, stops the run and names the reason", async context => {
   environment(context, { CAIRN_MACOS_GUEST: "1" });
   const home = await temporaryHome(context);
   for (const [answer, reason] of [
-    [at("/Applications/Codex.app/bin"), /Codex is still in \/Applications\/Codex\.app\/bin after npm removed it/u],
+    [at("/Applications/Codex.app/bin"), /Codex is still in \/Applications\/Codex\.app\/bin after its removal/u],
     [{ found: false, command: "codex", detail: "/bin/zsh lookup failed" }, /Codex search failed: \/bin\/zsh lookup failed/u],
   ] as const) {
     await assert.rejects(removeCodex(home, () => Promise.resolve(), () => Promise.resolve(answer), "darwin"), reason);
@@ -64,4 +81,39 @@ void test("outside a throwaway guest nothing is searched or removed, and the ref
     assert.equal(await readFile(join(home, ".codex", "auth.json"), "utf8"), "{}");
   }
   assert.doesNotThrow(() => requireThrowawayGuest(windowsGuest, "win32"));
+});
+
+void test("a machine without Codex gets Claude's stand-in settings and no Codex folder", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-stand-in-"));
+  context.after(() => rm(folder, { recursive: true }));
+  await pointAgentsAtStandIn(folder, "no-codex");
+  assert.equal(await readFile(join(folder, ".claude", "settings.json"), "utf8"), claudeSettings(undefined));
+  assert.equal(await readFile(join(folder, ".claude.json"), "utf8"), claudeState(undefined));
+  await assert.rejects(stat(join(folder, ".codex")), { code: "ENOENT" });
+});
+
+void test("Windows inventory leaves only Claude in a reset guest, and refuses that choice anywhere else", async context => {
+  const { directory, run } = await fakeWindowsMachine(context);
+  const guest = { CAIRN_WINDOWS_GUEST_INSTANCE: "host/guest", CAIRN_WINDOWS_GUEST_RESET_ATTEMPT: "1-1" };
+  for (const [choice, proof, failure] of [
+    ["true", { ...guest, CAIRN_WINDOWS_GUEST_RESET_ATTEMPT: "" }, /missing CAIRN_WINDOWS_GUEST_RESET_ATTEMPT/u],
+    ["claude", guest, /CAIRN_RUN_WITHOUT_CODEX must be true or false, not claude/u],
+    ["true", guest, undefined], ["", {}, undefined], ["false", {}, undefined],
+  ] as const) {
+    const home = await mkdtemp(join(directory, "home-"));
+    await writeFile(join(home, "codex.cmd"), "fixture");
+    const result = run("inventory", { FIXTURE_HOME: home, LOCALAPPDATA: home, RUNNER_TEMP: home, SystemRoot: "C:\\Windows", CAIRN_RUN_WITHOUT_CODEX: choice, ...proof });
+    const codexSteps = result.stdout.split("\n").filter(line => line.startsWith("Fixture: "));
+    if (failure) {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, failure);
+      assert.deepEqual(codexSteps, []);
+      continue;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, choice === "true" ? /^Later steps use: claude$/mu : /^Later steps use: both agents$/mu);
+    assert.deepEqual(codexSteps, [choice === "true" ? "Fixture: npm uninstall --global --prefix C:\\guest\\npm @openai/codex" : "Fixture: codex login"]);
+    assert.deepEqual((await readdir(home)).filter(name => name === ".codex" || name === "codex.cmd").sort(), choice === "true" ? [] : [".codex", "codex.cmd"]);
+    assert.match(await readFile(join(home, ".claude", "settings.json"), "utf8"), /ANTHROPIC_BASE_URL/u);
+  }
 });
