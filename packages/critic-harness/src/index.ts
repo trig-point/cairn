@@ -16,7 +16,7 @@ export { isSeatProviderError, launchReviewSeat } from "./seat-launcher.ts";
 export type { ReviewSeatLaunch, ReviewSeatResult } from "./seat-launcher.ts";
 export { readGatewayModels, SeatRouteUnavailable, type SeatProviderRoute } from "./seat-transport.ts";
 export { readFleetCredential } from "./fleet-credential-source.ts";
-export { createCredentialDirectory, writeOwnerCredential } from "./credential-owner-files.ts";
+export { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential } from "./credential-owner-files.ts";
 export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "./seat-credential.ts";
 export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
 export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
