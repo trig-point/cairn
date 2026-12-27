@@ -57,7 +57,7 @@ async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter
   const reviewStep = async () => {
     const lines: string[] = [];
     const print = (line: string) => { lines.push(line); };
-    const { exitCode } = await runSetupSteps([setupReviewHistoryStep(print)], { answers: answers(), environment, platform: process.platform, repositoryRoot: home }, { print });
+    const { exitCode } = await runSetupSteps([setupReviewHistoryStep(print)], { answers: answers(), environment, platform: installContext.platform, repositoryRoot: home }, { print });
     return { exitCode, lines };
   };
   return { home, paths, plan, planRequest, request, save, reviewStep, database: join(home, ".cache", "cairn", "reviews.db") };
