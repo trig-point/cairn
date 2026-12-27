@@ -5,16 +5,19 @@ import { readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun 
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
   name: string;
-  /** Whether the step's effect is there now. A throw means "can't tell", never "no". */
+  /**
+   * Whether the step's effect is there now. Before the point of no return a throw turns the run back, so that no machine
+   * stays stopped for a question that failed. At that point and after it a throw means "can't tell", never "no".
+   */
   isDone(): Promise<boolean>;
   run(): Promise<void>;
-  /** Takes the effect back, also after a break in the middle of `run`. */
+  /** Takes the effect back, also after a break in the middle of `run`, or when `run` was never called. */
   undo(): Promise<void>;
   /**
-   * Makes this step the point of no return: whether it has ever worked. That is a fact that lasts, so read it from a mark
-   * saved before the new side takes its first write, never from what runs now. A throw means "can't tell".
+   * Once this step is done, the run only goes forward. Its effect lasts, and it comes before the first step that lets the
+   * other machine run. So `isDone` reads a saved fact, and its "no" means that machine was never allowed to start.
    */
-  noWayBack?(): Promise<boolean>;
+  noWayBack?: true;
 }>;
 
 /** "again": the run is still open and its journal says why; the service that runs the program starts it again. */
@@ -55,7 +58,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
     steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, at: step.state === state ? step.at : new Date().toISOString() } : step),
   });
   const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error)));
-  const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack !== undefined && journal.steps[index]!.state === "finished");
+  const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
 
   async function forward(index: number): Promise<Direction> {
     const step = steps[index]!;
@@ -67,10 +70,9 @@ export async function continueProgramRun({ run, steps, environment = process.env
         if (!await step.isDone()) failure = `${step.name} had no effect.`;
       }
     } catch (error) { failure = text(error); }
-    let isPast = pastNoWayBack();
-    if (failure !== undefined && step.noWayBack !== undefined) {
-      // The step may have worked although it failed, now or before a break, and "can't tell" never goes back.
-      try { isPast = await step.noWayBack(); } catch (error) {
+    if (failure !== undefined && step.noWayBack === true) {
+      // The step may have worked although it failed, so its effect decides, and "can't tell" never goes back.
+      try { if (await step.isDone()) failure = undefined; } catch (error) {
         await recordFailure(index, "begun", error);
         return "again";
       }
@@ -79,7 +81,7 @@ export async function continueProgramRun({ run, steps, environment = process.env
       await save(mark(index, "finished"));
       return "on";
     }
-    if (isPast) {
+    if (pastNoWayBack()) {
       await recordFailure(index, "begun", failure);
       return "again";
     }
