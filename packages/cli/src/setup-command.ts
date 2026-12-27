@@ -26,7 +26,7 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
-import { takePrivateRunLock, protectInstallLock, describeLockRefusal } from "@cairn/host-service";
+import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
 import { memberAdmitLine } from "./install-member.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
@@ -53,7 +53,8 @@ import { printBrowserAddress, type DashboardBrowser } from "./dashboard-browser.
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
 import { selectedGatewayKinds } from "./setup-gateway-runtime.ts";
-import { withOutsideCommands } from "./outside-command.ts";
+import { withOutsideCommands, withOutsideCommandStepFallback } from "./outside-command.ts";
+import { SAVED_KEY_READ_MILLISECONDS } from "./outside-command-limits.ts";
 import { createSetupCliResolver, withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { readAbsentAgents } from "./setup-prerequisites.ts";
 import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
@@ -139,11 +140,21 @@ async function readSavedKeys(environment: SetupCommandOptions["environment"]): P
   if ("unreadable" in config) return config.unreadable instanceof ConfigResolutionError && config.unreadable.failure === "missing" ? keys : { ...keys, linear: "unreadable" };
   return Object.keys(config.sidecar.linear?.connections ?? {}).length > 0 ? { ...keys, linear: "saved" } : keys;
 }
-/** What a host still lacks. Settings is named only once the web address works. */
+/** What a host still lacks. Settings is named only once the web address works. Only a cancelled setup makes it throw. */
 async function missingKeyLines(part: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, signal: AbortSignal): Promise<string[]> {
   if (answers.role !== "host" || (part !== undefined && part !== "connect")) return [];
-  const keys = await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "looking for saved keys", admissionClock,
-    options.readSavedKeys ?? (() => readSavedKeys(options.environment)));
+  const read = await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "looking for saved keys", admissionClock,
+    () => withOutsideCommandStepFallback(SAVED_KEY_READ_MILLISECONDS, limit => {
+      const ended = AbortSignal.any([signal, limit]);
+      const stopped = new Promise<never>((_resolve, reject) => {
+        const stop = () => { reject(ended.reason as Error); };
+        ended.addEventListener("abort", stop, { once: true });
+        if (ended.aborted) stop();
+      });
+      return Promise.race([stopped, withWindowsScriptSignal(ended, options.readSavedKeys ?? (() => readSavedKeys(options.environment)))]);
+    }, options.clock)).catch((error: unknown) => ({ failure: error }));
+  signal.throwIfAborted();
+  const keys: SavedKeys = "failure" in read ? { github: "unreadable", linear: "unreadable" } : read;
   return ([["GitHub token", keys.github, GITHUB_ACCESS_ID], ["Linear key", keys.linear, LINEAR_ACCESS_ID]] as const).filter(([, presence]) => presence !== "saved")
     .map(([name, presence, section]) => presence === "missing" ? `No ${name}. Add one in Settings: https://${answers.cloudflare!.browserHostname}/settings#${section}`
       : `Could not check for a ${name}.`);
@@ -648,12 +659,13 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     }, { heldLock, mode: values.answers === undefined ? "interactive" : "answers", signal, print: options.print, suspendQuestions,
       ...setupRunPresentation(options, interactive, setupTiming) }));
     succeeded = result.exitCode === 0;
+    // Nothing may wait or fail after "Setup complete.".
+    closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
     if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) options.print("Setup complete.");
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
-    closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
     return exitCode;
     } finally {
       printSetupCleanup(cloudflare.dispose(succeeded, setupCommandName(options.platform, options.bootstrap, "setup")), options, retryGateway);

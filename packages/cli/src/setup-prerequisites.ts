@@ -4,7 +4,7 @@ import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 
 type PrerequisiteSelection = Readonly<{ agents: readonly ("claude" | "codex")[]; gateway: boolean }>;
 type Result = Readonly<{ code: number; output: string; missing?: boolean }>;
-const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
+export const AGENT_SOURCES = { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" } as const;
 const WINDOWS_DOCKER_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/windows.md#docker-for-a-model-gateway";
 type Runtime = Readonly<{
   platform: string;

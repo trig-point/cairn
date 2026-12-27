@@ -223,7 +223,8 @@ await test("own-logins host uses typed names and skips the gateway machine and r
   assert.equal(answers.cloudflare?.browserHostname, "browser.example.test");
   assert.deepEqual(input.questions.filter(question => /Gateway|gateway/.test(question)), ["Which model gateways (claude, codex, gemini or none)?"]);
 });
-await test("with only Claude installed, Enter alone reaches the domain question, and setup ends with the missing keys", testOptions, async (context) => {
+await test("with only Claude installed, Enter alone reaches the domain question, and setup ends with the missing keys",
+  { ...testOptions, skip: process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case" }, async (context) => {
   const input = await fixture(context), asked: string[] = [];
   assert.equal(await runSetupCommand([], { ...input.options, nodeId: "host",
     resolveAgentCli: command => command === "codex" ? Promise.resolve({ found: false, command, absent: true, detail: "not there" }) : input.options.resolveAgentCli(command),

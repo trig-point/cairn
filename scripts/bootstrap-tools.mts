@@ -332,9 +332,9 @@ function validateBootstrapCorpus(environment: NodeJS.ProcessEnv, expected: Await
 }
 
 export async function bootstrapSelection(argumentsList: string[], signal: AbortSignal, say: (line: string) => void,
+  resolverFor: (signal: AbortSignal) => Parameters<typeof readAbsentAgents>[0],
   environment = process.env, prompt?: Parameters<typeof askSetupSelection>[0],
-  readJoin: JoinDetailsReader = readJoinDestination, entry?: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> },
-  resolverFor?: (signal: AbortSignal) => Parameters<typeof readAbsentAgents>[0]): Promise<SetupSelection> {
+  readJoin: JoinDetailsReader = readJoinDestination, entry?: { expected: Awaited<ReturnType<typeof checkOlderCorpusInstall>> }): Promise<SetupSelection> {
   const legacy = entry === undefined ? await checkOlderCorpusInstall(environment) : entry.expected;
   if (entry === undefined && legacy !== undefined) await validateBootstrapCorpus(environment, legacy);
   const value = (flag: string): string | undefined => {
@@ -355,8 +355,7 @@ export async function bootstrapSelection(argumentsList: string[], signal: AbortS
     const installed = await readInstalledGateways(environment);
     const previous = keepInstalledGateways(await readSavedSetupSelection(environment, say), installed);
     const asking = terminal?.signal ?? signal;
-    const readAbsent = resolverFor === undefined ? undefined
-      : () => readAbsentAgents(resolverFor(asking), { progress: bindInstallProgress(), signal: asking, heartbeat: true });
+    const readAbsent = () => readAbsentAgents(resolverFor(asking), { progress: bindInstallProgress(), signal: asking, heartbeat: true });
     const selection = requireLegacySelection(legacy, await askSetupSelection(prompt ?? terminal!.prompt, hostname().split(".")[0]!, asking,
       join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin, installed, readAbsent));
     await validateBootstrapCorpus(environment, legacy);
@@ -402,8 +401,8 @@ async function bootstrapTools(options: ReturnType<typeof parseBootstrapArguments
   }
   const confirmSaved = options.setupArguments.includes(CONFIRM_SAVED_ANSWERS_FLAG);
   const confirmed = confirmSaved ? keepInstalledGateways(await readConfirmedSelection(environment, process.platform, say), await readInstalledGateways(environment)) : undefined;
-  const selection = confirmed === undefined ? await bootstrapSelection(options.setupArguments, signal, say, environment, undefined, undefined, entry,
-    asking => agentCliResolver({ platform: process.platform, run, signal: asking, log }, environment))
+  const selection = confirmed === undefined ? await bootstrapSelection(options.setupArguments, signal, say,
+    asking => agentCliResolver({ platform: process.platform, run, signal: asking, log }, environment), environment, undefined, undefined, entry)
     : requireLegacySelection(entry.expected, confirmed);
   await validateBootstrapCorpus(environment, entry.expected);
   // A choice handed to setup counts as newer than the saved answers, so a confirmed one is not handed on.

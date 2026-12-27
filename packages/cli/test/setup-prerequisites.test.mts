@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { test } from "node:test";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
+import { AGENT_SOURCES, missingPrerequisites, readAbsentAgents, requirePrerequisites } from "../src/setup-prerequisites.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../src/outside-command-limits.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
@@ -38,6 +38,10 @@ void test("macOS checks pass silently, skip unselected tools, and avoid Apple's 
     assert.deepEqual([commands, found.map(line => line.split(": ")[0])], [checked, missing]);
     if (missing.length === 0) requirePrerequisites(found);
   }
+});
+
+void test("each agent has its own install page", () => {
+  assert.deepEqual(AGENT_SOURCES, { claude: "https://code.claude.com/docs/en/setup", codex: "https://developers.openai.com/codex/cli/" });
 });
 
 void test("only a confirmed absence counts as not installed, and a cancel ends the lookup", async () => {

@@ -337,6 +337,26 @@ for (const { args, github, linear, role, expected } of [
   if (expected.length > 0) assert.deepEqual(lines.slice(-expected.length), expected);
 });
 
+const unchecked = ["Could not check for a GitHub token.", "Could not check for a Linear key."];
+const accountsLine = `Gateways ready. Add accounts in Settings: ${keySettings}`;
+for (const { ending, code, expected } of [
+  { ending: "fails", code: 0, expected: ["Setup complete.", ...unchecked, accountsLine] },
+  { ending: "never ends", code: 0, expected: ["Setup complete.", ...unchecked, accountsLine] },
+  { ending: "is interrupted", code: 130, expected: ["Setup cancelled."] },
+] as const) await test(`setup whose key read ${ending} exits ${code} and waits for nothing after its success line`, async context => {
+  const { lines, run } = await keyLineSetup(context, "host", [], "gateway-member");
+  const clock = new SteppedClock(), interrupt = new AbortController(), beforeRead: string[] = [];
+  const readSavedKeys = () => {
+    beforeRead.push(...lines);
+    if (ending === "fails") return Promise.reject(new Error("vault broke"));
+    queueMicrotask(() => { if (ending === "never ends" && clock.callbacks.size > 0) clock.step(); else interrupt.abort(); });
+    return new Promise<never>(() => undefined);
+  };
+  assert.equal(await run({ readSavedKeys, clock, signal: interrupt.signal }), code, lines.join("\n"));
+  assert.ok(!beforeRead.includes("Setup complete."), beforeRead.join("\n"));
+  assert.deepEqual(lines.filter(line => /^Setup (?:complete|cancelled)|GitHub token|Linear key|^Gateways /u.test(line)), expected);
+});
+
 await test("a Linear connection in the host's config counts as a key, and a config that cannot be read does not", async context => {
   const { lines, run, environment } = await keyLineSetup(context, "host", []);
   const config = buildHostInstallConfig({ nodeId: "host", browserOrigin: `https://${recorded.dns.name}`, uplinkHostname: `uplink.${recorded.zone.name}`, tunnelName: "cairn-host", reviewResearchHostNodeId: "host", environment, repositoryRoot: environment.HOME, nodeProgram: process.execPath, connectorLabel: "test-connector" });
@@ -354,17 +374,18 @@ await test("a Linear connection in the host's config counts as a key, and a conf
   assert.deepEqual(await linearLines("{"), ["Could not check for a Linear key."]);
 });
 
-async function keyLineSetup(context: import("node:test").TestContext, role: "host" | "member", args: readonly string[]) {
+async function keyLineSetup(context: import("node:test").TestContext, role: "host" | "member", args: readonly string[], gateway?: string) {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-key-lines-"));
   context.after(() => { documents.clear(); return rm(root, { recursive: true, force: true }); });
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
-  const base = hostAnswers();
+  const plain = hostAnswers();
+  const base: SetupAnswers = gateway === undefined ? plain : { ...plain, gatewayKinds: ["claude"], destination: { ...plain.destination, modelGatewayMachine: gateway }, cloudflare: { ...plain.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
   const answers: SetupAnswers = role === "host" ? base : { version: 1, role, nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: base.destination };
   const file = join(root, "answers.json"), lines: string[] = [];
   documents.set(file, { answers, confirmed: true });
   await mkdir(dirname(setupPartsPath(environment)), { recursive: true });
   if (args[0] === "connect") await writeFile(setupPartsPath(environment), JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
-  const run = (options: Pick<Parameters<typeof runSetupCommand>[1], "readSavedKeys">) => runSetupCommand([...args, "--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false,
+  const run = (options: Pick<Parameters<typeof runSetupCommand>[1], "readSavedKeys" | "clock" | "signal">) => runSetupCommand([...args, "--answers", file], { docker: ABSENT_DOCKER, environment, platform: "darwin", repositoryRoot: root, isTTY: false,
     print: line => lines.push(line), ...options });
   return { lines, run, environment };
 }

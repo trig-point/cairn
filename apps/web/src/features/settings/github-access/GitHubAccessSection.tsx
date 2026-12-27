@@ -30,7 +30,7 @@ async function readRows(response: Response): Promise<GitHubAccessView> {
 }
 
 export function GitHubAccessSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  return window.location.protocol === "https:" ? <GitHubAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id="github-access" title="GitHub access" />;
+  return window.location.protocol === "https:" ? <GitHubAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id={GITHUB_ACCESS_ID} title="GitHub access" />;
 }
 
 function GitHubAccessEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {

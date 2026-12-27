@@ -37,6 +37,7 @@ function fakeOperations(platform: NodeJS.Platform, overrides: Partial<Credential
       const stored = keychain.get(request);
       return Promise.resolve(operation === "get" && stored !== undefined ? `password=${stored}\n` : "");
     },
+    keychainEntryExists: (host, account) => Promise.resolve(keychain.has(`protocol=https\nhost=${host}\nusername=${account}\n`)),
     userData: (operation, value) => Promise.resolve(operation === "protect" ? Buffer.from(value).toString("base64") : Buffer.from(value, "base64").toString("utf8")),
     inspectFile: (file) => windowsReading(file),
     createPrivateDirectory: async (path) => void await mkdir(path, { recursive: true }),
@@ -69,6 +70,13 @@ void test("setup learns only whether a GitHub token and a Linear key are saved, 
     await linear.write(JSON.stringify(linearRows));
     const failing = { ...operations, keychain: () => Promise.reject(new Error(token)), userData: () => Promise.reject(new Error(token)) };
     assert.deepEqual(await readSettingsKeyPresence(state, failing), { github: "unreadable", linear: "unreadable" });
+    if (platform === "darwin") {
+      // Git's helper prints nothing for a locked Keychain, the same as for no entry.
+      const silent = { ...operations, keychain: () => Promise.resolve("") };
+      assert.deepEqual(await readSettingsKeyPresence(state, silent), { github: "unreadable", linear: "unreadable" });
+      assert.deepEqual(await readSettingsKeyPresence(freshState(), silent), { github: "missing", linear: "missing" });
+      assert.deepEqual(await readSettingsKeyPresence(freshState(), { ...silent, keychainEntryExists: () => Promise.reject(new Error("no answer")) }), { github: "unreadable", linear: "unreadable" });
+    }
     await github.write("[]");
     assert.deepEqual(await readSettingsKeyPresence(state, operations), { github: "missing", linear: "saved" });
   }
