@@ -225,11 +225,10 @@ void test("a move that stopped because the new machine is ahead is neither ended
   await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-7", steps: steps(first) }, environment);
   assert.equal(await continueRoleMove(parts(first), { environment }), "again");
   await programSeen(31);
-  const wayOut = /\nold says new runs the gateways\.\nTo correct the record: https:\S+\/docs\/wiki\/install\/troubleshooting\.md#no-move-can-start$/u;
+  const wayOut = /\nReason: Waiting for old: its record says gateways 7 to new is done, which doesn't fit the host's\.\nold says new runs the gateways\.\nTo correct the record: https:\S+\/docs\/wiki\/install\/troubleshooting\.md#no-move-can-start$/u;
   for (const args of [["end"], ["end", "--give-up", "gateways-7"]]) {
     assert.equal(await command(...args), 1);
     assert.equal(warnings.at(-5), "Can't end it: a machine is ahead.");
-    assert.equal(warnings.at(-3), "Reason: Waiting for old: its record says gateways 7 to new is done, which doesn't fit the host's.");
     assert.match(warnings.join("\n"), wayOut);
   }
   assert.equal(await command("status"), 0);

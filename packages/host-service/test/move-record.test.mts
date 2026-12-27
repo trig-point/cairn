@@ -209,6 +209,7 @@ void test("a record that doesn't fit the journal or the host's record stops the 
     { name: "the new machine is at started, back", cutAt: "host: went-back", failing: "copy", machine: "new", entries: [said("started")], reason: ahead("new", "started"), runsOn: "new" },
     { name: "the new machine's record can't be read, back", cutAt: "host: went-back", failing: "copy", machine: "new", entries: "damaged", reason: /^Waiting for new: Can't read .*host-record\.json: /u },
     { name: "the host's record can't be read", cutAt: "copy", machine: "host", entries: "damaged", reason: /^Waiting for host: Can't read .*host-record\.json: /u },
+    { name: "the host itself has the number for another move", cutAt: "host: open", machine: "host", entries: [said("open", { machine: "third" })], reason: "The host's record has another move as gateways 7." },
     { name: "the number for a move to another machine", cutAt: "host: open", machine: "new", entries: [said("done", { machine: "third" })], reason: ahead("new", "done", "third"), runsOn: "third" },
     { name: "the number for a move at another time", cutAt: "host: open", machine: "old", entries: [said("open", { at: "2027-01-10T18:30:00.000Z" })], reason: ahead("old", "open"), runsOn: null },
     { name: "the host's disk was put back to before open", cutAt: "host: open", machine: "new", entries: [said("started")], reason: ahead("new", "started"), runsOn: "new" },
