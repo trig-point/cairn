@@ -475,9 +475,17 @@ function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[],
       first = middle + 1;
     }
   }
-  const row = rows[first];
+  let row = rows[first];
   if (row === undefined) {
     return null;
+  }
+  // A receipt can take a canceled row away, so a row that stays holds the place while one is on screen.
+  const logBottom = log.getBoundingClientRect().bottom;
+  for (let next = first; next < rows.length && (rows[next] as HTMLElement).getBoundingClientRect().top < logBottom; next += 1) {
+    if ((rows[next] as HTMLElement).querySelector("[data-chat-canceled]") === null) {
+      row = rows[next] as HTMLElement;
+      break;
+    }
   }
   const place = rowPlace(log, row);
   return { ...place, above: contentAbove(segments, place, hidden) };
@@ -594,7 +602,8 @@ function threadRows(items: readonly TranscriptItem[], gapsAfter: readonly string
 
 /** One send never has two rows: its newest canceled item stays, and none once it was received. */
 function hiddenCanceled(segments: readonly ChatSegmentView[]): ReadonlySet<TranscriptItem> {
-  const items = segments.flatMap((segment) => segment.state.items);
+  // A session shown twice holds the same objects in both parts; a second visit would hide its own row.
+  const items = [...new Set(segments.flatMap((segment) => segment.state.items))];
   const shown = new Set(items.flatMap((item) => (item.kind === "you" && item.canceled !== true ? item.sends ?? [] : [])));
   const hidden = new Set<TranscriptItem>();
   for (const item of items.toReversed()) {

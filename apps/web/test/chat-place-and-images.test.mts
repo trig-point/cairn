@@ -89,7 +89,9 @@ async function mountChat(prompts: SentImagePrompts = {}, pageSize = 50): Promise
     };
     // Two of every five messages are tool calls; every session holds the same IDs.
     const message = (index: number) => prompts[index] !== undefined ? {
-      ...prompts[index], images: [...prompts[index].images], kind: "you" as const, sender: { kind: "operator" as const },
+      ...prompts[index], images: [...prompts[index].images], kind: "you" as const,
+      // A send belongs to the one session it was typed into.
+      ...(prompts[index].sends && { sends: prompts[index].sends.map((id) => `${id} in ${props.sessionId}`) }), sender: { kind: "operator" as const },
       itemId: `message-${String(index)}`, revision: 1, recordedAt: null, clip: { clipped: false as const }, abandoned: false,
     } : ({
       ...(index % 5 < 2 ? { kind: "tool" as const, toolName: "Bash", inputSummary: "ls" } : { kind: "agent" as const }),
@@ -734,6 +736,44 @@ void test("a gap stays when the canceled message before it is hidden", async () 
     await page.locator("[data-chat-item=message-405]").waitFor();
     assert.equal(await page.locator("[data-chat-item=message-399]").count(), 0);
     assert.equal(await page.locator("[data-chat-missing]").count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a canceled message is drawn in both parts of a session that is shown twice", async () => {
+  const page = await mountChat({ 399: { text: "Taken back once.", images: [], canceled: true, sends: ["once"] } });
+  try {
+    await chat.answer(page);
+    for (const sessionId of ["session-b", "session-a"]) {
+      await chat.change(page, { sessionId });
+      await chat.advance(page, 500);
+      await chat.answer(page);
+    }
+    assert.deepEqual(
+      await page.locator("[data-chat-segment]").evaluateAll((parts) => parts.map((part) => [part.getAttribute("data-chat-session"), part.querySelectorAll("[data-chat-canceled]").length])),
+      [["session-a", 1], ["session-b", 1], ["session-a", 1]],
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+void test("the reader's place holds when the receipt hides the canceled message at the top edge", async () => {
+  const page = await mountChat({
+    382: { text: "Sent again later.", images: [], canceled: true, sends: ["resent"] },
+    400: { text: "Sent again later.", images: [], sends: ["resent"] },
+  });
+  try {
+    await chat.answer(page);
+    await page.evaluate(() => window.chatHarness.scrolledBy(() => window.chatHarness.resize(600)));
+    await chat.scrollToMessage(page, "message-382");
+    const under = await chat.reading(page, "message-383");
+    await chat.advance(page, 500);
+    await chat.answer(page, 1);
+    await page.locator("[data-chat-item=message-400]").waitFor({ state: "attached" });
+    assert.equal(await page.locator("[data-chat-item=message-382]").count(), 0);
+    await assertStillReading(page, under, "after the canceled message above went away");
   } finally {
     await page.close();
   }
