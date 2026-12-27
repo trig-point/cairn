@@ -1,0 +1,103 @@
+import { KEEL_WAITS_FOR_MAX, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { refKey } from "./tracked-work-keys.ts";
+import type { OutsideBlocker } from "./tracked-work-outside-tickets.ts";
+import { unmarked } from "./tracked-work-ticket-requirements.ts";
+
+/** One read of a blocking issue, keyed by Linear's issue ID so renames still match. */
+export type BlockerSnapshot = Readonly<{ issueRef: ExternalRef; identifier: string; category: WorkflowCategory }>;
+/** Whether the newest read that knows a blocker (by issue ID) shows it open, its category, and the key that read saw. */
+export type BlockerState = (blocker: BlockerSnapshot, since: number) => Readonly<{ open: boolean; identifier: string; category: WorkflowCategory }>;
+
+/** Fixed words stored when a ticket description starts with "Waits for:" or "Trigger:" and gives no text after it. */
+export const DESCRIPTION_WAIT_EMPTY = "no reason given";
+
+/** A confirmed open earlier task in a plan. */
+export type PlanTaskHold = Readonly<{ task: string; ticket: string | null }>;
+/** What the start of a ticket's description says it waits for; undefined means not read, null means read with none. */
+export type DescriptionWait = Readonly<{ words: string }> | null | undefined;
+/** Open Linear blocker keys; undefined means blockers were not read. */
+export type OpenBlockers = readonly string[] | undefined;
+
+export type ReadinessFacts = Readonly<{
+  planTasks: readonly PlanTaskHold[];
+  planEvents: readonly string[];
+  earlierTaskUnread: boolean;
+  descriptionWait: DescriptionWait;
+  blockers: OpenBlockers;
+}>;
+
+export type ReadinessVerdict =
+  | Readonly<{ kind: "held"; by: "plan-task"; task: string; ticket: string | null }>
+  | Readonly<{ kind: "held"; by: "plan-event"; event: string }>
+  | Readonly<{ kind: "held"; by: "description"; wait: string }>
+  | Readonly<{ kind: "held"; by: "blocker"; blockers: readonly string[] }>
+  | Readonly<{ kind: "not-read"; missing: "earlier-task" | "description" | "blockers" }>
+  | Readonly<{ kind: "ready" }>;
+
+const WAIT_PREFIX = /^(?:waits for|trigger):(.*)$/iu;
+const LEAD_MARKS = /^(?:(?:[>#]+|[-*+]|\d{1,9}[.)])[ \t]+)+/u;
+
+const stripLine = (line: string): string => unmarked(line.trim().replace(LEAD_MARKS, "")).replace(LEAD_MARKS, "").trim();
+
+function boundWords(raw: string): string {
+  const singleLine = raw.replace(/\s+/gu, " ").trim().slice(0, KEEL_WAITS_FOR_MAX).replace(/[\uD800-\uDBFF]$/u, "").trim();
+  return singleLine === "" ? DESCRIPTION_WAIT_EMPTY : singleLine;
+}
+
+/**
+ * Words after a leading "Waits for:" or "Trigger:" (also bold or marked up) in a ticket description, or null when the
+ * description does not begin with either. Takes the next non-empty line when the first line stops at the colon.
+ */
+export function parseDescriptionWait(description: string | null): string | null {
+  if (description === null) return null;
+  const lines = description.split(/\r?\n/u);
+  const firstIndex = lines.findIndex((line) => line.trim() !== "");
+  if (firstIndex === -1) return null;
+  const match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
+  if (match === null) return null;
+  const sameLine = match[1]!.trim();
+  if (sameLine !== "") return boundWords(sameLine);
+  for (const later of lines.slice(firstIndex + 1)) {
+    const cleaned = stripLine(later);
+    if (cleaned !== "") return boundWords(cleaned);
+  }
+  return DESCRIPTION_WAIT_EMPTY;
+}
+
+/** Wraps a stored optional wait text so no wait text can imitate unread. */
+export const descriptionWaitOf = (stored: string | null | undefined): DescriptionWait =>
+  stored === undefined ? undefined : stored === null ? null : { words: stored };
+
+/** Maps stored outside blockers into snapshots on their connection for `openBlockers`. */
+export const outsideBlockerSnapshots = (connectionId: string, blockers: readonly OutsideBlocker[]): BlockerSnapshot[] =>
+  blockers.map(({ issueId, identifier, category }) => ({ issueRef: { connectionId, externalId: issueId }, identifier, category }));
+
+/** The current keys of the blockers still open at the newest read that knows each one. */
+export function openBlockers(
+  blockers: readonly BlockerSnapshot[],
+  members: ReadonlyMap<string, BlockerSnapshot> | null,
+  blockerState: BlockerState,
+  readMs: number,
+): string[] {
+  return blockers.flatMap((blocker) => {
+    const state = blockerState(members?.get(refKey(blocker.issueRef)) ?? blocker, readMs);
+    return state.open ? [state.identifier] : [];
+  });
+}
+
+/**
+ * Judges whether a not-started ticket is ready, held or not read, from plain facts alone.
+ * Order: plan task, plan event, start of the description, blocker, unread, ready.
+ */
+export function judgeReadiness(facts: ReadinessFacts): ReadinessVerdict {
+  const [firstTask] = facts.planTasks;
+  if (firstTask !== undefined) return { kind: "held", by: "plan-task", task: firstTask.task, ticket: firstTask.ticket };
+  const [firstEvent] = facts.planEvents;
+  if (firstEvent !== undefined) return { kind: "held", by: "plan-event", event: firstEvent };
+  if (facts.descriptionWait != null) return { kind: "held", by: "description", wait: facts.descriptionWait.words };
+  if (facts.blockers !== undefined && facts.blockers.length > 0) return { kind: "held", by: "blocker", blockers: facts.blockers };
+  if (facts.earlierTaskUnread) return { kind: "not-read", missing: "earlier-task" };
+  if (facts.descriptionWait === undefined) return { kind: "not-read", missing: "description" };
+  if (facts.blockers === undefined) return { kind: "not-read", missing: "blockers" };
+  return { kind: "ready" };
+}
