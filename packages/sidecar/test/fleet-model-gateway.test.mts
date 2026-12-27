@@ -32,6 +32,7 @@ import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { buildInstallConfig } from "@cairn/contract/install-config";
+import type { AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -88,6 +89,33 @@ void test("only the gateway machine's CA is kept, it survives a restart, and gar
     assert.equal(restarted.current(), bundle);
     assert.ok(diagnostics.some((line) => line.includes(gatewayCaFingerprint(bundle))));
     assert.equal(diagnostics.some((line) => line.includes(["BEGIN", "CERTIFICATE"].join(" "))), false, "a diagnostic carried the certificate itself");
+  } finally { await close(); }
+});
+
+void test("the host announces the machine and number of its record, and exactly today's choice while the record names no gateways", async () => {
+  const { directory, close } = await scratch();
+  try {
+    await writeFile(join(directory, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
+    const said: string[] = [];
+    const announce = (announced?: AnnouncedRole) => {
+      const gateway = composeFleetModelGateway({ cairnState: directory, localNodeId: "host-node", gatewayNodeId: GATEWAY.nodeId, relayHostname: RELAY_HOSTNAME,
+        onDiagnostic: (line) => said.push(line), announced });
+      gateway.onGatewayCa(GATEWAY.nodeId, CA);
+      return gateway;
+    };
+    const today = { ...GATEWAY_FLEET, claudeCa: normalizedCaBundle(CA) };
+    assert.deepEqual(announce().modelGatewayFor(), today);
+    const recorded = { role: "gateways", number: 3 } as const;
+    assert.deepEqual(announce({ ...recorded, machine: GATEWAY.nodeId }).modelGatewayFor(), { ...today, recorded });
+    assert.equal(said.some((line) => line.includes("without a number")), false);
+    const elsewhere = announce({ ...recorded, machine: "other-node" });
+    assert.deepEqual(elsewhere.modelGatewayFor(), today, "members were sent to a machine the relay does not send to");
+    assert.equal(said.filter((line) => line.includes("the record names other-node (number 3)")).length, 1);
+    const refused = [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: "other-node", reason: "older" } }] as const;
+    said.length = 0;
+    const nextHello = [{ role: "gateways", number: 4, machine: "newest-node" }] as const;
+    for (const reports of [refused, refused, nextHello, refused]) elsewhere.onRoleReports(CLIENT.nodeId, reports);
+    assert.deepEqual(said, ["model gateway: client-node did not follow other-node (number 3): older"]);
   } finally { await close(); }
 });
 
@@ -416,6 +444,22 @@ void test("composed gateway acknowledgments carry the whole list to every member
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
       assert.deepEqual(gatewayLeg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
         { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"] });
+    } finally { await composed.close(); }
+  }));
+
+void test("the composed host announces its record's number and logs a member's refusal", () =>
+  withComposedGateway(async config => {
+    const said: string[] = [];
+    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)),
+      announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } });
+    try {
+      const leg = await openRawLeg(composed.connectorUplink!.address().port, CLIENT, baseHello);
+      assert.deepEqual(leg.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway,
+        { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"], recorded: { role: "gateways", number: 3 } });
+      await leg.exchange({ type: "connector.heartbeat", nonce: "refusal", sentAtMilliseconds: 1,
+        roles: [{ role: "gateways", number: 4, machine: "newest-node", refused: { number: 3, machine: GATEWAY.nodeId, reason: "older" } }] },
+      (frame) => frame.type === "connector.heartbeat.ack" && frame.nonce === "refusal");
+      assert.equal(said.filter((line) => line.includes("client-node did not follow gateway-node (number 3): older")).length, 1);
     } finally { await composed.close(); }
   }));
 
