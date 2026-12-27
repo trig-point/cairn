@@ -1088,8 +1088,8 @@ void test("CAI-7389: a planned ticket that is held or cannot be judged is not re
   const unreadBlockers: OutsideEntries = new Map([["PER-1", { failure: null, answer: { readAt: iso(0),
     ticket: { issueId: "uuid-1", key: "PER-1", url: "https://localhost/issue/PER-1", statusName: "Todo", category: "unstarted", descriptionWait: null } } }]]);
   const cases = [
-    ["open blocker", [member("CAI-1", "todo", [blockedByLink("CAI-9")]), member("CAI-9", "todo")], "CAI-1", new Map(), ["waiting", undefined, null]],
-    ["leading wait", [{ ...member("CAI-1", "todo"), descriptionWait: "next release" }], "CAI-1", new Map(), ["waiting", undefined, null]],
+    ["open blocker", [member("CAI-1", "todo", [blockedByLink("CAI-9")]), member("CAI-9", "todo")], "CAI-1", new Map(), ["waiting", undefined, { state: "nothing-ready", task: "1.1", after: [], event: "CAI-9" }]],
+    ["leading wait", [{ ...member("CAI-1", "todo"), descriptionWait: "next release" }], "CAI-1", new Map(), ["waiting", undefined, { state: "nothing-ready", task: "1.1", after: [], event: "next release" }]],
     ["unread blockers", [], "PER-1", unreadBlockers, ["not-read", "never-read", { state: "not-read" }]],
     ["free", [member("CAI-1", "todo")], "CAI-1", new Map(), ["ready", undefined, "CAI-1 0"]],
   ] as const;
@@ -1097,8 +1097,17 @@ void test("CAI-7389: a planned ticket that is held or cannot be judged is not re
     const plan = planOf(["1.1", ticket]);
     const input = { ...crossInput([{ item: keeled, evidence: { ...evidence(members), keel: plan } }]), outsideTickets: () => outside };
     const [shown] = detail(buildTrackedWorkPage(input)).keel!.tasks;
-    assert.deepEqual([shown?.state, shown?.notRead, nextOf(members, { plan, outsideTickets: () => outside })], expected, name);
+    const next = nextOf(members, { plan, outsideTickets: () => outside });
+    assert.deepEqual([shown?.state, shown?.notRead, next], expected, name);
+    assert.equal(shown?.waitsFor, typeof next === "object" && next !== null && "event" in next ? next.event : undefined, `${name}: the row says why`);
   }
+});
+
+void test("CAI-7389: a row with more blockers than its line holds is cut after a whole key", () => {
+  const keys = Array.from({ length: 30 }, (_slot, index) => `CAI-${100 + index}`);
+  const members = [member("CAI-1", "todo", keys.map(blockedByLink)), ...keys.map((key) => member(key, "todo"))];
+  const [shown] = keelOf(members, planOf(["1.1", "CAI-1"])).keel!.tasks;
+  assert.equal(shown?.waitsFor, keys.slice(0, 22).join(", "));
 });
 
 void test("CAI-7389: an old read of the plan calls no planned ticket ready", () => {

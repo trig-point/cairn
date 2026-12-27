@@ -76,15 +76,11 @@ export function planNextStep(input: NextInput): Pick<ProjectDetail, "nextStep" |
   if (order === null || keel === null) return NOT_READ;
   const [first] = order;
   if (first !== undefined) return first.step === null ? NOT_READ : { nextStep: { ...first.step, why: first.why } };
-  // A ticket held only by a blocker or its description leaves no task or event to name.
-  const [wait] = keel.tasks.flatMap((entry) => {
-    const { state, ticket } = entry;
+  const waiting = keel.tasks.find(({ state, ticket }) => {
     const member = ticket ? memberOf(ticket.identifier) : undefined;
-    if (state !== "waiting" || (ticket && held.has((member?.identifier ?? ticket.identifier).toUpperCase()))) return [];
-    const found = waitOf(entry, keel.tasks);
-    return found.after.length === 0 && found.event === undefined ? [] : [found];
+    return state === "waiting" && !(ticket && held.has((member?.identifier ?? ticket.identifier).toUpperCase()));
   });
-  return wait === undefined ? { nextStep: null } : { nextStep: null, noNextStep: { state: "nothing-ready", ...wait } };
+  return waiting === undefined ? { nextStep: null } : { nextStep: null, noNextStep: { state: "nothing-ready", ...waitOf(waiting, keel.tasks) } };
 }
 
 /** The ready tickets by task, and the tasks whose ticket could not be judged. */

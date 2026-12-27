@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { DEFAULT_NEGLECT_DAYS } from "@cairn/contract/config-values";
 import { planKeelTasks, splitWaves } from "@cairn/contract/keel";
-import { CLASS_CHANGES_SHOWN, isClosedUnmerged, KEEL_NOT_FOUND, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGES_SHOWN, isClosedUnmerged, KEEL_NOT_FOUND, KEEL_WAITS_FOR_MAX, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import {
   deriveSourceStatuses,
   failedSourceReads,
@@ -881,6 +881,12 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
   }
 }
 
+/** Blocker keys for one line of the page, cut after the last whole key that fits. */
+const wholeKeys = (keys: readonly string[]): string => {
+  const line = keys.join(", ");
+  return line.length <= KEEL_WAITS_FOR_MAX ? line : line.slice(0, line.lastIndexOf(", ", KEEL_WAITS_FOR_MAX));
+};
+
 /**
  * Local lane and PR claims can only warn about local members. A resolved prerequisite can still change whether a
  * task has an open-prerequisite warning.
@@ -895,11 +901,15 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
     return member === undefined ? [] : [{ task, issueRef: member.issueRef }];
   });
   // The plan's order alone calls a ticket ready; its blockers and description can still hold it or be unread.
+  const holds = new Map<string, string>();
   const shown = new Map(snapshot.tasks.map((entry): [string, KeelTaskState] => {
     const planState = states.get(entry.task)!;
     if (planState !== "ready" || entry.ticket === null) return [entry.task, planState];
-    const { kind } = rows.verdictOf(entry.ticket, entry);
-    return [entry.task, kind === "held" ? "waiting" : kind];
+    const verdict = rows.verdictOf(entry.ticket, entry);
+    if (verdict.kind !== "held") return [entry.task, verdict.kind];
+    if (verdict.by === "description") holds.set(entry.task, verdict.wait);
+    if (verdict.by === "blocker") holds.set(entry.task, wholeKeys(verdict.blockers));
+    return [entry.task, "waiting"];
   }));
   const state = ({ task }: StoredSnapshot<"keel">["tasks"][number]) => shown.get(task)!;
   // Linear can show a ticket as started when nothing is working on it, or when its prerequisite is still open; the task stays in flight with a warning.
@@ -939,6 +949,7 @@ function keelView(snapshot: StoredSnapshot<"keel"> | null, present: readonly Pre
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
     ...(entry.waitsFor === undefined || state(entry) === "done" ? {} : { waitsFor: entry.waitsFor }),
+    ...(holds.has(entry.task) ? { waitsFor: holds.get(entry.task)! } : {}),
     ...ticketOf(entry.ticket),
     ...notRead(entry.task),
     ...afterUnread(entry.task),

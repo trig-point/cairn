@@ -370,7 +370,7 @@ const keelSchema = zod.object({
     notRead: zod.enum(Object.keys(KEEL_NOT_READ_WORDS) as KeelNotReadReason[]).optional(),
     /** The unread or missing tickets this task comes after, directly or through finished tasks. Absent when there are none, and on a done task. */
     afterUnread: zod.array(zod.object({ ticket: label(200), state: zod.enum(UNREAD_TICKET_STATES) }).strict()).min(1).optional(),
-    /** The outside event a waiting or in-flight task waits for; absent on a done task or when unset. */
+    /** What holds a task: the plan row's outside event, else the ticket's description wait or open blocker keys. Absent on a done task. */
     waitsFor: label(KEEL_WAITS_FOR_MAX).optional(),
     /** Null for a task with no ticket. Absent when membership is unread and the key could not be resolved. */
     ticket: keelTicketSchema.nullable().optional(),

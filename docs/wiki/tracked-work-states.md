@@ -44,7 +44,7 @@ A keel task whose row has `waitsFor` waits for something that is not a ticket. W
 
 A task with a ticket reads **Ready** only when the plan's order, the ticket's Linear blockers and the start of its description all allow it (`rowVerdicts`, `packages/sidecar/src/tracked-work-page.ts`). The count "N ready" counts the same rows.
 
-- **Held.** An open blocker, or a description that starts with "Waits for:" or "Trigger:", makes the task **Waiting**.
+- **Held.** An open blocker, or a description that starts with "Waits for:" or "Trigger:", makes the task **Waiting**. The task and the next step say why: `Waits for: CAI-9, CAI-12` or the words of the description. An event in the plan's own row comes first.
 - **Cannot be judged.** When the blockers or the description have not been read, the task is **Not read**: "Not read yet". When the plan or the tickets are not up to date, it is **Not read**: "Last answer too old".
 - A task without a ticket follows the plan's order alone.
 
