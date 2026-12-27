@@ -1302,4 +1302,18 @@ void test("session.prompt with delivery queue returns prompt.delivered without w
   assert.equal(reply.type, "prompt.delivered");
   assert.equal((port.promptCalls[0] as { delivery?: string } | undefined)?.delivery, "queue");
   assert.deepEqual(observedPrompts, []);
+
+  const commandWithDelivery = await handler.handleClientMessage({
+    type: "session.prompt",
+    requestId: "cmd-with-delivery",
+    nodeId: leaseKey.nodeId,
+    sessionId: leaseKey.sessionId,
+    epoch,
+    prompt: "/clear",
+    sessionCommand: true,
+    delivery: "queue",
+  }, ownerId, undefined, undefined, undefined, "operator");
+  assert.equal(commandWithDelivery.type, "error");
+  assert.equal(commandWithDelivery.code, "validation-failed");
+  assert.equal(port.promptCalls.length, 1);
 });

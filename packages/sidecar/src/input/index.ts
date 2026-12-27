@@ -825,6 +825,9 @@ export function sessionDeliveryRefusal(
   message: SessionInputMessage | SessionPromptMessage,
   deliveryText = message.type === "session.input" ? message.data : message.prompt,
 ): ErrorMessage | undefined {
+  if (message.type === "session.prompt" && message.sessionCommand === true && message.delivery !== undefined) {
+    return createError(message.requestId, "validation-failed", "Session commands cannot set delivery", "delivery");
+  }
   const attachments = message.type === "session.prompt" ? message.attachments : undefined;
   // A terminal keystroke can be a space. Echo confirmation requires non-whitespace text.
   if (!isTerminalKeystroke(message) && normalizePaneText(deliveryText).length === 0 && attachments === undefined) {
@@ -2280,6 +2283,7 @@ export class SessionInputHandler {
         sessionId: message.sessionId,
         epoch: admission.epoch,
       });
+      // Queued sends settle on the returned receipt; firing onPromptDelivered too would send it twice.
       if (message.delivery === "queue") return receipt;
       onPromptDelivered?.(receipt);
       if (receiptOnly) return receipt;

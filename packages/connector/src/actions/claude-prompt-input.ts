@@ -190,6 +190,13 @@ export function readInputLine(screen: string): InputLineReading {
   const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
   const composer = composerOf(lines);
   if (composer === undefined) return { state: "unclear" };
+  return readComposerContent(composer, styled);
+}
+
+function readComposerContent(
+  composer: Composer,
+  styled: readonly (ReturnType<typeof styledCharacters>)[],
+): InputLineReading {
   const typed = composer.contentLines.some((_, offset) => styled[composer.topRuleIndex + 1 + offset]!
     .filter(({ character }) => character.trim() !== "")
     // The first row starts with the box's marker.
@@ -221,10 +228,22 @@ export function readAgentInputLine(kind: string | undefined, screen: string): In
  */
 export function readDeliveryScreen(kind: PromptDeliveryAgentKind, screen: string): DeliveryScreenReading {
   if (kind === "claude") {
-    const composerReading = readComposer(screen);
-    if (composerReading === "menu") return { state: "blocked" };
-    if (composerReading === "unconfirmed") return { state: "unclear" };
-    const line = readInputLine(screen);
+    const styled = screenLines(screen).map((line) => styledCharacters(line));
+    if (styled.includes(undefined)) return { state: "unclear" };
+    const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+    const composer = composerOf(lines);
+    if (composer === undefined) {
+      const bottom = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
+      return { state: bottom.some((line) => CLAUDE_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
+    }
+    // Check only outside the composer box so message text inside never reads as a menu.
+    const above = blockAbove(lines, composer.topRuleIndex);
+    const below = lines.slice(composer.topRuleIndex + composer.contentLines.length + 2);
+    if (above.some((line) => LIST_ITEM_ABOVE_COMPOSER.test(line) || CLAUDE_MENU_MARKERS.some((marker) => marker.test(line)))
+      || below.some((line) => CLAUDE_MENU_MARKERS.some((marker) => marker.test(line)))) {
+      return { state: "blocked" };
+    }
+    const line = readComposerContent(composer, styled);
     return line.state === "text" ? { state: "draft", rows: line.rows } : { state: line.state };
   }
   return readDeliveryScreenForKind(kind, screen);
@@ -241,7 +260,7 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
     const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
     return { state: tail.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
   }
-  if (lines.slice(box.topRuleIndex).some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
+  if (lines.slice(box.bottomRuleIndex + 1).some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
     return { state: "blocked" };
   }
   const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
@@ -297,7 +316,7 @@ function boxMarkerOffset(contentLines: readonly string[], marker: string): numbe
   const afterMarker = firstLine[markerOffset + 1];
   if (afterMarker !== undefined && afterMarker !== " " && afterMarker !== "\u00a0") return -1;
   const validContinuation = contentLines.slice(1).every((line) =>
-    line.trim().length === 0 || (line.startsWith(CONTINUATION_INDENT) && !/^\s*[●•⎿›❯>]/u.test(line)));
+    line.trim().length === 0 || line.startsWith(CONTINUATION_INDENT));
   return validContinuation ? markerOffset : -1;
 }
 

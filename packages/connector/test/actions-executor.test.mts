@@ -6844,7 +6844,8 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
   const RULE = "─".repeat(60);
   const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-home-"));
   writeFileSync(join(geminiHome, "settings.json"), JSON.stringify({ colorScheme: "dark" }), "utf8");
-  const claudeEmpty = [RULE, "❯\u00a0", RULE].join("\n");
+  const claudeEmpty = ansiFixture("idle-suggestion-ansi");
+  const coloredRule = `\u001b[0m\u001b[38;2;136;136;136m${RULE}`;
   const codexEmpty = [RULE, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
   const geminiEmpty = [RULE, " \u001b[38;2;138;180;248m>\u001b[0m", RULE].join("\n");
   const multiline = "/slashLead\r\nline2\tcol2\n!bangEnd\u001b[201~spoof";
@@ -6852,8 +6853,8 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
 
   try {
     for (const scenario of [
-      { kind: "claude", delivery: "now" as const, expectedKeys: ["ctrl+x", "ctrl+s"], emptyScreen: claudeEmpty, draftScreen: [RULE, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
-      { kind: "claude", delivery: "queue" as const, expectedKeys: ["ctrl+x", "enter"], emptyScreen: claudeEmpty, draftScreen: [RULE, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "claude", delivery: "now" as const, expectedKeys: ["ctrl+x", "ctrl+s"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
+      { kind: "claude", delivery: "queue" as const, expectedKeys: ["ctrl+x", "enter"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
       { kind: "codex", delivery: "now" as const, expectedKeys: ["enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "codex", delivery: "queue" as const, expectedKeys: ["tab"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "agy", delivery: "now" as const, expectedKeys: ["alt+m"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },

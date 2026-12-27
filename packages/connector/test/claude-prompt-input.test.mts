@@ -341,3 +341,56 @@ void test("readDeliveryScreen blocks captured permission screens and accepts low
   assert.equal(readDeliveryScreen("gemini", sidecarPromptScreen("agy-task-strip-queued-turn-plain")).state, "empty");
   assert.equal(readDeliveryScreen("codex", sidecarPromptScreen("codex-0.174.0-working-ansi")).state, "empty");
 });
+
+void test("readDeliveryScreen and promptStandsInLine handle ANSI-colored Claude captures", () => {
+  const suggestion = screen("idle-suggestion-ansi");
+  const draft = screen("idle-draft-ansi");
+  assert.deepEqual(readDeliveryScreen("claude", suggestion), { state: "empty" });
+  assert.deepEqual(readDeliveryScreen("claude", draft), { state: "draft", rows: ["half a draft"] });
+  assert.equal(promptStandsInLine("claude", draft, "half a draft"), "held");
+  assert.equal(promptStandsInLine("claude", suggestion, "half a draft"), "empty");
+});
+
+void test("menu-shaped message text inside the composer box is read as draft/held pre-key and empty post-key across Claude, Codex, and agy", () => {
+  const trickyMessages = [
+    "1. fix the login\n2. fix the logout",
+    "Would you like to run",
+    "press Esc to cancel here",
+    "Do you want to proceed?",
+    "lead\n> quoted line",
+    "lead\n● bullet",
+  ] as const;
+
+  const claudeEmpty = screen("idle-suggestion-ansi");
+  const codexEmpty = screen("codex-0.179.0-empty-ansi");
+  const agyEmpty = screen("agy-1.6.4-empty-ansi");
+  const coloredRule = "\u001b[0m\u001b[38;2;136;136;136m" + "─".repeat(80);
+
+  for (const message of trickyMessages) {
+    const expectedRows = message.split("\n");
+    const continuation = expectedRows.slice(1).map((line) => `  ${line}`);
+    const claudeDraft = [coloredRule, `❯\u00a0${expectedRows[0]}`, ...continuation, coloredRule, "  \u001b[38;2;255;193;7m⏵⏵ auto mode on\u001b[0m"].join("\n");
+    const codexDraft = [coloredRule, `\u001b[0m\u001b[1m›\u001b[0m ${expectedRows[0]}`, ...continuation, coloredRule, "  \u001b[1mtab \u001b[0mto queue message"].join("\n");
+    const agyDraft = [coloredRule, `\u001b[38;2;138;180;248m>\u001b[0m ${expectedRows[0]}`, ...continuation, coloredRule, "  Gemini 4 Neon"].join("\n");
+
+    for (const [kind, emptyScreen, draftScreen] of [
+      ["claude", claudeEmpty, claudeDraft],
+      ["codex", codexEmpty, codexDraft],
+      ["gemini", agyEmpty, agyDraft],
+    ] as const) {
+      assert.deepEqual(readDeliveryScreen(kind, draftScreen), { state: "draft", rows: expectedRows }, `${kind} draft: ${message}`);
+      assert.equal(promptStandsInLine(kind, draftScreen, message), "held", `${kind} pre-key held: ${message}`);
+      assert.equal(promptStandsInLine(kind, emptyScreen, message), "empty", `${kind} post-key empty: ${message}`);
+      assert.equal(promptStandsInLine(kind, draftScreen, "unrelated prompt"), "unclear", `${kind} wrong text stays unclear: ${message}`);
+    }
+  }
+
+  // Permission screens stay blocked even when an earlier box appears above them in scrollback.
+  const oldClaudeBox = [coloredRule, "❯\u00a0earlier turn", coloredRule].join("\n");
+  const oldCodexBox = [coloredRule, " › earlier turn", coloredRule].join("\n");
+  const oldAgyBox = [coloredRule, " > earlier turn", coloredRule].join("\n");
+  assert.equal(readDeliveryScreen("claude", `${oldClaudeBox}\n\n${screen("bash-permission-prompt")}`).state, "blocked");
+  assert.equal(readDeliveryScreen("codex", `${oldCodexBox}\n\n${sidecarPromptScreen("codex-windows-approval-ansi")}`).state, "blocked");
+  assert.equal(readDeliveryScreen("gemini", `${oldAgyBox}\n\n${sidecarPromptScreen("agy-1.5.27-approval-plain")}`).state, "blocked");
+  assert.equal(readDeliveryScreen("claude", `${screen("idle-suggestion-ansi")}\n❯ 1. Yes`).state, "blocked");
+});
