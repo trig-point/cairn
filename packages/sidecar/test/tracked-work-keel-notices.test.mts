@@ -1753,3 +1753,10 @@ void test("CAI-6921: a message about a plan holds back no notice about the proje
   board.run.evaluate(NOW + 26 * HOUR + MINUTE);
   assert.equal(board.run.sent.length, 2);
 });
+
+void test("a ready ticket that no plan names is listed as waiting and no notice calls it ready", (context) => {
+  const board = readyBoard(context, { reads: IN_BOTH });
+  board.hour(6);
+  assert.deepEqual(board.run.waits.answer(board.store.item(board.itemId)!, null).waits.map(({ issueRef }) => issueRef.externalId), ["id-CAI-2", "id-CAI-3"]);
+  assert.match(board.run.sent[0]!.text, /1 ready ticket [^:]+: CAI-2 /u);
+});

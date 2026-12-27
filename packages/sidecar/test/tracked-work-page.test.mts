@@ -1408,3 +1408,9 @@ void test("a newer ticket read's blockedBy updates a blocker's state, and the pa
   assert.deepEqual(body.members?.find(({ identifier }) => identifier === "CAI-2")?.blockedBy, []);
   assert.deepEqual(built.rail[0]?.status, { word: "in-progress", blocked: 1, needYou: 0 });
 });
+
+void test("a project's failed reads name another project's plan that was never read, with its change and failure", () => {
+  const broken = { item: { ...item("b", "now", 1), words: "Other plan", keelSource: KEEL_SOURCE }, evidence: { ...evidence([]), keel: [failed(row(keelScope, KEEL_SNAPSHOT), "forbidden")] } };
+  assert.deepEqual(detail(page([{ item: item("a"), evidence: evidence([]) }, broken])).failedReads,
+    [{ read: "keel", subject: `Tracker: ${KEEL_SOURCE.changeId}`, failure: "forbidden" }]);
+});
