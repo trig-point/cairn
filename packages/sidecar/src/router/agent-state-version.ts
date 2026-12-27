@@ -9,7 +9,11 @@ export function serverMessageForPeer(
   if (message.type === "agent.feed.status") {
     const visible = { ...message };
     if (!operator) delete visible.corpusApprovalEpoch;
-    if (!liveOperator) delete visible.updateCommand;
+    if (!liveOperator) {
+      delete visible.updateCommand;
+      delete visible.updateBuild;
+      delete visible.updateBlocked;
+    }
     return visible;
   }
   if (message.type === "agent.state" && agentKindForPeer(message.agentKind, knowsGemini, undefined) !== message.agentKind) {

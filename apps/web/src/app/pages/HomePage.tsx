@@ -26,6 +26,7 @@ import {
   useRailGroups,
 } from "../../features/fleet/index.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
+import { MachineUpdateLines } from "../../shared/components/UpdateCairn.tsx";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
@@ -155,7 +156,7 @@ export function HomePage(): React.JSX.Element {
             notices={notices}
             empty={<CenterEmpty feeds={snapshot.feeds} />}
             variant={phone ? "list" : "board"}
-            footer={<TerminalGroup feeds={snapshot.feeds} />}
+            footer={<><MachineUpdateLines feeds={snapshot.feeds} /><TerminalGroup feeds={snapshot.feeds} /></>}
           />
         }
         bottomStrip={machineStrip}
@@ -176,7 +177,7 @@ export function HomePage(): React.JSX.Element {
           fragment={location.hash}
           onAgentSelect={navigateToAgent}
           onPreSessionSelect={onPreSessionSelect}
-          notices={notices}
+          notices={<>{notices}<MachineUpdateLines feeds={snapshot.feeds} /></>}
           empty={<CenterEmpty feeds={snapshot.feeds} />}
           renderNewLane={(orchestrator) => (
             <Link

@@ -86,6 +86,10 @@ import {
   MAX_PROFILE_FRAME_BYTES,
   JOIN_UPLINK_PATH,
   JOIN_DETAILS_PATH,
+  ROLE_FAULT_PATH,
+  readRoleFaultTarget,
+  type RoleFaultReply,
+  type RoleFaultReport,
   MEMBER_QUALIFICATION_PATH,
   MEMBER_QUALIFICATION_REPLY,
   readMemberQualificationTarget,
@@ -204,6 +208,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   /** The destination served at JOIN_DETAILS_PATH; absent serves nothing there. */
   joinDestination?: HostJoinDestination | undefined;
   hostNumber?: number | undefined;
+  /** Hears that a machine stopped in a role. Undefined while it can't be judged yet. */
+  onRoleFault?: ((nodeId: string, report: RoleFaultReport) => RoleFaultReply | undefined) | undefined;
   helloTimeoutMs: number;
   reviewCapacityClock?: ReviewCapacityClock;
   providerUsage?: ProviderUsageReadings;
@@ -316,6 +322,9 @@ type MachineConnection = Readonly<{
   send(frame: SidecarToConnectorFrame): void;
 }>;
 
+const passwordNeed = ({ updateNeedsPassword }: Readonly<{ updateNeedsPassword?: true }>): Readonly<{ updateNeedsPassword?: true }> =>
+  updateNeedsPassword === true ? { updateNeedsPassword } : {};
+
 function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const capabilities = (frame.capabilities ?? []).filter((name) =>
     name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
@@ -395,6 +404,8 @@ type AdmittedLeg = {
   protocolVersion: number;
   /** From the accepted hello. */
   report?: MachineReport;
+  /** From the hello; passed on once the machine's report is saved. */
+  roles?: readonly RoleReport[] | undefined;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
@@ -472,6 +483,7 @@ type UplinkTransportOptions = Readonly<{
   joinBucket?: Pick<JoinTokenBucket, "take">;
   joinDestination?: HostJoinDestination | undefined;
   hostNumber?: number | undefined;
+  onRoleFault?: ConnectorUplinkServerOptions["onRoleFault"];
   onDiagnostic: UplinkDiagnostic;
   revokeReceipt: (secret: string, request: string | string[]) => RevokeReceiptLookup;
   qualifyMember?: (nodeId: string, credentialGeneration: number, launch: MemberLaunchExpectation | null) => MemberQualification | undefined;
@@ -1342,6 +1354,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(options.joinBucket === undefined ? {} : { joinBucket: options.joinBucket }),
       joinDestination: options.joinDestination,
       hostNumber: options.hostNumber,
+      onRoleFault: options.onRoleFault,
       onDiagnostic,
       revokeReceipt: (secret, request) => starting.server?.revokeReceipt(secret, request) ?? { check: "unavailable" },
       ...(options.incarnation === undefined || options.localNodeId === undefined ? {} : {
@@ -1625,7 +1638,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
-    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion };
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion, ...passwordNeed(frame) };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -1679,7 +1692,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.slashCommands = agentKindReportForPeer(frame.slashCommands, leg.geminiKind === true);
     acceptHello();
     this.onGatewayKeyState?.(leg.nodeId, frame.gatewayKey);
-    if (frame.roles !== undefined) this.onRoleReports?.(leg.nodeId, frame.roles);
+    leg.roles = frame.roles;
     const gatewayChanged = this.storeGatewayCa(leg.nodeId, frame.gatewayCa);
     this.sendHelloAck(leg);
     this.recordMachineName(leg, frame.machineName, frame.machineNameIsDefault === true);
@@ -2270,7 +2283,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
-    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion });
+    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion, ...passwordNeed(connector) });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });
@@ -2655,6 +2668,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       },
     });
     if (leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
+    if (leg.roles !== undefined) this.onRoleReports?.(nodeId, leg.roles);
     this.providerUsage?.controlOpened(leg);
     this.onDiagnostic(JSON.stringify({ action: "control-admit", nodeId, legId: leg.id.slice(0, 8) }));
     this.actionDispatcher.controlAdmitted(leg, [...leg.capabilities]);
@@ -3030,6 +3044,11 @@ function upgradeMemberQualification(
   let answer: MemberQualification | undefined;
   try { answer = qualify(admitted.nodeId, admitted.credentialGeneration, launch); }
   catch (error: unknown) { onDiagnostic("Member qualification unavailable", error); }
+  answerOnce(request, socket, head, server, answer);
+}
+
+/** One answer and the close, so the caller never holds a leg. No answer refuses the dial as unavailable. */
+function answerOnce(request: IncomingMessage, socket: Duplex, head: Buffer, server: WebSocketServer, answer: MemberQualification | RoleFaultReply | undefined): void {
   if (answer === undefined) { refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE); return; }
   const text = JSON.stringify(answer);
   server.handleUpgrade(request, socket, head, (webSocket) => {
@@ -3039,6 +3058,22 @@ function upgradeMemberQualification(
       else webSocket.close(CLOSE_NORMAL);
     });
   });
+}
+
+function answerRoleFault(
+  request: IncomingMessage, socket: Duplex, head: Buffer, server: WebSocketServer, nodeId: string,
+  onRoleFault: NonNullable<UplinkTransportOptions["onRoleFault"]>, onDiagnostic: UplinkDiagnostic,
+): void {
+  const report = readRoleFaultTarget(request.url ?? "");
+  if (report === undefined) {
+    onDiagnostic("Role fault report refused: invalid query");
+    refuseUpgrade(socket, BAD_REQUEST_UPGRADE_RESPONSE);
+    return;
+  }
+  let reply: RoleFaultReply | undefined;
+  try { reply = onRoleFault(nodeId, report); }
+  catch (error: unknown) { onDiagnostic("Role fault report not saved", error); }
+  answerOnce(request, socket, head, server, reply);
 }
 
 async function startHttpUplinkTransport(
@@ -3079,10 +3114,11 @@ async function startHttpUplinkTransport(
     const path = target === undefined ? undefined : pathOf(target);
     if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return; }
     const qualifyMember = path === MEMBER_QUALIFICATION_PATH ? options.qualifyMember : undefined;
+    const onRoleFault = path === ROLE_FAULT_PATH ? options.onRoleFault : undefined;
     const admitLane = options.admitLane;
     const lane = admitLane !== undefined && isLaneUpgrade(request);
     let admission: MachineAdmission;
-    const credentialOnly = lane || qualifyMember !== undefined;
+    const credentialOnly = lane || qualifyMember !== undefined || onRoleFault !== undefined;
     const receiptRequest = credentialOnly ? undefined : request.headers[SELF_REVOKE_REQUEST_HEADER];
     let lookup: RevokeReceiptLookup | undefined;
     try {
@@ -3107,6 +3143,10 @@ async function startHttpUplinkTransport(
     if (qualifyMember !== undefined && target !== undefined) {
       // A probe never enters leg admission, where even a hello can change gateway state.
       upgradeMemberQualification(request, target, socket, head, webSocketServer, admitted, qualifyMember, options.onDiagnostic);
+      return;
+    }
+    if (onRoleFault !== undefined) {
+      answerRoleFault(request, socket, head, webSocketServer, admitted.nodeId, onRoleFault, options.onDiagnostic);
       return;
     }
     if (lane && admitLane !== undefined) {

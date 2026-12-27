@@ -13,7 +13,7 @@ export type RoleNumber = Readonly<z.infer<typeof roleNumberSchema>>;
 const recordedRoleSchema = roleNumberSchema.extend({ machine: machineSchema });
 export type RecordedRole = Readonly<z.infer<typeof recordedRoleSchema>>;
 
-const recordedRolesSchema = z.array(recordedRoleSchema).min(1)
+export const recordedRolesSchema = z.array(recordedRoleSchema).min(1)
   .refine((known) => new Set(known.map(({ role }) => role)).size === known.length);
 
 /** One entry per role; undefined for anything else. */
@@ -38,9 +38,9 @@ const roleReportsSchema = z.array(z.object({
     machine: machineSchema,
     reason: z.enum(["older", "same-number", "no-certificate", "relay-address", "not-saved"]),
   }).optional(),
-})).min(1).refine((reports) => new Set(reports.map(({ role }) => role)).size === reports.length);
+})).refine((reports) => new Set(reports.map(({ role }) => role)).size === reports.length);
 
-/** What a machine knows about who holds each role; its answer to the host's announcement. */
+/** What a machine knows about who holds each role; its answer to the host's announcement. None: it knows no number. */
 export type RoleReport = Readonly<z.infer<typeof roleReportsSchema>[number]>;
 
 export function roleReportsOf(value: unknown): readonly RoleReport[] | undefined {

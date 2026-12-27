@@ -60,15 +60,17 @@ On Windows, stay signed in as the installing user. After a herdr upgrade on macO
 [sign herdr again](sign-herdr.md) if your agents need Screen Recording.
 
 You can also update a macOS or Windows member from the page. Find its line at the bottom of the agent
-list beside an open agent, or open **Settings** and choose it under **Fleet settings**. Click
-**Update**: a terminal opens on the member, runs the installer and shows at the top of the page.
-The installer uses the member's saved setup answers. If it asks a question, answer it there. If you
-stop the installer with Ctrl-C, click **Close** to end the update. When the member reports the new build, the page says
-**Updated**.
+list, or open **Settings** and choose it under **Fleet settings**. Click **Update**: the line reads
+**Updating**, and **Open terminal** shows the installer. It uses the member's saved setup answers. If it
+asks a question, answer it there. When the member reports the new build, the line says **Updated**.
 
-If the update fails, the page shows the installer's output, and you can click **Update** again. If the
-member is offline or can't open a terminal, click **Copy update command** and run the command in a
-terminal on that member, on Windows in PowerShell. The buttons appear only when Cairn itself is
+To stop an update, close its terminal in the terminal list, then click **Stop update**. Do the same if
+you stopped the installer with Ctrl-C.
+
+If the update fails, the line shows why and the installer's output, and you can click **Update** again.
+If the member is offline or can't open a terminal, click **Copy update command** and run the command in
+a terminal on that member, on Windows in PowerShell. A Mac whose services are still the older system services shows the
+command too, and it asks for the Mac password. The buttons appear only when Cairn itself is
 behind. On Linux, update the member with the steps above. The same warning about the old Cairn folder applies.
 
 When it's done, run `cairn setup check` on the host. If setup stops partway, run it again;
