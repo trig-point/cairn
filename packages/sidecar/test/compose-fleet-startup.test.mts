@@ -42,7 +42,7 @@ import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { dialOutcome,upgradeRefusal } from "./connector-uplink-harness.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { TEST_HANG_CEILING_MILLISECONDS,waitForTestCondition } from "./helpers.mts";
-import { privateTempDirectory } from "./private-file-fixtures.mts";
+import { assertHostStateListed, privateTempDirectory } from "./private-file-fixtures.mts";
 
 const ALLOWED_ORIGIN = "https://127.0.0.1";
 const A_SECRET = "machine-a-secret-value-here";
@@ -292,6 +292,7 @@ async function withFleetWorld(
   const world = await fleetWorld((release) => releases.push(release), withUnrelatedListener);
   try {
     await body(world);
+    assertHostStateListed(world.statePath);
   } finally {
     for (const release of releases.reverse()) {
       await release();
