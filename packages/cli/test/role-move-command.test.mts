@@ -43,9 +43,9 @@ void test("role-move status names the step, what comes next and the reason, and 
   assert.equal(await command("status"), 0);
   assert.match(lines.join("\n"), /^gateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full$/u);
   lines.length = 0;
-  await saveProgramRun({ ...run, end: "went-back" }, environment);
+  await saveProgramRun({ ...run, direction: "back", reason: "New has not reported.", end: "went-back" }, environment);
   assert.equal(await command("status"), 0);
-  assert.match(lines.join("\n"), /^gateways-7 went back since /u);
+  assert.match(lines.join("\n"), /^gateways-7 went back since .+\nReason: New has not reported\.$/u);
   await writeFile(journal, "{");
   await programSeen(31);
   assert.equal(await command("status"), 1);

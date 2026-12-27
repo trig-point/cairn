@@ -29,11 +29,12 @@ const localTime = (time: string): string => new Date(time).toLocaleString("en-US
 
 function describe(run: ProgramRun): string[] {
   const { step, since, next, reason } = programRunProgress(run);
-  if (run.end !== null) return [`${run.id} ${run.end === "completed" ? "is done" : "went back"} since ${localTime(since)}.`];
+  const why = reason === null ? [] : [`Reason: ${reason}`];
+  if (run.end !== null) return [`${run.id} ${run.end === "completed" ? "is done" : "went back"} since ${localTime(since)}.`, ...why];
   return [
     `${run.id} ${run.direction === "forward" ? "goes on" : "goes back"}: ${step ?? "last step"} since ${localTime(since)}.`,
     ...next === null ? [] : [`Next: ${next}.`],
-    ...reason === null ? [] : [`Reason: ${reason}`],
+    ...why,
   ];
 }
 
