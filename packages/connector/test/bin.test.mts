@@ -1382,7 +1382,7 @@ void test("the host's move flag reaches the connector, which says it heard on it
   const port = await listenWebSocketServer(server);
   const greeted = Promise.withResolvers<void>();
   const heartbeats: Readonly<Record<string, unknown>>[] = [];
-  let greet = (_moving: object) => {}, answered = () => Promise.resolve([] as unknown[]);
+  let greet: (moving: object) => void = () => undefined, answered = () => Promise.resolve([] as unknown[]);
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     greet = (moving) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, ...moving })); };

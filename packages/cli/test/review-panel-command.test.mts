@@ -2630,6 +2630,6 @@ void test("no seat opens a gateway route while this machine's connector says the
   context.after(() => listener.close());
   const seats = [{ kind: "gemini" }, { kind: "claude" }];
   const logins = openSeatLogins({ kind: "pool", connector, gemini: connector }, seats, context.signal);
+  context.after(() => logins.release());
   for (const seat of seats) assert.deepEqual(await logins.for(seat), { refusal: "Gateways are moving" });
-  await logins.release();
 });

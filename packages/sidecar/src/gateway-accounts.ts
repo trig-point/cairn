@@ -44,7 +44,7 @@ export function createGatewayStartRefusal({ launchRoutesFor, moving, pause, star
   };
 }
 
-export const GATEWAYS_MOVING = "Gateways are moving";
+const GATEWAYS_MOVING = "Gateways are moving";
 
 /** The one paid refusal that is about the machine asked, not about the key. */
 export const NO_PAID_GATEWAY = "This machine has no gateway for a paid key.";
