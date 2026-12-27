@@ -45,7 +45,7 @@ import type {
   SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
-import { AGENT_CLI_START_REFUSAL_CODES, GEMINI_REFUSED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
@@ -1357,6 +1357,18 @@ export class SpawnHandler {
     return `Starting agent ${message.name} on machine ${message.nodeId} timed out within the ${this.#startTimeoutMs}ms spawn budget; start still pending, so pane ${paneId} was left open.`;
   }
 
+  private timedOutStartReply(message: AgentSpawnMessage, paneId: string, dispatch: string): ErrorMessage {
+    const reply = this.errorMessage(
+      message,
+      "spawn-failed",
+      withDispatchDetail(this.startTimeoutText(message, paneId, dispatch), dispatch),
+      dispatch,
+    );
+    return message.kind === "gemini" && dispatch !== NOT_DISPATCHED
+      ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE }
+      : reply;
+  }
+
   private async handleStartOutcome(
     message: AgentSpawnMessage,
     createdPane: CreatedPane,
@@ -1427,12 +1439,7 @@ export class SpawnHandler {
     }
 
     if (startOutcome.kind === "timed-out") {
-      return this.errorMessage(
-        message,
-        "spawn-failed",
-        withDispatchDetail(this.startTimeoutText(message, createdPane.paneId, startOutcome.dispatch), startOutcome.dispatch),
-        startOutcome.dispatch,
-      );
+      return this.timedOutStartReply(message, createdPane.paneId, startOutcome.dispatch);
     }
 
     return await this.failureFromStart(
@@ -1503,9 +1510,10 @@ export class SpawnHandler {
 
   private allowsSpawnKind(kind: AgentSpawnMessage["kind"], requester: SpawnRequester): boolean {
     if (!this.#allowedKinds.has(kind)) return false;
-    return kind !== "muse" && kind !== "gemini"
-      ? true
-      : requester.profileException === kind && requester.profile === null;
+    if (kind === "gemini") {
+      return (requester.profileException === "gemini" || requester.profileException === "setup") && requester.profile === null;
+    }
+    return kind !== "muse" ? true : requester.profileException === kind && requester.profile === null;
   }
 
   private launchArgsFor(requester: SpawnRequester): readonly string[] {
@@ -1988,7 +1996,7 @@ export class SpawnHandler {
     if (failure.code === GEMINI_REFUSED_FAILURE) {
       return await this.geminiRefused(message, createdPane, requester, failure.message, dispatch);
     }
-    if (failure.code === "gateway_unreachable") {
+    if (failure.code === GATEWAY_UNREACHABLE_FAILURE) {
       return await this.gatewayUnreachable(message, createdPane, requester, dispatch);
     }
     if (failure.code === "stale-fence") {
@@ -2011,14 +2019,7 @@ export class SpawnHandler {
       : "spawn-failed";
     const startMessage = `Could not start agent ${message.name} on machine ${message.nodeId} in pane ${createdPane.paneId}: ${failureMessage}`;
     if (failure.code !== "agent_name_taken" || failure.agentPresent !== undefined) {
-      return this.failureWithPaneCleanup(
-        message,
-        createdPane,
-        requester,
-        startMessage,
-        dispatch, failure.agentPresent,
-        errorCode,
-      );
+      return await this.finishStartFailure(message, createdPane, requester, failure, startMessage, dispatch, errorCode);
     }
 
     const occupancy = await this.readPaneOccupancy(message.nodeId, createdPane, requester);
@@ -2037,6 +2038,29 @@ export class SpawnHandler {
       errorCode,
       `${startMessage}. Pane ${createdPane.paneId} was left open because occupancy is ${describePaneOccupancy(occupancy)}.`, dispatch,
     );
+  }
+
+  private async finishStartFailure(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    failure: SpawnFailureDetails,
+    startMessage: string,
+    dispatch: string,
+    errorCode: ErrorMessage["code"],
+  ): Promise<ErrorMessage> {
+    const reply = await this.failureWithPaneCleanup(
+      message,
+      createdPane,
+      requester,
+      startMessage,
+      dispatch,
+      failure.agentPresent,
+      errorCode,
+    );
+    return failure.code === GEMINI_UNCONFIRMED_FAILURE
+      ? { ...reply, daemonCode: GEMINI_UNCONFIRMED_FAILURE }
+      : reply;
   }
 
   // A fence refusal says the refused write never happened, not that the start wrote nothing earlier, so read the pane first.
@@ -2269,9 +2293,11 @@ export class SpawnHandler {
     const sentence = failure.replace(` (${dispatch})`, "");
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
     this.#onDiagnostic(`Gemini start refused on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
-    return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+    const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
       ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
+    // Setup checks need the code to tell a clean gateway refusal from an open pane.
+    return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GEMINI_REFUSED_FAILURE } : reply;
   }
 
   /** The connector refused before its daemon write, so the pane is empty and the form gets one line. */
@@ -2284,10 +2310,11 @@ export class SpawnHandler {
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
     const startFailure = withDispatchDetail(GATEWAY_UNREACHABLE_LINE,
       closeOutcome.kind === "closed" ? dispatch : `agent.start ${dispatch}`);
-    return this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+    const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
       ? startFailure
       : `${startFailure}. ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
+    return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GATEWAY_UNREACHABLE_FAILURE } : reply;
   }
 
   private async failureWithPaneCleanup(

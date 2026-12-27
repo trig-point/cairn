@@ -26,6 +26,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
+import type { AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -264,6 +265,8 @@ export type ComposeSidecarOptions = Readonly<{
   stateEnvironment?: ConfigEnvironment;
   /** This machine's number in the host record, served on the join page. */
   hostNumber?: number;
+  /** The gateways' machine and number in the host record, announced to every member. */
+  announcedGateways?: AnnouncedRole | undefined;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   /** Where that build's installer bundle is downloaded from; without it no machine gets an update command. */
@@ -1080,7 +1083,7 @@ async function composeStartedSidecar(
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
-    balancers: config.modelRelay?.balancers, caDirectoryPrivate,
+    balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
   // The uplink listens before the router exists, so a lane dial in that window is refused.

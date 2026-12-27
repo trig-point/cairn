@@ -51,6 +51,24 @@ void test("the fleet's gateway choice survives the ack's serialize and parse", (
   }
 });
 
+void test("the number of the operator's yes and a member's answer cross the wire, and a malformed one costs only itself", () => {
+  const recorded = { role: "gateways", number: 3 } as const;
+  const modelGateway = { ...gateway, recorded };
+  assert.deepEqual(parseSidecarFrame(serializeFrame({ ...ack, modelGateway })), { ...ack, modelGateway });
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const qualification = { type: "member.qualification", nodeId: "member", incarnation: id,
+    hostNodeId: "host", controlLegId: null, readiness: null, modelGateway };
+  assert.deepEqual(parseMemberQualification(JSON.stringify(qualification)), qualification);
+  for (const malformed of [{ role: "gateways", number: 0 }, { role: "host", number: 3 }, 3]) {
+    assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...ack, modelGateway: { ...gateway, recorded: malformed } })), { ...ack, modelGateway: gateway }, JSON.stringify(malformed));
+  }
+  const roles = [{ role: "gateways", number: 3, machine: "gateway-node", refused: { number: 2, machine: "other-node", reason: "older" } }] as const;
+  const beat = { nonce: "1", sentAtMilliseconds: 1 };
+  assert.deepEqual(parseConnectorFrame(serializeFrame({ ...hello, roles })), { ...hello, roles });
+  assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ ...beat, roles })), { type: "connector.heartbeat", ...beat, roles });
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...hello, roles: [{ ...roles[0], refused: { machine: "other-node", reason: "tired" } }] })), hello);
+});
+
 // Test contract corrected because: a malformed optional field must cost only that field, never the handshake.
 void test("a malformed choice reads as the host saying nothing, and the ack still admits", () => {
   for (const modelGateway of [

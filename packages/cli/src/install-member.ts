@@ -27,8 +27,8 @@ import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import { addGeminiPage, installModelGateway, privateFolderProblem } from "./model-gateway-install.ts";
 import { addMemberCodexReader } from "./codex-usage-settings.ts";
-import { decideMemberGateway, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
-import { fleetGatewayCaPath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
+import { decideMemberGateway, decideRecordedGateway, fleetModeFor, staleGatewayProblem, gatewayClientPorts, memberGatewayBlock, withGatewayClientPorts, type MemberGatewayDecision } from "./fleet-model-gateway.ts";
+import { fleetGatewayCaPath, fleetModeRecordPath, installFleetModeRecord, readFleetModeRecord, readGatewayCaFile, removeFleetModeRecord, writeGatewayCaFile, type FleetModeRecord } from "@cairn/sidecar/registry-install";
 import type { InstallOutcome } from "./install-types.ts";
 import type { HerdrResumeIssue } from "./install-shared-types.ts";
 import type { MemberInstallContext, MemberInstallMetadata, MemberInstallRequest, ResolvedMemberContext } from "./member-install-types.ts";
@@ -248,8 +248,11 @@ async function applyFleetGateway(request: MemberInstallRequest, context: MemberI
   const folders = [[dirname(paths.configPath), "pre-existing"], [paths.cairnState, "pre-existing"]] as const;
   warnDroppedAckFields(admitted.droppedFields, context);
   const corpusNode = hostCorpusNode(admitted, context);
-  const decision = decideMemberGateway(admitted.modelGateway, request.modelGateway === true, nodeId);
   const recordPath = connectorStateRoot === undefined ? undefined : fleetModeRecordPath(connectorStateRoot);
+  // Refused without a hold: the route this machine already took from a newer yes stays.
+  const stale = recordPath === undefined ? undefined : staleGatewayProblem(admitted.modelGateway, readFleetModeRecord(recordPath));
+  if (stale !== undefined) return { status: "refused", reason: stale };
+  const decision = decideMemberGateway(admitted.modelGateway, request.modelGateway === true, nodeId);
   if (decision.kind === "refuse") return { status: "refused", reason: refusalWithRecord(decision.reason, admitted.modelGateway, recordPath) };
   const gateway = decision.kind === "keep" ? undefined : decision;
   // Refused here, before the pass below settles the fleet-mode record, so a wrong list leaves a working route alone.
@@ -295,7 +298,7 @@ function refusalWithRecord(reason: string, fleet: Extract<AdmissionResult, { kin
   const current = readFleetModeRecord(recordPath);
   // A route this fleet already applied stays; the refusal is about this run's flags or a missing CA.
   if (current.kind === "record" && current.record.mode === "gateway" && current.record.gatewayNodeId === fleet.gatewayNodeId && current.record.relayUrl === fleet.relayUrl) return reason;
-  const written = writeFleetModeRecord(recordPath, { mode: "pending", gatewayNodeId: fleet.gatewayNodeId });
+  const written = installFleetModeRecord(recordPath, { mode: "pending", gatewayNodeId: fleet.gatewayNodeId });
   return written.written ? reason : `${reason} Spawns were not blocked: ${written.error}.`;
 }
 
@@ -313,7 +316,7 @@ function holdSpawnsUntilDecided(plan: MemberConfigPlan, connectorStateRoot: stri
   if (plan.record.member !== undefined || connectorStateRoot === undefined) return undefined;
   const path = fleetModeRecordPath(connectorStateRoot);
   if (readFleetModeRecord(path).kind !== "absent") return undefined;
-  const written = writeFleetModeRecord(path, { mode: "pending" });
+  const written = installFleetModeRecord(path, { mode: "pending" });
   return written.written ? undefined : `The fleet mode record could not be saved to ${path}: ${written.error}; nothing was started.`;
 }
 
@@ -740,18 +743,11 @@ async function writeMemberConfig(plan: MemberConfigPlan, text: string, applied: 
   return undefined;
 }
 
-function saveFleetModeRecord(connectorStateRoot: string | undefined, record: FleetModeRecord): string | undefined {
+function saveFleetModeRecord(connectorStateRoot: string | undefined, applied: FleetModeRecord): string | undefined {
   if (connectorStateRoot === undefined) return "The fleet mode record has no place: the config names no connector state root.";
   const path = fleetModeRecordPath(connectorStateRoot);
-  const current = readFleetModeRecord(path);
-  if (current.kind === "record" && JSON.stringify(current.record) === JSON.stringify(record)) return undefined;
-  const written = writeFleetModeRecord(path, record);
+  const written = installFleetModeRecord(path, applied);
   return written.written ? undefined : `The fleet mode record could not be saved to ${path}: ${written.error}; the connector was not restarted.`;
-}
-
-function fleetModeFor(gateway: GatewayPass, nodeId: string): FleetModeRecord {
-  if (gateway.kind === "own-logins") return { mode: "own-logins" };
-  return { mode: "gateway", gatewayNodeId: gateway.kind === "client" ? gateway.gatewayNodeId : nodeId, relayUrl: gateway.relayUrl };
 }
 
 function prepareMemberFleetMode(plan: MemberConfigPlan, config: CairnConfig, guided: boolean, gateway: GatewayPass | undefined): string | undefined {
@@ -800,7 +796,7 @@ async function qualifyGatewayBeforeReplacement(context: ResolvedMemberContext, r
   });
   if (host === undefined) return undefined;
   if (host.nodeId !== plan.nodeId) throw new GatewayPortFailure("Host gateway plan names another member.");
-  const decision = decideMemberGateway(host.modelGateway, request.modelGateway === true, plan.nodeId);
+  const decision = decideRecordedGateway(saved, host.modelGateway, request.modelGateway === true, plan.nodeId);
   if (decision.kind === "refuse") throw new GatewayPortFailure(decision.reason);
   return decision.kind === "keep" ? undefined : decision;
 }
