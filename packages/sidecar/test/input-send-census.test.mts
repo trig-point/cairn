@@ -55,6 +55,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #deliverStop :: this.#port.sendKeys :: ":
     "operator Stop under the session lease, through a connector that checks the pane",
+  "packages/sidecar/src/input/index.ts :: #deliverCancel :: this.#port.sendKeys :: ":
+    "operator's Cancel under the session lease, in the agent's order, on the Up key only",
   "packages/sidecar/src/input/index.ts :: #deliverClearLine :: this.#port.sendKeys :: ":
     "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendText :: ":
