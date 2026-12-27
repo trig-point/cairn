@@ -19,6 +19,8 @@ export type HostSystem = Readonly<{
   readTasks: (names: readonly string[]) => Promise<Readonly<Record<string, string>>>;
   /** Registers `tasks`, which switches them on; removes `gone` and switches `off` off, each if it is there. */
   putTasks: (tasks: Readonly<Record<string, string>>, gone: readonly string[], off: readonly string[]) => Promise<void>;
+  /** Which of these tasks still have a program running; a task that is switched off can have one too. */
+  running: (names: readonly string[]) => Promise<readonly string[]>;
   variable: UserEnvironment;
   /** The release folder `current` names; undefined when there is no link. A link that cannot be read throws. */
   readRelease: () => string | undefined;
@@ -419,7 +421,7 @@ async function planRestore(set: SavedSet, folder: string, host: Host, earlier: P
   const settings = [...tasks.changed, ...tasks.gone, ...Object.keys(set.variables).filter((name) => system !== undefined && variables[name] !== set.variables[name])];
   const { back, extra, inPlace, missing, reformed, appeared } = files;
   const herdr = tasks.changed.some(isHerdrService) || back.some(({ entry, live }) => entry.name === "service-launchers" && isHerdrService(parse(live).name));
-  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry }) => entry.after !== "stays" && entry.inPlace !== true);
+  const compared = set.files.map((file) => ({ ...file, entry: entryOf(file.saved)! })).filter(({ entry: { after, inPlace } }) => after !== "stays" && inPlace !== true && !(typeof after === "object" && after.hostOnly === true));
   const plain = (each: readonly StateFile[]) => each.map(({ live, saved }) => ({ live, saved }));
   return {
     back: plain(back), extra: plain(extra), inPlace: plain(inPlace), tasks, from: system?.readRelease() ?? null,
@@ -455,6 +457,13 @@ function changedSinceStop(set: SavedSet, plan: Plan, folder: string, system: Hos
   return undefined;
 }
 
+/** Names every program of Cairn's tasks that still runs and could write what goes back. Agents live in Herdr's. */
+async function stillRunning({ system, output }: Host, tasks: readonly string[]): Promise<boolean> {
+  const running = system === undefined ? [] : await system.running(tasks.filter((name) => !isHerdrService(name)));
+  if (running.length > 0) output.warn(`Still running: ${running.join(", ")}. Stop ${running.length === 1 ? "it" : "them"} first. Nothing was changed.`);
+  return running.length > 0;
+}
+
 async function savePlan(folder: string, plan: Plan): Promise<Plan> {
   await writeConfigFileAtomically(join(folder, PLAN_FILE), JSON.stringify(plan), { replaceExisting: true, flushFolder: true });
   return plan;
@@ -487,7 +496,10 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
   }
   // The `cairn` command goes back last: the old release's may not know how to run this restore again.
   await swap(true);
-  for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
+  // Also what an earlier run moved aside whose plan was deleted.
+  for (const { live } of [...set.files, ...extra, ...hostStateFiles(set.paths, ORIGINAL_SUFFIX)]) {
+    for (const path of [stagedPath({ livePath: live }), ...["", ...SIDE_SUFFIXES].map((side) => live + side + ORIGINAL_SUFFIX)]) removeLeftover(path, output);
+  }
 }
 
 export async function restoreHostState(host: Host, folder: string): Promise<number> {
@@ -515,6 +527,7 @@ export async function restoreHostState(host: Host, folder: string): Promise<numb
   };
   const blocked = (changed: string): number => {
     output.warn(`This restore stopped halfway, and ${changed} was changed since. Nothing was changed now.`);
+    output.warn(`To start over, delete "${planPath}". Then run: cairn host-state restore "${folder}"`);
     return 1;
   };
   if (earlier?.step === "files") {
@@ -527,10 +540,15 @@ export async function restoreHostState(host: Host, folder: string): Promise<numb
       const refused = changedSince(set, folder, output);
       if (refused !== 0) return refused;
     } else {
+      if (await stillRunning(host, [...earlier.tasks.off, ...earlier.tasks.gone])) return 1;
       const changed = changedSinceStop(set, earlier, folder, system);
       if (changed !== undefined) return blocked(changed);
     }
-    const plan = earlier?.step === undefined ? await savePlan(folder, await planRestore(set, folder, host, earlier)) : earlier;
+    const plan = earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
+    if (earlier?.step === undefined) {
+      if (await stillRunning(host, [...plan.tasks.off, ...plan.tasks.gone])) return 1;
+      await savePlan(folder, plan);
+    }
     return stops(async () => {
       await system?.putTasks({}, plan.tasks.gone, plan.tasks.off);
       await savePlan(folder, { ...plan, step: "begun" });

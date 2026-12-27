@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
-import { putTaskXml, readTaskXml } from "@cairn/host-service";
+import { putTaskXml, readTaskJobProcesses, readTaskXml } from "@cairn/host-service";
 import { resolveReviewStorePath } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -92,6 +92,12 @@ function windowsSystem({ environment, platform, repositoryRoot, warn }: Context,
     async putTasks(tasks, gone, off) {
       const failure = await putTaskXml(tasks, gone, off);
       if (failure !== undefined) throw new Error(`${failure.step}: ${failure.message}`);
+    },
+    async running(names) {
+      const readings = await Promise.all(names.map(async (name) => ({ name, reading: await readTaskJobProcesses(name) })));
+      const failed = readings.flatMap(({ reading }) => "failure" in reading ? [reading.failure] : [])[0];
+      if (failed !== undefined) throw new Error(`${failed.step}: ${failed.message}`);
+      return readings.filter(({ reading }) => "job" in reading && reading.job === "present").map(({ name }) => name);
     },
     variable: windowsUserEnvironment,
     readRelease() {

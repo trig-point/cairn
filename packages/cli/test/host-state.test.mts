@@ -101,7 +101,7 @@ function host(context: TestContext) {
   const { paths, live } = layout(root);
   const tasks = new Map([["cairn.herdr", "<Task>old</Task>"], ["cairn.sidecar", "<Task>old</Task>"], ["other.task", "<Task>other</Task>"]]);
   const variables = new Map([["HERDR_SOCKET_PATH", "old"]]);
-  const link: { release: string; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"], off = new Set<string>();
+  const link: { release: string; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"], off = new Set<string>(), running = new Set<string>();
   const system: HostSystem = {
     readTasks: (names) => Promise.resolve(Object.fromEntries([...tasks].filter(([name]) => names.includes(name)))),
     putTasks: (put, gone, disable) => {
@@ -110,6 +110,7 @@ function host(context: TestContext) {
       for (const name of disable) off.add(name);
       return Promise.resolve();
     },
+    running: (names) => Promise.resolve(names.filter((name) => running.has(name))),
     variable: (name, change) => {
       if (change.action === "set") variables.set(name, change.value);
       if (change.action === "delete") variables.delete(name);
@@ -122,7 +123,7 @@ function host(context: TestContext) {
   };
   const lines: string[] = [];
   const output = { print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
-  return { root, paths, live, tasks, off, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" } } };
+  return { root, paths, live, tasks, off, running, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" } } };
 }
 
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.
@@ -336,16 +337,20 @@ function stopping({ host: saved, off }: ReturnType<typeof host>, when: number, a
       variable: async (...each: Parameters<HostSystem["variable"]>) => { if (each[1].action !== "read") await whileOff(() => system.variable(...each)); return system.variable(each[0], { action: "read" }); } } } };
 }
 
-cases.push(suite.test("a restore stopped before or after any of its changes ends the same and says the same when it runs again", async (context) => {
-  const each = smallHost(context, ["tracked-work", "terminals", "review-places"]), { root, live, tasks, off, variables, link, lines, folder, host: saved } = each;
-  assert.equal(await saveHostState(saved, folder), 0);
+/** The record of an install that also added `added`. */
+const withService = (added: string): string => JSON.stringify({ services: Object.fromEntries(["cairn.herdr", "cairn.sidecar", added].map((taskName) => [taskName, { target: { kind: "windows-task", taskName }, recorded: [] }])) });
+
+/** A host, an `update` that changes one of everything that goes back, and the `state` to compare. */
+function updatable(context: TestContext) {
+  const each = smallHost(context, ["tracked-work", "terminals", "review-places"]), { root, live, tasks, off, variables, link, lines, folder } = each;
   const added = join(dirname(live("service-launchers")), "added.ps1");
   const update = (): void => {
     for (const name of ["config", "publisher-config", "command"]) writeFileSync(live(name), `new ${name}`);
     for (const name of ["terminals", "review-places"]) reshape(live(name));
     rmSync(live("lane-templates"));
     writeFileSync(added, "");
-    tasks.set("cairn.sidecar", "<Task>new</Task>").set("cairn.herdr", "<Task>new</Task>");
+    writeFileSync(live("install-record"), withService("cairn.extra"));
+    tasks.set("cairn.sidecar", "<Task>new</Task>").set("cairn.herdr", "<Task>new</Task>").set("cairn.extra", "<Task>extra</Task>");
     variables.set("HERDR_SOCKET_PATH", "new");
     link.release = "cairn-new";
     lines.length = 0;
@@ -353,6 +358,12 @@ cases.push(suite.test("a restore stopped before or after any of its changes ends
   const state = () => [...["config", "publisher-config", "command", "lane-templates"].map((name) => readFileSync(live(name), "utf8")),
     ...["terminals", "review-places"].map((name) => query(live(name), "SELECT * FROM kept")), existsSync(added), Object.fromEntries(tasks), [...off], Object.fromEntries(variables), link.release,
     leftovers(root), readdirSync(folder).filter((name) => name.includes("plan"))];
+  return { each, update, state };
+}
+
+cases.push(suite.test("a restore stopped before or after any of its changes ends the same and says the same when it runs again", async (context) => {
+  const { each, update, state } = updatable(context), { live, lines, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
   const before = [...state()];
   update();
   const whole = stopping(each, Infinity, false);
@@ -374,6 +385,51 @@ cases.push(suite.test("a restore stopped before or after any of its changes ends
   }
 }));
 
+cases.push(suite.test("a stopped restore whose plan was deleted starts over and ends the same, with the tasks on and the added one gone", async (context) => {
+  const { each, update, state } = updatable(context), { live, lines, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  const before = [...state()], plan = join(folder, "restore-plan.json");
+  update();
+  const whole = stopping(each, Infinity, false);
+  assert.equal(await restoreHostState(whole.host, folder), 0);
+  // Before the second change the tasks are off and no file has moved.
+  for (let when = 2; when < whole.done(); when += 1) {
+    update();
+    assert.equal(await restoreHostState(stopping(each, when, false).host, folder), 1);
+    writeFileSync(live("config-before-upgrade"), "somebody's");
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder), 1, String(when));
+    assert.equal(lines.at(-1), `To start over, delete "${plan}". Then run: cairn host-state restore "${folder}"`);
+    rmSync(plan);
+    assert.equal(await restoreHostState(saved, folder), 0, `${String(when)}: ${lines.join("\n")}`);
+    assert.deepEqual(state(), before, `stopped before change ${String(when)}`);
+  }
+}));
+
+cases.push(suite.test("a restore names every program that still runs and changes nothing, and goes on once they are stopped", async (context) => {
+  const each = smallHost(context, []), { live, tasks, off, running, lines, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("install-record"), withService("cairn.connector"));
+  tasks.set("cairn.connector", "<Task>added</Task>");
+  const refused = async (): Promise<void> => {
+    for (const name of ["cairn.sidecar", "cairn.connector", "cairn.herdr"]) running.add(name);
+    const before = [readFileSync(live("install-record"), "utf8"), Object.fromEntries(tasks), [...off], readdirSync(folder)];
+    assert.equal(await restoreHostState(saved, folder), 1);
+    assert.equal(lines.at(-1), "Still running: cairn.sidecar, cairn.connector. Stop them first. Nothing was changed.");
+    assert.deepEqual([readFileSync(live("install-record"), "utf8"), Object.fromEntries(tasks), [...off], readdirSync(folder)], before);
+    // As the update program leaves it: every task stopped but Herdr's, and still registered.
+    running.delete("cairn.sidecar");
+    running.delete("cairn.connector");
+  };
+  await refused();
+  assert.equal(await restoreHostState(stopping(each, 2, false).host, folder), 1);
+  await refused();
+  // What only Cairn's programs write is put back, and does not count as somebody's.
+  writeFileSync(live("fleet-mode"), "written since");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual([[...off], tasks.has("cairn.connector")], [[], false]);
+}));
+
 cases.push(suite.test("a stopped restore does not go on over what somebody did since", async (context) => {
   const cases: readonly (readonly [string, (each: ReturnType<typeof host>) => void])[] = [
     ["an installer ran", ({ live }) => { writeFileSync(live("install-record"), "{}"); }],
@@ -393,7 +449,7 @@ cases.push(suite.test("a stopped restore does not go on over what somebody did s
     const before = [files(), Object.fromEntries(tasks), link.release];
     lines.length = 0;
     assert.equal(await restoreHostState(saved, folder), 1, name);
-    assert.match(lines.join("\n"), /^This restore stopped halfway, and .+ was changed since\. Nothing was changed now\.$/u, name);
+    assert.match(lines.join("\n"), /^This restore stopped halfway, and .+ was changed since\. Nothing was changed now\.\nTo start over, delete ".+\.json"\. Then run: cairn host-state restore ".+"$/u, name);
     assert.deepEqual([files(), Object.fromEntries(tasks), link.release], before, name);
   }
 }));
@@ -408,7 +464,7 @@ cases.push(suite.test("a restore whose files are back only switches the tasks on
   assert.equal(await restoreHostState(stopping(each, counted.done(), false).host, folder), 1);
   link.release = "cairn-third";
   assert.equal(await restoreHostState(saved, folder), 1);
-  assert.equal(lines.at(-1), "This restore stopped halfway, and the current release was changed since. Nothing was changed now.");
+  assert.equal(lines.at(-2), "This restore stopped halfway, and the current release was changed since. Nothing was changed now.");
   assert.deepEqual([...off], ["cairn.sidecar"]);
   link.release = "cairn-old";
   const running = new DatabaseSync(live("tracked-work"));

@@ -25,9 +25,9 @@ export type HostStateEntry = Readonly<{
    * What a way back does with a change made after the save.
    * `refuses`: a person's or an agent's words can be in it, so nothing goes back.
    * `stays`: the live one stays; the saved one is used if it is missing, or if the update changed its form.
-   * `goesBack`: why nothing a person entered is lost.
+   * `goesBack`: why nothing a person entered is lost. `hostOnly`: only Cairn's programs write it, so a change says nothing about a person.
    */
-  after: "refuses" | "stays" | Readonly<{ goesBack: string }>;
+  after: "refuses" | "stays" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
   /** Holds keys: written back for this account only. */
@@ -38,7 +38,7 @@ export type HostStateEntry = Readonly<{
 
 const installer = { goesBack: "Only setup and the update write it." };
 const followed = { goesBack: "Setup and a followed move write it; the next greeting corrects it." };
-const again = { goesBack: "The host writes it again." };
+const again = { goesBack: "The host writes it again.", hostOnly: true } as const;
 const admission = { goesBack: "A new machine also gets a credential, which refuses." };
 const published = { goesBack: "Each installed release writes its own." };
 const tables = { goesBack: "Only when the update changed its tables." };

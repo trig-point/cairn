@@ -620,9 +620,15 @@ refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rul
 or the machine list changed after the save. What Cairn itself writes there does not count. It also refuses a set
 from another machine and a damaged one.
 
-The restore switches Cairn's tasks off first and on again last. If it stops halfway, also through a restart of Windows,
-Cairn stays off: run the same restore again. It goes on where it stopped. If somebody used Cairn or installed a release
-in between, it changes nothing and says so.
+The restore names every Cairn program that still runs and changes nothing until you stop it. Then it switches Cairn's
+tasks off first and on again last. If it stops halfway, also through a restart of Windows, Cairn stays off: run the same
+restore again. It goes on where it stopped.
+
+If somebody used Cairn or installed a release in between, it changes nothing and names what changed. To start over,
+delete the file it names and run the restore again. It then compares everything anew: a changed file that an install
+writes goes back, and what somebody entered still stops it with `Restore blocked by changes in <store>.` In that case
+Cairn is off, but nothing is lost: the saved folder and the host's own files are both there. Delete neither, and open an
+issue in Cairn's GitHub repository with the line that the restore printed. Never attach files from those folders.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
