@@ -485,10 +485,10 @@ describe("new topics with the approval switched off", () => {
 
 	function failLookup(method: "stat" | "open", suffix: string): void {
 		const original = filesystem[method] as (...args: unknown[]) => Promise<never>;
-		vi.spyOn(filesystem, method).mockImplementation((async (...args: unknown[]) => {
+		vi.spyOn(filesystem, method).mockImplementation(async (...args: unknown[]) => {
 			if (String(args[0]).endsWith(suffix)) throw Object.assign(new Error("refused"), {code: "EACCES"});
 			return original(...args);
-		}) as never);
+		});
 		syncBuiltinESMExports();
 	}
 
