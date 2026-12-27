@@ -57,7 +57,8 @@ export function createProviderKeysDispatch({ relay, authority, uplink, pause, de
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
   };
   return async (request, live) => {
-    if (pause === undefined || request.op === "list") return await send(request, live, undefined);
+    if (pause === undefined) return await send(request, live, undefined);
+    if (request.op === "list") return await pause.explain(await send(request, live, undefined));
     const held = await pause.begin("keys", PROVIDER_KEYS_DEADLINE_MILLISECONDS);
     if (held === undefined) return unavailable("moving");
     try { return await send(request, live, held); }

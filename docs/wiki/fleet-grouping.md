@@ -52,6 +52,13 @@ sends the brief as its first prompt. The command then prints
 `started <name> on <node> in <pane> under <parent>`, `Cairn agent ID <id>`,
 `workspace trust: <outcome>`, and `brief submitted`, in that order.
 An unparented lane prints `standalone` instead of `under <parent>`, and adds `No parent orchestrator`.
+In a fleet of more than one machine, the host also adds two lines to the brief. The first names the
+agent's machine and the others, marking one that isn't connected as offline, and cuts a long list to
+`and N more`. The second says that a count, audit, search or change about agents, settings, skills,
+rules, memories, hooks, logs or installed programs covers every machine, or the report names those
+left out. Work ordered for one named machine stays there. A machine, the host included, reads as
+offline when its connector isn't connected.
+If the member list can't be read, the brief says that the other machines aren't known.
 `unreported` means the reply has no trust outcome, as with a protocol 27 connector.
 For a Claude lane, check the pane for a trust dialog if the outcome is neither `seeded` nor
 `already-trusted`.

@@ -5,7 +5,7 @@ import { parseConnectorFrame } from "@cairn/contract/fleet";
 import type { CairnConfig } from "@cairn/contract/config";
 import { gatewayCaReport } from "../src/gateway-ca-report.ts";
 import { validatedGatewayCa } from "../src/gateway-ca.ts";
-import { FleetConnector } from "../src/index.ts";
+import { FleetConnector, type FleetConnectorOptions } from "../src/index.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
 
@@ -37,7 +37,7 @@ void test("an unreadable CA file sends no report rather than failing the hello",
   assert.equal(report?.(), undefined);
 });
 
-function helloWith(gatewayCa: (() => string | undefined) | undefined): ReturnType<typeof parseConnectorFrame> {
+function helloWith(gatewayCa: (() => string | undefined) | undefined, roles?: FleetConnectorOptions["roles"]): ReturnType<typeof parseConnectorFrame> {
   const socket = fakeSocket();
   const connector = new FleetConnector({
     uplinkUrl: "ws://127.0.0.1:1/connector",
@@ -50,6 +50,7 @@ function helloWith(gatewayCa: (() => string | undefined) | undefined): ReturnTyp
     socketFactory: () => socket,
     observationFactory: fakeObservations().factory,
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
+    ...(roles === undefined ? {} : { roles }),
   });
   try {
     connector.start();
@@ -70,4 +71,11 @@ void test("the gateway machine's hello carries the CA it read; any other hello c
   const client = helloWith(undefined);
   assert.ok(client.type === "connector.hello");
   assert.equal("gatewayCa" in client, false);
+});
+
+void test("a hello names the number this machine knows, and no refusal of an announcement this host has not made yet", () => {
+  const known = { role: "gateways", number: 3, machine: "gateway-b" } as const;
+  const hello = helloWith(undefined, (answer) => [answer ? { ...known, refused: { number: 2, machine: NODE_ID, reason: "older" } } : known]);
+  assert.ok(hello.type === "connector.hello");
+  assert.deepEqual(hello.roles, [known]);
 });

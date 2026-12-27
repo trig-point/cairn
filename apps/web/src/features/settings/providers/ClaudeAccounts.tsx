@@ -67,7 +67,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
       {told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{told}</p>}
       {flow === undefined ? null : <PastedSignIn flow={flow} words={words} pending={pending} onClose={row.close}
         onCode={(code) => sendCode(flow, code)} />}
-      {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
+      {available !== undefined || reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{read?.status === "unavailable" && read.reason === "moving" ? reason : `Live list unavailable: ${reason}`}</p>}
       {available !== undefined ? (
         <>
         {accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (

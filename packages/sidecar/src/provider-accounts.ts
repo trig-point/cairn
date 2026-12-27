@@ -62,7 +62,8 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
     return result;
   };
   return async (request, live) => {
-    if (pause === undefined || request.op === "list" || request.op === "usage") return await send(request, live, undefined);
+    if (pause === undefined || request.op === "usage") return await send(request, live, undefined);
+    if (request.op === "list") return await pause.explain(await send(request, live, undefined));
     const held = await pause.begin("accounts", PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS);
     if (held === undefined) return unavailable("moving");
     try { return await send(request, live, held); }

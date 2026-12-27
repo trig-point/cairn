@@ -25,6 +25,12 @@ export class GatewayPause {
     this.#startedAt = now();
   }
 
+  /** A list the stopped gateways can't give says why, so nobody goes looking for a fault. */
+  public async explain<Result extends Readonly<{ status: string; reason?: string }>>(result: Result | undefined): Promise<Result | Readonly<{ status: "unavailable"; reason: "moving" }> | undefined> {
+    if (result?.status !== "unavailable" || result.reason === "not-configured" || !await this.#paused()) return result;
+    return { status: "unavailable", reason: "moving" };
+  }
+
   /** Undefined while the gateways move. Held before the record is read, so a move opened meanwhile still sees it. */
   public async begin(name: string, longestMilliseconds: number): Promise<GatewayWrite | undefined> {
     const held = { name, until: this.#now() + longestMilliseconds, lost: false };

@@ -431,3 +431,21 @@ void test("a write that began before the move is waited for until it ends", asyn
   await write;
   assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
 });
+
+void test("a list the gateways can't give while they move says they are moving, and a list they can give shows", async (context) => {
+  let settlement: object = { outcome: "unknown" };
+  const { environment, accounts, keys, endpoints, move } = await movingHost(context, () => settlement);
+  const lists = () => Promise.all([accounts({ balancer: "codex", op: "list" }, () => true), keys({ balancer: "gemini", op: "list" }, () => true),
+    endpoints({ balancer: "endpoints", op: "list" }, () => true)]);
+  const failed = { status: "unavailable", reason: "read-failed" };
+  assert.deepEqual(await lists(), [failed, failed, failed]);
+  const entry = await move("new");
+  const moving = { status: "unavailable", reason: "moving" };
+  assert.deepEqual(await lists(), [moving, moving, moving]);
+  settlement = { outcome: "ok", result: { status: "available" } };
+  const shown = { status: "available" };
+  assert.deepEqual(await lists(), [shown, shown, shown]);
+  await recordMoveOutcome(entry, "went-back", environment);
+  settlement = { outcome: "unknown" };
+  assert.deepEqual(await lists(), [failed, failed, failed]);
+});

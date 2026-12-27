@@ -84,7 +84,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
           <h3 id="gemini-accounts-heading" className="m-0 text-step-0 font-semibold">Gemini accounts</h3>
           {row.told === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{row.told}</p>}
           {flow === undefined ? null : <PastedSignIn flow={flow} words={words} pending={pending} onClose={row.close} onCode={(code) => sendCode(flow, code)} />}
-          {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Account list unavailable: {reason}</p>}
+          {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{read?.status === "unavailable" && read.reason === "moving" ? reason : `Account list unavailable: ${reason}`}</p>}
           {available === undefined ? null : <GoogleList row={row} accounts={accounts} names={names} />}
         </section>
       )}

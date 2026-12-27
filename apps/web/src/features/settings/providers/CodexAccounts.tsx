@@ -292,7 +292,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     <>
       {told}
       {panel(undefined)}
-      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">Live list unavailable: {reason}</p>}
+      {reason === null ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{read?.status === "unavailable" && read.reason === "moving" ? reason : `Live list unavailable: ${reason}`}</p>}
       <UsageRows kind="Codex" unread={unread} reason={read?.status === "unavailable" ? read.reason : undefined} snapshot={snapshot} listLabel={listLabel} />
     </>
   );
