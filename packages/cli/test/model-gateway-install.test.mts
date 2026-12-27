@@ -2040,7 +2040,8 @@ void test("CAI-6887 a member becomes the gateway machine without a sign-in", asy
   } finally { await fixture.close(); }
 });
 
-void test("CAI-7298 every file a gateway writes is on the move's list or named as staying", async () => {
+// The list is one for every system; on Windows the key writer needs folder rights that PowerShell sets, which this file rations.
+void test("CAI-7298 every file a gateway writes is on the move's list or named as staying", { skip: process.platform === "win32" }, async () => {
   const fixture = await memberFixture();
   try {
     const adapter = new FakeDockerAdapter();
