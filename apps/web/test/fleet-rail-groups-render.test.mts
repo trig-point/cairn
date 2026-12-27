@@ -353,43 +353,75 @@ void test("a crowded collapsed rail row fits in two lines at the touch floor", c
   }
 });
 
+/** What is meant to be read on a row's lines but reaches past its line and is clipped. The name may end in dots. */
+const clippedText = (page: Page) => page.locator(".fleet-rail__card-head, .fleet-rail__row-primary, .fleet-rail__row-meta").evaluateAll((lines) => lines.flatMap((line) => {
+  const edge = line.getBoundingClientRect();
+  const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  const clipped: string[] = [];
+  for (let node = texts.nextNode(); node !== null; node = texts.nextNode()) {
+    if (node.parentElement!.closest(".fleet-rail__hidden-text, .fleet-rail__row-name, .fleet-rail__card-dot, .fleet-rail__group-disclosure") !== null) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    if ([...range.getClientRects()].some((box) => box.width > 0 && (box.left < edge.left - 0.5 || box.right > edge.right + 0.5))) clipped.push(node.textContent!);
+  }
+  return clipped;
+}));
+
+/** The rail alone at one width and one text size of the settings page, every group open. */
+async function openSizedRail(width: number, zoom: number, rows: readonly AgentRow[]): Promise<Page> {
+  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [], rows, width);
+  await page.addStyleTag({ content: `:root { --ui-zoom: ${zoom} } #root { width: ${width}px }` });
+  const closed = page.locator(".fleet-rail__group-toggle[aria-expanded=\"false\"]");
+  while (await closed.count() > 0) await closed.first().click();
+  // The new size reaches the lines through their observers, a frame later.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return page;
+}
+
+const under = (name: string) => ({ parentRef: { kind: "name", node: "mac", name } as const });
+const sizedRows = [
+  agent("boss", "boss", { role: "director", agentKind: "claude", livePermissionMode: "bypass" }),
+  agent("deep", "deep-orch", { role: "orchestrator", paidKey: "work", ...under("boss") }),
+  agent("asks", "asks", { assignment: "question", ...under("deep-orch") }),
+  agent("stuck", "stuck", { assignment: "blocked", ...under("deep-orch") }),
+  agent("reads", "reads", { assignment: "unknown", inputUnknownReason: "screen-pending", ...under("deep-orch") }),
+  agent("unread", "release-orchestrator", { role: "orchestrator", agentKind: "claude", livePermissionMode: "bypass", assignment: "unknown", inputUnknownReason: "not-observed" }),
+  agent("busy", "busy", { assignment: "working", quietSeconds: 20, ...under("release-orchestrator") }),
+  // openRail waits for this row.
+  agent("term_e", "scratch"),
+];
+
 void test("at the narrowest rail and large text, what needs the operator is all on screen", ceiling, async () => {
-  const under = (name: string) => ({ parentRef: { kind: "name", node: "mac", name } as const });
-  const rows = [
-    agent("boss", "boss", { role: "director", agentKind: "claude", livePermissionMode: "bypass" }),
-    agent("deep", "deep-orch", { role: "orchestrator", paidKey: "work", ...under("boss") }),
-    agent("asks", "asks", { assignment: "question", ...under("deep-orch") }),
-    agent("stuck", "stuck", { assignment: "blocked", ...under("deep-orch") }),
-    agent("busy", "busy", { assignment: "working", quietSeconds: 20, ...under("deep-orch") }),
-    // openRail waits for this row.
-    agent("term_e", "scratch"),
-  ];
-  const page = await openRail({ viewport: { width: 884, height: 1104 }, hasTouch: true }, [], rows, 180);
+  const page = await openSizedRail(180, 1.5, sizedRows);
   try {
-    await page.addStyleTag({ content: "html { font-size: 150% } #root { width: 180px }" });
-    const toggle = page.locator(".fleet-rail__group-toggle[aria-expanded=\"false\"]");
-    while (await toggle.count() > 0) await toggle.first().click();
-    /** The texts of `selector` that reach past their line's box, so are not all on screen. */
-    const offScreen = (selector: string) => page.locator(selector).evaluateAll((elements) => elements.flatMap((element) => {
-      if (element.closest(".fleet-rail__hidden-text") !== null) return [];
-      const line = element.closest(".fleet-rail__row-meta")!.getBoundingClientRect();
-      const box = element.getBoundingClientRect();
-      const inner = element.scrollWidth > element.clientWidth && element.clientWidth > 0;
-      return inner || box.left < line.left - 0.5 || box.right > line.right + 0.5 ? [element.textContent ?? ""] : [];
-    }));
     assert.equal(await page.locator("aside.fleet-rail").getAttribute("data-rail-band"), "narrow");
-    assert.equal(await page.locator("aside.fleet-rail").evaluate((rail) => rail.getBoundingClientRect().width), 180);
     const card = page.locator('[data-agent-id="deep"]');
-    await card.locator(".fleet-rail__lane-line[data-wrap]").waitFor();
-    for (const part of ["paid", "question", "blocked"]) assert.equal(await card.locator(`[data-part="${part}"]:not(.fleet-rail__hidden-text)`).count(), 1, part);
-    assert.deepEqual(await offScreen(".fleet-rail__line-part, .fleet-rail__row-status, .fleet-rail__mark"), []);
-    assert.match(await card.innerText(), /1 question[^]*1 blocked/u);
+    assert.deepEqual(await clippedText(page), []);
+    for (const part of ["paid", "question", "blocked", "checking the screen"]) {
+      assert.equal(await card.locator(`[data-part="${part}"]:not(.fleet-rail__hidden-text)`).count(), 1, part);
+    }
     assert.equal(await page.locator('[data-agent-id="boss"] .quieter.fleet-rail__hidden-text').textContent(), "Director", "the role gives way first");
-    // What the line has no room for is still in the button's name.
-    assert.match(await page.locator('[data-agent-id="boss"]').textContent() ?? "", /Director[^]*Bypass|Bypass[^]*Director/u);
-    assert.match(await card.textContent() ?? "", /3 lanes:/u);
+    // What the line has no room for, or says only in a hover, is in the button's name.
+    assert.match(await page.locator('[data-agent-id="boss"]').textContent() ?? "", /Bypass/u);
+    assert.match(await card.textContent() ?? "", /Paid key: work[^]*3 lanes:/u);
   } finally {
     await page.context().close();
+  }
+});
+
+void test("on a card's first line the word gives way to a dot before the name is cut", ceiling, async () => {
+  for (const zoom of [1, 1.5]) {
+    const page = await openSizedRail(300, zoom, sizedRows);
+    try {
+      const card = page.locator('[data-agent-id="unread"]');
+      assert.deepEqual(await clippedText(page), [], `text size ${zoom}`);
+      assert.ok((await card.locator(".fleet-rail__row-name").boundingBox())!.width > 40, "the name keeps a readable part");
+      assert.equal(await card.locator(".fleet-rail__card-head .state.fleet-rail__hidden-text").count(), 1);
+      assert.ok(await card.locator(".fleet-rail__card-dot").isVisible());
+      if (zoom === 1) assert.ok(!await page.locator('[data-agent-id="deep"] .fleet-rail__card-dot').isVisible(), "no dot beside a word with room");
+    } finally {
+      await page.context().close();
+    }
   }
 });
 

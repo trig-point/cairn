@@ -2,6 +2,7 @@ import { waitingOnRun } from "@cairn/contract";
 
 import { isInReview, statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
 import type { AgentRow } from "./types.ts";
+import { needsHumanInputUnknown } from "../../shared/fleet/model.ts";
 
 /** The word for an agent in the rail: its row, its card and the card's counts all read it here. */
 export function railWord(row: StatusWordRow): StatusWord {
@@ -36,8 +37,7 @@ export interface LinePart {
   readonly drop?: number;
 }
 
-const leadingWords = ["question", "blocked", "stale"];
-const countedWords = ["live", "idle", "in PR", "starting"];
+const countOrder = ["question", "blocked", "stale", "live", "idle", "in PR", "starting"];
 
 function countedWord(lane: AgentRow): string {
   const word = railWord(lane).word;
@@ -45,27 +45,34 @@ function countedWord(lane: AgentRow): string {
   return word === "working" || word === "background" || word === "waiting on run" ? "live" : word;
 }
 
-function toneOf(word: string): { readonly tone?: StatusTone } {
-  if (word === "question" || word === "stale") return { tone: "caution" };
-  return word === "blocked" ? { tone: "needs-human" } : {};
+/** A state whose count never leaves a line: a lost feed, a question, a block, or a screen that may hide one. */
+function stays(row: AgentRow): boolean {
+  return row.feed !== "live" || row.assignment === "question" || row.assignment === "blocked" || row.assignment === "unknown";
 }
 
-function counted(words: readonly string[], ordered: readonly string[], keyPrefix = ""): LinePart[] {
-  return ordered.flatMap((word): LinePart[] => {
-    const count = words.filter((other) => other === word).length;
-    return count === 0 ? [] : [{ key: `${keyPrefix}${word}`, text: `${String(count)} ${word}`, ...toneOf(word) }];
+/** True for a row a closed director has to show: its count stays, and it is not an unknown that can wait. */
+export function asksAbove(row: AgentRow): boolean {
+  return stays(row) && (row.feed !== "live" || row.assignment !== "unknown" || needsHumanInputUnknown(row));
+}
+
+/** One count for each word among the rows, in the line's order. A count that stays takes its row's colour. */
+function counted(rows: readonly AgentRow[], keyPrefix = ""): Array<LinePart & { readonly stays: boolean }> {
+  const place = (word: string): number => (countOrder.includes(word) ? countOrder.indexOf(word) : countOrder.length);
+  return [...new Set(rows.map(countedWord))].sort((left, right) => place(left) - place(right)).map((word) => {
+    const same = rows.filter((row) => countedWord(row) === word);
+    const held = same.filter(stays);
+    const tone = (held.find(needsHumanInputUnknown) ?? held[0]);
+    return {
+      key: `${keyPrefix}${word}`, text: `${String(same.length)} ${word}`, stays: held.length > 0,
+      ...(tone === undefined ? {} : { tone: railWord(tone).tone }),
+    };
   });
-}
-
-/** An unread screen may hide a blocked lane, so it stays like the states that need the operator. */
-function alwaysStays(word: string): boolean {
-  return leadingWords.includes(word) || word.startsWith("input unknown");
 }
 
 /**
  * The second line of a card with lanes. Each lane counts once, by the word its own row shows.
  * Ahead of "N lanes:" stands what does not speak of the lanes: `marks`, the orchestrators below
- * that ask or are blocked, and `stuck`. Cut order: "N lanes:" first, then the counts from the end.
+ * that ask, and `stuck`. Cut order: "N lanes:" first, then the counts from the end.
  */
 export function laneLineParts(
   below: readonly AgentRow[],
@@ -73,17 +80,17 @@ export function laneLineParts(
   stuck: LinePart | undefined = undefined,
   orchestratorsBelow: readonly AgentRow[] = [],
 ): readonly LinePart[] {
-  const words = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director").map(countedWord);
-  const known = [...leadingWords, ...countedWords];
-  const ordered = [...leadingWords, ...countedWords, ...new Set(words.filter((word) => !known.includes(word)))];
-  const counts = counted(words, ordered);
+  const lanes = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director");
+  const counts = counted(lanes);
+  // The operator's two come ahead of the rest, before the lost feeds too.
   const lead = counts.filter((part) => part.key === "question" || part.key === "blocked");
   const rest = counts.filter((part) => !lead.includes(part));
-  const prefix: LinePart[] = words.length === 0 ? []
-    : [{ key: "lanes", text: `${String(words.length)} ${words.length === 1 ? "lane" : "lanes"}:`, drop: 0 }];
-  const ranked = rest.map((part, index) => alwaysStays(part.key) ? part : { ...part, drop: rest.length - index });
-  const above = counted(orchestratorsBelow.map((row) => railWord(row).word), ["question", "blocked"], "orchestrator-");
-  return [...marks, ...above, ...(stuck === undefined ? [] : [stuck]), ...prefix, ...lead, ...ranked];
+  const prefix: LinePart[] = lanes.length === 0 ? []
+    : [{ key: "lanes", text: `${String(lanes.length)} ${lanes.length === 1 ? "lane" : "lanes"}:`, drop: 0 }];
+  const ranked = [...lead, ...rest].map(({ stays: held, ...part }, index, all): LinePart =>
+    held ? part : { ...part, drop: all.length - index });
+  const above: readonly LinePart[] = counted(orchestratorsBelow, "orchestrator-");
+  return [...marks, ...above, ...(stuck === undefined ? [] : [stuck]), ...prefix, ...ranked];
 }
 
 interface Droppable {

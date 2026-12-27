@@ -5,7 +5,7 @@ import {
   groupAgents,
   workingLanesStatus,
 } from "../src/features/fleet/rollup.ts";
-import { fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
+import { asksAbove, fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
 import { lineageLabel } from "../src/features/agent/identityText.ts";
 import type { AgentRow } from "../src/features/fleet/types.ts";
 
@@ -77,6 +77,14 @@ void test("a card's second line counts each lane once and sheds words from the e
     lane("stub", { isParentStub: true, feed: "unreachable" }),
     lane("director", { role: "director" }),
   ];
+  // Of these, the idle one and the one whose screen is still being checked can wait.
+  const above = [
+    lane("o", { role: "orchestrator", assignment: "question" }),
+    lane("p", { role: "orchestrator", ...resting }),
+    lane("q", { role: "orchestrator", feed: "dropped" }),
+    lane("r", { role: "orchestrator", assignment: "unknown", inputUnknownReason: "screen-pending" }),
+    lane("s", { role: "orchestrator", assignment: "unknown" }),
+  ];
   const mark: LinePart = { key: "paid", text: "paid" };
   const stuck: LinePart = { key: "stuck", text: "Stuck starting" };
   const table: ReadonlyArray<readonly [string, readonly LinePart[], number, string]> = [
@@ -86,9 +94,9 @@ void test("a card's second line counts each lane once and sheds words from the e
     ["question, blocked and stale lead", laneLineParts(urgent), 99, "8 lanes: 1 question 1 blocked 1 stale 2 live 1 idle 1 in PR 1 starting"],
     ["and are never cut", laneLineParts(urgent), 1, "1 question 1 blocked 1 stale"],
     ["what is not about the lanes leads", laneLineParts(urgent, [mark], stuck), 1, "paid Stuck starting 1 question 1 blocked 1 stale"],
-    ["orchestrators below that ask stand before the lane total", laneLineParts([plain[0]!], [], undefined, [lane("o", { role: "orchestrator", assignment: "question" }), lane("p", { role: "orchestrator" })]), 99, "1 question 1 lane: 1 live"],
+    ["orchestrators below that ask stand before the lane total", laneLineParts([plain[0]!], [], undefined, above.filter(asksAbove)), 99, "1 question 1 stale 1 input unknown 1 lane: 1 live"],
     ["a run goes on by itself, and an unconfirmed lane counts by its word", laneLineParts([lane("r", { ...resting, activeRun: { label: "build", elapsedSeconds: null } }), lane("s", { rosterPending: true })]), 99, "2 lanes: 2 live"],
-    ["an unread screen never leaves", laneLineParts([plain[0]!, lane("u", { assignment: "unknown", inputUnknownReason: "not-observed" })]), 1, "1 input unknown, screen not read"],
+    ["no unread screen leaves, whatever it is called", laneLineParts([plain[0]!, ...(["screen-pending", "not-observed", "background-unread"] as const).map((inputUnknownReason) => lane(inputUnknownReason, { assignment: "unknown", inputUnknownReason }))]), 1, "1 checking the screen 1 input unknown, screen not read 1 activity unknown"],
     ["one lane", laneLineParts([plain[0]!]), 99, "1 lane: 1 live"],
     ["stubs and directors are no lanes", laneLineParts([...uncounted, plain[0]!]), 99, "1 lane: 1 live"],
     ["no lanes", laneLineParts([]), 99, ""],
@@ -98,6 +106,8 @@ void test("a card's second line counts each lane once and sheds words from the e
     ["an unmarked deep lane sheds its time whole", [{ key: "word", text: "working" }, { key: "time", text: "· 20s", drop: 1 }], 10, "working"],
   ];
   for (const [name, parts, width, expected] of table) assert.equal(shown(parts, width), expected, name);
+  // An unknown that needs the person has its row's colour.
+  assert.equal(laneLineParts([lane("v", { assignment: "unknown", inputUnknownReason: "background-unread" })])[1]?.tone, "needs-human");
 });
 
 void test("a card's own word speaks of the orchestrator, and a row's word is the short one", () => {

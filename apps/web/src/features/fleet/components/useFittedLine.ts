@@ -20,7 +20,7 @@ function fitLine(element: HTMLElement): void {
     [...element.querySelectorAll<HTMLElement>("[data-drop], [data-fit-hidden]")],
     () => isCut(element) || (name !== null && name.scrollWidth > name.clientWidth),
   );
-  // A card's first line holds the name, which may end in dots instead.
+  // A card's first line holds the name, which may end in dots once its other parts are gone.
   if (name === null && isCut(element)) element.setAttribute("data-wrap", "");
 }
 

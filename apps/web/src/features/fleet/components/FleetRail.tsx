@@ -48,7 +48,7 @@ import {
   selectionForRow,
   type AgentSelection,
 } from "../../../shared/fleet/selection.js";
-import { laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
+import { asksAbove, laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
 import type { StatusWord } from "../../../shared/fleet/statusWord.ts";
 import { RailFittedLine, RailLaneLine } from "./RailFittedLine.tsx";
 import type {
@@ -360,6 +360,17 @@ function showsCounts({ lanes, waiting }: CardReading): boolean {
   return lanes.length > 0 || waiting.length > 0;
 }
 
+/** An orchestrator's own word as a dot in the gap. `spare` stays hidden while the word has room. */
+function renderCardDot(word: StatusWord, spare: boolean): React.JSX.Element {
+  return (
+    <span className={`fleet-rail__card-dot status--${word.tone}${spare ? " fleet-rail__card-dot--spare" : ""}`}
+      title={word.title} aria-hidden={spare ? "true" : undefined}>
+      <span className="fleet-rail__state-dot" aria-hidden="true" />
+      {spare ? null : <span className="fleet-rail__hidden-text">{word.word === "unknown" ? word.title : word.word}</span>}
+    </span>
+  );
+}
+
 function renderCardHead(card: CardReading): React.JSX.Element {
   const { group, isExpanded, context, behavior, label, hover, orchestrator, own } = card;
   const full = context.band === "full";
@@ -367,12 +378,7 @@ function renderCardHead(card: CardReading): React.JSX.Element {
   const word = showsCounts(card) ? own : null;
   return (
     <RailFittedLine className="fleet-rail__row-primary fleet-rail__card-head">
-      {word !== null && !full ? (
-        <span className={`fleet-rail__card-dot status--${word.tone}`} title={word.title}>
-          <span className="fleet-rail__state-dot" aria-hidden="true" />
-          <span className="fleet-rail__hidden-text">{word.word === "unknown" ? word.title : word.word}</span>
-        </span>
-      ) : null}
+      {word === null ? null : renderCardDot(word, full)}
       {renderRowName(label, context.band, "name", hover.title)}
       {group.orchestrator?.role === "director" ? <span className="quieter" data-drop="1">Director</span> : null}
       {behavior.isNavigable ? null : (
@@ -380,7 +386,7 @@ function renderCardHead(card: CardReading): React.JSX.Element {
           {isExpanded ? "⌄" : "›"}
         </span>
       )}
-      {word !== null && full ? <span className={`state status--${word.tone}`} title={word.title}>{word.word}</span> : null}
+      {word !== null && full ? <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}</span> : null}
       {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
     </RailFittedLine>
   );
@@ -435,12 +441,11 @@ function renderCardMeta(card: CardReading): React.JSX.Element {
   );
 }
 
-/** The orchestrators anywhere below a group that ask or are blocked. */
+/** The orchestrators anywhere below a group that a closed card has to show. */
 function orchestratorsWaiting(group: AgentGroup): readonly AgentRow[] {
   return (group.childGroups ?? []).flatMap((child) => {
     const row = child.orchestrator;
-    const word = row === null || row.isParentStub === true ? null : railWord(row).word;
-    return [...(row !== null && (word === "question" || word === "blocked") ? [row] : []), ...orchestratorsWaiting(child)];
+    return [...(row !== null && row.isParentStub !== true && asksAbove(row) ? [row] : []), ...orchestratorsWaiting(child)];
   });
 }
 
