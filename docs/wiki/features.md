@@ -69,7 +69,7 @@ the oldest message go first.
   `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
   opens the camera and **Choose photo** opens your existing photos. A photo goes to the
   agent you took it for, even while the connection is down or another agent is on screen. If that
-  agent is gone or a question is waiting, it is not added, and a message at the top says
+  agent is gone, or a question is waiting for it while it is on screen, it is not added, and a message at the top says
   `Photo not added`. If the browser reloaded the page while the camera was open, your typed text
   comes back and the composer says `Photo not added` until you edit it.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the

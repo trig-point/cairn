@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type FileChooser, type Page } from "playwright";
 
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -333,6 +333,50 @@ void test("a message refused after /clear still comes back", async () => {
     await box.press("Refuse A's send");
     await box.holds("Before the clear.");
     assert.equal(await box.input.inputValue(), "Before the clear.");
+  });
+});
+
+const PHOTO = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg==", "base64") };
+
+/** Opens the picker from a box nobody has typed in, and returns it with the photo still out. */
+async function openPicker(page: Page): Promise<FileChooser> {
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach image" }).click();
+  return chooser;
+}
+
+for (const leaving of ["A exits and a new agent starts in its pane", "The feed reconnects before A is listed"]) {
+  void test(`${leaving}: a photo for an untouched box says Photo not added`, async () => {
+    await withComposer(async (page, box) => {
+      const picker = await openPicker(page);
+      await box.press(leaving);
+      await picker.setFiles(PHOTO);
+      const words = page.getByText("Photo not added");
+      await words.or(page.getByRole("img", { name: "photo.png" })).waitFor();
+      assert.equal(await words.count(), 1);
+    });
+  });
+}
+
+void test("a photo survives /clear in the agent's terminal", async () => {
+  await withComposer(async (page, box) => {
+    const picker = await openPicker(page);
+    await box.press("Run /clear in A");
+    await picker.setFiles(PHOTO);
+    const photo = page.getByRole("img", { name: "photo.png" });
+    await photo.or(page.getByText("Photo not added")).waitFor();
+    assert.equal(await photo.count(), 1);
+  });
+});
+
+void test("a photo that had returned says Photo not added when its agent leaves", async () => {
+  await withComposer(async (page, box) => {
+    await (await openPicker(page)).setFiles(PHOTO);
+    await page.getByRole("img", { name: "photo.png" }).waitFor();
+    await box.press("Close A's pane");
+    const words = page.getByText("Photo not added");
+    await words.waitFor();
+    assert.equal(await words.count(), 1);
   });
 });
 

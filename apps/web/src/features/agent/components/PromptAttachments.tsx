@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
-import { toast } from "sonner";
 import { isSlashPrompt } from "@cairn/contract";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome } from "../surfaceState.ts";
-import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
-import { clearPhotoNote, writePhotoNote } from "../photoNote.ts";
+import { composerDraftHolds, type ComposerDraft, type HeldDraft, type PaneOccupant } from "../composerDrafts.ts";
+import { clearPhotoNote, refusePhoto, writePhotoNote } from "../photoNote.ts";
 import type { SendStateStore } from "../../send/index.ts";
 import {
   ATTACHMENT_HINT_TEXT,
@@ -183,6 +182,8 @@ export function useComposerImages(options: Readonly<{
   attachmentsAvailable: boolean;
   /** True only when it is known that no image can go; a lost connection does not say. */
   refusesImages: boolean;
+  occupant: PaneOccupant;
+  onClaim: () => void;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
   sendStore: HeldSendStore | undefined;
@@ -211,10 +212,12 @@ export function useComposerImages(options: Readonly<{
     };
   });
   const openPicker = (): ((files: readonly File[]) => void) => {
-    const { draft, onRouteChosen, onNotice } = options;
-    writePhotoNote({ pane: draft.paneKey, text: draft.text, route: draft.route, at: Date.now() });
+    const { draft, occupant, onClaim, onRouteChosen, onNotice } = options;
+    // Claimed now, so an agent that leaves while the picker is open takes even an untouched draft.
+    onClaim();
+    writePhotoNote({ pane: draft.paneKey, terminalId: occupant.id, occurrenceId: occupant.occurrenceId, text: draft.text, route: draft.route });
     return (files) => {
-      if (draft.released || refusing.current) {
+      if (!composerDraftHolds(draft, occupant.id) || refusing.current) {
         refusePhoto();
         return;
       }
@@ -228,11 +231,7 @@ export function useComposerImages(options: Readonly<{
   return { ...control, hasImages: control.attachments.length > 0, addImages, openPicker, ...handlers };
 }
 
-export const PHOTO_NOT_ADDED = "Photo not added";
-
-export function refusePhoto(): void {
-  toast.error(PHOTO_NOT_ADDED);
-}
+export { refusePhoto };
 
 export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void, onRejectedDrop?: () => void):
   Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> {

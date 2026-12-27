@@ -26,7 +26,6 @@ import {
 import { encodedBatch } from "../../send/index.ts";
 import {
   AttachImageButton,
-  PHOTO_NOT_ADDED,
   AttachmentStrip,
   imageSubmitRefusal,
   useComposerImages,
@@ -80,7 +79,8 @@ import { isQuietInputUnknown } from "../../../shared/fleet/model.ts";
 import { QuestionBox, useAnswerForm, type AnswerFormInput } from "./QuestionBox.tsx";
 import { SlashCommandPicker, filterSlashCommands, slashCommandOptionId } from "./SlashCommandPicker.tsx";
 import { mergeSlashCommands, slashTokenFromPrompt } from "../slashCommands.ts";
-import { claimComposerDraft, composerPaneKey, useComposerDraft, type ComposerDraft } from "../composerDrafts.ts";
+import { claimComposerDraft, composerPaneKey, settleLostPhoto, useComposerDraft, type ComposerDraft, type PaneOccupant } from "../composerDrafts.ts";
+import { PHOTO_NOT_ADDED } from "../photoNote.ts";
 import { useComposerHeightControls } from "../state/useComposerHeightStore.ts";
 import { ComposerResizeHandle } from "./ComposerResizeHandle.tsx";
 import { useComposerLayoutRoom } from "./useComposerLayoutRoom.ts";
@@ -204,6 +204,9 @@ interface PromptInputProps {
   draft: ComposerDraft;
   /** Runs on every edit, so the agent shown becomes the draft's owner. */
   onDraftEdit: () => void;
+  occupant: PaneOccupant;
+  /** True only once the machine's status has said it takes no images. */
+  machineTakesNoImages: boolean;
   agentKind?: AgentRow["agentKind"];
   customCommands?: AgentRow["slashCommands"];
   feedState: FeedState;
@@ -955,6 +958,8 @@ function PromptInput({
   stopIsVisible,
   onStop,
   attachmentsAvailable = false,
+  machineTakesNoImages,
+  occupant,
   sendStore,
   phone,
 }: PromptInputProps): React.JSX.Element {
@@ -992,10 +997,12 @@ function PromptInput({
     pageRef,
     attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
     // A question takes no images even while its box is shut.
-    refusesImages: !attachmentsAvailable && (!promptIsDisabled || sendRoute !== "prompt"),
+    refusesImages: sendRoute !== "prompt" || (!attachmentsAvailable && machineTakesNoImages),
+    occupant,
+    onClaim: onDraftEdit,
     onRouteChosen: () => {
       onDraftEdit();
-      draft.photoLost = false;
+      settleLostPhoto(draft);
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
@@ -1036,7 +1043,7 @@ function PromptInput({
     setSubmissionNotice(successNotice ?? null);
     setSubmittedAt(new Date().toISOString());
     onDraftEdit();
-    draft.photoLost = false;
+    settleLostPhoto(draft);
     draft.route = null;
     replacePrompt("");
     images.holdForSend(prompt.trim(), sendRoute, typeof submissionResult === "object" ? submissionResult.requestId : undefined);
@@ -1067,7 +1074,10 @@ function PromptInput({
 
   const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
   const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
-  const statusNotice = composerStatusNotice(unavailableReason, rowNotice ?? (draft.photoLost ? PHOTO_NOT_ADDED : null));
+  // A queued question's line is not left to hide that a photo was lost.
+  const statusNotice = draft.photoLost && unavailableReason !== undefined
+    ? <>{composerStatusNotice(unavailableReason, null)}{composerStatusNotice(undefined, PHOTO_NOT_ADDED)}</>
+    : composerStatusNotice(unavailableReason, rowNotice ?? (draft.photoLost ? PHOTO_NOT_ADDED : null));
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
     <div className="absolute inset-x-0 bottom-[calc(100%+var(--spacing-2))] z-20">
       <SlashCommandPicker
@@ -1092,7 +1102,7 @@ function PromptInput({
       const nextPrompt = changeEvent.currentTarget.value;
       // Editing the draft is the operator choosing where it goes now.
       onDraftEdit();
-      draft.photoLost = false;
+      settleLostPhoto(draft);
       draft.route = nextPrompt.length === 0 ? null : sendRoute;
       handlePromptChange(nextPrompt);
     },
@@ -1360,6 +1370,11 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   );
 }
 
+/** True only once a status has said so; a feed that is away, or awaiting one, has not. */
+function machineTakesNoImages(machineFeed: MachineFeed): boolean {
+  return machineFeed.feed === "live" && machineFeed.promptAttachments !== true && machineFeed.promptAttachmentsAwaited !== true;
+}
+
 function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["machineFeed"]): AgentRow["slashCommands"] {
   const machineCommands = agent.agentKind === undefined ? undefined : machineFeed.slashCommands?.[agent.agentKind];
   return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
@@ -1454,6 +1469,8 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       sentToPane={sentInComposer}
       outcomeShown={rowNotice !== null}
       onDraftEdit={() => claimComposerDraft(agent)}
+      occupant={agent}
+      machineTakesNoImages={machineTakesNoImages(props.machineFeed)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
       customCommands={agentSlashCommands(agent, props.machineFeed)}

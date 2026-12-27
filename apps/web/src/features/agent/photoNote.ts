@@ -1,5 +1,13 @@
+import { toast } from "sonner";
+
 /** Text only, so a page that was loaded anew while a picker was open can say the photo was lost. */
-export type PhotoNote = Readonly<{ pane: string; text: string; route: string | null; at: number }>;
+export type PhotoNote = Readonly<{ pane: string; terminalId: string; occurrenceId?: string | undefined; text: string; route: string | null }>;
+
+export const PHOTO_NOT_ADDED = "Photo not added";
+
+export function refusePhoto(): void {
+  toast.error(PHOTO_NOT_ADDED);
+}
 
 const PHOTO_NOTE_KEY = "cairn.photo-pending";
 

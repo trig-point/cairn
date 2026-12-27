@@ -276,7 +276,7 @@ void test("a photo is attached like a picked image, and a camera closed without 
   });
 });
 
-type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "offline" | "gone";
+type SurfaceState = "ready" | "noImages" | "asked" | "queued" | "dropped" | "offline" | "unanswered" | "other" | "gone";
 
 /** The agent page on a touch screen, redrawn in place as support, the feed and questions change. */
 async function openChangingSurface(browser: Browser): Promise<{ page: Page; show: (state: SurfaceState) => Promise<void>; sent: () => Promise<string[]> }> {
@@ -297,14 +297,18 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
       held.surfaceSent = [];
     }
     const record = (kind: string) => (text: string): boolean => held.surfaceSent.push(`${kind}:${text}`) > 0;
-    const table: Record<SurfaceState, Partial<Pick<AgentSurfaceProps, "agent" | "attachmentsAvailable" | "question">>> = {
+    const awaited = { ...stories.LiveNoQuestion.args.machineFeed, promptAttachmentsAwaited: true };
+    const table: Record<SurfaceState, Partial<Pick<AgentSurfaceProps, "agent" | "attachmentsAvailable" | "machineFeed" | "question">>> = {
       ready: {},
       noImages: { attachmentsAvailable: false },
       asked: { attachmentsAvailable: false, question: stories.LiveQuestionWithTextField.args.question ?? null },
       queued: { attachmentsAvailable: false, question: { ...stories.LiveQuestionWithTextField.args.question!, needsOpen: true } },
       gone: {},
-      // As a cut connection leaves the page: the feed dropped and no word on images.
-      offline: { attachmentsAvailable: false, agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
+      // As a cut connection leaves the page: the feed dropped and the image offer withdrawn.
+      offline: { attachmentsAvailable: false, machineFeed: awaited, agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
+      // The connection is back and the box enabled, before the machine's status.
+      unanswered: { attachmentsAvailable: false, machineFeed: awaited },
+      other: { agent: { ...stories.LiveNoQuestion.args.agent, id: "another-agent" } },
       dropped: { agent: { ...stories.LiveNoQuestion.args.agent, feed: "dropped" as const } },
     };
     const changes = table[next];
@@ -312,7 +316,7 @@ async function openChangingSurface(browser: Browser): Promise<{ page: Page; show
     const surface = next === "gone" ? null : createElement(AgentSurface, {
       ...stories.LiveNoQuestion.args, attachmentsAvailable: true, onSendPrompt: record("prompt"), onAnswer: (_questionId: string, answer: string) => { record("answer")(answer); }, ...changes,
     });
-    await act(() => held.surfaceRoot!.render(createElement("div", { style: { height: "100%" } }, surface, createElement(Toaster, { position: "top-center" }))));
+    await act(() => held.surfaceRoot!.render(createElement("div", { style: { height: "100%" } }, createElement(Toaster, { position: "top-center" }), surface)));
   }, { origin: sharedWebTestServerUrl(), next: state });
   await show("ready");
   return { page, show, sent: () => page.evaluate(() => (window as unknown as { surfaceSent: string[] }).surfaceSent) };
@@ -399,6 +403,37 @@ for (const line of ["Take photo", "Choose photo"]) {
     });
   });
 }
+
+for (const line of ["Take photo", "Choose photo"]) {
+  void test(`${line}: a photo that returns before the machine's status is in the box`, ceiling, async () => {
+    await withBrowser(async (browser) => {
+      const { page, show } = await openChangingSurface(browser);
+      const picker = await openCamera(page, line);
+      await show("offline");
+      await show("unanswered");
+      assert.equal(await page.locator("textarea").isEnabled(), true);
+      await returnPhoto(picker);
+      const photo = page.getByRole("img", { name: "photo.png" });
+      await photo.or(page.getByText("Photo not added")).waitFor();
+      assert.equal(await photo.count(), 1);
+    });
+  });
+}
+
+void test("after a reload another agent in the pane gets none of the text, and Photo not added is said once", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const { page, show } = await openChangingSurface(browser);
+    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+    await openCamera(page);
+    await page.reload({ waitUntil: "load" });
+    await show("other");
+    const words = page.getByText("Photo not added");
+    await words.waitFor();
+    assert.equal(await page.locator("textarea").inputValue(), "");
+    assert.equal(await words.count(), 1);
+    assert.equal(await page.locator("[data-composer-status]").filter({ hasText: "Photo not added" }).count(), 0);
+  });
+});
 
 void test("a photo that returns as the connection comes back is in the box", ceiling, async () => {
   await withBrowser(async (browser) => {
