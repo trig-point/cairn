@@ -36,6 +36,7 @@ const send = (over: Partial<Send> = {}): Send => ({ action: "send", repository: 
   title: "Run on tags", files: [{ path, change: "changed", text: "on: push\r\nname: ci" }], ...over });
 
 async function fixture(context: TestContext) {
+  let credentialCurrent = true;
   const directory = await mkdtemp(join(tmpdir(), "workflow-changes-"));
   const hostFeed = new ScriptedFeedSource(host);
   const feed = new FeedConsumer([hostFeed], { heartbeatSilenceMs: timeout });
@@ -57,7 +58,7 @@ async function fixture(context: TestContext) {
   const uplink = await ConnectorUplinkServer.start({ bindHost: "127.0.0.1", port: 0, helloTimeoutMs: timeout, verifier: registry,
     onLane: lane => serveBrowserSocket(lane.socket, { nodeId: host, helloTimeoutMilliseconds: timeout,
       onConnection: connection => router.onConnection(connection), inputOrigin: "automation", laneNodeId: lane.nodeId,
-      revoked: lane.revoked, laneAskOwner: askOwner(registry.snapshot.admitted[0]), laneCredentialCurrent: () => true }),
+      revoked: lane.revoked, laneAskOwner: askOwner(registry.snapshot.admitted[0]), laneCredentialCurrent: () => credentialCurrent }),
   });
   const socket = new WebSocket(`ws://127.0.0.1:${uplink.address().port}/lane`, [...machineSubprotocols(secret)]);
   context.after(async () => {
@@ -85,7 +86,8 @@ async function fixture(context: TestContext) {
     try { return database.prepare("SELECT record FROM changes").all().map(row => String(row.record)).join("\n"); }
     finally { database.close(); }
   };
-  return { request, failures, stored, hostFeed, store: () => store, restart: () => { store.close(); store = open(); } };
+  return { request, failures, stored, hostFeed, store: () => store, restart: () => { store.close(); store = open(); },
+    expireCredential: () => { credentialCurrent = false; } };
 }
 
 void test("a change is kept byte for byte, at the full size, after its agent ended and the host restarted", { timeout }, async context => {
@@ -101,15 +103,41 @@ void test("a change is kept byte for byte, at the full size, after its agent end
   assert.deepEqual(store().listOpen().map(open => open.id), [change.id]);
 });
 
-void test("another agent cannot list, replace or withdraw a change", { timeout }, async context => {
+void test("two agents each keep their own open change for one branch", { timeout }, async context => {
   const { request, store } = await fixture(context);
-  const { change } = await request(send(), "saved");
-  assert.deepEqual((await request({ action: "list" }, "list", "other")).changes, []);
-  const replaced = await request(send({ title: "Mine now" }), "error", "other");
-  assert.deepEqual([replaced.code, replaced.detail], ["unauthorized", "agent-owner has an open change for this branch"]);
-  assert.equal((await request({ action: "withdraw", id: change.id }, "error", "other")).code, "not-found");
-  assert.equal(store().read(change.id, 1)?.title, "Run on tags");
-  assert.deepEqual((await request({ action: "list" }, "list")).changes, [change]);
+  const mine = (await request(send(), "saved")).change;
+  const theirs = (await request(send({ title: "Mine too" }), "saved", "other")).change;
+  assert.notEqual(theirs.id, mine.id);
+  assert.deepEqual((await request({ action: "list" }, "list")).changes, [mine]);
+  assert.deepEqual((await request({ action: "list" }, "list", "other")).changes, [theirs]);
+  assert.equal((await request({ action: "withdraw", id: mine.id }, "error", "other")).code, "not-found");
+  assert.equal((await request({ action: "withdraw", id: theirs.id }, "error")).code, "not-found");
+  assert.deepEqual(store().listOpen().map(({ title }) => title), ["Run on tags", "Mine too"]);
+});
+
+void test("the same content sent again keeps the version, and changed content raises it", { timeout }, async context => {
+  const { request } = await fixture(context);
+  const first = (await request(send({ ticket: "ABC-1" }), "saved")).change;
+  assert.deepEqual((await request(send({ ticket: "ABC-1" }), "saved")).change, first);
+  const changed = (await request(send({ ticket: "ABC-1", reason: "Tags were skipped" }), "saved")).change;
+  assert.deepEqual([changed.id, changed.version], [first.id, 2]);
+});
+
+void test("an agent that gets a Cairn ID after handing in still lists and withdraws its change", { timeout }, async context => {
+  const { request, hostFeed } = await fixture(context);
+  const first = (await request(send(), "saved")).change;
+  hostFeed.emit(agentList([rawAgent("owner", { cairn_agent_id: "a0000000-0000-4000-8000-000000000001", cairn_agent_id_status: "bound" })]));
+  assert.deepEqual((await request({ action: "list" }, "list")).changes, [first]);
+  const replaced = (await request(send({ title: "Run on releases" }), "saved")).change;
+  assert.deepEqual([replaced.id, replaced.version], [first.id, 2]);
+  assert.equal((await request({ action: "withdraw", id: first.id }, "saved")).change.state, "withdrawn");
+});
+
+void test("a lane whose credential is no longer current is refused", { timeout }, async context => {
+  const { request, store, expireCredential } = await fixture(context);
+  expireCredential();
+  assert.equal((await request(send(), "error")).code, "unauthenticated");
+  assert.deepEqual(store().listOpen(), []);
 });
 
 void test("sending again replaces the change, and withdrawing keeps the row without its text", { timeout }, async context => {
@@ -137,7 +165,6 @@ void test("the host refuses paths, texts and sizes on its own", { timeout }, asy
     [{ files: [file(".github/workflows\\x.yml")] }, /backslash/u],
     [{ files: [file(".github/workflows//x.yml")] }, /empty part/u],
     [{ files: [file(path), file(path)] }, /given twice/u],
-    [{ files: [file(path), file(".github/workflows/CI.yml")] }, /given twice/u],
     [{ files: [file(path, "\uD800")] }, /not UTF-8/u],
     [{ files: Array.from({ length: 21 }, (_, index) => file(`${path}${index}`)) }, /At most 20 files/u],
     [{ files: [file(path, "é".repeat(WORKFLOW_CHANGE_MAX_TEXT_BYTES / 2)), file(`${path}2`)] }, /at most 256 KiB/u],
@@ -150,4 +177,6 @@ void test("the host refuses paths, texts and sizes on its own", { timeout }, asy
     assert.match(refused.detail, message);
   }
   assert.deepEqual(store().listOpen(), []);
+  const renamed: Send["files"] = [{ path, change: "deleted" }, file(".github/workflows/CI.yml")];
+  await request(send({ files: renamed }), "saved");
 });

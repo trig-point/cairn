@@ -1441,7 +1441,7 @@ export const wireMessageTable = {
           saved: { change: workflowChangeSummary },
           list: { changes: { kind: "array", items: workflowChangeSummary } },
           error: {
-            code: { kind: "enum", values: ["unauthenticated", "unauthorized", "invalid", "not-found", "unavailable"] },
+            code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable"] },
             detail: nonEmptyStringField,
           },
         },

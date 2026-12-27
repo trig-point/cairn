@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire, fleetParentRefKey, workflowChangeProblem,
   type WorkflowChange, type WorkflowChangeRequestMessage, type WorkflowChangeResultMessage,
@@ -36,13 +37,17 @@ const schema = `
     branch TEXT GENERATED ALWAYS AS (json_extract(record, '$.branch')) VIRTUAL,
     state TEXT GENERATED ALWAYS AS (json_extract(record, '$.state')) VIRTUAL
   ) STRICT;
-  CREATE UNIQUE INDEX IF NOT EXISTS changes_open ON changes (repository, branch) WHERE state = 'open';
+  CREATE UNIQUE INDEX IF NOT EXISTS changes_open ON changes (owner, repository, branch) WHERE state = 'open';
 `;
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
 const parse = (record: unknown) => JSON.parse(String(record)) as StoredWorkflowChange;
 const summary = ({ id, version, repository, branch, title, files, state, updatedAt }: StoredWorkflowChange): Summary =>
   ({ id, version, repository, branch, title, files: files.map(({ path, change }) => ({ path, change })), state, updatedAt });
+
+/** What was handed in, in the form it has once stored. */
+const contentOf = ({ repository, branch, head, title, ticket, reason, files }: WorkflowChange): unknown =>
+  JSON.parse(JSON.stringify({ repository, branch, head, title, ticket, reason, files }));
 
 type Owner = Readonly<{ keys: readonly string[]; name: string | undefined }>;
 
@@ -52,12 +57,13 @@ function send(db: DatabaseSync, operation: Extract<Operation, { action: "send" }
   const problem = workflowChangeProblem(change);
   if (problem !== undefined) return refuse("invalid", problem);
   return inTransaction(db, () => {
-    const row = db.prepare("SELECT owner, record FROM changes WHERE repository = ? AND branch = ? AND state = 'open'")
-      .get(change.repository, change.branch);
+    // The row under the first key goes first: moving another one there would trip the index.
+    const row = db.prepare("SELECT record FROM changes WHERE repository = ? AND branch = ? AND state = 'open' "
+      + "AND owner IN (SELECT value FROM json_each(?)) ORDER BY owner = ? DESC")
+      .get(change.repository, change.branch, JSON.stringify(owner.keys), owner.keys[0]!);
     const before = row === undefined ? undefined : parse(row.record);
-    if (row !== undefined && !owner.keys.includes(String(row.owner))) {
-      return refuse("unauthorized", `${before?.ownerName ?? "Another agent"} has an open change for this branch`);
-    }
+    // A repeat after a lost answer must not outdate the version on the operator's open page.
+    if (before !== undefined && isDeepStrictEqual(contentOf(before), contentOf(change))) return { kind: "saved", change: summary(before) };
     const saved: StoredWorkflowChange = { ...change, id: before?.id ?? randomUUID(), version: (before?.version ?? 0) + 1,
       state: "open", updatedAt: now.toISOString(), ownerName: owner.name };
     db.prepare("INSERT INTO changes (id, owner, record) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET owner = excluded.owner, record = excluded.record")

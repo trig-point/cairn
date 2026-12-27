@@ -39,8 +39,8 @@ export function workflowChangeProblem(change: WorkflowChange): string | undefine
   for (const { path, change: kind, text } of files) {
     const problem = workflowPathProblem(path);
     if (problem !== undefined) return problem;
-    if (seen.has(path.toLowerCase())) return `${path}: the same path is given twice`;
-    seen.add(path.toLowerCase());
+    if (seen.has(path)) return `${path}: the same path is given twice`;
+    seen.add(path);
     if ((kind === "deleted") !== (text === undefined)) return `${path}: only a file that is not deleted has text`;
     if (text === undefined) continue;
     // A lone surrogate is the one thing a decoded string can hold that UTF-8 cannot.

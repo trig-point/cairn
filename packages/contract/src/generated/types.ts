@@ -423,7 +423,7 @@ export type WorkflowChangeResultMessage = {
     }>;
   } | {
     kind: "error";
-    code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "unavailable";
+    code: "unauthenticated" | "invalid" | "not-found" | "unavailable";
     detail: string;
   });
 };

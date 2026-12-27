@@ -403,7 +403,7 @@ export const workflowChangeResultSchema = zod.object({
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
-    "code": zod.enum(["unauthenticated", "unauthorized", "invalid", "not-found", "unavailable"]),
+    "code": zod.enum(["unauthenticated", "invalid", "not-found", "unavailable"]),
     "detail": zod.string().min(1),
   }).strict()]),
 }).strip();
