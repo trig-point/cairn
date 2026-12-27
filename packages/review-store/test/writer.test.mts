@@ -995,8 +995,10 @@ void test("a correction keeps the Neon mark of the round it replaces, and takes 
 
 void test("review_record stores the Neon mark its caller sends", (context) => {
   const { sql, open } = fixture(context);
+  const writer = open();
+  const store = { write: (request: { input: ReviewRoundInput }) => writer.recordRound(request.input, timestamp) } as unknown as ReviewToolStore;
   const reply = dispatchReviewHistoryTool({ name: "review_record", operationId: "neon-mark",
-    arguments: { ...input, correlationId: "neon-mark", neonVotes: true } as unknown as ReviewHistoryOperation["arguments"] }, open(), timestamp);
+    arguments: { ...prRound("neon-mark"), neonVotes: true } as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
   assert.equal(reply.outcome, "tool-result");
   assert.equal(reply.result.isError, undefined, JSON.stringify(reply));
   const payload = sql.prepare("SELECT payload_json FROM review_round").get()?.payload_json;
