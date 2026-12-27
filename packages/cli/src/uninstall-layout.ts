@@ -190,7 +190,7 @@ async function folderInsideTheirs(path: string, kept: KeptPath[]): Promise<State
     await qualifyPath(dirname(path), []);
     return [{ path, kind: "tree" }];
   } catch (error) {
-    kept.push(refusedPath(path, error));
+    kept.push(await refusedPath(path, error));
     return [];
   }
 }
@@ -236,7 +236,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
     try {
       const probe = join(await resolvedPath(configured.spawnRoot, plainRealpath), SETUP_PROBE_DIRECTORY);
       if (!entries.some((entry) => key(entry.path) === key(probe))) entries.push(...await folderInsideTheirs(probe, kept));
-    } catch (error) { kept.push(refusedPath(join(configured.spawnRoot, SETUP_PROBE_DIRECTORY), error)); }
+    } catch (error) { kept.push(await refusedPath(join(configured.spawnRoot, SETUP_PROBE_DIRECTORY), error)); }
   }
   let afterExit: AfterExitRemoval | undefined;
   // Windows cannot delete the Node this uninstall runs from, nor the launcher script still running it; both go after it exits.

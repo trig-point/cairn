@@ -40,6 +40,9 @@ export function pathErrorReason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A path refused only because it is in a checkout of the person's. */
+export class CheckoutRetained extends Error {}
+
 export async function qualifyPath(path: string, protectedRoots: readonly string[], pointerRoot?: string): Promise<void> {
   if (!isAbsolute(path) || resolve(path) !== path || protectedRoots.some((root) => overlaps(root, path))) throw new Error(`unsafe uninstall path ${path}`);
   for (let current = path; ; current = dirname(current)) {
@@ -47,7 +50,7 @@ export async function qualifyPath(path: string, protectedRoots: readonly string[
     if (entry?.isSymbolicLink()) {
       if (current !== path || pointerRoot === undefined || !overlaps(pointerRoot, resolve(dirname(path), await readlink(path)))) throw new Error(`symlinked uninstall path ${current}`);
     }
-    if (entry?.isDirectory() && await isGitCheckout(current)) throw new Error(`Git checkout or worktree retained: ${current}`);
+    if (entry?.isDirectory() && await isGitCheckout(current)) throw new CheckoutRetained(`Git checkout or worktree retained: ${current}`);
     if (current === dirname(current)) break;
   }
 }

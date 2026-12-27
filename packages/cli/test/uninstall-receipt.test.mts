@@ -283,26 +283,33 @@ void test("a receipt that names check folders in a checkout and behind a link le
   for (const path of persons) assert.equal(await readFile(path, "utf8"), "mine\n");
 }));
 
-for (const [where, below, setting] of [["inside the home folder", "home", true], ["outside the home folder", "drive", true], ["that cannot be read", "home", true], ["that cannot be read and only the receipt names", "home", false]] as const) {
-  const locked = where.startsWith("that cannot");
+for (const [where, below, setting, refusal] of [["inside the home folder", "home", true, "checkout"], ["outside the home folder", "drive", true, "checkout"],
+  ["that cannot be read", "home", true, "locked"], ["that cannot be read and only the receipt names", "home", false, "locked"], ["below a folder that cannot be read", "home", true, "locked above"],
+  ["behind a linked .cairn", "home", true, "linked"], ["behind a linked .cairn and only the receipt names", "home", false, "linked"], ["in a checkout behind a link", "home", false, "linked above"]] as const) {
+  const locked = refusal.startsWith("locked");
   void test(`uninstall names a check folder ${where} once and removes everything else`, { skip: process.platform === "win32" || locked && process.getuid?.() === 0 ? "Needs macOS paths and an account that is not root" : false }, async () => hostInstalled(async (fixture) => {
-    const start = join(fixture.root, below, "work", "start");
+    const work = join(fixture.root, below, "work");
+    const start = join(work, "start");
     const probe = join(start, ".cairn", "setup-check");
-    await put(join(start, locked ? "notes.txt" : join(".git", "HEAD")), "mine\n");
-    await put(join(probe, "probe.txt"), "ours\n");
+    if (refusal === "linked above") { await mkdir(join(fixture.root, below, "theirs"), { recursive: true }); await linkDirectory(join(fixture.root, below, "theirs"), work); }
+    const inCheckout = refusal === "checkout" || refusal === "linked above";
+    await put(join(start, inCheckout ? join(".git", "HEAD") : "notes.txt"), "mine\n");
+    if (refusal === "linked") { await mkdir(join(work, "theirs")); await linkDirectory(join(work, "theirs"), join(start, ".cairn")); }
+    await put(join(probe, "probe.txt"), "kept\n");
     // What setup leaves: the setting, and a receipt entry for the same folder.
     await record(fixture, { kind: "folder", path: probe }, "created");
     if (setting) await setStartFolder(fixture, start);
-    if (locked) await chmod(start, 0o000);
+    const lock = refusal === "locked above" ? work : start;
+    if (locked) await chmod(lock, 0o000);
     try {
       assert.equal(await runUninstallCommand(["--yes"], uninstallContext(fixture)), 0, fixture.output.join("\n"));
-    } finally { if (locked) await chmod(start, 0o700); }
-    const reason = locked ? "no permission" : `Git checkout or worktree retained: ${start}`;
+    } finally { if (locked) await chmod(lock, 0o700); }
+    const reason = locked ? "no permission" : inCheckout ? `Git checkout or worktree retained: ${start}` : `symlinked uninstall path ${dirname(probe)}`;
     const lines = fixture.output.join("\n").split("\n").filter((line) => line.includes(start));
     assert.ok(lines.length === 1 && lines[0]!.startsWith(`Kept ${probe}: ${reason}.`), lines.join("\n"));
-    assert.equal(lines[0]!.includes("Remove it with"), !locked);
+    assert.equal(lines[0]!.includes("Remove it with"), refusal === "checkout", lines[0]);
     assert.deepEqual([...await inventory(fixture)].sort(), [...fixture.baseline].sort());
-    assert.equal(await readFile(join(probe, "probe.txt"), "utf8"), "ours\n");
+    assert.equal(await readFile(join(probe, "probe.txt"), "utf8"), "kept\n");
   }));
 }
 

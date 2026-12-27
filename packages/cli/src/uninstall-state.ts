@@ -3,7 +3,7 @@ import { chmod, readdir, realpath, rm, rmdir, stat, unlink } from "node:fs/promi
 import { dirname, join } from "node:path";
 import { pathIdentity, pathRulesFor } from "./path-identity.ts";
 import type { AfterExitRemoval } from "./uninstall-after-exit.ts";
-import { contains, entryAt, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
+import { CheckoutRetained, contains, entryAt, isGitCheckout, isSyncRunScratch, overlaps, pathErrorReason, plainRealpath, qualifyPath, resolvedPath, SYNC_RUN_REPOSITORIES } from "./uninstall-files.ts";
 
 /** A path setup or install writes; a tree is removed whole except for any Git checkout inside it. */
 export type StateEntry = Readonly<{ path: string; kind: "file" | "tree" }>;
@@ -26,9 +26,9 @@ function removalCommand(path: string, platform: NodeJS.Platform): string {
     : `rm -rf '${path.replaceAll("'", "'\\''")}'`;
 }
 
-/** A path of Cairn's that stays because uninstall may not or cannot reach it; without permission the person's command would fail too. */
-export function refusedPath(path: string, error: unknown): KeptPath {
-  return { path, reason: pathErrorReason(error), removable: (error as NodeJS.ErrnoException).code === undefined };
+/** A path uninstall may not or cannot reach. Behind a link it may not be Cairn's, so only one in a checkout gets a removal command. */
+export async function refusedPath(path: string, error: unknown): Promise<KeptPath> {
+  return { path, reason: pathErrorReason(error), removable: error instanceof CheckoutRetained && await resolvedPath(path, plainRealpath) === path };
 }
 
 export function keptLine(kept: KeptPath, platform: NodeJS.Platform): string {

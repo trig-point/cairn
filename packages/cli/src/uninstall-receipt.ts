@@ -325,7 +325,7 @@ async function pathOutcome(entry: Entry<"folder" | "file">, base: ReplayBase, pl
   } catch (error) {
     // Setup records a folder before it makes it, so one behind a link may be missing.
     if (named || found === undefined || entry.ownership === "shared") return "skip";
-    const kept = refusedPath(entry.path, error);
+    const kept = await refusedPath(entry.path, error);
     return { named: keptLine(kept, platform), kept: [kept] };
   }
   return "plan";
