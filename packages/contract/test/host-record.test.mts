@@ -233,25 +233,59 @@ void test("no move of a role starts while an admitted machine knows a newer yes 
   }
 });
 
-void test("an old copy that ends with a running move is readable and free for the next move after the guide's two changes", async (context) => {
-  for (const role of ["host", "gateways"] as const) for (const [ended, running] of [["went-back", "open"], ["done", "started"]] as const) {
+/** What the guide has a person do in host-record.json (troubleshooting.md, "No move can start" and "This machine stopped as host"). */
+function followGuide(entries: readonly HostRecordEntry[], role: HostRecordEntry["role"], said: Readonly<{ number: number; previousMachine: string | null }>, machineNow: string): HostRecordEntry[] {
+  const last = entries.findLast((one) => one.role === role);
+  const settled = entries.map((one) => one === last && (one.outcome === "open" || one.outcome === "started") ? { ...one, outcome: "went-back" as const } : one);
+  const number = Math.max(said.number, ...entries.filter((one) => one.role === role).map((one) => one.number)) + 1;
+  return [...settled, entry(number, machineNow, { role, previousMachine: said.previousMachine, how: "terminal" })];
+}
+const RECORD_ENDS: ReadonlyArray<Readonly<{ end: string; last: readonly (readonly [number, string, HostRecordEntry["outcome"]])[]; number: number }>> = [
+  { end: "none", last: [], number: 6 },
+  { end: "done", last: [[3, "studio", "done"]], number: 6 },
+  { end: "open", last: [[3, "studio", "done"], [4, "mini", "open"]], number: 6 },
+  { end: "open, with a higher number than the message", last: [[3, "studio", "done"], [7, "mini", "open"]], number: 8 },
+  { end: "started", last: [[3, "studio", "done"], [4, "mini", "started"]], number: 6 },
+];
+
+void test("the guide's steps end the refusal of a gateways move, whatever the old copy of the record ends with", async (context) => {
+  for (const { end, last, number } of RECORD_ENDS) for (const machineNow of ["mini", "studio"]) {
     const { environment, recordPath, save } = await machine(context);
     const statePath = resolveFleetStatePath(undefined, environment);
-    const write = (outcome: HostRecordEntry["outcome"]) =>
-      save(recordPath, { version: 1, entries: [entry(1, "this"), entry(2, "this", { role }), entry(3, "other", { role, outcome }), entry(6, "this", { role })] });
-    const next = () => recordOpenMove({ ...MOVE, role }, environment);
-    await save(resolveMachineReportsPath(statePath), { machines: [{ nodeId: "one", roles: [{ role, number: 5, machine: "third" }] }] });
-    await write(running);
-    await assert.rejects(next(), `${role}: ${running} was left as it is`);
-    await write(ended);
-    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number: role === "host" ? 6 : 1 }, `${role} ${ended}`);
-    assert.equal(await readMoveRefusal(role, statePath, environment), undefined, `${role} ${ended}`);
-    assert.equal((await next()).number, 7, `${role} ${ended}`);
+    const entries = [entry(1, "this"), ...last.map(([count, name, outcome]) => entry(count, name, { role: "gateways", outcome }))];
+    if (last.length > 0) await save(recordPath, { version: 1, entries });
+    else await recordFirstHost("this", environment);
+    await save(resolveMachineReportsPath(statePath), { machines: [{ nodeId: "laptop", credentialGeneration: 1, build: "build", roles: [{ role: "gateways", number: 5, machine: "mini" }] }] });
+    const message = await readMoveRefusal("gateways", statePath, environment);
+    const [, said, previousMachine = null] = /^laptop knows mini for gateways \(number (\d+)\); this host's record has (?:no entry|(\w+) \(number \d+\))\.$/u.exec(message ?? "") ?? [];
+    assert.ok(said, `${end}: ${message}`);
+
+    await save(recordPath, { version: 1, entries: followGuide(entries, "gateways", { number: Number(said), previousMachine }, machineNow) });
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number: 1 }, end);
+    assert.equal(await readMoveRefusal("gateways", statePath, environment), undefined, end);
+    assert.deepEqual(await readAnnouncedRole("gateways", environment), { role: "gateways", number, machine: machineNow }, end);
+    const next = await recordOpenMove({ ...MOVE, role: "gateways", machine: "next", previousMachine: machineNow }, environment);
+    assert.equal(next.number, number + 1, end);
+  }
+});
+
+void test("the guide's steps let a stopped host start again, whatever its record ends with", async (context) => {
+  for (const { end, last, number } of RECORD_ENDS) {
+    const { environment, recordPath, faultPath, save } = await machine(context);
+    const entries = last.map(([count, name, outcome]) => entry(count, name, { outcome }));
+    await save(faultPath, { version: 1, machine: "other", number: 5, at: AT });
+    if (last.length > 0) await save(recordPath, { version: 1, entries });
+    assert.notEqual((await readHostStanding(environment, "this")).kind, "host", end);
+    await save(recordPath, { version: 1, entries: followGuide(entries, "host", { number: 5, previousMachine: "other" }, "this") });
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number }, end);
+    assert.equal((await recordOpenMove(MOVE, environment)).number, number + 1, end);
   }
 });
 
 void test("a move is refused with the path while the record or the machine reports can't be read", async (context) => {
-  for (const damaged of ["record", "reports"] as const) for (const text of ["{", JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", roles: [{}] }] })]) {
+  for (const damaged of ["record", "reports"] as const) for (const text of ["{", JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", credentialGeneration: 1, build: "build", roles: [{}] }] }),
+    JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", credentialGeneration: 1, roles: [{ role: "gateways", number: 1, machine: "gw-a" }] }] }),
+    JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", build: "build", roles: [{ role: "gateways", number: 1, machine: "gw-a" }] }] })]) {
     const { environment, recordPath, save } = await machine(context);
     const statePath = resolveFleetStatePath(undefined, environment);
     const path = damaged === "record" ? recordPath : resolveMachineReportsPath(statePath);

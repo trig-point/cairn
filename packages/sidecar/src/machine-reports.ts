@@ -12,7 +12,7 @@ export type MachineReportsOptions = Readonly<{
 }>;
 
 type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: number;
-  /** The highest number this machine reported for each role. */
+  /** The highest number this machine reported for each role, with the machine it last named for it. */
   roles?: readonly RecordedRole[] }>;
 
 function rowOf(value: unknown): Row {
@@ -22,9 +22,9 @@ function rowOf(value: unknown): Row {
   return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(typeof connectorProtocol === "number" ? { connectorProtocol } : {}), ...(known === undefined ? {} : { roles: known }) };
 }
 
-/** The higher number for each role, with its machine. */
+/** The higher number for each role, with its machine. The newest report of an equal number names the machine. */
 function highestRoles(known: readonly RecordedRole[] = [], reported: readonly RecordedRole[] = []): readonly RecordedRole[] {
-  const newer = reported.filter((one) => compareRoleNumber(known.find(({ role }) => role === one.role), one) === "newer");
+  const newer = reported.filter((one) => ["newer", "same-number"].includes(compareRoleNumber(known.find(({ role }) => role === one.role), one)));
   return newer.length === 0 ? known : [...known.filter((one) => !newer.some(({ role }) => role === one.role)), ...newer];
 }
 
@@ -80,16 +80,16 @@ export class MachineReports {
     return changed;
   }
 
-  /** Whether the machine reported a higher number for a role than before; only that is kept. */
+  /** Whether the machine reported a higher number for a role than before, or another machine for the same one; only that is kept. */
   public recordRoles(nodeId: string, reports: readonly RoleReport[]): boolean {
     const row = this.#admitted(nodeId);
     if (row === undefined) return false;
     const known = row.roles ?? [];
     const roles = highestRoles(known, reports.flatMap(({ role, number, machine }) => number === undefined ? [] : [{ role, number, machine }]));
-    const higher = roles !== known;
-    if (higher) this.#rows.set(nodeId, { ...row, roles });
-    if (higher || this.#unsaved) this.#save();
-    return higher;
+    const changed = roles !== known;
+    if (changed) this.#rows.set(nodeId, { ...row, roles });
+    if (changed || this.#unsaved) this.#save();
+    return changed;
   }
 
   /** Deletes what a removed or rejoined machine reported under its earlier credential. */

@@ -31,8 +31,8 @@ const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(en
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
     return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
   }), "each role's numbers rise, and only its last entry may be open");
-/** The part of the host's machine reports that says what each admitted machine knows about the roles. */
-const knownRolesSchema = z.object({ machines: z.array(z.object({ nodeId: machineSchema, roles: recordedRolesSchema.optional() })) });
+/** What each admitted machine knows about the roles. A row the host's own reader would call damaged is damaged here too. */
+const knownRolesSchema = z.object({ machines: z.array(z.object({ nodeId: machineSchema, credentialGeneration: z.number(), build: z.string(), roles: recordedRolesSchema.optional() })) });
 const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: recordNumberSchema, at: z.iso.datetime() });
 
 export type HostRecordEntry = z.infer<typeof entrySchema>;

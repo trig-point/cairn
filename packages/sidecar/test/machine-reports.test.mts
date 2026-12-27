@@ -151,6 +151,10 @@ void test("a machine's highest number for each role outlives lower reports, a ne
   for (const report of [roles(5, "gw-b"), roles(3, "gw-a")]) assert.equal(reports.recordRoles(NODE, report), false);
   reports.record(NODE, 1, { build: "build-2" });
   assert.deepEqual(await stored(reports), [roles(5, "gw-b")]);
+  for (const holder of ["gw-a", "gw-b"]) {
+    assert.equal(reports.recordRoles(NODE, roles(5, holder)), true, "another machine under the same number is news");
+    assert.deepEqual(await stored(reports), [roles(5, holder)]);
+  }
 
   const restarted = open();
   assert.equal(restarted.recordRoles(NODE, roles(4, "gw-a")), false, "the number did not survive the restart");
