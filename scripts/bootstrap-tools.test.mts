@@ -268,8 +268,8 @@ void test("the bootstrap refuses an older Claude Code on a new machine and only 
   const provision = () => provisionTools({ ...runtime, selection: { ...runtime.selection, agents: ["claude"] }, environment, say: line => said.push(line),
     run: (command, args, interactive, timeout, cwd, env, outputMode) => command === "git" || command === "xcode-select"
       ? runtime.run(command, args, interactive, timeout) : runFixture(command, args, interactive, timeout, cwd, env, outputMode) });
-  const old = "Claude Code 2.1.330 or newer required, found 2.1.329.";
-  await assert.rejects(provision(), error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}`);
+  const old = "Update Claude Code to 2.1.330 or newer";
+  await assert.rejects(provision(), error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
   mkdirSync(join(root, ".config", "cairn"), { recursive: true });
   writeFileSync(join(root, ".config", "cairn", "config.json"), "{}");
   await provision();

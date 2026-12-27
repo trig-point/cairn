@@ -197,8 +197,8 @@ void test("a new machine needs Claude Code 2.1.330, and an update names an older
     }
     const progress: string[] = [];
     const checked = checkSetupPrerequisites(answers, "linux", environment, context.signal, { isTerminal: false, write: text => progress.push(text) });
-    const old = "Claude Code 2.1.330 or newer required, found 2.1.329.";
-    if (version === "2.1.329" && !updating) await assert.rejects(checked, error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}`);
+    const old = "Update Claude Code to 2.1.330 or newer";
+    if (version === "2.1.329" && !updating) await assert.rejects(checked, error => error instanceof Error && error.message.split(" https://")[0] === `Install these prerequisites, then rerun:\n  - ${old}.`);
     else await checked;
     assert.equal(progress.includes(`cairn: ${old}\n`), updating);
   }

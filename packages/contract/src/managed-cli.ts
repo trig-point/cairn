@@ -5,7 +5,7 @@ const CODEX_SEMVER = /^((?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8
 export const CODEX_PROFILE_VERSION = "0.169.1";
 /** The oldest Codex a review seat accepts. */
 export const REVIEW_CODEX_FLOOR = "0.169.1";
-/** The oldest Claude Code that setup and reviews accept. Reviews need it; registering Cairn's tools works from 2.1.302. */
+/** The oldest Claude Code that setup and reviews accept: the one reviews were tested with. Registering Cairn's tools works from 2.1.302. */
 export const MINIMUM_CLAUDE_VERSION = "2.1.330";
 /** The oldest Codex app-server on which `thread/items/list` was measured. */
 export const CODEX_APP_SERVER_FLOOR = "0.158.0";
@@ -49,7 +49,7 @@ export function isSupportedManagedCodexVersion(version: string): boolean {
 
 /** The one caller line for a Claude Code older than the minimum; undefined when it is new enough. */
 export function claudeVersionRefusalLine(found: string): string | undefined {
-  return cliVersionAtLeast(found, MINIMUM_CLAUDE_VERSION) ? undefined : `Claude Code ${MINIMUM_CLAUDE_VERSION} or newer required, found ${found}.`;
+  return cliVersionAtLeast(found, MINIMUM_CLAUDE_VERSION) ? undefined : `Update Claude Code to ${MINIMUM_CLAUDE_VERSION} or newer`;
 }
 
 /** The one caller line for a Codex version refusal, shared by the lane start and the local resume. */

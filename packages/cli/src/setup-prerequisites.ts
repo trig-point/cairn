@@ -22,7 +22,7 @@ type Runtime = Readonly<{
   visualCppPresent?: () => boolean;
   selectDockerBackend?: typeof createDockerBackendSelector;
   say?: (text: string) => void;
-  /** Says why a Claude Code version is too old. The bootstrap runs without packages, so each caller brings the contract's rule. */
+  /** Says why a Claude Code version is too old. The bootstrap runs without packages, so each caller passes the contract's rule. */
   claudeRefusal: (version: string) => string | undefined;
   /** Set on a machine that already runs Cairn, where an old Claude Code is only named. */
   updating?: Readonly<{ warn: (line: string) => void }> | undefined;
@@ -73,7 +73,7 @@ async function windowsDockerLine(runtime: Runtime): Promise<string | undefined> 
 function tooOldClaude({ claudeRefusal, updating }: Runtime, version: string): string[] {
   const old = claudeRefusal(version.split(" ")[0]!);
   if (old === undefined) return [];
-  if (updating === undefined) return [`${old} ${CLAUDE_SETUP_GUIDE}`];
+  if (updating === undefined) return [`${old}. ${CLAUDE_SETUP_GUIDE}`];
   updating.warn(old);
   return [];
 }
