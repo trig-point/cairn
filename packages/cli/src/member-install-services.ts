@@ -157,6 +157,13 @@ function withConnectorSnapshot<Planned extends Readonly<{ spec: ServiceSpec }>>(
   return snapshot?.connector === undefined ? planned : { ...planned, spec: { ...planned.spec, connectorSnapshot: snapshot.connector } };
 }
 
+/** The connector spec with what its present definition runs, so a restart keeps the same claude and codex. */
+export async function keepingConnectorAgents<Planned extends Readonly<{ spec: ServiceSpec }>>(context: ResolvedMemberContext, manager: ServiceManager,
+  planned: Planned, problems: string[]): Promise<Planned> {
+  if (context.platform !== "darwin") return planned;
+  return withConnectorSnapshot(planned, await readConnector(context, manager, planned.spec.target, problems));
+}
+
 // Pane PATHs are CAI-5407's; herdr keeps requiring only what the login shell finds.
 function herdrAgentKinds(discovered: readonly SetupAgent[], record: MemberInstallRecord): Pick<MemberInstallRecord, "agentKinds"> {
   return discovered.length > 0 ? { agentKinds: [...discovered] } : record;

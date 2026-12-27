@@ -57,6 +57,9 @@ void test("a moved gateway's volumes go with the uninstall, on the Docker they w
   delete record.modelGateway;
   record.movedGatewayVolumes = { names: ["teamclaude-data", "codex-lb-data"], dockerHost: "ssh://someone@docker-machine" };
   await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  // The bytes a gateway move saved hold the old config and its passphrase.
+  const saved = join(fixture.paths.cairnState, "gateway-role-change.json");
+  await put(saved, "{}\n");
   const local = fakeDocker(new Map(), gateway.volumes, new Set());
   const addressed: string[] = [];
   const docker: ModelGatewayDockerAdapter = { ...local, run: (argumentsList, ...rest) => {
@@ -67,6 +70,7 @@ void test("a moved gateway's volumes go with the uninstall, on the Docker they w
   assert.equal(await uninstall(fixture, { docker }), 0, fixture.output.join("\n"));
   assert.equal(gateway.volumes.size, 0);
   assert.ok(addressed.includes("rm"), addressed.join(" "));
+  await assert.rejects(readFile(saved), { code: "ENOENT" });
   assert.ok(fixture.output.includes(BALANCER_SIGN_OUT));
 }));
 

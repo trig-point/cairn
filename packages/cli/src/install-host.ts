@@ -20,7 +20,7 @@ import {
 } from "@cairn/contract/install-config";
 import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
 import { fleetModeRecordPath, readFleetModeRecord, writeFleetModeRecord } from "@cairn/sidecar/registry-install";
-import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
+import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install-launchd.ts";
 import { pathRulesFor, restoredRelease } from "./release-paths.ts";
 import { definitionRoot, releaseLinkRefusal, type ReleaseLinkPaths } from "./definition-root.ts";
@@ -377,11 +377,11 @@ async function timedHostAdmission(context: HostInstallContext, paths: HostPaths,
   }, () => ` stage=${stage} path=${path} result=${result}`);
 }
 
-function installAdmissionOptions(context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Pick<HostInstallContext, "hostAdmission"> {
+export function installAdmissionOptions(context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Pick<HostInstallContext, "hostAdmission"> {
   return context.platform === "win32" ? { hostAdmission: hostAdmissionOptions(context, paths, manager) } : {};
 }
 
-function hostWriteOperations(context: Pick<HostInstallContext, "platform" | "writeOperations">): HostInstallContext["writeOperations"] {
+export function hostWriteOperations(context: Pick<HostInstallContext, "platform" | "writeOperations">): HostInstallContext["writeOperations"] {
   return context.writeOperations ?? (context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
 }
 
@@ -942,12 +942,12 @@ async function checkedHostDirectories(paths: HostPaths, context: HostInstallCont
   return undefined;
 }
 
-async function finishHostReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, config: ReturnType<typeof configSchema.parse>, plans: ServicePlan[], record: import("./host-install-record.ts").InstallRecord, tunnelText: string | undefined, outage: HostOutage): Promise<InstallOutcome> {
-  const agentKinds = record.agentKinds;
-  if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
+/** Whether the host's services came up: the sidecar answers and its feed reads, and the connector can spawn. */
+export async function waitForHostServices(context: HostInstallContext, config: ReturnType<typeof configSchema.parse>, manager: ServiceManager,
+  agentKinds: NonNullable<InstallRecord["agentKinds"]>, services: readonly ServiceSpec[], paths: HostPaths, relayMustResolve = false, onHttpReady: () => void = () => undefined) {
   const clock = context.clock ?? admissionClock;
-  let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services: plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), logDirectory: paths.logDirectory, clock,
-    relayMustResolve: context.guidedSetup === true && request.tunnelId !== undefined, onHttpReady: () => outage.answered(), print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
+  let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services, logDirectory: paths.logDirectory, clock,
+    relayMustResolve, onHttpReady, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
   if (ready.ready && context.readiness === undefined) {
     ready = await installWait(context, "checking connector spawn readiness", clock, async (): Promise<SpawnReadiness> => {
       const connector = config.connector;
@@ -961,6 +961,15 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
       }
     }, (result) => result.ready);
   }
+  return ready;
+}
+
+async function finishHostReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, config: ReturnType<typeof configSchema.parse>, plans: ServicePlan[], record: import("./host-install-record.ts").InstallRecord, tunnelText: string | undefined, outage: HostOutage): Promise<InstallOutcome> {
+  const agentKinds = record.agentKinds;
+  if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
+  const clock = context.clock ?? admissionClock;
+  const ready = await waitForHostServices(context, config, manager, agentKinds, plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), paths,
+    context.guidedSetup === true && request.tunnelId !== undefined, () => outage.answered());
   const notificationName = context.platform === "win32" ? `${context.servicePrefix}notify`.toLowerCase() : `${context.servicePrefix}notify`;
   if (ready.ready) {
     await verifyPlannedAntigravity(manager, plans, record, { clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line) });
@@ -1008,7 +1017,7 @@ async function checkedHostServicePlans(request: HostInstallRequest, context: Hos
   return { plans, notificationPlanningFailed };
 }
 
-async function confirmSidecarRestart(manager: ServiceManager, plan: ServicePlan, record: import("./host-install-record.ts").InstallRecord, configPath: string, context: HostInstallContext): Promise<(() => Promise<boolean>) | undefined> {
+export async function confirmSidecarRestart(manager: ServiceManager, plan: ServicePlan, record: import("./host-install-record.ts").InstallRecord, configPath: string, context: HostInstallContext): Promise<(() => Promise<boolean>) | undefined> {
   const name = serviceName(plan.spec.target);
   const saved = record.services[name];
   if (!name.endsWith(".sidecar") || plan.operation !== "replace" || saved?.recorded === null || saved?.recorded === undefined) return undefined;

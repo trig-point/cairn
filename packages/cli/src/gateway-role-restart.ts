@@ -1,34 +1,44 @@
-import { resolveConfigFilePath, configSchema, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveConfigFilePath, configSchema, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
+import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
 import { createWindowsAgentCliResolver, resolveAgentCliInLoginShell, serviceName, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
-import { admissionClock } from "./admission-probe.ts";
+import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { requiredHostServices } from "./host-install-services.ts";
 import { applyServicePlan, planService, readInstallRecord } from "./host-install-record.ts";
-import { hostServiceManager } from "./install-host.ts";
+import type { HostPaths } from "./host-install-config.ts";
+import { confirmSidecarRestart, hostServiceManager, hostWriteOperations, installAdmissionOptions, waitForHostServices } from "./install-host.ts";
 import { resolveMemberContext } from "./install-member.ts";
 import type { HostInstallContext, InstallContext } from "./install-types.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { parseEffectiveMemberConfigText } from "./member-config-render.ts";
 import { memberConnectorService } from "./member-connector-service.ts";
+import { checkMemberReadiness, keepingConnectorAgents } from "./member-install-services.ts";
 import { readOptionalText } from "./optional-text.ts";
 
 /** The services that read the gateway role. */
 const ROLE_SERVICES = ["sidecar", "relay", "connector"];
 
-type Services = Readonly<{ manager: ServiceManager; record: InstallRecord; recordPath: string; role: "host" | "member";
-  specs: readonly Readonly<{ spec: ServiceSpec; digest: string | null }>[] }>;
+type Services = Readonly<{
+  manager: ServiceManager; record: InstallRecord; recordPath: string; configPath: string; config: CairnConfig; paths: HostPaths;
+  writes: ConfigWriteOperations | undefined; clock: AdmissionClock; specs: readonly Readonly<{ spec: ServiceSpec; digest: string | null }>[];
+}> & (Readonly<{ role: "host"; host: HostInstallContext }> | Readonly<{ role: "member"; member: ReturnType<typeof resolveMemberContext> }>);
 
 export type GatewayRoleRestart = Readonly<{ status: "running"; services: readonly string[] }> | Readonly<{ status: "refused"; reason: string }>;
 
 /**
  * Restarts this machine's sidecar, relay and connector from the files now on disk, through the install's own service
- * plan, and asks each supervisor whether it runs. It serves after writing the new files and after putting the old back.
+ * plan and readiness checks. It serves after writing the new files and after putting the old back.
  */
 export async function restartGatewayRoleServices(context: InstallContext): Promise<GatewayRoleRestart> {
+  try { return await restartServices(context); }
+  catch (error) { return { status: "refused", reason: error instanceof Error ? error.message : String(error) }; }
+}
+
+async function restartServices(context: InstallContext): Promise<GatewayRoleRestart> {
   const problems: string[] = [];
-  const { manager, record, recordPath, role, specs } = await roleServices(context, problems);
-  const clock = context.host?.clock ?? context.member?.clock ?? admissionClock;
-  const restarted: string[] = [];
+  const services = await roleServices(context, problems);
+  const { manager, record, recordPath, specs } = services;
+  const restarted: ServiceSpec[] = [];
   for (const { spec, digest } of specs) {
     const name = serviceName(spec.target);
     if (record.services[name] === undefined) continue;
@@ -36,13 +46,23 @@ export async function restartGatewayRoleServices(context: InstallContext): Promi
     if (!record.pendingRestarts.includes(name)) record.pendingRestarts.push(name);
     const plan = await planService(manager, spec, digest!, record, false, problems);
     if (plan === undefined || problems.length > 0) return { status: "refused", reason: problems.join("; ") };
-    await applyServicePlan(manager, plan, record, recordPath, context.writeOperations, undefined, { clock, installRole: role });
-    const state = await manager.inspect(spec.target);
-    if (state.status !== "present" || !state.loaded || !state.running) return { status: "refused", reason: `${name} is not running.` };
-    restarted.push(name);
+    const confirm = services.role === "host" ? await confirmSidecarRestart(manager, plan, record, services.configPath, services.host) : undefined;
+    await applyServicePlan(manager, plan, record, recordPath, services.writes, confirm, { clock: services.clock, installRole: services.role });
+    restarted.push(spec);
   }
   if (problems.length > 0 || restarted.length === 0) return { status: "refused", reason: problems.join("; ") || "No service to restart is installed." };
-  return { status: "running", services: restarted };
+  const unready = await unreadyReason(services, restarted);
+  return unready === undefined ? { status: "running", services: restarted.map((spec) => serviceName(spec.target)) } : { status: "refused", reason: unready };
+}
+
+async function unreadyReason(services: Services, specs: readonly ServiceSpec[]): Promise<string | undefined> {
+  if (services.role === "host") {
+    const ready = await waitForHostServices(services.host, services.config, services.manager, services.record.agentKinds ?? [], specs, services.paths);
+    return ready.ready ? undefined : ready.reason;
+  }
+  const { member, config, manager, clock } = services;
+  const ready = await (member.readiness ?? checkMemberReadiness)(config, manager, clock, specs);
+  return ready ? undefined : "The connector did not start.";
 }
 
 async function roleServices(context: InstallContext, problems: string[]): Promise<Services> {
@@ -53,16 +73,21 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
   const config = configSchema.parse(structuredClone(input));
   const paths = resolveHostInstallPaths(context.environment, config.daemon.nodeId);
   const record = await readInstallRecord(paths.recordPath, problems);
+  const shared = { config, configPath, paths, record, recordPath: paths.recordPath };
   if (config.sidecar.fleet === undefined) {
     const member = resolveMemberContext(context);
-    const connector = memberConnectorService(input, paths, member, record.agentKinds ?? [], problems, record.antigravityPaths);
-    return { manager: member.manager, record, recordPath: paths.recordPath, role: "member", specs: [connector] };
+    const planned = memberConnectorService(input, paths, member, record.agentKinds ?? [], problems, record.antigravityPaths);
+    const connector = await keepingConnectorAgents(member, member.manager, planned, problems);
+    return { ...shared, role: "member", member, manager: member.manager, writes: member.writeOperations, clock: member.clock ?? admissionClock, specs: [connector] };
   }
   const servicePrefix = context.host?.servicePrefix ?? HOST_INSTALL_SERVICE_PREFIX;
   const supplied: HostInstallContext = { ...context, ...context.host, servicePrefix };
   const resolveCli = supplied.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
   const manager = hostServiceManager(supplied, paths, resolveCli);
-  const required = await requiredHostServices(config, text, undefined, paths, { ...supplied, resolveCli, manager }, "cloudflared", "herdr", problems, record);
+  const writes = hostWriteOperations(supplied);
+  const host: HostInstallContext = { ...supplied, resolveCli, manager, ...installAdmissionOptions(supplied, paths, manager),
+    ...(writes === undefined ? {} : { writeOperations: writes }) };
+  const required = await requiredHostServices(config, text, undefined, paths, host, "cloudflared", "herdr", problems, record);
   const specs = required.filter(({ spec }) => ROLE_SERVICES.includes(serviceName(spec.target).split(".").at(-1)!));
-  return { manager, record, recordPath: paths.recordPath, role: "host", specs };
+  return { ...shared, role: "host", host, manager, writes, clock: host.clock ?? admissionClock, specs };
 }

@@ -484,6 +484,11 @@ async function publisherArtifacts(context: UninstallContext, paths: UninstallPla
     } };
 }
 
+// A moved gateway's old machine is a client now, so its key stays listed.
+function removesGatewayKey(plan: Pick<UninstallPlan, "gateway" | "record">): boolean {
+  return plan.gateway !== undefined && plan.record.movedGatewayVolumes === undefined;
+}
+
 export async function planUninstall(context: UninstallContext, manager: ServiceManager, receiptPaths: readonly string[] = []): Promise<UninstallPlan> {
   const paths = resolveHostInstallPaths(context.environment, "");
   const { movedLogins, protectedRoots } = loginRoots(context.environment, paths);
@@ -542,8 +547,7 @@ export async function planUninstall(context: UninstallContext, manager: ServiceM
     : await unverifiedRecordPlan(inputs, targets, producer, agents, recordText === undefined ? "missing" : "invalid", context, manager, receiptPaths);
   await nameKeptCheckoutsAndLogins(inputs, plan.state, context.sourceCheckout);
   // A run that removes this machine's balancers takes its key's listing with them.
-  // A moved gateway's old machine is a client now, so its key stays listed.
-  if (plan.gateway !== undefined && plan.record.movedGatewayVolumes === undefined) left.splice(0, left.length, ...left.filter((line) => line !== GATEWAY_KEY_NOTICE));
+  if (removesGatewayKey(plan)) left.splice(0, left.length, ...left.filter((line) => line !== GATEWAY_KEY_NOTICE));
   left.push(...await openSignInAsk(paths.home));
   await nameNarrowedFolders(join(paths.cairnState, "narrowed-folders"), plan.state, left);
   const retainedDeployKeyIds = deletion.created.filter(({ key }) => key === publisherKeyMaterial).map(({ id }) => id);
