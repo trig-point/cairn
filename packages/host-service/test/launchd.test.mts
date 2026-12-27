@@ -301,6 +301,7 @@ for (const [kind, key] of bothKinds) {
   void test(`a ${kind} update keeps the service file and needs no sudo`, { skip: process.platform === "win32" }, async context => {
     const { jobs, launchd, connector, manager, path, update } = await installedConnector(context, kind === "LaunchDaemon");
     const file = await readFile(path, "utf8");
+    assert.ok(file.includes("/services/cairn.connector/current/cairn-connector</string>"));
     const before = jobs.get(key)!.pid;
     launchd.calls.length = 0;
     const next = nextBuild(connector);
