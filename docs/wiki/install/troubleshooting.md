@@ -316,7 +316,7 @@ The sidecar log has a line such as:
 model gateway: no move can start: laptop knows mini for gateways (number 5); this host's record has studio (number 3).
 ```
 
-`laptop` followed a newer move than this host has in `host-record.json`. This usually means that the host was
+`laptop` followed a newer move than this host has in `host-record.json`. This usually means the host was
 restored from an old copy. The host refuses to move the gateways until you tell it which machine runs them.
 
 1. Find out which machine runs the gateways now.
@@ -330,7 +330,7 @@ restored from an old copy. The host refuses to move the gateways until you tell 
      "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
    ```
 
-3. Restart Cairn on the host.
+3. Restart Cairn on the host, for example by restarting the computer.
 
 If the machine that knows the newer number has left the fleet for good, [revoke it](day-two.md#revoke-a-member)
 instead.
