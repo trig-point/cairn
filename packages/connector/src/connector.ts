@@ -273,6 +273,8 @@ type CorpusPublicationRunner = Readonly<{
 export type FleetConnectorOptions = Readonly<{
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
+  readGithubWithoutRepository?: ActionExecutorOptions["readGithubWithoutRepository"];
+  githubCommandMissing?: ActionExecutorOptions["githubCommandMissing"];
   signInPair?: Readonly<{ peerNodeId: string; now?: () => number }>;
   shutdown?: ShutdownBudget;
   uplinkUrl: string;
@@ -289,6 +291,8 @@ export type FleetConnectorOptions = Readonly<{
   keepaliveTimeoutMs?: number;
   keepaliveTimer?: UplinkTimer;
   readPushChecks?: ReadPushChecks;
+  /** Read once at start: the update that changes the answer also restarts the connector. */
+  updateNeedsPassword?: boolean;
   /**
    * Only the canonical connector has one (CAI-2069): it runs while the connector runs, and every
    * heartbeat carries its latest sample.
@@ -811,6 +815,8 @@ export class FleetConnector {
           reviewRoundWrite: options.reviewRoundWrite,
           githubLaneCommands: options.githubLaneCommands,
           githubLaneReady: options.githubLaneReady,
+          readGithubWithoutRepository: options.readGithubWithoutRepository,
+          githubCommandMissing: options.githubCommandMissing,
           resizePane: (request, admission) => resizeDebouncer.resize(request, admission),
           checkedTerminals: this.checkedTerminals,
           panesWithImageDrafts: this.panesWithImageDrafts,
@@ -2154,6 +2160,10 @@ export class FleetConnector {
       ? { googleSignIn: true } : {};
   }
 
+  private updateNeedsPasswordHello(): Readonly<{ updateNeedsPassword?: true }> {
+    return this.options.updateNeedsPassword === true ? { updateNeedsPassword: true } : {};
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
@@ -2166,6 +2176,7 @@ export class FleetConnector {
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
+      ...this.updateNeedsPasswordHello(),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

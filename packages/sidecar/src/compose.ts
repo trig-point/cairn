@@ -26,7 +26,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
-import type { AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -73,7 +73,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -105,6 +105,8 @@ import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
 import { directorRoleDisposition, directorStarts } from "./director-role.ts";
+import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
+import { knownCrewRepositories } from "./crew-repositories.ts";
 import { composeGatewayCleanupStatus } from "./gateway-keys/status.ts";
 import { githubMapSource } from "./architecture-map-source.ts";
 import { RepositoryMaps } from "./architecture-maps.ts";
@@ -1039,13 +1041,20 @@ async function composeStartedSidecar(
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
     onDiagnostic: (message) => diagnostics(message),
   });
+  /** One check at a time, and none after close. */
+  const moveCheck = { last: Promise.resolve(), closed: false };
   const machineUpdates: { current?: MachineUpdates | undefined } = {};
   // The uplink listens before the updates exist, and a hello from that time still settles a run.
   const reportedBuilds = new Map<string, string>();
   const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
     github, config, statePath, diagnostics, policy: lanePolicyFor(config),
-    closeLock: async () => { await machineReports.written(); await releaseFleetStateLock(); },
+    closeLock: async () => {
+      moveCheck.closed = true;
+      await machineReports.written();
+      await moveCheck.last;
+      await releaseFleetStateLock();
+    },
     uplinkConfigured: configuredUplink !== undefined, injectedStore, fleetStateReadable,
     inventory: () => composedConsumer.current?.occupancyInventory() ?? [],
   });
@@ -1095,6 +1104,16 @@ async function composeStartedSidecar(
     balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
+  let saidMoveRefusal: string | undefined;
+  const sayMoveRefusal = (): void => {
+    if (moveCheck.closed) return;
+    moveCheck.last = moveCheck.last.then(async () => {
+      await machineReports.written();
+      const refusal = await readMoveRefusal("gateways", statePath, options.stateEnvironment ?? process.env);
+      if (refusal !== undefined && refusal !== saidMoveRefusal) diagnostics(`model gateway: no move can start: ${refusal}`);
+      saidMoveRefusal = refusal;
+    }).catch((error: unknown) => { diagnostics(`model gateway: could not check whether a move can start: ${String(error)}`); });
+  };
   // The uplink listens before the router exists, so a lane dial in that window is refused.
   const profile = composeProfile(config, options, diagnostics);
   const { readSpawnProfile } = profile;
@@ -1143,6 +1162,10 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
+        onRoleReports: (nodeId, reports) => {
+          fleetModelGateway.onRoleReports(nodeId, reports);
+          if (machineReports.recordRoles(nodeId, reports)) sayMoveRefusal();
+        },
         canonicalCorpusNodeId: config.corpus.canonicalNodeId,
         reviewDataHostNodeId: config.reviewHistory?.dataHostNodeId,
         ...agentProfileUplinkOptions(profile.store, admissionGate, machineRegistry),
@@ -1299,6 +1322,7 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     updateFor,
+    updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
       return proof && hostUpdate(proof, { hostNodeId: config.daemon.nodeId, build: options.releaseBuild }, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
@@ -1344,6 +1368,8 @@ async function composeStartedSidecar(
       uplink?.closeRevokedLegs(admittedGenerations);
       gatewayKeys?.registryChanged();
       machineReports.keepAdmitted();
+      // Also at start, whose reload drops the machines removed while this host was stopped.
+      sayMoveRefusal();
       machineUpdates.current?.keepAdmitted();
       consumer.restateStatuses(consumer.availability().keys());
     },
@@ -1812,6 +1838,10 @@ async function composeStartedSidecar(
     openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
     inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
+    // The runner's own close does not pass here.
+    closeRefusal: id => machineUpdates.current?.isGoing(id) === true
+      ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
+    stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
@@ -1822,13 +1852,16 @@ async function composeStartedSidecar(
     return member === undefined ? null : { owner: askOwner(member)!, generation: member.credentialGeneration };
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
+  const trackedStore: { current?: () => Parameters<typeof knownCrewRepositories>[2] } = {};
   const asks = operatorAskDisposition(asksPath, askOrigin, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, () => asks.readDirectedCrews()),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
-    { configured: config.sidecar.directorCopyCrews }, terminalOperator.checkFolder,
+    { configured: config.sidecar.directorCopyCrews, holders: crewHolders(consumer),
+      knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)) },
+    terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve() });
   reportNoDirectedCrews(config.sidecar, configuredUplink !== undefined, asks, diagnostics);
   const runOptions = { database: asks.openDatabase, outputs: asks.openOutputs, record: terminalRecord, protection: paneProtection,
@@ -1837,6 +1870,7 @@ async function composeStartedSidecar(
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
+    onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({
@@ -1889,6 +1923,7 @@ async function composeStartedSidecar(
         // A host without an uplink keeps no asks store, so nothing can be asked there.
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
+  trackedStore.current = () => trackedWork.access?.store();
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
     onError: (error) => diagnostics(error) });
@@ -1925,6 +1960,8 @@ async function composeStartedSidecar(
         diagnostics,
       }),
       "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "director.crew.request": directorCrewDisposition({ feed: consumer, identities: senderIdentity, asks,
+        crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew, onError: error => diagnostics(error) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,

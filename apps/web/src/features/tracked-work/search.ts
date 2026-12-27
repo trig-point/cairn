@@ -10,6 +10,8 @@ export interface TrackedWorkSearch {
   readonly director?: string;
   readonly node?: string;
   readonly project?: string;
+  /** An initiative whose summary shows in place of a project; the page never sends it to the host. */
+  readonly initiative?: string;
   /** A ticket to open once in `project`; the page never sends it to the host. */
   readonly ticket?: string;
 }
@@ -34,11 +36,13 @@ export function requestFromSearch(search: Record<string, unknown>): TrackedWorkP
 export function validateTrackedWorkSearch(search: Record<string, unknown>): TrackedWorkSearch {
   const { directors, project } = requestFromSearch(search);
   const ticket = project === null ? undefined : normalizeTicketKey(text(search.ticket) ?? "");
+  const initiative = project === null ? text(search.initiative) || undefined : undefined;
   return {
     ...(directors.scope === "all" ? {} : { scope: directors.scope }),
     ...(directors.scope === "director" ? { director: directors.director.name, node: directors.director.node } : {}),
     ...(project === null ? {} : { project }),
     ...(ticket === undefined ? {} : { ticket }),
+    ...(initiative === undefined ? {} : { initiative }),
   };
 }
 

@@ -1181,6 +1181,8 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "terminal.close" },
       requestId: requestIdField,
       id: terminalIdField,
+      // The operator's answer to the refusal of a close that would end a going update.
+      stopUpdate: { kind: "literal", value: true, optional: true },
     },
   },
   "terminal.list.subscribe": {
@@ -1296,6 +1298,34 @@ export const wireMessageTable = {
     unknownKeys: "strict",
     fields: {
       type: { kind: "literal", value: "director.role.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["done", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "director.crew.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      // By name: a crew that closed can still be taken off.
+      operation: {
+        kind: "union",
+        discriminator: "action",
+        variants: {
+          add: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+          remove: { crew: { kind: "string", pattern: AGENT_NAME_PATTERN } },
+        },
+      },
+    },
+  },
+  "director.crew.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "director.crew.result" },
       requestId: requestIdField,
       outcome: { kind: "enum", values: ["done", "refused"] },
       reason: { ...nonEmptyStringField, optional: true },
@@ -1423,6 +1453,7 @@ export const wireMessageTable = {
         retry: { id: askIdField },
         "get-director": {},
         "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
+        "set-crew-repositories": { repositories: { kind: "array", items: nonEmptyStringField } },
         "set-director": { ref: directorRefField, occurrenceId: nonEmptyStringField, expected: { ...nonEmptyStringField, nullable: true } },
         "post-answer": { id: askIdField, crew: askLabelField, title: askLabelField, question: answerSummaryFields.question, body: askTextField,
           pane: { ...askLabelField, optional: true } },
@@ -1451,6 +1482,8 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "machine.update.run" },
       requestId: requestIdField, nodeId: nodeIdField, runId: askIdField,
+      // The build the page showed at the click; another one by now starts nothing.
+      build: nonEmptyStringField,
       // As for an ask: only a click that names the latest run can start another.
       endedRunId: { ...askIdField, optional: true },
     },
@@ -1527,6 +1560,12 @@ export const wireMessageTable = {
           directed: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } },
           state: { kind: "enum", values: ["Live", "Gone", "Machine unavailable", "Not set", "Pane unavailable"] },
           canSet: { kind: "boolean" },
+          crewAdds: { kind: "array", optional: true, items: { kind: "object", fields: {
+            crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, by: { ...nonEmptyStringField, nullable: true }, at: nonEmptyStringField,
+          } } },
+          crewRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
+          // Sent only to a page that may change the list.
+          knownRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
           candidates: { kind: "array", items: { kind: "object", fields: {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
           } } },
@@ -2853,6 +2892,10 @@ export const wireMessageTable = {
       harness: harnessField,
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
       updateCommand: { ...nonEmptyStringField, optional: true },
+      // The build that command installs.
+      updateBuild: { ...nonEmptyStringField, optional: true },
+      // Why the page has no Update for it now. Sent only beside updateCommand.
+      updateBlocked: { kind: "enum", values: ["mac-password", "no-terminal", "updating"], optional: true },
       // On the host's own status: the newest proven build newer than the one it runs.
       hostUpdate: {
         kind: "object", optional: true,

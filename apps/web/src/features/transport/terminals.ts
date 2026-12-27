@@ -91,7 +91,8 @@ export function createTerminalTransport(send: (text: string) => boolean) {
       askForList();
       return answer;
     },
-    close: (id) => ask({ type: "terminal.close", requestId: createClientRequestId("terminal-close"), id },
+    close: (id, stopUpdate) => ask({ type: "terminal.close", requestId: createClientRequestId("terminal-close"), id,
+      ...(stopUpdate === undefined ? {} : { stopUpdate }) },
       "Terminal close not confirmed"),
   };
   return {

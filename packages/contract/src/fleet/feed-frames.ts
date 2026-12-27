@@ -49,7 +49,12 @@ export function parseRawFeedEvent(value: unknown): RawFeedEvent {
     if (record.fresh !== undefined && typeof record.fresh !== "boolean") {
       throw new UplinkWireError("agent.list fresh marker must be a boolean");
     }
-    return { event: "agent.list", agents: agents.map(parseAgentSnapshot), ...(record.fresh === undefined ? {} : { fresh: record.fresh }) };
+    const switches = record.open_switches;
+    if (switches !== undefined && !Array.isArray(switches)) {
+      throw new UplinkWireError("agent.list open_switches must be an array");
+    }
+    return { event: "agent.list", agents: agents.map(parseAgentSnapshot), ...(record.fresh === undefined ? {} : { fresh: record.fresh }),
+      ...(switches === undefined ? {} : { open_switches: switches.map(parseOpenSwitch) }) };
   }
   if (eventName === "pane.agent_status_changed") {
     return { event: eventName, data: parseStatusChanged(asRecord(record.data, "event data")) };
@@ -61,6 +66,11 @@ export function parseRawFeedEvent(value: unknown): RawFeedEvent {
     return { event: eventName, data: parseLifecycle(asRecord(record.data, "event data")) };
   }
   throw new UplinkWireError(`Feed event ${eventName} is not a forwarded event`);
+}
+
+function parseOpenSwitch(value: unknown) {
+  const open = asRecord(value, "open switch");
+  return { id: requiredString(open, "id"), pane_id: requiredString(open, "pane_id"), terminal_id: requiredString(open, "terminal_id") };
 }
 
 export function rawFeedEventForPeer(event: RawFeedEvent, geminiKind: boolean, directorRole = false): RawFeedEvent {
