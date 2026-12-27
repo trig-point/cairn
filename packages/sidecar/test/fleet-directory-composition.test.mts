@@ -34,7 +34,7 @@ const notReported = { state: "unknown", reason: "not-reported" } as const;
 const notReportedHarness = {
   report: null,
   freshness: "current",
-  drift: { cairn: notReported, claudeConfig: notReported, claudeCode: notReported, codex: notReported },
+  drift: { cairn: notReported, agentConfig: notReported, claudeCode: notReported, codex: notReported },
 } as const;
 
 

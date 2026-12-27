@@ -267,6 +267,8 @@ export interface MachineFeed {
   actionCapabilities?: readonly string[];
   /** True when this machine's connector and this connection's sidecar both take prompt images. */
   promptAttachments?: boolean;
+  /** The offer was withdrawn with the connection and no status has answered since. */
+  promptAttachmentsAwaited?: boolean;
   guardedStop?: boolean;
   /** True when the machine's connector clears a Claude input line. */
   clearLine?: boolean;

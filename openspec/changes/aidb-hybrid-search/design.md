@@ -36,7 +36,7 @@ Prior measurements this design leans on:
 
 These June numbers chose the candidates. Because they were measured on queries that will sit in the development split, they cannot also confirm the choice; the test split does that (D1).
 
-Today the Mac is the canonical corpus writer (`corpus.canonicalNodeId: mac` in the Mac's Cairn config on 2026-10-04) and host-a reads a snapshot. Task 10.6 of cross-machine-control-plane moves the writer to host-a; this design must work before and after that move. Every machine runs its own corpus MCP over its own corpus root.
+The host holds the only corpus (`host-local-corpus-and-split-setup`). Members read and write it through their Cairn connection.
 
 ## Goals / Non-Goals
 
@@ -57,6 +57,8 @@ Today the Mac is the canonical corpus writer (`corpus.canonicalNodeId: mac` in t
 ## Decisions
 
 ### D0. Search has three tiers, chosen at install and switchable later
+
+Proposed, not built. Today the host alone searches the corpus, and a member's search is forwarded to it (see the note under D5).
 
 The tier is a per-machine setting, `corpus.search.tier`, written by `cairn install` and changed later with a `cairn search tier` command that rebuilds that machine's index for the new tier. Each machine indexes its own corpus (D5), so machines in one deployment may run different tiers.
 
@@ -179,7 +181,9 @@ Result (task 2.5, provisional): chunked wins in both embedding tiers. In the `gp
 
 ### D5. Every machine indexes its own corpus; in the `gpu-node` tier the embedding node only computes vectors
 
-- A long-lived indexer in each machine's connector (not the short-lived MCP process) owns that machine's keyword table and vectors. It indexes the corpus that machine's reads serve: the authoring tree on the canonical machine, the snapshot at its recorded commit elsewhere. Search and `aidb_get` on one machine therefore share a source, whichever machine is canonical and before or after cross-machine-control-plane task 10.6, but between a corpus change and the next published generation they can differ: search answers from the published generation while `aidb_get` reads the current files. Search closes that window rather than hiding it: before returning, it checks each hit's path against the current corpus, drops a hit whose file no longer exists, and reports how many it dropped and that its generation is behind the corpus state reads now serve.
+What ships today: the host holds the only corpus (`host-local-corpus-and-split-setup`) and its indexes, and a member's search is forwarded to the host. D5 was written for a copy of the corpus on every machine; the indexer, tiers and triggers below are proposed, not built, and need redesigning around the one host copy.
+
+- Proposed: a long-lived indexer in each machine's connector (not the short-lived MCP process) owns that machine's keyword table and vectors. It indexes the host's corpus. Search and `aidb_get` on one machine therefore share a source, whichever machine is canonical and before or after cross-machine-control-plane task 10.6, but between a corpus change and the next published generation they can differ: search answers from the published generation while `aidb_get` reads the current files. Search closes that window rather than hiding it: before returning, it checks each hit's path against the current corpus, drops a hit whose file no longer exists, and reports how many it dropped and that its generation is behind the corpus state reads now serve.
 - By tier (D0): in `keyword`, the indexer builds only the keyword tables and no vectors; in `local`, it embeds its own chunks in process with the `local` adapter, off the search path; in `gpu-node`, it fills vectors as follows. To fill `gpu-node` vectors, the indexer chunks its own corpus, asks host-a for vectors it already holds with `corpus.vectors`, and sends the remainder as text with `corpus.embed` (role `passage`). host-a's indexer embeds through its local service directly. Vectors are content-addressed by (adapter digest, rendered-chunk hash), so two machines indexing the same text get the same vector, and a machine never depends on host-a's corpus holding that text.
 - Work is incremental: every chunk whose (identity, hash) pair has no vector is fetched or embedded on each pass, whether or not the corpus changed, so a chunk that was missing on one pass is retried on the next. A chunk is never recorded as permanently missing; a cached vector and a still-missing chunk are stored differently. Vectors are keyed by identity, so an identity change re-embeds everything under the new identity. This applies to every tier that stores vectors; the `keyword` tier has none to fill. The old hash-only `vectors` table in `aidb-vec.db` is not migrated; the new store is a separate file, and the old one stays with the old engine until task 6.4.
 - Triggers, on every machine: after each publish (canonical machine) or snapshot refresh (other machines), at connector start, and every 10 minutes while the published generation's coverage is below 1 (every 60 minutes once it is complete). A pass that fills missing vectors publishes a new generation for the same corpus state. Batches are bounded (64 chunks) and paced so the display GPU keeps headroom for the desktop.

@@ -77,9 +77,11 @@ the oldest message go first.
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
   has a **Remove** button. A machine that can't take images yet says
   `This machine can't take images yet.` On a touch screen the button asks first: **Take photo**
-  opens the camera and **Choose photo** opens your existing photos. A photo that comes back after
-  the composer is gone, or after images can no longer be added to it, is not added, and a message
-  at the top says `Photo not added`.
+  opens the camera and **Choose photo** opens your existing photos. A photo goes to the
+  agent you took it for, even while the connection is down or another agent is on screen. If that
+  agent is gone, or a question is waiting for it while it is on screen, it is not added, and a message at the top says
+  `Photo not added`. If the browser reloaded the page while the camera was open, your typed text
+  comes back and the composer says `Photo not added` until you edit it.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
 - A Claude Code agent's page has a **Compact** button on a machine that takes session commands.
@@ -214,7 +216,7 @@ and [gateway sign-in](install/reference.md#gateway-sign-in) have the details.
   puts the old one back if the new one fails. Run it again if it was stopped partway.
 - `cairn model-gateway stop` closes all gateways cleanly, and `cairn model-gateway start` brings
   them back. Use them [before WSL stops](install/reference.md#stop-wsl-on-a-gateway-machine).
-- The gateway can also serve Gemini, for Gemini (`agy`) agents, small apps and the review judge.
+- The gateway can also serve Gemini, for Gemini (`agy`) agents and small apps.
   New Gemini agents on connected machines then go through it:
   [add or remove Gemini](install/reference.md#gemini-on-the-gateway). An
   operator adds and lists its keys [in Settings](../gemini-keys-in-settings.md).
@@ -435,9 +437,10 @@ The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commi
 ## Releases and versions
 
 Every merge to `main` adds a build to the **Builds** prerelease on GitHub
-(`.github/workflows/build-archive.yml`). The newest 180 builds and the builds of the newest 30
-versioned releases stay there. A host deploy installs one of those builds. When the deploy
-finishes and verifies, it makes the commit's release the latest GitHub release; if the commit has
+(`.github/workflows/build-archive.yml`). The newest 180 builds, the builds of the newest 30
+versioned releases and the 10 newest builds that passed all their tests stay there. A host deploy
+installs one of those builds. When the deploy finishes and verifies, it makes the commit's release
+the latest GitHub release; if the commit has
 no release yet, it first tags the commit with the next patch version and publishes that release.
 Then it republishes the Pages site.
 

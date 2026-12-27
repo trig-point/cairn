@@ -144,8 +144,8 @@ void test("a dismissed row stays away, a going one always shows, and an old fini
 });
 
 const report: HarnessReport = {
-  cairn: { status: "read", value: { version: "0.1.0", build: OLD, generation: 1 } }, claudeConfig: { status: "read", value: { commit: OLD, generation: 1, dirty: false } },
-  claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } }, codexConfig: { status: "read", value: { commit: OLD, generation: 1, dirty: false } },
+  cairn: { status: "read", value: { version: "0.1.0", build: OLD, generation: 1 } }, agentConfig: { status: "read", value: { result: "success", commit: OLD, time: "2026-12-26T21:00:00.000Z", reason: "" } },
+  claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } },
   routing: { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } },
 };
 const OTHER = "jetliner";
@@ -155,7 +155,7 @@ function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
   const snapshot = storyFleet((rows) => rows);
   return { ...snapshot, feeds: snapshot.feeds.map((feed) => feed.machine !== NODE && feed.machine !== OTHER ? feed : { ...feed, feed: "live", since: null,
     actionCapabilities: ["terminal.run"], terminals: true, updateCommand: COMMAND,
-    harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, claudeConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
+    harness: { report, freshness: "current", drift: { cairn: { state: "behind" }, agentConfig: current, claudeCode: current, codex: current } }, ...(feed.machine === NODE ? change : {}) }) };
 }
 
 async function withFleet(body: (page: Page) => Promise<void>, marks?: Record<string, { runId: string; dismissed: string }>, size = { width: 1280, height: 800 }): Promise<void> {

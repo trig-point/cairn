@@ -126,6 +126,18 @@ void test("admitted machines read and stamp ruling mutations across credential o
   assert.deepEqual(added.origin, { machine: "member-b", receivedAt: until });
 });
 
+void test("a ruling keeps the clicked option apart from the typed words through the wire and the store", { timeout: ceiling }, async context => {
+  const { connect } = fixture(context);
+  const send = connect();
+  const answered = (id: string, answer: { words?: string; option?: string }): OverrideEntry => {
+    const entry: OverrideEntry = { ...ruling(id), raw: { ...answer, at, session: "terminal" } };
+    return { ...entry, confirmed: { ...confirmation, card: cardDigest(entry) } };
+  };
+  const entries = [answered("both", { words: "still holds", option: "Keep it (Recommended)" }), answered("option-only", { option: "Keep it" }), ruling("typed")];
+  for (const entry of entries) assert.equal(resultOf(await send({ action: "add", entry }), "entry").changed, true);
+  assert.deepEqual(resultOf(await send(list), "list").entries.map(({ entry }) => entry), entries);
+});
+
 void test("host ruling requests require a current lane credential and valid paging", { timeout: ceiling }, async context => {
   const { connect, path } = fixture(context);
   for (const authority of [{}, { ...admitted(), laneCredentialCurrent: () => false }]) {
