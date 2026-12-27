@@ -1485,12 +1485,22 @@ void test("an open switch, a Herdr restart, a left conversation, cancel and dism
   }
 });
 
+void test("the row of an away agent with a switch says whether it can still come back", async (context) => {
+  for (const [state, reason] of [["waiting", "restarting"], ["stopped", "switch stopped"]] as const) {
+    const made = await rig(context, [record(1, { switch: switched({ state }) })]);
+    await made.list([pane(1)]);
+    const answer = await made.sweep.answer();
+    assert.ok(answer.state === "listed");
+    assert.deepEqual(answer.entries.map((entry) => entry.reason), [reason], state);
+  }
+});
+
 void test("the not-back entry carries the open switch, and neither the paid key's name nor the route", async (context) => {
   const made = await rig(context, [record(1, { switch: switched({ paidKey: "secret-key-name", expectedRoute: { label: "Gemini gateway", revision: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" } }) })]);
   await made.list([pane(1)]);
   const answer = await made.sweep.answer();
   assert.ok(answer.state === "listed");
-  assert.deepEqual([answer.entries[0]?.reason, answer.entries[0]?.switch], ["switch open", { id: "switch-1", permissionMode: "bypass", state: "waiting" }]);
+  assert.deepEqual([answer.entries[0]?.reason, answer.entries[0]?.switch], ["restarting", { id: "switch-1", permissionMode: "bypass", state: "waiting" }]);
   assert.doesNotMatch(JSON.stringify(answer), /secret|e{64}/u);
 });
 
@@ -1765,6 +1775,14 @@ void test("a mark that another start wrote is not this start's", async (context)
   assert.deepEqual([made.state.started, await made.standing()], [[], ["starting", undefined, undefined]]);
 });
 
+void test("only a switch to default asks its start to name the mode", async (context) => {
+  for (const permissionMode of ["default", "bypass"] as const) {
+    const made = await switchRig(context, goneSwitch({ permissionMode }));
+    await made.list([shellPane()]);
+    assert.equal(made.state.started[0]?.sayDefaultMode, permissionMode === "default" ? true : undefined, permissionMode);
+  }
+});
+
 void test("a switch saved on the own login says so in its start", async (context) => {
   const made = await switchRig(context);
   made.state.answer = () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, false, false,
@@ -1772,6 +1790,15 @@ void test("a switch saved on the own login says so in its start", async (context
   for (let tries = 0; tries < 8; tries += 1, made.state.now += 120_000) await made.list([shellPane()]);
   assert.deepEqual([made.state.started[0]?.ownLogin, made.state.started[0]?.expectedRoute, (await made.standing())[2]],
     [true, undefined, AGENT_SWITCH_REFUSALS.routeChanged]);
+});
+
+void test("a switch to default whose settings warn of bypass is closed as the wrong mode", async (context) => {
+  const made = await switchRig(context, goneSwitch({ state: "starting", written: true, permissionMode: "default" }),
+    { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+  made.state.processes.set("w1:p1", inPane("default"));
+  made.state.settings = "warns";
+  await made.list([shellPane()], [agent(1, "new-1")]);
+  assert.deepEqual(await made.standing(), ["closed", "other-mode", undefined]);
 });
 
 void test("a switch to bypass is not done while Claude stands at its warning screen", async (context) => {

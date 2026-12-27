@@ -4265,7 +4265,7 @@ export class ActionExecutor {
     const account = this.switchPaidAccount(saved);
     const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
-    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameManagedRoute(route?.managed, expectedRoute)) {
+    if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
     }
     if (expectedRoute === undefined && this.ownSignIn?.() !== true) throw switchRefusal("signIn");
@@ -4902,7 +4902,8 @@ export class ActionExecutor {
       if (needsGateway && route.managedRoute === undefined) {
         throw new ActionRefusalError("gateway-unreachable", GATEWAY_CONFIGURATION_CAUSE, GATEWAY_CONFIGURATION_CAUSE);
       }
-      assertManagedRoute(route.managedRoute, request.payload.expectedRoute);
+      assertManagedRoute(route.managedRoute, request.payload.expectedRoute, local?.expectedRoute !== undefined);
+      refuseManagedOwnLogin(local, account, route.managedRoute);
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
@@ -5494,7 +5495,8 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${launchArgs.reason}`);
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
-    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : [];
+    const defaultFlags = this.localResumes.get(request.requestId)?.target.sayDefaultMode === true ? ["--permission-mode", "default"] : [];
+    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
     }
@@ -8722,8 +8724,18 @@ function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: Actio
   if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
 }
 
-function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined): void {
-  if (expected !== undefined && !sameManagedRoute(selected, expected)) {
+// A paid key always runs through the gateway, whatever the switch was saved on.
+function refuseManagedOwnLogin(local: LocalResume | undefined, account: LaunchAccount, selected: ManagedRoute | undefined): void {
+  if (local?.ownLogin === true && account === null && selected !== undefined) throw switchRefusal("routeChanged");
+}
+
+// A revision is signed with a key each connector process makes anew, so a saved switch is held to the way in itself.
+function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boolean {
+  return selected?.label === saved.label && selected.native === saved.native;
+}
+
+function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {
+  if (expected !== undefined && !(savedSwitch ? sameWayIn : sameManagedRoute)(selected, expected)) {
     if (expected.label === "Gemini gateway") throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["route-changed"]);
     throw new ActionRefusalError("invalid-payload", "Launch route changed");
   }

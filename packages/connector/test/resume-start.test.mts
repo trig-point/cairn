@@ -1066,6 +1066,47 @@ void test("a switch saved on the own login does not start through a route config
   assert.equal(harness.daemon.starts.length, 1);
 });
 
+void test("a switch saved on the own login is refused when its start gets a managed route, and a paid one still starts", async (context) => {
+  // The route read before the start showed none configured; the start's own route is managed.
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  await assert.rejects(harness.resume({ ...target, ownLogin: true }, 0), { refusalCause: AGENT_SWITCH_REFUSALS.routeChanged });
+  assert.deepEqual(harness.daemon.starts, []);
+  const paid = await paidWorld(context);
+  await recordLaunch(paid.path, "claude", "work");
+  await paid.resume({ ...claudeResumeTarget(paid.directory), ownLogin: true }, 0);
+  assert.deepEqual(await paid.launchedKeys(), ["work"]);
+});
+
+void test("a saved switch starts on its route under a new revision, and not on another route", async (context) => {
+  // A connector started again signs the same way in with a new key, so the saved revision no longer matches.
+  const harness = await world(context, { gatewayMember: "configured", claudeLister: true });
+  const folder = join(harness.claudeHome, "projects", claudeProjectKey(harness.directory));
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, `${SESSION}.jsonl`), `${JSON.stringify({ type: "user", sessionId: SESSION, cwd: harness.directory })}\n`);
+  harness.daemon.cwd = harness.directory;
+  const target = { ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION } as const;
+  const saved = (label: string) => ({ ...target, expectedRoute: { label, revision: "e".repeat(64) } });
+  await assert.rejects(harness.resume(saved("Another route"), 0), { code: "invalid-payload" });
+  assert.deepEqual(harness.daemon.starts, []);
+  await harness.resume(saved("model gateway"), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("only a resume that asks for it names the default mode", async (context) => {
+  for (const asked of [{ sayDefaultMode: true as const }, {}]) {
+    const harness = await world(context, { gatewayMember: "configured" });
+    const target = restoreTarget(harness.directory);
+    harness.daemon.cwd = target.cwd;
+    await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
+    assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
+  }
+});
+
 void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {
   const harness = await world(context, { gatewayMember: "configured", recordRoster: true });
   const target = restoreTarget(harness.directory);

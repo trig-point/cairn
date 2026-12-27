@@ -211,10 +211,18 @@ function switchScreen(keys: number, { typed, lostKeys, after }: Readonly<{ typed
   return Promise.resolve({ read: { text: `──────────────\n❯${keys > 0 ? typed ?? "" : ""}\n──────────────${hint}` } });
 }
 
+/** The offered route under a revision of its own, as after the connector started again. */
+function offeredRoute(label: string | undefined) {
+  if (label === undefined) return {};
+  return { switchRoute: () => ({ managed: { label, revision: "f".repeat(64) }, current: { route: "configured" as const, label } }) };
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
   replaced?: boolean;
+  /** The route the switch was saved on, and the label the connector offers at the End. */
+  offered?: string;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
   after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
@@ -225,7 +233,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   const clock = new StepClock();
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
-  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default" } as const;
+  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default",
+    ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } };
@@ -277,7 +286,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     switchClaudeSessions: () => Promise.resolve(new Map([[11, sessionId]])),
     seedTrust: () => Promise.resolve("already-trusted"),
     sessionLister: { find: () => Promise.resolve(true), list: () => Promise.reject(new Error("Unexpected conversation list")) },
-    ownSignIn: () => true, agentCliPresence: () => ({ claude: "present" }),
+    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present" }),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
@@ -326,6 +335,13 @@ void test("a Windows end says that the process changed when Claude was replaced 
   const reply = await end();
   assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause: "Process changed" });
   assert.deepEqual(calls, []);
+});
+
+void test("a switch ends on its route under a new revision, and not on another route", async (context) => {
+  for (const [offered, outcome] of [["Work route", "ok"], ["Another route", "refused"]] as const) {
+    const { end } = await switchEndFixture(context, { offered, leaves: true });
+    assert.equal((await end()).outcome, outcome, offered);
+  }
 });
 
 void test("a Windows end asks an idle Claude to leave after the last look and ends only what is left of its tree", async (context) => {

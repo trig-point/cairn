@@ -188,6 +188,13 @@ void test("bypass in a project's files does not start Claude in it", async () =>
   for (const path of paths) await rm(path, { force: true });
 });
 
+void test("a named default mode starts no bypass whatever the settings say", async () => {
+  const user = join(claudeHome, "settings.json");
+  await writeFile(user, JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }));
+  assert.equal(await claudeSettingsBypass(["claude", "--permission-mode", "default"], projectDirectory, { claudeHome }), "none");
+  await rm(user, { force: true });
+});
+
 void test("bypass whose warning screen was not switched off says that the screen comes first", async () => {
   const user = join(claudeHome, "settings.json");
   const flag = ["claude", "--dangerously-skip-permissions"];

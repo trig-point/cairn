@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
+import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, SWITCH_OPEN_REASON, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
@@ -185,7 +185,7 @@ export class RestartSweep {
       if (saved === undefined || saved.state === "closed" || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
       const pane = this.switchHome(record, saved, lists)?.pane;
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
-        ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: "switch open", working: false, switch: shownSwitch(saved) }];
+        ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: SWITCH_OPEN_REASON, working: false, switch: shownSwitch(saved) }];
     });
     const { since } = this.options.run;
     if (this.options.gate !== undefined) return { state: "listed", since, entries: [...entries, ...rows] };
@@ -393,7 +393,7 @@ export class RestartSweep {
       }
       if (record.switch !== undefined && record.switch.state !== "closed") {
         this.report({ cairnAgentId: record.cairnAgentId, paneId: this.options.run.pane(record.cairnAgentId, lists.panes)?.paneId,
-          reason: "switch open" });
+          reason: record.switch.state === "stopped" ? "switch stopped" : RESTARTING_REASON });
         continue;
       }
       if (!restoreOff) {

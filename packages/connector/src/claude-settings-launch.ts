@@ -2,6 +2,7 @@ import { constants as fileConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+import { CLAUDE_BYPASS_ACCEPTANCE_FIELD } from "@cairn/contract/install-receipt";
 
 export type SettingsLaunch = Readonly<{ model?: string; effort?: AgentEffortLevel }>;
 
@@ -179,7 +180,7 @@ export async function readClaudeSettingsBypass(target: Pick<ClaudeSettingsTarget
     files.push(await readSettingsFile(source, { ...options, onDiagnostic }));
   }
   const named = files.some((settings) => recordAt(recordAt(settings, "permissions"), "defaultMode") === "bypassPermissions");
-  const off = files.some((settings) => recordAt(settings, "skipDangerousModePermissionPrompt") === true);
+  const off = files.some((settings) => recordAt(settings, CLAUDE_BYPASS_ACCEPTANCE_FIELD) === true);
   if (named) return off ? "named" : "warns";
   if (flagged && off) return "named";
   if (unread) return "unread";

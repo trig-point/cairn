@@ -174,6 +174,8 @@ export function settingsFilePath(argv: readonly string[]): string | undefined {
 /** Whether these arguments, or the settings they give Claude, start it in bypass. */
 export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
   const flagged = (bypassLaunchFlags("claude") ?? []).some((flag) => argv.includes(flag));
+  // Claude takes this argument over the settings' default mode.
+  if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) === "default") return "none";
   return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), flagged, options);
 }
 

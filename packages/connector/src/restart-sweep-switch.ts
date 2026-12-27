@@ -223,6 +223,7 @@ export class SwitchStarts {
       await this.sweep.resume({ type: "session.resume", kind: "claude", unasked: true, name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
+        ...(saved.permissionMode === "default" ? { sayDefaultMode: true } : {}),
         ...(saved.expectedRoute === undefined ? { ownLogin: true } : { expectedRoute: saved.expectedRoute }),
         // No list proves what is in a terminal now; only this reading, right before each line, does.
         readyLine: async () => {

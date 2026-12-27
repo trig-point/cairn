@@ -765,11 +765,11 @@ void test("an agent that runs with an open switch is back", launchdOnly, async c
   assert.equal(result.exitCode, 0, result.stderr);
 });
 
-void test("an agent that is away with an open switch is waited for", launchdOnly, async context => {
-  let asked = 0;
-  const { install } = await upgradeUnderAgents(context, agents => asked > 3 ? agents : [], () => listed(asked++ < 3 ? [notBack("stuck", "switch open")] : []));
-  const result = installCommandResult(await install());
-  assert.equal(result.exitCode, 0, result.stderr);
+void test("an agent Herdr still lists is not back when the connector says its switch stopped", launchdOnly, async context => {
+  const away = { ...notBack("stuck", "switch stopped"), switch: { id: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", permissionMode: "default" as const, state: "stopped" as const } };
+  const { install, seen } = await upgradeUnderAgents(context, agents => agents, () => listed([away]));
+  assert.equal(installCommandResult(await install()).stderr, "herdr-resume-unconfirmed (w1:p2): stuck: switch stopped\n1 agent needs a manual resume.\n");
+  assert.equal(seen.filter(line => line.startsWith("asked")).length, 1);
 });
 
 void test("an agent Herdr still lists is not back while the connector does not agree", launchdOnly, async context => {
