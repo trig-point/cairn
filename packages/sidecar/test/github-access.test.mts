@@ -183,7 +183,7 @@ void test("the admitted control link reads only the requested GitHub owner's tok
     read: () => { reads++; return vaultError === undefined ? Promise.resolve(saved) : Promise.reject(vaultError); },
     takeWriteLock: () => Promise.reject(new Error("Read attempted a lock")),
     write: () => Promise.reject(new Error("Read attempted a write")),
-  });
+  }, fetch, "https://cairn-host");
   await withBoundedUplinkFixture(async register => {
     const server = await startUplink(register, { bindHost: "127.0.0.1", port: 0,
       verifier: new StaticMachineRegistry([member]), helloTimeoutMs: 2_000,
@@ -213,7 +213,7 @@ void test("the admitted control link reads only the requested GitHub owner's tok
       const reading = await request(row.owner.toUpperCase());
       assert.equal(reading.kind === "available" && reading.token === row.token, true);
     }
-    assert.deepEqual(await request("third"), { kind: "missing" });
+    assert.deepEqual(await request("third"), { kind: "missing", browserOrigin: "https://cairn-host" });
     vaultError = new Error(`vault rejected ${token} ${Buffer.from(token).toString("base64")}`);
     assert.deepEqual(await request("first"), { kind: "unavailable" });
     generation = undefined;
