@@ -27,7 +27,7 @@ const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
 const ADD = {name: "tracked_work_add_project", arguments: {url: ADDRESS}};
 const setTo = (name: string | null) => ({name: "tracked_work_set_orchestrator", arguments: {itemId: "item-1", name}});
-const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
+const DIRECTOR_TOOLS = ["tracked_work_add_project", "tracked_work_set_orchestrator", "tracked_work_ready_read", "directed_crews_read", "paid_agents_read", "machines_read", "tracked_work_board_setting_read", "tracked_work_board_setting_change", "account_usage_read", "gateway_keys_read", "gateway_endpoints_read", "gateway_endpoint_change", "startup_asks_read", "agents_not_back_read", "agents_not_back_dismiss", "review_report_read", "agent_command", "director_role_set", "director_crew_set", "tracked_work_may_start"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -174,6 +174,18 @@ void test("a lost reply says that a change may have been made only after a chang
 	assert.equal(misspelled.isError, true);
 	assert.match(misspelled.text, /projcts/u);
 	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("a machines or paid-key read that fails says nothing about a change", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, lost.port);
+	for (const name of ["machines_read", "paid_agents_read"]) {
+		assert.deepEqual(await call({name, arguments: {}}), {text: "[no-answer] The host did not answer the request.", isError: true}, name);
+	}
+	const unread = await host(context, () => result({kind: "error", code: "unavailable"}));
+	assert.deepEqual(await (await machine(context, unread.port)).call({name: "machines_read", arguments: {}}),
+		{text: "[machines-unavailable] The host could not read its machines.", isError: true});
 });
 
 void test("a call that cannot start says why and never connects", async context => {

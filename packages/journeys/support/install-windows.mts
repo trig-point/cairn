@@ -11,7 +11,7 @@ import { resolveConfigFilePath, resolveFleetStatePath, type CairnConfigInput } f
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, plantOwnedFiles, runUninstallChecks, scheduledTaskInventory, unnamedKeys, WINDOWS_RUNNING_SOURCE, windowsRunning, windowsScheduledTasks, type Planted } from "./install-inventory.mts";
-import { installBootstrapArguments, privateBootstrap, restoreBalancerSignIns, runInstalledBrowserJourney, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence, keepMachineCheck, MACHINE_CHECK_CEILING_MS, MACHINE_CHECK_STAGES, type RunEvidence } from "./install-macos.mts";
+import { installBootstrapArguments, privateBootstrap, restoreBalancerSignIns, runInstalledBrowserJourney, saveBalancerSignIns, EVIDENCE, missingEvidence, recordStage, writeRunEvidence, keepMachineCheck, installedAgents, MACHINE_CHECK_CEILING_MS, MACHINE_CHECK_STAGES, type RunEvidence } from "./install-macos.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
 import { browserAgents, bundleStatus, encryptInstallScreen, publishBrowserScreens, readInstallScreenKey } from "../../../ci/install-screens.mts";
 import { adoptMode, pairRevokeConfirmed, windowsPairEvidence } from "../../../ci/installed-product.mts";
@@ -31,8 +31,9 @@ import { createInterface } from "node:readline";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn } from "./stand-in-model.mts";
 import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
-import { createNightlyRepository, deleteNightlyRepository, githubKeys, nightlyRepository, previousAnswers, previousKeysRemoved, previousReleaseMode, previousRepositoryOwner, requireLegacyTasks, savePreviousReceipt, validatePreviousArchive, type PreviousInstall } from "./install-previous-release.mts";
+import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
+import { otherChoice, removeCodex, withoutCodex } from "./only-claude.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -40,7 +41,7 @@ import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachi
 import type { WindowsIdentity } from "./install-inputs.mts";
 import type { WindowsInputs as Inputs } from "./install-inputs.mts";
 type SavedFile = { path: string; copy: string; sha256: string; modifiedMs?: number };
-type State = { run: string; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
+type State = { run: string; withoutCodex: boolean; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
   archives: Awaited<ReturnType<typeof saveBalancerSignIns>>; saved: boolean; started: boolean; inputs: Inputs;
   outcomes: Record<string, string>; bootstrapLog?: string; bootstrapDirectory?: string; runAnswersFile?: string;
   uninstallLog?: string; uninstallCode?: number; uninstallStoppedMs?: number; bootstrapSource?: string; previous?: PreviousInstall;
@@ -166,12 +167,13 @@ async function inventory(): Promise<State> {
   const run = attempt(), owned = ownedRun({ run });
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
-  await pointAgentsAtStandIn(home, () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
+  if (withoutCodex()) await removeCodex(home, (program, args) => command("cmd.exe", ["/d", "/c", program, ...args]));
+  await pointAgentsAtStandIn(home, withoutCodex() ? "no-codex" : () => powershell(`${quote(STAND_IN_TOKEN)} | & codex login --with-api-key; if ($LASTEXITCODE -ne 0) { throw 'Codex login failed' }`).then(() => true, () => false));
   const planted = await plantOwnedFiles(home, attemptStorageName(run), await powershell("[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1'"), keysBefore);
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);
   await privateDirectory(runDirectory());
-  const state: State = { run: attempt(), runner: required("RUNNER_NAME"), account: inputs.account,
+  const state: State = { run: attempt(), withoutCodex: withoutCodex(), runner: required("RUNNER_NAME"), account: inputs.account,
     planted, keysBefore, inputs, archives: [], signIns: [], saved: false, started: false, outcomes: {} };
   await persist(state);
   await appendFile(required("GITHUB_OUTPUT"), `ready=true\ninstall-attempt=${required("GITHUB_RUN_ATTEMPT")}\n`);
@@ -209,7 +211,7 @@ export async function saveWindowsBalancerSignIns(answersFile: string, privateDir
 export async function prepareWindowsRunAccess(state: Pick<State, "run" | "previous" | "runAnswersFile" | "inputs">, accountHome = home, privateDirectory = windowsHarnessDirectory(accountHome, attemptStorageName(state.run))): Promise<void> {
   const owned = ownedRun(state, accountHome);
   const destination = join(privateDirectory, `answers-${state.run}.json`);
-  const answersFile = state.previous ? await previousAnswers(state.inputs.answersFile, owned, destination, state.previous) : await prepareRunAnswers(state.inputs.answersFile, owned, destination);
+  const answersFile = await prepareRunAnswers(state.inputs.answersFile, owned, destination);
   state.runAnswersFile = answersFile;
   state.inputs.answersFile = await prepareInstalledAccess(owned, "windows", state.run, answersFile, state.inputs.cloudflareTokenFile);
 }
@@ -305,8 +307,7 @@ async function prepareWindowsInstallAnswers(state: State): Promise<void> {
       throw new Error("Disposable corpus paths are not clean");
     }
     if (previousReleaseMode()) {
-      await validatePreviousArchive(command);
-      state.previous = { head: publishedBuild().build, repository: await createNightlyRepository(previousRepositoryOwner(), required("GITHUB_RUN_ID"), "windows", command) };
+      state.previous = await choosePreviousInstall(publishedBuild());
       await persist(state);
       await savePreviousReceipt(runDirectory(), state.previous);
     }
@@ -318,9 +319,9 @@ async function prepareWindowsInstallAnswers(state: State): Promise<void> {
 async function install(state: State, record?: WindowsStageWriter): Promise<void> {
   if (!state.saved) throw new Error("Windows install requires saved sign-ins");
   const verifySetup = record !== undefined || process.env.CAIRN_WINDOWS_REQUIRED_HEALTH === "true";
-  const selection = installBootstrapArguments(), sha = selection[1]!;
-  if (!/^[a-f0-9]{40}$/u.test(sha)) throw new Error("Nightly commit must be a full SHA");
   await prepareWindowsInstallAnswers(state);
+  const selection = installBootstrapArguments(process.env, state.previous), sha = selection[1]!;
+  if (!/^[a-f0-9]{40}$/u.test(sha)) throw new Error("Nightly commit must be a full SHA");
   const bootstrapSource = await fetchPublished("bootstrap", publishedBuild(), runDirectory());
   state.bootstrapSource = bootstrapSource;
   const deadline = process.env.CAIRN_PAIRED_INSTALL === "true" ? pairReadinessDeadline() : undefined;
@@ -349,13 +350,6 @@ async function install(state: State, record?: WindowsStageWriter): Promise<void>
     const launcher = quote(join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd"));
     const version = await runInstalledCairn(launcher, "--version", HANG_CEILING_MS);
     if (version.code !== 0 || version.output.trim() !== `cairn ${sha}`) throw new Error("Windows launcher build differs");
-  }
-  if (state.previous) {
-    state.previous.tasks = await windowsScheduledTasks(command);
-    state.previous.keys = await githubKeys(state.previous.repository.repository, command, `${previousRepositoryOwner()}/setup-test-`);
-    await savePreviousReceipt(runDirectory(), state.previous);
-    requireLegacyTasks(state.previous.tasks, "windows");
-    if (state.previous.keys.length === 0) throw new Error("previous-release-keys: old setup recorded no deploy keys");
   }
   await persist(state);
 }
@@ -474,7 +468,7 @@ async function verify(state: State): Promise<void> {
       },
       "keys-removed": async () => {
         const output = state.uninstallLog ? await readFile(state.uninstallLog, "utf8") : "";
-        return [...unnamedKeys(await existingPaths(keyPaths(await nodeId())), state.keysBefore, output), ...(state.previous ? await previousKeysRemoved(state.previous, command, output) : [])];
+        return [...unnamedKeys(await existingPaths(keyPaths(await nodeId())), state.keysBefore, output)];
       },
       "owned-files-unchanged": () => changedOwnedFiles(state.planted),
     }, state.outcomes, record && ((stage, passed) => record({ stage, outcome: passed ? "passed" : "failed" })))]));
@@ -583,7 +577,7 @@ export async function runWindowsInstalledJourney(nodeId: string, spawnDirectory:
   }
   const log = join(spawnDirectory, `journey-${randomUUID()}.log`);
   await writeFile(log, output, { flag: "wx", mode: 0o600 });
-  for (const kind of ["claude", "codex"]) {
+  for (const kind of installedAgents()) {
     if (!output.includes(`INSTALLED journey=installed-spawn node=${nodeId} agent=${kind} brief=submitted stopped=confirmed`)) {
       throw new Error(`Installed spawn journey did not confirm the ${kind} lane; private output: ${log}`);
     }
@@ -640,10 +634,10 @@ export async function recordWindowsHealth(record: WindowsStageWriter | undefined
   }
 }
 
-async function windowsUninstallEntry(newBuild: boolean): Promise<string> {
-  const launcher = join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd");
-  return !newBuild && existsSync(launcher) ? quote(launcher)
-    : `${quote(process.execPath)} ${quote(await publishedCli(publishedBuild(), runDirectory(), commandWithOutput))}`;
+async function windowsUninstallEntry(previous: PreviousInstall | undefined): Promise<string> {
+  const entry = uninstallEntry(previous, join(required("LOCALAPPDATA"), "Cairn", "bin", "cairn.cmd"));
+  return "launcher" in entry ? quote(entry.launcher)
+    : `${quote(process.execPath)} ${quote(await publishedCli(entry.candidate, runDirectory(), commandWithOutput))}`;
 }
 
 async function runInstalledCairn(entry: string, argumentsText: string, ceiling: number): Promise<{ code: number; output: string }> {
@@ -685,7 +679,7 @@ async function runProductUninstall(state: State): Promise<void> {
   errors.push(...await collectFailures([async () => {
     await persist(state);
     // Resolved first, so a download timeout is not read as the uninstall stopping.
-    const entry = await windowsUninstallEntry(state.previous !== undefined);
+    const entry = await windowsUninstallEntry(state.previous);
     const result = await runInstalledCairn(entry, "uninstall --yes", WINDOWS_UNINSTALL_CEILING_MS)
       .catch((error: unknown) => stoppedAtCeiling(error, WINDOWS_UNINSTALL_CEILING_MS));
     if ("stoppedMs" in result) state.uninstallStoppedMs = result.stoppedMs; else state.uninstallCode = result.code;
@@ -721,7 +715,7 @@ const evidenceHerdrConfigHome = () => readFile(join(home, ".config/cairn/config.
   .then(text => installedHerdrConfigHome((JSON.parse(text) as { daemon: { stateFeedUrl: string } }).daemon.stateFeedUrl))
   .catch((error: unknown) => join(runDirectory(), `herdr-config-home-unknown-${(error as NodeJS.ErrnoException).code ?? "unparsed"}`));
 
-/** A passing stage started both agents, so the stand-in must have received a request from each; a setup stage starts none and leaves it unused. */
+/** A passing stage started each installed agent, so the stand-in must have received a request from each; a setup stage starts none and leaves it unused. */
 async function withStandIn(stage: string, state: State, operation: () => Promise<void>, setupOnly = false): Promise<void> {
   const counts = join(runDirectory(), `stand-in-counts-${state.run}-${stage}.json`), log = standInLog(runDirectory(), state.run, stage);
   const standIn = await startStandIn(process.execPath, log, counts);
@@ -737,7 +731,7 @@ async function withStandIn(stage: string, state: State, operation: () => Promise
     await appendFile(required("GITHUB_STEP_SUMMARY"), `${stage} stand-in requests: ${JSON.stringify(seen ?? "unreadable")}; replies served: ${replies?.length ?? "unreadable"}\n`).catch(reported("summary"));
     for (const line of replies ?? []) console.log(line);
   }
-  const agents: ("claude" | "codex")[] = ["claude", "codex"];
+  const agents = installedAgents();
   const failures = standInFailures(standIn.healthy, seen, setupOnly ? [] : agents, {}, setupOnly ? agents : []);
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
@@ -747,22 +741,7 @@ async function run(stage: string, state: State): Promise<void> {
   else if (stage === "clear-access") await clearReplicaAccessPolicies("windows", state.inputs.answersFile, state.inputs.cloudflareTokenFile);
   else if (stage === "install") await withStandIn(stage, state, () => install(state, windowsStageWriter()), true);
   else if (stage === "signins") await restore(state);
-  else if (stage === "restore") {
-    const errors = await collectFailures([
-      () => restore(state, true),
-      async () => {
-        if (!state.previous) {
-          if (!previousReleaseMode()) return;
-          const repository = nightlyRepository(previousRepositoryOwner(), required("GITHUB_RUN_ID"), "windows");
-          const failure = `Run repository deletion unconfirmed: ${repository}; no saved creation identity`;
-          await appendFile(required("GITHUB_STEP_SUMMARY"), `${failure}\n`);
-          throw new Error(failure);
-        }
-        await deleteNightlyRepository(state.previous.repository, previousRepositoryOwner(), required("GITHUB_RUN_ID"), "windows", command, required("GITHUB_STEP_SUMMARY"));
-      },
-    ]);
-    if (errors.length > 0) throw new AggregateError(errors, "Windows restore or repository cleanup failed");
-  }
+  else if (stage === "restore") await restore(state, true);
   else if (stage === "reinstall") await withStandIn(stage, state, () => reinstallAndRestoreCorpus(state), true);
   else if (MACHINE_CHECK_STAGES.includes(stage)) {
     try {
@@ -783,7 +762,7 @@ async function run(stage: string, state: State): Promise<void> {
       await captureWindowsHerdr(state.run);
       throw error;
     }
-    await appendFile(required("GITHUB_STEP_SUMMARY"), "Installed CLI: both briefs submitted; stopped confirmed.\n");
+    await appendFile(required("GITHUB_STEP_SUMMARY"), `Installed CLI: ${installedAgents().join(" and ")} briefs submitted; stopped confirmed.\n`);
   } else if (stage === "access") await probeInstalledAccess(ownedRun(state), "windows", state.run, state.inputs.cloudflareTokenFile, join(home, ".config/cairn/config.json"), harnessRoot, required("GITHUB_STEP_SUMMARY"), failureDirectory(state.run));
   else if (stage === "approve-member") await approveWindowsMember(state);
   else if (stage === "browser") {
@@ -1014,7 +993,7 @@ const captureTarget = /^(?:(?:desktop|page)\.png|panes\.txt|trust\.json|cpu\.txt
 function captureDelivery(receipt: string, browserRan: boolean) {
   const browserLabels = browserAgents.map(kind => `browser-${kind}-spawn`);
   const labels = new Set([...windowsSteps, healthStage, ...browserLabels, "readiness", "cli-spawn", "access-browser"]);
-  const finalDesktops = new Set(browserRan ? browserLabels : []);
+  const finalDesktops = new Set(browserRan ? installedAgents().map(kind => `browser-${kind}-spawn`) : []);
   const names = new Set<string>();
   const problems: string[] = [];
   if (!receipt.trim()) throw new Error("Empty capture receipt");
@@ -1088,7 +1067,7 @@ export async function publishWindowsInstallEvidence(staging: string, upload: str
       }
     }
   }
-  const paneProblems = await publishBrowserScreens(upload, paneCapture);
+  const paneProblems = await publishBrowserScreens(upload, paneCapture, installedAgents());
   const withheld = await publish(staging, upload, secrets, { requireReadableStaging: true });
   if (withheld === undefined) throw new Error("Install evidence incomplete: the secret check could not run");
   if (captures && delivery && !withheld.includes(failureReceipt)) {
@@ -1251,9 +1230,29 @@ async function reportWindowsReadiness(stage: "preflight" | "resume-preflight", a
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
+/** Windows has both agents unless this run removed Codex, whatever the runner's own environment says. */
+function chooseWindowsAgents(): void {
+  if (withoutCodex()) process.env.CAIRN_INSTALLED_AGENT = "claude";
+  else delete process.env.CAIRN_INSTALLED_AGENT;
+}
+
+const CLEANUP_STAGES = ["install-started", "evidence", "revoke-evidence", "uninstall", "verify", "restore", "summary", "check-signins", "uninstall-evidence"];
+/** Each stage reads its own environment, so it is held to the choice that inventory saved. Cleanup and evidence still run, by the saved choice, and end red. */
+async function keepRunChoice(stage: string): Promise<void> {
+  const state = await currentRunState();
+  const problem = state && otherChoice(state.withoutCodex, `Windows ${stage}`);
+  if (problem === undefined) return;
+  if (!CLEANUP_STAGES.includes(stage)) throw new Error(problem);
+  process.env.CAIRN_RUN_WITHOUT_CODEX = String(state!.withoutCodex);
+  chooseWindowsAgents();
+  console.error(problem);
+  process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   const actionsSummary = process.env.GITHUB_STEP_SUMMARY;
   if (process.env.CAIRN_PRODUCT_PAIR === "windows-host") process.env.GITHUB_STEP_SUMMARY = join(required("RUNNER_TEMP"), `pair-summary-${randomUUID()}.log`);
+  chooseWindowsAgents();
   const stage = process.argv[2], started = Date.now();
   if (!stage) throw new Error("Windows install stage is required");
   switch (stage) {
@@ -1266,6 +1265,7 @@ async function main(): Promise<void> {
   if (stage === "receipt-selection") return initializeWindowsReceipts();
   requireWindowsPaths();
   requireInstallingAttempt();
+  if (stage !== "inventory") await keepRunChoice(stage);
   if (stage === "evidence") { await evidence(); return; }
   if (stage === "uninstall-evidence") { await uninstallEvidence(); return; }
   if (stage === "revoke-evidence") { await captureRevokeEvidence(await currentRunState(), home, process.env.CAIRN_MEMBER_MACHINE, revokeCapturePath()); return; }

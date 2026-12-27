@@ -110,7 +110,10 @@ export class GitHubAccessRoutes {
   readonly #vault: CredentialVault;
   readonly #fetchGitHub: typeof fetch;
 
-  constructor(config: CairnConfig["sidecar"], vault: CredentialVault, fetchGitHub: typeof fetch = fetch) {
+  readonly #browserOrigin: string | undefined;
+
+  constructor(config: CairnConfig["sidecar"], vault: CredentialVault, fetchGitHub: typeof fetch = fetch, browserOrigin?: string) {
+    this.#browserOrigin = browserOrigin;
     this.#config = config;
     this.#vault = vault;
     this.#fetchGitHub = fetchGitHub;
@@ -118,7 +121,7 @@ export class GitHubAccessRoutes {
 
   async readToken(owner: string): Promise<GitHubTokenResult> {
     const row = (await this.#readRows()).find(candidate => candidate.owner === owner);
-    return row === undefined ? { kind: "missing" } : { kind: "available", token: row.token };
+    return row === undefined ? { kind: "missing", browserOrigin: this.#browserOrigin } : { kind: "available", token: row.token };
   }
 
   /** One owner's token with the status and generation of the same vault row, so a caller can tell when the row changed. */
