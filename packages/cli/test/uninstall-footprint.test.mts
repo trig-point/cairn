@@ -263,7 +263,7 @@ void sharedTest("uninstall removes the stores beside a configured state file and
   assert.ok(hostConfig.sidecar?.fleet, "the host config names a fleet");
   hostConfig.sidecar.fleet.statePath = statePath;
   await put(fixture.paths.configPath, JSON.stringify(hostConfig));
-  const stores = [config.resolveArchitectureStorePath(statePath), config.resolveMachineReportsPath(statePath)];
+  const stores = [config.resolveArchitectureStorePath(statePath), config.resolveMachineReportsPath(statePath), config.resolveProvenBuildsPath(statePath)];
   const { runLockPath } = config.resolveFleetStateLockPaths(statePath);
   const owned = [...stores, ...stores.map((store) => `${store}.123.00000000-0000-4000-8000-000000000000.tmp`), runLockPath, `${runLockPath}-journal`, `${runLockPath}.holder.json`, `${runLockPath}.holder.db`];
   const neighbours = stores.map((store) => `${store}.backup`);

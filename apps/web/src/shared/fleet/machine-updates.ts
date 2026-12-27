@@ -29,7 +29,7 @@ export function useMachineUpdateView(): MachineUpdateView {
 }
 
 export type UpdatableMachine = Readonly<{
-  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand"]?: MachineFeed[Key] | undefined;
+  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand" | "hostUpdate"]?: MachineFeed[Key] | undefined;
 }>;
 
 /** What one machine offers now. The host alone decides whether there is a command at all. */
