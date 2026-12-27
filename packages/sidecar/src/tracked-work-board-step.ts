@@ -440,8 +440,7 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "round-needs-operator": { isGone: either((_, { round }, { operatorFromRound }) => round! < operatorFromRound, ofPullRequest((_, round, named) => round !== null && round.number >= named.round!)) },
   "step-needs-operator": { isGone: staysUntilTicketEnds },
   "draft": { isGone: ofPullRequest(({ draft }) => !draft) },
-  // No ticket stops for this any more, so a stored one is over once the plans were read.
-  "not-in-plan": { isGone: ({ plan }) => "value" in plan },
+  "not-in-plan": { isGone: staysUntilTicketEnds },
   "no-pull-request-task": { isGone: (input) => (tasksOf(input)?.length ?? 0) > 0 && tasksOf(input)!.every(({ noPr }) => !noPr) },
   "no-class": { isGone: (input) => (labelsOf(input)?.length ?? 0) > 0 || tasksOf(input)?.some(({ ticketClass }) => ticketClass !== null) === true },
   "class-label-differs": { isGone: either((input) => labelsOf(input)?.includes("judgment") === true, needsNoApproach) },

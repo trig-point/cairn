@@ -211,6 +211,20 @@ void test("another project's unread plan holds a ticket only when it named the t
   assert.equal(blind.load().incomplete, "sessions-not-read", "it covers every ticket, so it goes before one that is missing");
 });
 
+void test("a moved ticket that a failed plan names by its old key is not offered to start, and a missing file holds nothing", (context) => {
+  const run = host(context);
+  run.renamed = { "CAI-1": "WEB-4" };
+  run.poll(PROJECT, undefined, []);
+  run.commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }],
+    tasks: [{ task: "1.1", section: 1, title: "CAI-1", text: "CAI-1", checked: false, ticket: "CAI-1", noPr: null, dependsOn: [], complexity: "standard", waitsFor: "a release" }] } });
+  run.outside("CAI-1", "unstarted");
+  run.links("CAI-1");
+  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  assert.equal(nameOf(run.facts("WEB-4")), "plan-not-read");
+  run.commit(PROJECT, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-not-found" });
+  assert.equal(nameOf(run.facts("WEB-4")), "start-build");
+});
+
 void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
   run.merged("CAI-4", 4, "merged");

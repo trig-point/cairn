@@ -288,6 +288,26 @@ void test("the ready tickets are the ones the page calls ready, whichever projec
   assert.deepEqual([...readyTickets(items)].sort(), shown.map((id) => refKey(ref(id))));
 });
 
+void test("links are read for the same tickets the page can call ready: a broken link keeps a hold, and an outside read closes a blocker or ends a plan ticket", () => {
+  const linked = (id: string) => ({ ...member("CAI-2", "todo"), blockedBy: [{ issueRef: ref(id), identifier: id, category: "started" as const, stateName: "Doing" }] });
+  const task = (ticket: string, waitsFor?: string) => ({ ...KEEL_SNAPSHOT.tasks[0]!, ticket, checked: false, ...waitsFor === undefined ? {} : { waitsFor } });
+  const planned = (tasks: ReturnType<typeof task>[], members: Parameters<typeof evidence>[0]) => ({ item: keeled, evidence: withKeel(members!, [row(keelScope, { ...KEEL_SNAPSHOT, tasks })]) });
+  const members = [member("CAI-1", "todo"), { ...member("CAI-3", "todo"), descriptionWait: "a release" }, member("CAI-4", "triage"), linked("PER-9")];
+  const broken = planned([task("CAI-1", "a release")], members);
+  const unlinked = { item: { ...keeled, keelSource: null }, evidence: { ...broken.evidence,
+    project: [{ ...broken.evidence.project[0]!, confirmed: { ...broken.evidence.project[0]!.confirmed!, snapshot: { ...broken.evidence.project[0]!.confirmed!.snapshot!, keelLinkUnreadable: true as const } } }] } };
+  const closed: OutsideEntries = new Map([["PER-9", { failure: null, answer: { readAt: iso(1), ticket: { issueId: "PER-9", key: "PER-9", url: "https://localhost/issue/PER-9", statusName: "Done", category: "completed" } } }]]);
+  const ready = (items: Parameters<typeof readyTickets>[0], entries: OutsideEntries = new Map()) => [...readyTickets(items, undefined, undefined, () => entries)];
+  assert.deepEqual(ready([unlinked]), []);
+  assert.deepEqual(ready([planned([], members)]), [refKey(ref("CAI-1"))]);
+  assert.deepEqual(ready([planned([], members)], closed), [refKey(ref("CAI-1")), refKey(ref("CAI-2"))]);
+  const asked: string[] = [];
+  for (const category of ["unstarted", "started", "triage"] as const) {
+    readyTickets([planned([task("PER-1")], [])], () => new Map([["PER-1", category]]), (_item, key) => asked.push(`${category} ${key}`));
+  }
+  assert.deepEqual(asked, ["unstarted PER-1"]);
+});
+
 const answeredAt = (minutes: number, category: WorkflowCategory): OutsideEntries => new Map([["PER-1", { failure: null,
   answer: { readAt: iso(minutes), ticket: { issueId: "uuid-1", key: "PER-1", url: "https://localhost/issue/PER-1", statusName: category, category, blockedBy: [], descriptionWait: null } } }]]);
 

@@ -506,6 +506,7 @@ const unusableKeel: readonly (readonly [string, unknown, string])[] = [
   ["no such file", keelReply(null), "keel-not-found"],
   ["a directory in its place", keelReply({}), "keel-not-found"],
   ["a ref that does not exist", keelReply(null, "trig-point/cairn", null), "keel-ref-not-found"],
+  // GitHub sends no error for a missing file or ref: the object, or the revision, is null.
   ["no file in a reply with an error", { ...keelReply(null), errors: [{ type: "SERVICE_UNAVAILABLE", path: ["repository", "object"], message: "Something went wrong" }] }, "read-error"],
   ["a truncated blob", keelReply(blob("# Tasks", true)), "keel-truncated"],
   ["a blob with no text", keelReply(blob(null)), "keel-truncated"],

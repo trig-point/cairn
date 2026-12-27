@@ -344,9 +344,6 @@ const goneAfter = (given: Partial<BoardInput>, after: Partial<BoardInput>, setti
 void test("every stop is over once its own fact was read and says so, and nothing else that happens ends it", () => {
   const words = (list: string) => list.split(" ").filter((word) => word !== "").sort();
   assert.deepEqual(Object.keys(ENDINGS).sort(), Object.keys(STOPS).filter((type) => type !== "same-stop-again" && type !== "not-in-plan").sort());
-  // Nothing raises "not-in-plan" any more, so a stored one ends once the plans were read.
-  const stored = JSON.stringify(["issue-1", "not-in-plan", {}]);
-  assert.deepEqual([plan(), { plan: { doubt: "stale" } }].map((facts) => isStopGone(stored, inputOf(facts), SETTINGS_KEPT)), [true, false]);
   for (const [type, [given, solved, gone]] of Object.entries(ENDINGS)) {
     const before = inputOf(given);
     const { type: stopped, cause } = stopFrom(given);

@@ -854,7 +854,7 @@ function orderInputOf({ item, evidence }: KeelItem, input: PlanInput, { keel, pr
 }
 
 /** No plan is set up, or its file is confirmed missing. */
-const hasNoPlan = (item: TrackedItem, evidence: ItemEvidence): boolean => !hasPlan(item, evidence) || isPlanMissing(keelObservation(item, evidence));
+const hasNoPlan = (item: TrackedItem, evidence: KeelEvidence): boolean => !hasPlan(item, evidence) || isPlanMissing(keelObservation(item, evidence));
 
 /** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
 export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
