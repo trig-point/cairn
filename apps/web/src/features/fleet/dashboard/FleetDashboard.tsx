@@ -29,6 +29,8 @@ import {
 import "../components/FleetRail.css";
 import "../components/RailRowMenu.css";
 import "./FleetDashboard.css";
+import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
+import { markedRole, type MarkedRole } from "../../../shared/fleet/roleMarks.ts";
 
 export interface FleetDashboardProps {
   /** The fleet rows with machine feeds already applied, as the rail receives them. */
@@ -85,10 +87,11 @@ function needsClass(base: string, card: DashboardCard): string {
   return card.needsYou === null ? base : `${base} ${base}--needs ${base}--${needsYouTone(card.needsYou)}`;
 }
 
-function StatusLine({ card, name, lanes }: {
+function StatusLine({ card, name, lanes, role }: {
   readonly card: DashboardCard;
   readonly name: string;
   readonly lanes?: readonly AgentRow[];
+  readonly role?: MarkedRole | undefined;
 }): React.JSX.Element {
   const status = cardStatus(card, lanes);
   const hasStatus = status.word.length > 0 || status.time.length > 0;
@@ -96,6 +99,8 @@ function StatusLine({ card, name, lanes }: {
     <span className="fleet-dashboard__line">
       <span aria-hidden="true" className={`fleet-dashboard__dot fleet-dashboard__dot--${status.tone}`} />
       <span className="fleet-dashboard__name" title={name}>{name}</span>
+      {/* Drawn before the name, read after it. */}
+      {role === undefined ? null : <RoleMark role={role} />}
       <OneShotMark row={card.row} />
       <PaidKeyMark row={card.row} />
       {hasStatus ? (
@@ -159,16 +164,14 @@ function SummaryLine({ card, context }: { readonly card: DashboardCard; readonly
   );
 }
 
-function RoleLine({ head, laneCount }: { readonly head: DashboardCard; readonly laneCount: number }): React.JSX.Element | null {
+function RoleLine({ laneCount }: { readonly laneCount: number }): React.JSX.Element | null {
   const lanes = laneCountText(laneCount);
-  const label = head.row.isParentStub !== true;
-  if (!label && lanes.length === 0) {
+  if (lanes.length === 0) {
     return null;
   }
   return (
     <span className="fleet-dashboard__role" data-head-role="">
-      {label ? <span data-head-label="">{head.row.role === "director" ? "Director" : "Orchestrator"}</span> : null}
-      {lanes.length === 0 ? null : <span className="fleet-dashboard__role-lanes" data-head-lanes="">{lanes}</span>}
+      <span className="fleet-dashboard__role-lanes" data-head-lanes="">{lanes}</span>
     </span>
   );
 }
@@ -207,7 +210,7 @@ function AgentCard({
       type="button"
       onClick={() => context.open(row)}
     >
-      <StatusLine card={card} name={row.name} />
+      <StatusLine card={card} name={row.name} role={markedRole(row.role)} />
       <SummaryLine card={card} context={context} />
       <StuckLine card={card} />
       <LaunchLine card={card} context={context} />
@@ -228,11 +231,12 @@ function HeadRow({
   const { row } = head;
   const content = (
     <>
-      <StatusLine card={head} name={groupHeaderName(row)} lanes={lanes.map((lane) => lane.row)} />
+      <StatusLine card={head} name={groupHeaderName(row)} lanes={lanes.map((lane) => lane.row)}
+        role={row.isParentStub === true ? undefined : markedRole(row.role)} />
       <SummaryLine card={head} context={context} />
       <StuckLine card={head} />
       <LaunchLine card={head} context={context} />
-      <RoleLine head={head} laneCount={lanes.length} />
+      <RoleLine laneCount={lanes.length} />
     </>
   );
   const needs = head.needsYou !== null;

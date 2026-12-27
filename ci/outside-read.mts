@@ -28,7 +28,11 @@ export const idNumber = (value: unknown): value is number => typeof value === "n
 export async function completeList(command: Command, path: string, field: string,
   key: (row: Record<string, unknown>) => string | number | undefined = row => idNumber(row.id) ? row.id : undefined,
 ): Promise<Record<string, unknown>[]> {
-  const pages: unknown = JSON.parse(await command(["api", "--paginate", "--slurp", path]));
+  const answer = await command(["api", "--paginate", "--slurp", path]);
+  let pages: unknown;
+  try { pages = JSON.parse(answer); }
+  // Node's own error quotes the answer, which can be private, and callers print the message in public logs.
+  catch { throw new Error("GITHUB_LIST_INVALID"); }
   if (!Array.isArray(pages) || !pages.length || !pages.every(record)) throw new Error("GITHUB_LIST_INVALID");
   const total = pages[0]?.total_count;
   const rows = pages.flatMap(page => {

@@ -181,8 +181,9 @@ void test("an inbox post survives reopening and a retry returns the saved entry"
   const first = await request(post, "entry");
   assert.deepEqual(first.entry, { id: post.id, sender, director, postedAt: now, body: post.body, acknowledgedAt: null, askId: null });
   reopen();
-  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries, [first.entry]);
-  assert.deepEqual(await request(post, "entry"), first);
+  const readEntry = { ...first.entry, readAt: now };
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries, [readEntry]);
+  assert.deepEqual(await request(post, "entry"), { ...first, entry: readEntry });
   const peer = { ...director, value: JSON.stringify(["claude", "session-other"]) };
   roles.setRole(peer, "orchestrator");
   assert.deepEqual((await request(report(), "entry", member, "other")).entry.sender, peer);
@@ -355,7 +356,7 @@ void test("escalation saves one operator ask across retries and reopening", { ti
 
 void test("unread results page at 20 entries and at 8 KiB of UTF-8 JSON", { timeout }, async context => {
   const { request } = await fixture(context);
-  const small = { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3053" } as const;
+  const small = { kind: "decision", ticket: "CAI-1", need: "A", evidence: "#1" } as const;
   for (let index = 0; index < 21; index++) await request(report(small), "entry");
   const read = () => request({ action: "read" }, "unread", member);
   const first = await read();
