@@ -483,7 +483,7 @@ function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[],
   const logBottom = log.getBoundingClientRect().bottom;
   for (let next = first; next < rows.length && (rows[next] as HTMLElement).getBoundingClientRect().top < logBottom; next += 1) {
     if ((rows[next] as HTMLElement).querySelector("[data-chat-canceled]") === null) {
-      row = rows[next] as HTMLElement;
+      row = rows[next];
       break;
     }
   }
