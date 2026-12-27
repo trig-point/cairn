@@ -267,7 +267,8 @@ export class SpawnRelay {
     const timeout = (this.#options.timeoutSignal ?? AbortSignal.timeout)(SPAWN_RELAY_TIMEOUT_MS - 5_000 - STARTUP_READ_BUDGET_MS);
     const signal = AbortSignal.any([leaseLost.signal, sourceSignal, timeout]);
     const ownerId = `node:${source}`;
-    const fleet = fleetBrief(this.#options.fleet, cause => { this.#options.onDiagnostic?.(new Error("brief-without-machine-list", { cause })); });
+    const target = "placement" in request ? ("nodeId" in request.placement ? request.placement.nodeId : undefined) : request.nodeId;
+    const fleet = fleetBrief(this.#options.fleet, target, cause => { this.#options.onDiagnostic?.(new Error("brief-without-machine-list", { cause })); });
     const spawned = "placement" in request
       ? await this.startManaged(source, request, ownerId, fleet, signal, host)
       : await this.startForRelay(source, request, ownerId, fleet, signal);

@@ -12,6 +12,7 @@ import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
+import { fleetMachines } from "../src/spawn-relay-fleet.ts";
 import type { ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSpawnRelayReply, type ConnectorAgentSpawnFrame } from "@cairn/contract/fleet";
 import { LaneReservations } from "../src/spawn/reservations.ts";
@@ -1509,7 +1510,7 @@ void test("the relay reports how each start's brief ended", { timeout: TEST_HANG
 const machines = [{ nodeId: "source", name: "Amber", connected: true }, { nodeId: "target", name: "Basalt", connected: true }, { nodeId: "third", name: "Cedar", connected: false }];
 const machineLines = [
   "Machines: this agent runs on Basalt. The others: Amber, Cedar (offline). What you find here is true for Basalt only.",
-  "A count, audit, search or change about agents, settings, skills, rules, memories or installed programs covers every machine, or your report's first lines name the machines left out.",
+  "A count, audit, search or change about agents, settings, skills, rules, memories, hooks, logs or installed programs covers every machine, or your report's first lines name the machines left out. Work ordered for one named machine stays there.",
 ];
 async function delivered(options: Options, calls: ReturnType<typeof harness>["calls"], request: ConnectorAgentSpawnFrame = frame) {
   const reply = await new SpawnRelay(options).relay("source", request, new AbortController().signal);
@@ -1566,4 +1567,28 @@ void test("the size check before a start counts the machine lines", { timeout: T
   const prompt = await delivered(options, calls);
   const counted = requesters[0]!.kickoffBytes!({ kind: "standalone" });
   assert.ok(counted >= Buffer.byteLength(`${prompt}\r`), String(counted));
+});
+
+void test("a brief that only the machine lines push over the limit is refused before anything starts", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const world = spawnHarness();
+  const longId = "n".repeat(400);
+  for (const [nodeId, fleet, code] of [["target", undefined, "machine-not-connected"], ["target", () => machines, "validation-failed"],
+    [longId, () => undefined, "validation-failed"]] as const) {
+    const source = new AbortController();
+    const spawn = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port,
+      startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+      directoryResolver: { resolve: (_node, path) => { source.abort(); return Promise.resolve({ absolutePath: path }); } } });
+    // Room for the lines counted with a 64-character name, but not with this node's own ID.
+    const pairs = nodeId === longId ? 32_300 : 32_700;
+    const result = await new SpawnRelay({ ...harness().options, spawn, fleet }).relay("source", { ...frame, nodeId, firstPrompt: "é".repeat(pairs) }, source.signal);
+    assert.partialDeepStrictEqual(result, { outcome: "refused", code }, nodeId);
+  }
+  assert.deepEqual(world.dispatcher.actions, []);
+});
+
+void test("the fleet list judges the host and each member by its connector and gives each its name", () => {
+  const list = (connected: readonly string[]) => fleetMachines({ hostNodeId: "node-host", memberNodeIds: ["node-member", "node-host"],
+    nameFor: nodeId => nodeId === "node-host" ? "Amber" : undefined, isConnected: nodeId => connected.includes(nodeId) });
+  assert.deepEqual(list(["node-member"]), [{ nodeId: "node-host", name: "Amber", connected: false }, { nodeId: "node-member", name: "node-member", connected: true }]);
+  assert.deepEqual(list(["node-host"]), [{ nodeId: "node-host", name: "Amber", connected: true }, { nodeId: "node-member", name: "node-member", connected: false }]);
 });

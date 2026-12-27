@@ -4,8 +4,9 @@ type FleetMachine = Readonly<{ nodeId: string; name: string; connected: boolean 
 export type ReadFleet = () => readonly FleetMachine[] | undefined;
 
 const MAX_NAMED_BYTES = 600;
-const LONGEST_NAME = "x".repeat(64);
-const WHAT_FOLLOWS = "A count, audit, search or change about agents, settings, skills, rules, memories or installed programs covers every machine, or your report's first lines name the machines left out.";
+/** The longest node ID an install accepts, for a start whose machine is not chosen yet. */
+const LONGEST_NODE_ID = 64;
+const WHAT_FOLLOWS = "A count, audit, search or change about agents, settings, skills, rules, memories, hooks, logs or installed programs covers every machine, or your report's first lines name the machines left out. Work ordered for one named machine stays there.";
 
 export type FleetBrief = Readonly<{
   lines(nodeId: string): readonly string[];
@@ -39,15 +40,25 @@ function linesBytes(lines: readonly string[]): number {
   return lines.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0);
 }
 
+/** The host is judged by its connector like any member, so it can read offline. */
+export function fleetMachines(source: Readonly<{
+  hostNodeId: string; memberNodeIds: Iterable<string>;
+  nameFor(nodeId: string): string | undefined; isConnected(nodeId: string): boolean;
+}>): readonly FleetMachine[] {
+  return [...new Set([source.hostNodeId, ...source.memberNodeIds])]
+    .map(nodeId => ({ nodeId, name: source.nameFor(nodeId) ?? nodeId, connected: source.isConnected(nodeId) }));
+}
+
 /** Reads the member list once, so the size check and the delivered lines agree. Never fails a start. */
-export function fleetBrief(read: ReadFleet | undefined, onUnread: (error: unknown) => void): FleetBrief {
+export function fleetBrief(read: ReadFleet | undefined, targetNodeId: string | undefined, onUnread: (error: unknown) => void): FleetBrief {
   if (read === undefined) return { lines: () => [], maxBytes: 0 };
   let machines: ReturnType<ReadFleet>;
   try { machines = read(); }
   catch (error) { onUnread(error); }
-  const candidates = machines?.map(machine => machine.nodeId) ?? [LONGEST_NAME];
+  const unchosen = machines === undefined ? "x".repeat(LONGEST_NODE_ID) : undefined;
+  const candidates = [...machines?.map(machine => machine.nodeId) ?? [], targetNodeId ?? unchosen].filter(nodeId => nodeId !== undefined);
   return {
     lines: nodeId => machineLines(machines, nodeId, nodeId),
-    maxBytes: Math.max(0, ...candidates.map(nodeId => linesBytes(machineLines(machines, nodeId, LONGEST_NAME)))),
+    maxBytes: Math.max(0, ...candidates.map(nodeId => linesBytes(machineLines(machines, nodeId, nodeId)))),
   };
 }
