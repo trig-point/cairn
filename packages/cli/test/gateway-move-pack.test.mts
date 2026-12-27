@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -283,4 +283,25 @@ void test("a slow program does not gather listeners while a large volume waits f
   t.after(() => { process.off("warning", note); });
   await unpack(await pack());
   assert.deepEqual(warnings, []);
+});
+
+void test("a file the old side does not have is not left on the new machine", async (t) => {
+  const { to, old, next, pack, unpack, left } = await machines(t);
+  await rm(gatewayMoveFiles(old)[0]!.path);
+  const whole = await bytes(pack());
+  const stale = gatewayMoveFiles(next)[0]!.path;
+  await put(stale, "old keys");
+  await assert.rejects(unpack(stream(whole)), /keys\.json is already there/u);
+  assert.deepEqual([left(), await readFile(stale, "utf8"), to.volumes.size], [[], "old keys", 0]);
+  await unpack(stream(whole), { leftovers: [stale] });
+  await assert.rejects(stat(stale), { code: "ENOENT" });
+});
+
+void test("an existing key folder is made private again", { skip: process.platform === "win32" }, async (t) => {
+  const { next, pack, unpack } = await machines(t);
+  const folder = dirname(gatewayMoveFiles(next)[0]!.path);
+  await mkdir(folder, { recursive: true });
+  await chmod(folder, 0o755);
+  await unpack(await pack());
+  assert.equal((await stat(folder)).mode & 0o777, 0o700);
 });

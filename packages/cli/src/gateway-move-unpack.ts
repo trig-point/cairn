@@ -157,6 +157,8 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, name: st
   const windows = inputs.platform === "win32";
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   if (windows) await securePrivateDirectory(dirname(path));
+  // The connector refuses its key folder in any other mode, and `mkdir` leaves an existing one as it is.
+  else await chmod(dirname(path), 0o700);
   await writeConfigFileAtomically(path, bytes.toString("utf8"), { replaceExisting: false }, windows ? createWindowsConfigWriteOperations() : undefined);
   if (!windows) await chmod(path, 0o600);
   if (sha256(await readFile(path)) !== end.sha256) throw damaged(path);
@@ -188,7 +190,8 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     if (codex !== undefined && JSON.stringify(await readCodexImage(adapter, codex.image, signal)) !== JSON.stringify(manifest.codex)) {
       throw new PackProblem("This machine's codex-lb image is not the version that wrote the store. Nothing was unpacked.");
     }
-    await clearTargets(inputs, volumes, files.map((file) => file.path));
+    // Every place, also of a file the stream does not bring: the new gateway would use one that stayed.
+    await clearTargets(inputs, volumes, [...places.values()]);
     const made = { volumes: volumes.map(({ volume, containerId }) => ({ name: volume, containerId })), files: files.map((file) => file.path) };
     await inputs.save(made);
     try {

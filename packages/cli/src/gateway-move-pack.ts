@@ -64,7 +64,10 @@ async function readValues({ containers, connector, claudeCaPath }: PackGatewayIn
     ...claudeCa === undefined ? {} : { claudeCa }, ...image === undefined ? {} : { codexGatewayImage: image } };
 }
 
-/** Everything that can refuse does so here, before the first byte. A later failure errors the stream, without its end mark. */
+/**
+ * What can be told up front refuses here, before the first byte. A volume's listing and stores are read as it is packed,
+ * and any later failure errors the stream without its end mark.
+ */
 export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> {
   const { run: { adapter }, containers, signal } = inputs;
   if (adapter.stream === undefined) throw new PackProblem("This Docker connection cannot stream.");
