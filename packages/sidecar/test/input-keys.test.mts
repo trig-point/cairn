@@ -61,6 +61,7 @@ interface PromptCall {
   readonly nodeId: string;
   readonly paneId: string;
   readonly prompt: string;
+  readonly delivery?: string;
 }
 
 class RecordingPort implements DaemonInputPort {
@@ -135,7 +136,12 @@ class RecordingPort implements DaemonInputPort {
     paneId: string,
     prompt: string,
     admission: InputAdmissionValidator,
+    onLateAccepted?: () => void,
+    attachments?: readonly unknown[],
+    options?: Readonly<{ delivery?: string }>,
   ): Promise<void> {
+    void onLateAccepted;
+    void attachments;
     const admissionVerdict = admission.admit();
     if (admissionVerdict.kind !== "ok") {
       const admissionFailure = Object.assign(
@@ -144,7 +150,7 @@ class RecordingPort implements DaemonInputPort {
       );
       return Promise.reject(admissionFailure);
     }
-    this.promptCalls.push({ nodeId, paneId, prompt });
+    this.promptCalls.push({ nodeId, paneId, prompt, ...(options?.delivery === undefined ? {} : { delivery: options.delivery }) });
     const configuredFailure = this.failure;
     if (configuredFailure !== undefined) {
       return Promise.reject(configuredFailure);
@@ -1256,4 +1262,44 @@ void test("a transcript read that fails while the check runs is tried again afte
     read: (_nowMs, call) => call === 3 ? Promise.reject(new Error("pane read failed")) : undefined,
   });
   assert.equal(response.type, "prompt.accepted");
+});
+
+void test("session.prompt with delivery queue returns prompt.delivered without waiting for turn start", async () => {
+  const leases = createRegistry();
+  const epoch = claimLease(leases);
+  const port = new RecordingPort();
+  const observedPrompts: string[] = [];
+  const handler = createHandler(leases, port, {
+    readRecent: () => {
+      observedPrompts.push("readRecent");
+      return Promise.resolve("");
+    },
+    onSessionStarted: () => () => undefined,
+    onSessionWorking: () => () => undefined,
+    onSessionCleared: () => () => undefined,
+    onSessionEnded: () => () => undefined,
+  }, {
+    deliveryTimeoutMs: 5_000,
+    pollIntervalMs: 50,
+    observationLines: 40,
+    timer: (delayMs, callback) => {
+      void delayMs;
+      void callback;
+      return () => undefined;
+    },
+  });
+
+  const reply = await handler.handleClientMessage({
+    type: "session.prompt",
+    requestId: "queue-req-1",
+    nodeId: leaseKey.nodeId,
+    sessionId: leaseKey.sessionId,
+    epoch,
+    prompt: "stay queued",
+    delivery: "queue",
+  }, ownerId, undefined, undefined, undefined, "operator");
+
+  assert.equal(reply.type, "prompt.delivered");
+  assert.equal((port.promptCalls[0] as { delivery?: string } | undefined)?.delivery, "queue");
+  assert.deepEqual(observedPrompts, []);
 });

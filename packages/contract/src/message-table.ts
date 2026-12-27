@@ -2235,6 +2235,8 @@ export const wireMessageTable = {
       senderRef: promptSenderRefField,
       // True marks a question, false a message that needs no answer. Absent says neither.
       expectsReply: { kind: "boolean", optional: true },
+      // Optional mid-turn delivery choice; absent keeps the historical plain-Enter send.
+      delivery: { kind: "enum", values: ["now", "queue"], optional: true },
     },
   },
   "report.status.get": {

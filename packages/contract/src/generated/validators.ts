@@ -1478,6 +1478,7 @@ export const sessionPromptSchema = zod.object({
     "value": zod.string().min(1),
   }).strip().optional(),
   "expectsReply": zod.boolean().optional(),
+  "delivery": zod.enum(["now", "queue"]).optional(),
 }).strip();
 export const reportStatusGetSchema = zod.object({
   "type": zod.literal("report.status.get"),

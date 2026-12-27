@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readIdleEmptyComposer, readInputLine, holdsFirstBrief, latestTextTurn, promptBaseline, readComposer, readPromptScreen, readTextPromptScreen, type ClaudeImagePrompt } from "../src/actions/claude-prompt-input.ts";
+import {
+  readAgentInputLine,
+  readIdleEmptyComposer,
+  readInputLine,
+  holdsFirstBrief,
+  latestTextTurn,
+  promptBaseline,
+  readComposer,
+  readPromptScreen,
+  readTextPromptScreen,
+  type ClaudeImagePrompt,
+} from "../src/actions/claude-prompt-input.ts";
 
 // Visible pane reads of a real Claude Code 2.1.293 agent from the CAI-2506 repro, and the sidecar's
 // captured question screen. Hand-built screens below change only the lines they name.
@@ -270,3 +281,15 @@ for (const { title, visible, rows, state } of inputLineCases) {
     assert.deepEqual(readInputLine(visible), rows === undefined ? { state: state ?? "empty" } : { state: "text", rows });
   });
 }
+
+void test("readAgentInputLine reads Codex and Gemini boxes without treating dim placeholders as text", () => {
+  const codexEmpty = [RULE, "\u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n");
+  const codexTyped = [RULE, "\u001b[1m›\u001b[0m half a codex draft", RULE].join("\n");
+  const geminiEmpty = [RULE, "\u001b[38;2;138;180;248m>\u001b[0m", RULE].join("\n");
+  const geminiTyped = [RULE, "\u001b[38;2;138;180;248m>\u001b[0m half a gemini draft", RULE].join("\n");
+
+  assert.deepEqual(readAgentInputLine("codex", codexEmpty), { state: "empty" });
+  assert.deepEqual(readAgentInputLine("codex", codexTyped), { state: "text", rows: ["half a codex draft"] });
+  assert.deepEqual(readAgentInputLine("gemini", geminiEmpty), { state: "empty" });
+  assert.deepEqual(readAgentInputLine("agy", geminiTyped), { state: "text", rows: ["half a gemini draft"] });
+});

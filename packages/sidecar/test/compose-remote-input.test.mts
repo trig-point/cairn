@@ -554,3 +554,32 @@ for (const { title, origin, offered, command, marked } of [
     assert.equal(sent[0]?.inputLineCheck, marked ? true : undefined);
   });
 }
+
+void test("submitPrompt forwards delivery, skips verifySubmission for queue, and preserves not-proven refusals", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const authority = { dispatch: (...args: unknown[]) => {
+    sent.push(args[3] as Record<string, unknown>);
+    const refusal = sent.length === 3
+      ? { outcome: "refused", reason: { code: "prompt-delivery-not-proven", cause: "Photo delivery \"now\" is not proven for codex on darwin" } }
+      : { outcome: "ok", result: { accepted: true } };
+    return { kind: "dispatched", settled: Promise.resolve({ settlement: refusal }) };
+  } } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({ authority, isConnectedFor: () => true, callDeadlineMs: 200,
+    capabilitiesFor: () => ["agent.prompt"], clearLineFor: () => true });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+    admit: () => ({ kind: "ok" }),
+  };
+
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "queue this", admission, undefined, undefined, { composerGuard: false, delivery: "queue" });
+  await remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "send now", admission, undefined, undefined, { composerGuard: false, delivery: "now" });
+  await assert.rejects(
+    remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "photo", admission, undefined, undefined, { composerGuard: false, delivery: "now" }),
+    (failure: Error & { nothingTyped?: boolean }) => failure.nothingTyped === true && /not proven/u.test(failure.message),
+  );
+
+  assert.equal(sent[0]?.delivery, "queue");
+  assert.equal(sent[0]?.verifySubmission, undefined);
+  assert.equal(sent[1]?.delivery, "now");
+  assert.equal(sent[1]?.verifySubmission, true);
+});

@@ -8,6 +8,7 @@ import {
 } from "@cairn/contract";
 import type {
   ConnectorActionRequestFrame,
+  PromptDeliveryWay,
   UplinkActionName,
   UplinkRefusalCode,
   PromptActionResult,
@@ -177,7 +178,7 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
     }>,
@@ -200,7 +201,8 @@ export class RemoteInputPort implements DaemonInputPort {
     const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
     const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
       && !confirmationMissing(result);
-    const verify = requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
+    const verify = options?.delivery !== "queue"
+      && (requireImageSubmission || verifiesTextPrompt(attachments, options?.composerGuard, prompt));
     let result: unknown;
     try {
       result = await this.#dispatch(
@@ -218,6 +220,7 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(options?.composerGuard === true ? { composerGuard: true as const } : {}),
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
           ...(verify ? { verifySubmission: true as const } : {}),
+          ...(options?.delivery === undefined ? {} : { delivery: options.delivery }),
           ...this.#inputLineCheck(nodeId, admission),
         },
         admission,
@@ -694,6 +697,8 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
+  ["prompt-delivery-not-proven", "this delivery way is not proven for this agent on this machine"],
+  ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not the default Queue mode"],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 

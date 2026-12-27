@@ -174,6 +174,42 @@ export function readInputLine(screen: string): InputLineReading {
   return typed ? { state: "text", rows: composer.contentLines.map((row) => row.trimEnd()) } : { state: "empty" };
 }
 
+/**
+ * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
+ * Returns unclear for other kinds or screens without the expected rule-framed prompt box.
+ */
+export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {
+  if (kind === "claude") return readInputLine(screen);
+  const marker = kind === "codex" ? "›" : kind === "gemini" || kind === "agy" ? ">" : undefined;
+  if (marker === undefined) return { state: "unclear" };
+  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  if (styled.includes(undefined)) return { state: "unclear" };
+  const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
+  const bottomRuleIndex = lines.findLastIndex((line) => RULE_PATTERN.test(line));
+  const topRuleIndex = lines.slice(0, Math.max(0, bottomRuleIndex)).findLastIndex((line) => RULE_PATTERN.test(line));
+  if (bottomRuleIndex === -1 || topRuleIndex === -1 || bottomRuleIndex <= topRuleIndex + 1) return { state: "unclear" };
+  const contentLines = lines.slice(topRuleIndex + 1, bottomRuleIndex);
+  const firstLine = contentLines[0] ?? "";
+  if (!firstLine.startsWith(marker)) return { state: "unclear" };
+  const typed = contentLines.some((_, offset) => styled[topRuleIndex + 1 + offset]!
+    .filter(({ character }) => character.trim() !== "")
+    .slice(offset === 0 ? 1 : 0)
+    .some(({ dim }) => !dim));
+  if (!typed) return { state: "empty" };
+  return {
+    state: "text",
+    rows: contentLines.map((row, offset) => (offset === 0 ? row.slice(1).replace(/^[\u00a0 ]/u, "") : row).trimEnd()),
+  };
+}
+
+export function codexPromptStandsInLine(screen: string, promptText: string): boolean {
+  const expected = normalizePromptWords(promptText);
+  if (!expected) return false;
+  const line = readAgentInputLine("codex", screen);
+  if (line.state !== "text") return false;
+  return endsWithPromptWords(normalizePromptWords(line.rows.join("\n")), expected);
+}
+
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */
 function blockAbove(lines: readonly string[], topRuleIndex: number): string[] {
   const block: string[] = [];

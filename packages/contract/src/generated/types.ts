@@ -1541,6 +1541,7 @@ export type SessionPromptMessage = {
     value: string;
   } | undefined;
   expectsReply?: boolean | undefined;
+  delivery?: "now" | "queue" | undefined;
 };
 
 export type ReportStatusGetMessage = {

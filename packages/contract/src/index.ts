@@ -245,3 +245,17 @@ export {
 } from "./lane-templates.ts";
 export { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
+export {
+  PROMPT_DELIVERY_AGENT_KINDS,
+  PROMPT_DELIVERY_MODES,
+  PROMPT_DELIVERY_SYSTEMS,
+  PROMPT_DELIVERY_WAYS,
+  isPromptDeliveryAgentKind,
+  resolvePromptDelivery,
+  type PromptDeliveryAgentKind,
+  type PromptDeliveryResolution,
+  type PromptDeliverySpec,
+  type PromptDeliverySystem,
+  type PromptDeliveryTakenAt,
+  type PromptDeliveryWay,
+} from "./fleet/prompt-delivery.ts";

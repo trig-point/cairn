@@ -1,0 +1,64 @@
+export const PROMPT_DELIVERY_WAYS = ["now", "queue"] as const;
+export type PromptDeliveryWay = (typeof PROMPT_DELIVERY_WAYS)[number];
+
+export const PROMPT_DELIVERY_AGENT_KINDS = ["claude", "codex", "gemini"] as const;
+export type PromptDeliveryAgentKind = (typeof PROMPT_DELIVERY_AGENT_KINDS)[number];
+
+export const PROMPT_DELIVERY_SYSTEMS = ["win32", "darwin", "linux"] as const;
+export type PromptDeliverySystem = (typeof PROMPT_DELIVERY_SYSTEMS)[number];
+
+export type PromptDeliveryTakenAt = "immediately" | "after-command" | "turn-end";
+
+export type PromptDeliverySpec = Readonly<{
+  keys: readonly string[];
+  submit: "enter" | "keys";
+  takenAt: PromptDeliveryTakenAt;
+  provenOn: readonly PromptDeliverySystem[];
+  photosProvenOn: readonly PromptDeliverySystem[];
+}>;
+
+/**
+ * Keys, timing, and proven OS sets for mid-turn prompt delivery; absent delivery keeps plain Enter.
+ * Claude Ctrl+X Ctrl+S avoids extended-key dependencies across terminals.
+ */
+export const PROMPT_DELIVERY_MODES = {
+  claude: {
+    now: { keys: ["ctrl+x", "ctrl+s"], submit: "keys", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: ["win32", "darwin"] },
+    queue: { keys: ["ctrl+x", "enter"], submit: "keys", takenAt: "after-command", provenOn: ["win32", "darwin"], photosProvenOn: ["win32", "darwin"] },
+  },
+  codex: {
+    now: { keys: ["enter"], submit: "enter", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: [] },
+    queue: { keys: ["tab"], submit: "keys", takenAt: "turn-end", provenOn: ["win32", "darwin"], photosProvenOn: [] },
+  },
+  gemini: {
+    now: { keys: ["alt+m"], submit: "keys", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: [] },
+    queue: { keys: ["enter"], submit: "enter", takenAt: "turn-end", provenOn: ["win32", "darwin"], photosProvenOn: [] },
+  },
+} as const satisfies Readonly<Record<PromptDeliveryAgentKind, Readonly<Record<PromptDeliveryWay, PromptDeliverySpec>>>>;
+
+export type PromptDeliveryResolution =
+  | Readonly<{ kind: "ok"; spec: PromptDeliverySpec }>
+  | Readonly<{ kind: "refused"; reason: string }>;
+
+export function isPromptDeliveryAgentKind(kind: string | undefined): kind is PromptDeliveryAgentKind {
+  return kind === "claude" || kind === "codex" || kind === "gemini";
+}
+
+export function resolvePromptDelivery(
+  kind: string | undefined,
+  way: PromptDeliveryWay,
+  platform: string,
+  hasAttachments = false,
+): PromptDeliveryResolution {
+  if (!isPromptDeliveryAgentKind(kind)) {
+    return { kind: "refused", reason: `Prompt delivery "${way}" is not proven for ${kind ?? "this agent"} on ${platform}` };
+  }
+  const spec: PromptDeliverySpec = PROMPT_DELIVERY_MODES[kind][way];
+  if (!(spec.provenOn as readonly string[]).includes(platform)) {
+    return { kind: "refused", reason: `Prompt delivery "${way}" is not proven for ${kind} on ${platform}` };
+  }
+  if (hasAttachments && !(spec.photosProvenOn as readonly string[]).includes(platform)) {
+    return { kind: "refused", reason: `Photo delivery "${way}" is not proven for ${kind} on ${platform}` };
+  }
+  return { kind: "ok", spec };
+}

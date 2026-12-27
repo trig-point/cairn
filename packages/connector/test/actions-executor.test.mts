@@ -342,6 +342,7 @@ function actionWorld(
     sessionSettings?: ActionExecutorOptions["sessionSettings"];
     accounts?: Pick<ActionExecutorOptions, "providerAccounts">;
     platform?: NodeJS.Platform;
+    attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
@@ -406,6 +407,7 @@ function actionWorld(
     sessionSettings: options.sessionSettings,
     ...options.accounts,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...options.attachments,
     ...options.terminals,
   });
   return {
@@ -6753,6 +6755,7 @@ for (const scenario of clearLineCases) {
 
 const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/claude-input/${name}.txt`, import.meta.url), "utf8");
 const UNCLEAR_SCREEN = "mid-redraw, no box";
+const CODEX_RULE = "─".repeat(60);
 const lineCases: readonly Readonly<{
   title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true;
 }>[] = [
@@ -6769,7 +6772,9 @@ const lineCases: readonly Readonly<{
   { title: "a marked prompt reads an unclear screen again", screens: [UNCLEAR_SCREEN, boxScreen(["left over"])], rows: ["left over"], reads: 2 },
   { title: "a marked prompt is typed after a late unclear read", screens: [UNCLEAR_SCREEN], lateMs: 800 },
   { title: "a marked prompt is typed when the read fails", screens: [], failed: true },
-  { title: "a marked prompt to another kind is typed unread", screens: [], kind: "codex", reads: 0 },
+  { title: "a marked prompt to another kind is typed unread", screens: [], kind: "pi", reads: 0 },
+  { title: "a marked prompt is refused over Codex standing text", screens: [[CODEX_RULE, "\u001b[1m›\u001b[0m codex draft", CODEX_RULE].join("\n")], kind: "codex", rows: ["codex draft"] },
+  { title: "a marked prompt is refused over Gemini standing text", screens: [[CODEX_RULE, "\u001b[38;2;138;180;248m>\u001b[0m gemini draft", CODEX_RULE].join("\n")], kind: "agy", rows: ["gemini draft"] },
   { title: "an unmarked prompt is typed unread", screens: [], unmarked: true, reads: 0 },
 ];
 
@@ -6807,7 +6812,7 @@ for (const lineCase of lineCases) {
       assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows } });
     } else assert.equal(replies(world.link)[0]?.outcome, "ok");
     const checks = diagnostics.filter((line) => line.includes("input-line request="));
-    assert.equal(checks.length, lineCase.unmarked === true || kind !== "claude" ? 0 : 1);
+    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" ? 0 : 1);
     assert.doesNotMatch(checks.join(), /draft|left over|Pasted/u);
   });
 }
@@ -6831,4 +6836,161 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   const checks = diagnostics.filter((line) => line.includes("input-line request="));
   assert.equal(checks.length, 1);
   assert.doesNotMatch(checks.join(), /draft/u);
+});
+
+void test("agent.prompt delivery sends measured keys for Claude, Codex, and Gemini", async () => {
+  const RULE = "─".repeat(60);
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-home-"));
+  const settingsDir = join(geminiHome, ".gemini", "antigravity-cli");
+  mkdirSync(settingsDir, { recursive: true });
+  writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ colorScheme: "dark" }), "utf8");
+
+  try {
+    for (const scenario of [
+      { kind: "claude", delivery: "now" as const, expectedSendText: "send claude now", expectedKeys: ["ctrl+x", "ctrl+s"], expectEnterPrompt: false },
+      { kind: "claude", delivery: "queue" as const, expectedSendText: "queue claude", expectedKeys: ["ctrl+x", "enter"], expectEnterPrompt: false },
+      { kind: "codex", delivery: "now" as const, expectedSendText: undefined, expectedKeys: undefined, expectEnterPrompt: true },
+      { kind: "codex", delivery: "queue" as const, expectedSendText: "queue codex", expectedKeys: ["tab"], expectEnterPrompt: false, postTabScreen: [RULE, "\u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", RULE].join("\n") },
+      { kind: "agy", delivery: "now" as const, expectedSendText: "send gemini now", expectedKeys: ["alt+m"], expectEnterPrompt: false },
+      { kind: "agy", delivery: "queue" as const, expectedSendText: undefined, expectedKeys: undefined, expectEnterPrompt: true },
+    ]) {
+      const client = new FakeDaemonClient();
+      client.enqueue("agent.get", { result: { agent: { agent: scenario.kind, agent_status: "working",
+        agent_session: { agent: scenario.kind, value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+      if (scenario.expectEnterPrompt) {
+        client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
+      } else {
+        client.enqueue("pane.send_text", { result: { type: "ok" } });
+        if (scenario.postTabScreen !== undefined) {
+          client.enqueue("pane.read", { result: { read: { text: [RULE, `\u001b[1m›\u001b[0m ${scenario.expectedSendText ?? ""}`, RULE].join("\n") } } });
+        }
+        client.enqueue("pane.send_keys", { result: { type: "ok" } });
+        if (scenario.postTabScreen !== undefined) {
+          client.enqueue("pane.read", { result: { read: { text: scenario.postTabScreen } } });
+        }
+        client.enqueue("agent.get", { result: { agent: { agent: scenario.kind } } });
+      }
+      const clock = new FakeClock();
+      const world = actionWorld(client, {
+        clock,
+        platform: "win32",
+        terminals: { environment: { USERPROFILE: geminiHome, HOME: geminiHome } },
+        timer: (callback, delayMs) => {
+          const cancel = clock.timer(callback, delayMs);
+          if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+          return cancel;
+        },
+      });
+      world.executor.receive(actionRequest("agent.prompt", {
+        paneId: "pane-a",
+        text: scenario.expectedSendText ?? "prompt text",
+        delivery: scenario.delivery,
+      }, `delivery-${scenario.kind}-${scenario.delivery}`), world.link);
+      while (replies(world.link).length === 0) await new Promise(setImmediate);
+      assert.equal(replies(world.link)[0]?.outcome, "ok", `${scenario.kind} ${scenario.delivery}`);
+      const sentTexts = client.calls.filter((call) => call.method === "pane.send_text" && call.written);
+      const sentKeys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+      const prompts = client.calls.filter((call) => call.method === "agent.prompt" && call.written);
+      if (scenario.expectEnterPrompt) {
+        assert.equal(prompts.length, 1);
+        assert.equal(sentTexts.length, 0);
+        assert.equal(sentKeys.length, 0);
+      } else {
+        assert.equal(prompts.length, 0);
+        assert.deepEqual(sentTexts.map((call) => call.params.text), [scenario.expectedSendText]);
+        assert.deepEqual(sentKeys.map((call) => call.params.keys), [scenario.expectedKeys]);
+      }
+    }
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("Codex queue falls back to Enter once only when Tab left the prompt in the input line", async () => {
+  const RULE = "─".repeat(60);
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { result: { agent: { agent: "codex", agent_status: "idle",
+    agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  client.enqueue("pane.read", { result: { read: { text: [RULE, "\u001b[1m›\u001b[0m queue me", RULE].join("\n") } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.read", { result: { read: { text: [RULE, "\u001b[1m›\u001b[0m queue me", RULE].join("\n") } } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("agent.get", { result: { agent: { agent: "codex" } } });
+
+  const clock = new FakeClock();
+  const world = actionWorld(client, {
+    clock,
+    platform: "win32",
+    timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  world.executor.receive(actionRequest("agent.prompt", {
+    paneId: "pane-a",
+    text: "queue me",
+    delivery: "queue",
+  }, "codex-tab-fallback"), world.link);
+  await flushActionWork(100);
+
+  assert.equal(replies(world.link)[0]?.outcome, "ok");
+  const sentKeys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
+  assert.deepEqual(sentKeys.map((call) => call.params.keys), [["tab"], ["enter"]]);
+});
+
+void test("agent.prompt refuses unproven delivery platform, non-default Gemini Queued Messages, and unproven photos", async () => {
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-nondefault-"));
+  const settingsDir = join(geminiHome, ".gemini", "antigravity-cli");
+  mkdirSync(settingsDir, { recursive: true });
+  writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ queuedMessageDeliveryStrategy: "steer" }), "utf8");
+
+  try {
+    // 1. Unproven platform (Claude queue on linux)
+    const linuxClient = new FakeDaemonClient();
+    linuxClient.enqueue("agent.get", { result: { agent: { agent: "claude", agent_status: "working",
+      agent_session: { agent: "claude", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const linuxWorld = actionWorld(linuxClient, { platform: "linux" });
+    linuxWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "wait", delivery: "queue" }, "unproven-os"), linuxWorld.link);
+    while (replies(linuxWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(linuxWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+    assert.equal(linuxClient.calls.filter((call) => call.written && call.method !== "agent.get").length, 0);
+
+    // 2. Non-default Gemini Queued Messages setting
+    const geminiClient = new FakeDaemonClient();
+    geminiClient.enqueue("agent.get", { result: { agent: { agent: "agy", agent_status: "working",
+      agent_session: { agent: "agy", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const geminiWorld = actionWorld(geminiClient, { platform: "win32", terminals: { environment: { USERPROFILE: geminiHome, HOME: geminiHome } } });
+    geminiWorld.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "now", delivery: "now" }, "gemini-setting"), geminiWorld.link);
+    while (replies(geminiWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(geminiWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-setting-changed");
+    assert.equal(geminiClient.calls.filter((call) => call.written && call.method !== "agent.get").length, 0);
+
+    // 3. Unproven photo delivery (Codex photo with delivery on darwin)
+    const photoClient = new FakeDaemonClient();
+    photoClient.enqueue("agent.get", { result: { agent: { agent: "codex", agent_status: "working",
+      agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" } } });
+    const photoWorld = actionWorld(photoClient, {
+      platform: "darwin",
+      attachments: {
+        promptAttachments: {
+          write: () => Promise.resolve(["C:\\tmp\\img.png"]),
+          remove: () => Promise.resolve(),
+          forgetPane: () => Promise.resolve(),
+        },
+      },
+    });
+    photoWorld.executor.receive(actionRequest("agent.prompt", {
+      paneId: "pane-a",
+      text: "look",
+      attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }],
+      delivery: "now",
+    }, "unproven-photo"), photoWorld.link);
+    while (replies(photoWorld.link).length === 0) await new Promise(setImmediate);
+    assert.equal((refusalReason(photoWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+    assert.equal(photoClient.calls.filter((call) => call.written && call.method !== "agent.get").length, 0);
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+  }
 });
