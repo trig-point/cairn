@@ -13,6 +13,7 @@ import type { SetupContext } from "../src/setup-runner.ts";
 import { withOutsideCommands } from "../src/outside-command.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 import { runSetupCheck } from "../src/setup-check.ts";
+import { recordFirstHost, resolveHostRecordPaths, saveFaultTaker, writeHostFault } from "@cairn/contract/host-record";
 import { setupPartsPath } from "../src/setup-parts.ts";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
@@ -157,6 +158,29 @@ await test("setup check shows machine-only progress and stops progress before co
       "cairn: saving check output (0s)", "cairn: opening Cairn (0s)", "cairn: saving check confirmation (0s)"]);
     assert.equal(Object.hasOwn((JSON.parse(await readFile(path, "utf8")) as { parts: object }).parts, "check"), !machineOnly);
   }
+});
+
+await test("setup check on a stopped host starts no agent and says whether the host was told", TEST, async context => {
+  const world = await fixture(context);
+  const { environment } = world.context;
+  await recordFirstHost("host", environment);
+  const fault = await writeHostFault("other", 3, environment);
+  world.runtime.plane = () => assert.fail("started an agent");
+  const check = async () => {
+    world.lines.length = 0;
+    const code = await runSetupCheck({ ...world.context, machineOnly: true, interactive: false, print: line => { world.lines.push(line); }, signal: new AbortController().signal,
+      stamp: () => assert.fail("recorded a check"), confirm: () => assert.fail("asked"), finalCheck: { runtime: () => world.runtime, progress: false } });
+    assert.equal(code, 1);
+    assert.match(world.lines[0]!, /^check: Stopped: other answers as host \(number 3\)/u);
+    return world.lines.slice(1);
+  };
+  assert.deepEqual(await check(), ["Reported to other: not yet"]);
+  await saveFaultTaker(fault, "newer", environment);
+  assert.deepEqual(await check(), ["Reported to newer: yes"]);
+  await writeFile(resolveHostRecordPaths(environment).reportedPath, "{");
+  const [problem, reported] = await check();
+  assert.match(problem!, /^check: Can't read .*host-fault-reported\.json/u);
+  assert.equal(reported, "Reported to other: not yet");
 });
 
 await test("empty, missing, malformed, duplicate and incomplete reports never pass", TEST, () => {
