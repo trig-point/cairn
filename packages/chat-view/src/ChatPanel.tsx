@@ -482,8 +482,9 @@ function firstVisibleRow(log: HTMLElement, segments: readonly ChatSegmentView[],
   // A receipt can take a canceled row away, so a row that stays holds the place while one is on screen.
   const logBottom = log.getBoundingClientRect().bottom;
   for (let next = first; next < rows.length && (rows[next] as HTMLElement).getBoundingClientRect().top < logBottom; next += 1) {
-    if ((rows[next] as HTMLElement).querySelector("[data-chat-canceled]") === null) {
-      row = rows[next];
+    const candidate = rows[next] as HTMLElement;
+    if (candidate.querySelector("[data-chat-canceled]") === null) {
+      row = candidate;
       break;
     }
   }
