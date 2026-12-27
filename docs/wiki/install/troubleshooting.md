@@ -293,7 +293,10 @@ machine's tunnel your connector address uses. This is your decision, so make the
   Cairn and add it again as a member.
 - **This machine is right.**
   1. Stop Cairn on the other machine and point the address back at this machine's tunnel.
-  2. On this machine, add an entry at the end of `entries` in `host-record.json`. Use a `number` one higher
+  2. On this machine, look at the last `host` entry in `host-record.json`. If it says `"outcome": "open"`, change it to
+     `"went-back"`, or this machine can't read the file and doesn't start. If it says `"started"`, change it to
+     `"done"`, or the next move is refused.
+  3. Add an entry at the end of `entries`. Use a `number` one higher
      than the number in `host-fault.json` and the current UTC time. `machine` and `previousMachine` are node IDs:
      each machine's is `daemon.nodeId` in its Cairn config.
 
@@ -320,7 +323,10 @@ model gateway: no move can start: laptop knows mini for gateways (number 5); thi
 restored from an old copy. The host refuses to move the gateways until you tell it which machine runs them.
 
 1. Find out which machine runs the gateways now.
-2. On the host, add an entry at the end of `entries` in `host-record.json`, as in
+2. On the host, look at the last `gateways` entry in `host-record.json`. If it says `"outcome": "open"`, change it to
+   `"went-back"`, or the host can't read the file and doesn't start. If it says `"started"`, change it to `"done"`, or
+   the next move is refused.
+3. Add an entry at the end of `entries`, as in
    [This machine stopped as host](#this-machine-stopped-as-host). Use a `number` one higher than the first number in
    the message. `machine` is the node ID of the machine that runs the gateways now, and `previousMachine` the one the
    message names first for them.
@@ -330,10 +336,7 @@ restored from an old copy. The host refuses to move the gateways until you tell 
      "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
    ```
 
-   If an earlier `gateways` entry still has the outcome `open`, change it to `went-back`; change `started` to `done`.
-   With an `open` entry before the new one, the host can't read the file and doesn't start.
-
-3. Restart Cairn on the host, for example by restarting the computer.
+4. Restart Cairn on the host, for example by restarting the computer.
 
 If the machine that knows the newer number has left the fleet for good, [revoke it](day-two.md#revoke-a-member)
 instead.

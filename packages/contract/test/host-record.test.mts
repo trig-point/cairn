@@ -233,6 +233,23 @@ void test("no move of a role starts while an admitted machine knows a newer yes 
   }
 });
 
+void test("an old copy that ends with a running move is readable and free for the next move after the guide's two changes", async (context) => {
+  for (const role of ["host", "gateways"] as const) for (const [ended, running] of [["went-back", "open"], ["done", "started"]] as const) {
+    const { environment, recordPath, save } = await machine(context);
+    const statePath = resolveFleetStatePath(undefined, environment);
+    const write = (outcome: HostRecordEntry["outcome"]) =>
+      save(recordPath, { version: 1, entries: [entry(1, "this"), entry(2, "this", { role }), entry(3, "other", { role, outcome }), entry(6, "this", { role })] });
+    const next = () => recordOpenMove({ ...MOVE, role }, environment);
+    await save(resolveMachineReportsPath(statePath), { machines: [{ nodeId: "one", roles: [{ role, number: 5, machine: "third" }] }] });
+    await write(running);
+    await assert.rejects(next(), `${role}: ${running} was left as it is`);
+    await write(ended);
+    assert.deepEqual(await readHostStanding(environment, "this"), { kind: "host", number: role === "host" ? 6 : 1 }, `${role} ${ended}`);
+    assert.equal(await readMoveRefusal(role, statePath, environment), undefined, `${role} ${ended}`);
+    assert.equal((await next()).number, 7, `${role} ${ended}`);
+  }
+});
+
 void test("a move is refused with the path while the record or the machine reports can't be read", async (context) => {
   for (const damaged of ["record", "reports"] as const) for (const text of ["{", JSON.stringify({ version: 1, entries: [{}], machines: [{ nodeId: "one", roles: [{}] }] })]) {
     const { environment, recordPath, save } = await machine(context);
