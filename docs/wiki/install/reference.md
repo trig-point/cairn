@@ -617,7 +617,12 @@ are stopped. The folder holds keys: delete it when you no longer need it.
 What you entered after the save stays: GitHub and Linear access, machine names, agent roles, lane templates and
 pictures. If the update changed the form of such a file, the saved one comes back and the restore names it. The restore
 refuses with `Restore blocked by changes in <store>.` if tracked work, asks, rulings, the director's inbox, lane starts
-or the machine list changed after the save. It also refuses a set from another machine and a damaged one.
+or the machine list changed after the save. What Cairn itself writes there does not count. It also refuses a set
+from another machine and a damaged one.
+
+The restore switches Cairn's tasks off first and on again last. If it stops halfway, also through a restart of Windows,
+Cairn stays off: run the same restore again. It goes on where it stopped. If somebody used Cairn or installed a release
+in between, it changes nothing and says so.
 
 Without a backup, stop the sidecar and move `fleet-revocation.json.tracked-work` out of the
 `cairn` state folder (`.local/state` under `~`, or `XDG_STATE_HOME/cairn` if set; it sits beside
