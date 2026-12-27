@@ -1,13 +1,65 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { joinArtifactReady, memberCleanup, memberCommandEnvironment, memberKeyPaths, memberLifecycle, memberUninstallReceipt, memberVerify, requireWindowsMemberHandoff, runWindowsMemberBootstrap, verifyWindowsMemberReinstall,
   waitForJoinArtifact, WINDOWS_MEMBER_FINISH_CEILING_MS, windowsMemberFailure, workerFailureText, writeWindowsMemberHandoff } from "../support/install-windows-member.mts";
 
 import { openMemberAdmitLine } from "../support/install-member.mts";
+import { prepareWindowsGuestAgents, type GuestCommand } from "../support/install-windows-claude.mts";
+import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
+
+const NEW_CLAUDE = "\\.local\\bin\\claude.exe";
+async function preparedGuest(context: TestContext, answers: { install?: { code: number | null; output: string } | Error; found?: string }) {
+  const home = await mkdtemp(join(tmpdir(), "windows-guest-")), pathFile = join(home, "github-path"), steps: string[] = [];
+  context.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, ".claude"));
+  await writeFile(join(home, ".claude/.credentials.json"), "saved sign-in");
+  const run: GuestCommand = async (program, args) => {
+    const source = args.at(-1)!;
+    assert.equal(program, "powershell.exe");
+    if (source.includes("| iex")) {
+      steps.push("install"); assert.match(source, /irm https:\/\/\S+\/install\.ps1 \| iex$/u);
+      await writeFile(join(home, ".claude.json"), JSON.stringify({ installMethod: "native" }));
+      if (answers.install instanceof Error) throw answers.install;
+      return answers.install ?? { code: 0, output: "Installation complete!" };
+    }
+    if (source.includes("SetEnvironmentVariable")) { steps.push("path"); return { code: 0, output: "" }; }
+    steps.push("new shell");
+    return { code: 0, output: `${JSON.stringify({ path: answers.found ?? home.toUpperCase().replaceAll("/", "\\") + NEW_CLAUDE, version: "2.1.340 (Claude Code)" })}\r\n` };
+  };
+  const prepare = () => prepareWindowsGuestAgents(home, pathFile, run, () => { steps.push("stand-in"); return Promise.resolve(true); });
+  const text = (name: string) => readFile(join(home, name), "utf8").catch(() => undefined);
+  return { home, steps, prepare, text };
+}
+
+void test("a Windows guest gets the newest Claude Code before its stand-in model, and keeps its saved sign-in", async context => {
+  const log = context.mock.method(console, "log", () => undefined), guest = await preparedGuest(context, {});
+  await guest.prepare();
+  assert.deepEqual(guest.steps, ["install", "path", "new shell", "stand-in"]);
+  assert.match(String(log.mock.calls[0]?.arguments[0]), /^Claude Code in a new shell: \S+\\claude\.exe, 2\.1\.340 \(Claude Code\)$/iu);
+  assert.match((await guest.text("github-path"))!, /\\\.local\\bin\n$/u);
+  assert.deepEqual(JSON.parse((await guest.text(".claude.json"))!), { installMethod: "native", hasCompletedOnboarding: true });
+  assert.equal((JSON.parse((await guest.text(".claude/settings.json"))!) as { env: Record<string, string> }).env.ANTHROPIC_AUTH_TOKEN, STAND_IN_TOKEN);
+  assert.equal(await guest.text(".claude/.credentials.json"), "saved sign-in");
+});
+
+void test("a Windows guest never goes on with an old Claude Code", async context => {
+  context.mock.method(console, "log", () => undefined);
+  const old = "C:\\Tools\\npm\\claude.cmd";
+  for (const [answers, message, steps] of [
+    [{ install: { code: 1, output: "Setting up Claude Code...\r\n\u001b[31mInstallation failed (exit code 5)\u001b[0m\r\n" } }, /^Claude Code install failed in the guest: exit 1, Setting up Claude Code\.\.\. Installation failed \(exit code 5\)$/u, ["install"]],
+    [{ install: Object.assign(new Error("The operation was aborted"), { name: "AbortError" }) }, /^Claude Code install failed in the guest: timed out$/u, ["install"]],
+    [{ found: old }, /^A new shell finds C:\\Tools\\npm\\claude\.cmd before the installed \S+\\\.local\\bin\\claude\.exe$/u, ["install", "path", "new shell"]],
+  ] as const) {
+    const guest = await preparedGuest(context, answers);
+    await assert.rejects(guest.prepare(), { message });
+    assert.deepEqual(guest.steps, steps);
+    assert.equal(await guest.text("github-path"), undefined);
+  }
+});
 
 void test("join wait: only an unexpired join artifact counts, and an unreadable listing fails instead of waiting", () => {
   assert.equal(joinArtifactReady({ artifacts: [{ name: "macos-guest-join-2", expired: false }] }, "2"), true);

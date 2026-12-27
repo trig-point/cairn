@@ -18,7 +18,8 @@ import { readSignInEvidenceHistory } from "./journey-sign-in.mts";
 import { fetchPublished, publishedBuild } from "./install-download.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
 import { isEntry } from "./driver-entry.mts";
-import { pointAgentsAtStandIn, STAND_IN_TOKEN } from "./stand-in-model.mts";
+import { STAND_IN_TOKEN } from "./stand-in-model.mts";
+import { prepareWindowsGuestAgents } from "./install-windows-claude.mts";
 import { machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { isWindowsMemberError, readWindowsPairEvidence, windowsPairEvidence } from "../../../ci/installed-product.mts";
 import { readReceiptFile, writeInstallJson } from "./install-stage-receipts.mts";
@@ -360,7 +361,7 @@ async function memberPreflight(): Promise<void> {
   if (await present(controlDirectory())) throw new Error("Windows member attempt already has a work directory");
   const leftovers = await existingInstall();
   if (leftovers.length > 0) throw new Error(`Existing Cairn install: ${leftovers.join(", ")}`);
-  await pointAgentsAtStandIn(home, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
+  await prepareWindowsGuestAgents(home, required("GITHUB_PATH"), command, () => command("cmd.exe", ["/d", "/c", "codex", "login", "--with-api-key"], HANG_CEILING_MS, STAND_IN_TOKEN).then(result => result.code === 0, () => false));
 }
 
 async function runMember(key: Buffer): Promise<void> {
