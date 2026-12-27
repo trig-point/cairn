@@ -55,7 +55,6 @@ interface Basis {
   readonly failed: boolean;
 }
 
-/** Every such sentence: what was found, or `nothing`, and then how much that stands on. */
 type NamedProject = Extract<BoardList["projects"][number], { named: true }>;
 
 /** The only builder of a Basis. Without `project` it covers every named one; `steps` adds what the steps part could not show. */
@@ -66,7 +65,8 @@ function basisOf(list: BoardList, project: NamedProject | undefined, failed: boo
     recordedMs: Math.max(0, ...covered.map((each) => each.recordedMs)),
     recordedPercent: covered.length === 0 ? 0 : Math.min(...covered.map((each) => each.recordedPercent)),
     damaged: list.damaged.length + list.damagedLeftOut + (steps === undefined ? 0 : steps.damaged + steps.damagedCommits),
-    leftOut: steps === undefined ? covered.reduce((sum, each) => sum + each.leftOut, 0) : steps.leftOut,
+    // readBoardList counts stops before it cuts the list, so the stops line has nothing left out.
+    leftOut: steps === undefined ? project?.leftOut ?? 0 : steps.leftOut,
     overLimit: list.projects.filter((candidate) => !candidate.named && candidate.overLimit).length,
     skipped: list.skipped.length,
     silent: covered.filter((each) => each.recordedMs === 0).length,
@@ -75,6 +75,7 @@ function basisOf(list: BoardList, project: NamedProject | undefined, failed: boo
   };
 }
 
+/** Every such sentence: what was found, or `nothing`, and then how much that stands on. */
 function standing(found: string | null, nothing: string, basis: Basis): string {
   const share = basis.recordedMs === 0 ? "nothing recorded yet" : basis.recordedPercent === 0 ? "under 1% recorded" : `${basis.recordedPercent}% recorded`;
   const on = [share,

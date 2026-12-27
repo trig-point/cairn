@@ -604,6 +604,11 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
     "nothing seen, read failed": tab({ after: { ...one.after, steps: [{ ...step, seen: [] }] } }, true).after.steps[0]!.seen[0],
     "damaged entries under the steps": tab({ damaged: ["CAI-9"], damagedLeftOut: 1 }, false).after.summary,
     "no rows but some left out": tab({ projects: [{ ...one.projects[0]!, leftOut: 3 }] }, false).empty,
+    "entries left out of a list, and no stop": (() => {
+      const cut = { projects: [{ ...one.projects[0]!, leftOut: 3 }], stops: ["decision", "broken", "waits"].map((group) => ({ group, types: [] })) };
+      const stops = boardStopsText({ ...one, ...cut }, false)!;
+      return [stops.line, ...stops.detail!.slice(0, 3), tab(cut, false).empty];
+    })(),
     "one of two with nothing recorded": boardStopsText({ ...one, projects: [...one.projects, { ...muse, itemId: "nova", name: "Nova", recordedMs: 0, recordedPercent: 0, leftOut: 0, entries: [] }] }, false)?.line,
     "nothing seen, commits unreadable": tab({ after: { ...one.after, damagedCommits: 2, steps: [{ ...step, seen: [] }] } }, false).after.steps[0]!.seen[0],
   }, {
@@ -615,6 +620,13 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
     "nothing seen, read failed": "Nothing new seen (in what Cairn stored, last read failed)",
     "damaged entries under the steps": "No step recorded (100% recorded, 2 cannot be read)",
     "no rows but some left out": "No open step or stop shown (100% recorded, 3 left out)",
+    "entries left out of a list, and no stop": [
+      "Stops, 7 days: none seen (100% recorded)",
+      "Needs a decision: none seen (100% recorded)",
+      "Broken: none seen (100% recorded)",
+      "Waits: none seen (100% recorded)",
+      "No open step or stop shown (100% recorded, 3 left out)",
+    ],
     "one of two with nothing recorded": "Stops, 7 days: none seen (under 1% recorded, 1 with nothing recorded yet)",
     "nothing seen, commits unreadable": "Nothing new seen (in what Cairn stored, 2 cannot be read)",
   });
