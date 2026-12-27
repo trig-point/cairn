@@ -4,7 +4,7 @@
 
 The scheduled Nightly SHALL continue to run the single-runner Linux journeys and package tests on main. The Test diet closeout SHALL cite a passing `journeys` job from a scheduled Nightly on main. It SHALL record the latest scheduled result and the owning ticket for any open journey failure.
 
-The installed-product journeys (CAI-4459) and the Windows window watcher (CAI-3826) are Web V1 fast follows. Installed product supplies their receipts (cut-orch, director-approved freeze cleanup, Dec 2).
+The installed-product journeys and the Windows window watcher (CAI-3826) are Web V1 fast follows. Installed product supplies their receipts (cut-orch, director-approved freeze cleanup, Dec 2).
 
 #### Scenario: Linux journeys pass on scheduled main
 
@@ -15,7 +15,7 @@ The installed-product journeys (CAI-4459) and the Windows window watcher (CAI-38
 
 This requirement supersedes the replica scheduling, runner, and machine provisions in the active CI and codebase diet requirements [The real machines run the journeys nightly](../../../ci-and-codebase-diet/specs/test-validity/spec.md#requirement-the-real-machines-run-the-journeys-nightly), [The nightly run covers what PRs skip](../../../ci-and-codebase-diet/specs/ci-pipeline/spec.md#requirement-the-nightly-run-covers-what-prs-skip), and [Install tests run only on the test machines](../../../ci-and-codebase-diet/specs/ci-pipeline/spec.md#requirement-install-tests-run-only-on-the-test-machines).
 
-This requirement applies to CAI-3324 and CAI-4459 in Web V1 fast follows. Under the `nightly-install-check` change (operator, Nov 25 2026), the watcher dispatches Installed product after the nightly Install check on the same pinned main commit. Installed product reports journey outcomes separately from each platform's Install check.
+This requirement applies to the Installed product journeys in Web V1 fast follows. Under the `nightly-install-check` change (operator, Nov 25 2026), the watcher dispatches Installed product after the nightly Install check on the same pinned main commit. Installed product reports journey outcomes separately from each platform's Install check.
 
 Installed product SHALL use a new Tart clone on the M1 for macOS and the home Windows guest, put back to its clean checkpoint for each install check. The cloud pairings are retired. Installed product SHALL use the pinned build SHA, isolated test accounts and corpus, built entry points, and supported web, CLI, and wire boundaries. They SHALL use the installed tunnel and Access. The physical M1's production install SHALL stay untouched.
 

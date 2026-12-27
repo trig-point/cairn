@@ -35,23 +35,23 @@ An integration test with no browser SHALL cut member B's WebSocket while lanes r
 - **THEN** after reconnect each message arrives once in the same terminal and same session, not zero times and not twice
 
 ### Requirement: The real machines run the journeys nightly
-The nightly SHALL, on the macOS test machine and the Windows test machine:
+The Installed product workflow SHALL, on the macOS test machine and the Windows test machine:
 
 - take an inventory of Cairn's files and services (launchd jobs and keychain entries on macOS, scheduled tasks on Windows), leaving out where sign-ins are saved, and require it to show no Cairn install; then save the machine's sign-ins;
-- install the nightly's own commit: on macOS from the public macOS guide, and on Windows from the public Windows guide, non-admin, in the desktop session, with no HOME and with no visible child window. If the guide cannot point at a commit, stop and report rather than install a different release. Run journey 1, then install again with the config kept and no second launchd job or scheduled task;
+- install the commit it was started for: on macOS from the public macOS guide, and on Windows from the public Windows guide, non-admin, in the desktop session, with no HOME and with no visible child window. If the guide cannot point at a commit, stop and report rather than install a different release. Run journey 1, then install again with the config kept and no second launchd job or scheduled task;
 - run journeys 1 to 7 between the two machines over the real network path, through the installed tunnel and Access, with a real Claude Code lane one way and a real Codex lane the other, the Windows test machine as host and the macOS test machine as member. Journey 7's model call SHALL cross the real member-to-host gateway path while the upstream stays the stub, and these journeys SHALL check effects (a reply arrived, a process tree ended), not exact text;
 - run journey 13: a document written and promoted on one machine is read and found by search on the other;
 - uninstall, check that nothing of Cairn's is running, that every credential Cairn made is gone or named in uninstall's output and that every planted file is unchanged, and restore the sign-ins. These steps SHALL run even when an earlier step failed, and SHALL undo only what this run changed: if the first inventory found an install or a sign-in save failed, the run stops before installing, uninstalls nothing and restores only the sign-ins it saved.
 
 No install run is required for a package pass. No install run gates the Source cut gate either; the end-of-cut install and uninstall run continues in parallel as CAI-3545 (ruling `install-run-not-a-gate`, [source-cut spec](../source-cut/spec.md#requirement-the-reconciled-inventory-closes-the-source-cut-gate)).
 
-Replica installs and install-journey retries SHALL run in the Installed product workflow in `trig-point/cairn-install-ops`. Each test machine SHALL have its own queue, and its saved sign-ins SHALL be checked before it changes. Neither machine SHALL uninstall while the cross-machine journeys run. If either test machine's runner is offline, the nightly SHALL report an infrastructure skip with the reason and run none of the replica journeys. A Cairn install already present before the run SHALL be reported as an infrastructure skip with the inventory diff. Neither SHALL count as a pass.
+Replica installs and install-journey retries SHALL run in the Installed product workflow in `trig-point/cairn-install-ops`. Each test machine SHALL have its own queue, and its saved sign-ins SHALL be checked before it changes. Neither machine SHALL uninstall while the cross-machine journeys run. If either test machine's runner is offline, the run SHALL report an infrastructure skip with the reason and run none of the replica journeys. A Cairn install already present before the run SHALL be reported as an infrastructure skip with the inventory diff. Neither SHALL count as a pass.
 
-The runners on the test machines SHALL run as the test user: on the macOS test machine in that user's login session, and on the Windows test machine in the logged-in desktop session, not as a Windows service, so the Windows journeys run with no HOME as a real Windows desktop does. No workflow other than the nightly SHALL run on those runners.
+The runners on the test machines SHALL run as the test user: on the macOS test machine in that user's login session, and on the Windows test machine in the logged-in desktop session, not as a Windows service, so the Windows journeys run with no HOME as a real Windows desktop does. Only workflows in `trig-point/cairn-install-ops` SHALL run on those runners.
 
 #### Scenario: The macOS test machine is offline
-- **WHEN** the macOS test machine's runner is offline at nightly time
-- **THEN** the nightly reports an infrastructure skip with the reason, runs no replica journey, and uninstalls nothing it never installed
+- **WHEN** the macOS test machine's runner is offline at run time
+- **THEN** the run reports an infrastructure skip with the reason, runs no replica journey, and uninstalls nothing it never installed
 
 #### Scenario: An uninstall leaves a launchd job
 - **WHEN** the macOS uninstall leaves one launchd job behind
@@ -69,9 +69,9 @@ The runners on the test machines SHALL run as the test user: on the macOS test m
 - **WHEN** the runner probe runs on the Windows test machine
 - **THEN** it reports the test user and no HOME
 
-#### Scenario: A second nightly starts during a run
-- **WHEN** a hand-run nightly starts while the scheduled one holds the test machines
-- **THEN** it waits until the first has restored the sign-ins
+#### Scenario: A second install run starts during a run
+- **WHEN** a hand-run install starts while the scheduled one holds a test machine
+- **THEN** its job for that machine waits in the machine's queue
 
 ### Requirement: Registry reload tests wait on the reload
 The sidecar's registry reload tests SHALL carry no per-call deadline. A reload that never settles SHALL fail at the package's shared hang ceiling, and the test that checks reloads run one at a time SHALL hold the first reload open on an event, not a sleep.

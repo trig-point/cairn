@@ -29,7 +29,7 @@ Task 1.7 follows the existing mixed-version rollout rules. The CAI-2492 connecto
 
 Done when task 3.2 has a passed run for every machine that reviews, both Windows machines included, with the numbers on the ticket. What counts as passed is in "The number of panels is proven with real reviews" in `design.md`.
 
-Research fan-out is a separate follow-up. Each build requires its own freeze approval before dispatch. Source and test growth rules still apply.
+Research fan-out is a separate follow-up. Each build ticket outside the approved projects in `scripts/lane-allowlist.json` needs its own entry before dispatch. Source and test growth rules still apply.
 
 The Keel block below is the only record of the order; the planner computes the waves from it. Sequence the initial package additions where they share workspace or release files.
 

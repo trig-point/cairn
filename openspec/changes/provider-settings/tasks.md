@@ -578,7 +578,7 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
   Second half of 7.43, whose patch was over the review's size limit. A move carries the record and confirms it on the other machine, or refuses; the line that the move prints is no plain `claude --resume` for such a conversation. Comes before 7.40, which is the first way to choose a paid key.
 
-- [ ] 7.56 A new gateway lets one Codex account hold 16 connections at once, instead of codex-lb's own 8 (CAI-7099)
+- [x] 7.56 A new gateway lets one Codex account hold 16 connections at once, instead of codex-lb's own 8 (CAI-7099)
 
   codex-lb counts a connection for as long as it is open and keeps one per account free, so three accounts stopped the fleet at 21 Codex connections and the account preference had no effect. The live gateway has 16 since Dec 25, 2026, 10:16 PM ET, as the dashboard value `proxyAccountStreamLimit`. A value that a person set there wins, and a container from before this change stays as it is. Tests: a new gateway, a person's value, an older container.
 

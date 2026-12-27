@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A lane starts only on an approved ticket
-`agent-config/codex/cairn-tooling/run.mts lane-ticket-check.mts --ticket <KEY>` SHALL require a ticket key and refuse a lane unless the ticket exists, is not Done or Canceled, and either belongs to a project in `scripts/lane-allowlist.json` or has its own entry under `tickets`. Project membership does not clear blockers. An individual ticket entry SHALL contain a `reason` of `install-run-fix` or `operator-request`; any other reason SHALL fail allowlist parsing. There SHALL be no package list or package completion check. A ticket outside the approved projects SHALL start only through an individual entry. The approved lists SHALL change only through the orchestrator's reviewed PRs. The cut-phase allowlist and `cutPhaseGate` SHALL follow `specs/source-cut/spec.md`. A V1 project SHALL never be listed as approved.
+`agent-config/codex/cairn-tooling/run.mts lane-ticket-check.mts --ticket <KEY>` SHALL require a ticket key and refuse a lane unless the ticket exists, is not Done or Canceled, and either belongs to a project in `scripts/lane-allowlist.json` or has its own entry under `tickets`. Project membership does not clear blockers. An individual ticket entry SHALL contain a `reason` of `install-run-fix` or `operator-request`; any other reason SHALL fail allowlist parsing. There SHALL be no package list or package completion check. A ticket outside the approved projects SHALL start only through an individual entry. The approved lists SHALL change only through the orchestrator's reviewed PRs. The cut-phase allowlist and `cutPhaseGate` SHALL follow `specs/source-cut/spec.md`.
 
 A ticket outside the approved projects needs an allowlist entry with reason `operator-request` or `install-run-fix`. Nightly triage filing a ticket SHALL NOT approve it for a lane. The shared ticket approval and `merge-check.mts` SHALL enforce that spec's ticket state, project, blocker and changed-path rules. Every start, resumption and fix-round prompt SHALL use a fresh approval. A missing API key or unreachable Linear SHALL refuse the lane. Each refusal SHALL be one plain line. The ticket key SHALL appear in the lane's registry entry and herdr name.
 
@@ -19,12 +19,12 @@ Where the checker is installed, `cairn lane start` SHALL ask it before every new
 - **WHEN** an individual ticket entry has a reason other than `install-run-fix` or `operator-request`
 - **THEN** parsing fails and no lane starts
 
-#### Scenario: An approved freeze exception
-- **WHEN** an active V1 ticket has an individual entry with reason `operator-request`
+#### Scenario: A ticket outside the approved projects
+- **WHEN** an active ticket outside the approved projects has an individual entry with reason `operator-request`
 - **THEN** lane-start accepts it only after its blockers pass the same approval as a project ticket
 
-#### Scenario: A triage-filed V1 ticket not yet checked
-- **WHEN** nightly triage has filed a V1 ticket and the orchestrator has not added it to the single approved tickets
+#### Scenario: A triage-filed ticket not yet checked
+- **WHEN** nightly triage has filed a ticket outside the approved projects and the orchestrator has not added it to the single approved tickets
 - **THEN** a lane for it is refused
 
 ### Requirement: The rules are written down
@@ -116,10 +116,10 @@ A guardrail exception SHALL be valid only when the PR is open, its head branch i
 - **THEN** the checks rerun and the PR is no longer excepted
 
 ### Requirement: Nightly triage sorts failures and reports them
-Triage SHALL run as the nightly's last job, on `ubuntu-latest`, and SHALL run even when an earlier job failed or lost its runner, so a lost replica runner is still reported as infrastructure. It SHALL sort each failure:
+Triage SHALL run as the nightly's last job, on `ubuntu-latest`, and SHALL run even when an earlier job failed or lost its runner, so a lost runner is still reported as infrastructure. It SHALL sort each failure:
 
 - A job that died before any test reported is infrastructure, one entry per root cause, keyed by job and step.
-- A failed test file is rerun once on the same commit and machine. Before an install journey is rerun, its uninstall and restore steps SHALL run inside the nightly's concurrency group, undoing only what that run changed and restoring only the sign-ins it saved, so the rerun starts clean.
+- A failed test file is rerun once on the same commit and machine. Before an install journey is rerun, its uninstall and restore steps SHALL run in that test machine's queue, undoing only what that run changed and restoring only the sign-ins it saved, so the rerun starts clean.
 - A test that fails again is real. Its fingerprint is the test file plus the assertion, with timestamps, ports and temp paths stripped. Its proposed ticket SHALL carry the commit, the command, expected against actual, the rerun result, the commits since the last green nightly, and which of those touched the failing package; if any of these is missing, the record is unclassified.
 - A test that passes on its rerun is a flake and gets a row in the flake register, which lives on a branch only the nightly pushes to. A fingerprint that flakes on two different commits within the last seven nightlies SHALL become one proposed flake ticket, to diagnose and never to delete.
 - Failures sharing a first failing step and commit range SHALL be one proposed ticket. More proposed tickets than commits in the range SHALL become one incident ticket for the run.
@@ -135,7 +135,7 @@ The proposed tickets SHALL appear in the nightly's job summary. A triage failure
 - **THEN** triage proposes one flake ticket for it
 
 #### Scenario: An install journey fails
-- **WHEN** an install journey fails in the nightly
+- **WHEN** an install journey fails
 - **THEN** its uninstall and restore run before its rerun; a cleanup or restore failure is reported, and the rerun does not start until both machines are clean and their sign-ins restored
 
 #### Scenario: A record with a missing field
