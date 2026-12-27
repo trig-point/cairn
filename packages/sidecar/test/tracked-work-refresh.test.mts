@@ -713,11 +713,14 @@ const planStates = (run: ReturnType<typeof mergeSetup>) => {
 };
 const cairnPr = (number: number) => `trig-point/cairn#${number}`;
 
+/** A commit's rollup with one status in the given state. */
+const rollupOf = (state: string) => ({ state, contexts: { totalCount: 1, nodes: [{ __typename: "StatusContext", context: "ci", state }] } });
+
 function statusReply(rollup: string, draft = false, headOid = "a".repeat(40), state = "OPEN"): Response {
   return Response.json({ data: {
     rateLimit: { cost: 1, limit: 100, remaining: 50, resetAt: "2026-12-05T13:00:00Z" },
     pr0: { nameWithOwner: "trig-point/cairn", pullRequest: { number: 1, state, isDraft: draft, headRefOid: headOid,
-      commits: { nodes: [{ commit: { oid: headOid, statusCheckRollup: { state: rollup } } }] } } },
+      commits: { nodes: [{ commit: { oid: headOid, statusCheckRollup: rollupOf(rollup) } }] } } },
   } });
 }
 
@@ -1278,7 +1281,7 @@ function statusGithub(answer: (asked: readonly string[], sends: number) => Respo
     if (answered instanceof Response) return answered;
     const entries = asked.map((externalId, index) => [`pr${aliases[index]}`, answered.get(externalId) === "unreadable" ? null : { nameWithOwner: externalId.split("#")[0],
       pullRequest: { number: Number(externalId.split("#")[1]), state: answered.get(externalId) ?? "OPEN", isDraft: false, headRefOid: "a".repeat(40),
-        commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: { state: "SUCCESS" } } }] } } }] as const);
+        commits: { nodes: [{ commit: { oid: "a".repeat(40), statusCheckRollup: rollupOf("SUCCESS") } }] } } }] as const);
     return Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-05T13:00:00Z" }, ...Object.fromEntries(entries) } });
   };
   return { sent, status };
