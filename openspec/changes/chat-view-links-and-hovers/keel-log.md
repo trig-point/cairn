@@ -13,3 +13,5 @@
 - 2026-12-26 | 5.15 | dependency | bug | What it waited for has happened: after an early Stop, the next message went out together with the stopped one.
 - 2026-12-27 | 5.29, 5.30 | added | bug | A photo did not reach the message box, and a canceled message went out later.
 - 2026-12-27 | 5.31, 5.32 | added | operator | Cancel a waiting message from the chat.
+- 2026-12-27 | 5.33, 5.34 | added | bug | A refused message was lost, and text left in the input line went out with the next message.
+- 2026-12-27 | 5.15 | dependency | bug | It reads and clears the input line through what 5.34 added.

@@ -86,7 +86,7 @@ For 2.2, use a test project to verify both writes and recovery from an interrupt
   Each project sends its own call every 2 minutes, so the share for status reads fits about 3 projects of one owner; the host tracks 13. After that every row reads "unknown" until the hour resets. An approach review comes before the build. Tests: one hour with 13 projects stays inside the share and no row turns unknown; stopping one project leaves the others' read alone; a pull request linked by two projects is read once.
 - [x] 3.32 A tracked initiative takes in its projects that are already on the board, keeps their orchestrators, and leaves finished projects out (CAI-7358) (merged: #1134)
   A project that was added on its own before is grouped under its initiative.
-- [x] 3.33 The board shows an initiative the way the fleet shows an orchestrator (CAI-7359) (merged: #1166)
+- [x] 3.33 The board shows an initiative the way the fleet shows an orchestrator: one head row, its projects hanging under it (CAI-7359) (merged: #1166)
   Follows 3.32, which puts the projects under their initiative.
 - [x] 3.34 The board calls a pull request failed only when the newest run of a check failed, not an old run that was replaced (CAI-7366) (merged: #1145)
   The board and the hover card of a pull request link read the newest run of each check.
