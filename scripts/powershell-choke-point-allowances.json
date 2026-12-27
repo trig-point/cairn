@@ -3658,8 +3658,8 @@
       "reason": "startWebhooks in startTrackedWork (2)"
     },
     "packages/sidecar/src/update-command.ts": {
-      "count": 2,
-      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands"
+      "count": 4,
+      "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands (3)"
     },
     "packages/sidecar/src/webhooks.ts": {
       "count": 5,
