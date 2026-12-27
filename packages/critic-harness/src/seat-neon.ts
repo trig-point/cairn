@@ -9,7 +9,7 @@ import { checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
 import { reviewPreparation, runSeatCli, type CliSeatCapture, type SignedInReviewResult } from "./seat-cli-process.ts";
 import { NEON_LIST_FILE, NEON_PATCH_FILE, NEON_USES_FILE, writeNeonContext } from "./seat-neon-context.ts";
 import { DEFAULT_TIMEOUT_MS, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, type SignedInReviewSeatInput } from "./seat-signed-in.ts";
-import { createReviewSnapshot, excludedNotice, omittedNotice, snapshotGitEnvironment, type PatchExclusion } from "./seat-snapshot.ts";
+import { createReviewSnapshot, excludedNotice, omittedNotice, snapshotGitEnvironment } from "./seat-snapshot.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 
 // Medium, not higher: the account is a small plan.
