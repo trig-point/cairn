@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
@@ -382,6 +382,29 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
     const policy = await stored();
     assert.ok(policy.kind === "valid" && policy.approvalRequired, JSON.stringify(policy));
   });
+
+  for (const [name, interfere] of [
+    ["fails", () => { throw new ConfigPublicationError("confirmed-refused", "interrupted"); }],
+    ["meets a file somebody else put there", (target: string) => writeFile(target, "somebody else's file")],
+  ] as const) {
+    await suite.test(`turning approval on over a changeable Windows policy overwrites nothing when the new write ${name}`, async (context) => {
+      const { options, path, request, store, service: healthy } = await windowsFixture(context);
+      await store(false);
+      await everyoneCanChange(path);
+      const real = createWindowsConfigWriteOperations();
+      const service = new CanonicalCorpusApproval({ ...options, windowsWrites: { ...real,
+        async commitWithoutReplacing(temporary, target, baseline) {
+          if (basename(target) === PUBLISH_POLICY_FILENAME) await interfere(target);
+          return real.commitWithoutReplacing(temporary, target, baseline);
+        },
+      } });
+      assert.deepEqual(await service.save({ ...request, approvalRequired: true }, admitted, admitted), { outcome: "refused" });
+      if (name === "fails") {
+        await assert.rejects(readFile(path), { code: "ENOENT" });
+        assert.deepEqual(await healthy.read(caller, admitted), { outcome: "state", rootId: request.rootId, approvalRequired: true });
+      } else assert.equal(await readFile(path, "utf8"), "somebody else's file");
+    });
+  }
 
   await suite.test("a Windows policy file another account can change means approval required", async (context) => {
     const { path, store, stored } = await windowsFixture(context);
