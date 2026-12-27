@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
-import { hostStandingProblem, readHostRefusal, readHostStanding, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
+import { hostStandingProblem, readAnnouncedRole, readHostRefusal, readHostStanding, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
 const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> = {}): HostRecordEntry =>
@@ -52,6 +52,24 @@ void test("the newest host entry that did not go back decides, and a fault holds
     if (row.entries !== undefined) await save(recordPath, { version: 1, entries: row.entries });
     if (row.fault !== undefined) await save(faultPath, row.fault);
     assert.partialDeepStrictEqual(await readHostStanding(environment, "this"), row.standing, row.name);
+  }
+});
+
+void test("the gateways' machine is announced with its number only once a move to it has started", async (context) => {
+  const gateways = (number: number, name: string, rest: Partial<HostRecordEntry> = {}) => entry(number, name, { role: "gateways", ...rest });
+  const rows: ReadonlyArray<Readonly<{ name: string; entries?: HostRecordEntry[]; announced: object | undefined }>> = [
+    { name: "no file", announced: undefined },
+    { name: "only a host entry", entries: [entry(4, "this")], announced: undefined },
+    { name: "done", entries: [gateways(2, "old")], announced: { role: "gateways", number: 2, machine: "old" } },
+    { name: "open", entries: [gateways(2, "old"), gateways(3, "new", { outcome: "open" })], announced: { role: "gateways", number: 2, machine: "old" } },
+    { name: "open, with no earlier entry", entries: [gateways(1, "new", { outcome: "open" })], announced: undefined },
+    { name: "started", entries: [gateways(2, "old"), gateways(3, "new", { outcome: "started" })], announced: { role: "gateways", number: 3, machine: "new" } },
+    { name: "went back", entries: [gateways(2, "old"), gateways(3, "new", { outcome: "went-back" })], announced: { role: "gateways", number: 2, machine: "old" } },
+  ];
+  for (const row of rows) {
+    const { environment, recordPath, save } = await machine(context);
+    if (row.entries !== undefined) await save(recordPath, { version: 1, entries: row.entries });
+    assert.deepEqual(await readAnnouncedRole("gateways", environment), row.announced, row.name);
   }
 });
 

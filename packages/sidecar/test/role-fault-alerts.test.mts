@@ -61,6 +61,8 @@ void test("one case is one ask through repeats, a restart and the operator closi
   const [latest] = open();
   assert.equal(open().length, 1);
   assert.notEqual(latest!.id, ask!.id);
+  assert.deepEqual(alerts().take("old", report), TAKEN);
+  assert.deepEqual(open(), [latest], "a restored disk that reports the earlier stop closes nothing");
 
   await answer(latest!);
   assert.deepEqual(alerts().take("old", again), TAKEN);

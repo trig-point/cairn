@@ -7,7 +7,7 @@ import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } 
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
-import { MACHINE_ROLES } from "./fleet/role-fault.ts";
+import { machineRoleSchema, recordNumberSchema, type RoleNumber } from "./fleet/role-number.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
@@ -17,10 +17,9 @@ export const HOST_FAULT_REPORTED_FILE_NAME = "host-fault-reported.json";
 const STOPPED_HOST_GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host`;
 
 const machineSchema = z.string().min(1);
-const numberSchema = z.int().positive();
 const entrySchema = z.strictObject({
-  role: z.enum(MACHINE_ROLES),
-  number: numberSchema,
+  role: machineRoleSchema,
+  number: recordNumberSchema,
   machine: machineSchema,
   previousMachine: machineSchema.nullable(),
   at: z.iso.datetime(),
@@ -34,7 +33,7 @@ const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(en
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
     return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
   }), "each role's numbers rise, and only its last entry may be open");
-const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: numberSchema, at: z.iso.datetime() });
+const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: recordNumberSchema, at: z.iso.datetime() });
 const reportedSchema = faultSchema.extend({ takenBy: machineSchema });
 
 export type HostRecordEntry = z.infer<typeof entrySchema>;
@@ -116,6 +115,15 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
     if (!(error instanceof UnreadableHostFile)) throw error;
     return { kind: "unreadable", path: error.path, cause: error.reason };
   }
+}
+
+export type AnnouncedRole = RoleNumber & Readonly<{ machine: string }>;
+
+/** The machine to announce for a role: the newest yes whose move started. Undefined when the record names none. */
+export async function readAnnouncedRole(role: RoleNumber["role"], environment: ConfigEnvironment = process.env): Promise<AnnouncedRole | undefined> {
+  const record = await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema);
+  const newest = record?.entries.findLast((entry) => entry.role === role && (entry.outcome === "started" || entry.outcome === "done"));
+  return newest === undefined ? undefined : { role, number: newest.number, machine: newest.machine };
 }
 
 /** Why this machine may not act as host, in one sentence. */

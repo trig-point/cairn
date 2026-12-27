@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { configSchema, resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { AGY_PATH_KEY, LAUNCHD_SYSTEM_PATH, createWindowsTaskServiceManager, parseWindowsTaskName, quote, runScript, withSharedPowerShell, stopTaskJobLines, windowsTaskHostAsset, windowsTaskHostPath, windowsTaskXml } from "@cairn/host-service";
 import {
@@ -1367,6 +1368,62 @@ void test("a configured canonical connector opens its durable store and recovers
       else process.env[AGY_PATH_KEY] = previousAgyPath;
     }
   }
+});
+
+void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
+  const nodeId = "following-member";
+  const credentialPath = join(root, "machine.json");
+  await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "following-member-test-secret" }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_INSTALLED_AGENT_KINDS: "codex", PATH: root };
+  const certificate = (name: string) => readFile(new URL(`./fixtures/${name}.pem`, import.meta.url), "utf8");
+  const caA = await certificate("gateway-ca"), caB = await certificate("gateway-ca-b");
+  const relayUrl = "ws://127.0.0.1:18454", caPath = join(root, "fleet-ca"), stateRoot = join(root, "connector"), answersPath = resolveSetupAnswersPath(environment);
+  const record = (machine: string, number: number) => ({ mode: "gateway", gatewayNodeId: machine, relayUrl, recorded: [{ role: "gateways", number, machine }] });
+  const choice = (machine: string, number: number, claudeCa: string) => ({ mode: "gateway", relayUrl, gatewayNodeId: machine, claudeCa, recorded: { role: "gateways", number } }) as const;
+  await Promise.all([mkdir(stateRoot), mkdir(dirname(answersPath), { recursive: true })]);
+  await Promise.all([writeFile(join(stateRoot, "fleet-mode.json"), JSON.stringify(record("gateway-a", 2))), writeFile(caPath, `# cairn-gateway-node: gateway-a\n${caA}`),
+    writeFile(join(stateRoot, "fleet-gateway-change.json"), JSON.stringify({ record: record("gateway-b", 3), claudeCa: caB })),
+    writeFile(answersPath, JSON.stringify({ destination: { modelGatewayMachine: "gateway-a" } }))]);
+  const parts = async () => [JSON.parse(await readFile(join(stateRoot, "fleet-mode.json"), "utf8")) as unknown,
+    (await readFile(caPath, "utf8")).split("\n")[0], (JSON.parse(await readFile(answersPath, "utf8")) as { destination: { modelGatewayMachine: string } }).destination.modelGatewayMachine];
+  const whole = (machine: string, number: number) => [record(machine, number), `# cairn-gateway-node: ${machine}`, machine];
+  const server = new WebSocketServer({ host: LOOPBACK_HOST, port: 0 });
+  const port = await listenWebSocketServer(server);
+  const hello = Promise.withResolvers<Readonly<Record<string, unknown>>>(), heartbeat = Promise.withResolvers<Readonly<Record<string, unknown>>>();
+  let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
+  server.on("connection", (socket) => socket.on("message", (data) => {
+    const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
+    greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
+    answered = () => { socket.ping(); return once(socket, "pong"); };
+    if (frame.type === "connector.hello") hello.resolve(frame);
+    if (frame.type === "connector.heartbeat") heartbeat.resolve(frame);
+  }));
+  const input = connectorConfigInput(port, credentialPath, 22, undefined, stateRoot);
+  const config = configSchema.parse({ ...input, corpus: { canonicalNodeId: "another-node" },
+    daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl },
+    connector: { ...input.connector, modelGateway: { mode: "client", relayUrl, clientKeyPath: join(root, "key"), claude: { port: 18455, caCertPath: caPath } } } });
+  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal);
+  const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
+    undefined, undefined, environment, undefined, undefined, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
+  context.after(async () => {
+    await connector.stop();
+    closeOperationStore(connector);
+    await closeWebSocketServer(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await parts(), whole("gateway-b", 3));
+  connector.start();
+  assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
+  greet!(choice("gateway-a", 4, caA));
+  await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
+  assert.deepEqual(await parts(), whole("gateway-a", 4));
+  greet!(choice("gateway-b", 3, caB));
+  // Frames are answered in order, so the pong means that greeting was read.
+  await uplink.waitFor(answered!());
+  timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+  const [answer] = (await uplink.waitFor(heartbeat.promise)).roles as [{ refused?: unknown }];
+  assert.deepEqual(answer, { role: "gateways", number: 4, machine: "gateway-a", refused: { number: 3, machine: "gateway-b", reason: "older" } });
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

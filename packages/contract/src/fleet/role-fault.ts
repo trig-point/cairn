@@ -1,11 +1,11 @@
 import { z } from "zod";
+import { machineRoleSchema } from "./role-number.ts";
 
 /** Where a stopped machine tells the host, with its machine credential alone, that it lost a role. */
 export const ROLE_FAULT_PATH = "/connector/role-fault/v1";
-export const MACHINE_ROLES = ["host", "gateways"] as const;
 
 const reportSchema = z.strictObject({
-  role: z.enum(MACHINE_ROLES),
+  role: machineRoleSchema,
   /** The node ID that answered in this role when the sender stopped, and that machine's number. */
   machine: z.string().min(1),
   number: z.string().regex(/^[1-9]\d{0,14}$/u).transform(Number),
