@@ -2564,7 +2564,9 @@ void test("CAI-7412: before a gateway move the host lists the busy agents, and a
 
   // A screen is read after its list arrives, so the answer is asked for until every agent at work shows.
   const atWorkNames = ["agy-busy", "claude-background", "claude-busy", "claude-on-run", "codex-busy", "codex-gone", "codex-resumed", "codex-swapped"];
-  const before = await askUntil(lane, "busy", result => atWorkNames.every(name => named(result.busy).includes(name)) && named(result.notKnown).includes("claude-unread"));
+  const before = await askUntil(lane, "busy", result => atWorkNames.every(name => named(result.busy).includes(name)) && named(result.notKnown).includes("claude-unread")
+    // The host's own first list, without which it is named beside the other machine.
+    && !result.machines.includes("lane-host"));
   assert.deepEqual(named(before.busy).toSorted(), atWorkNames);
   // With no conversation yet Cairn shows a start, not work.
   assert.deepEqual(named(before.notKnown).toSorted(), ["claude-unread", "codex-no-session"]);
@@ -2619,6 +2621,89 @@ void test("CAI-7412: a machine whose connection is being replaced is not known, 
   world.control.send(moveList([staying, leaving]));
   await askUntil(lane, "busy", result => result.busy.length === 2);
   const next = await world.openControl("lane-control-next", true);
+  await askUntil(lane, "busy", result => result.machines.includes(LANE_NODE_ID));
+  next.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed", data: { pane_id: leaving.pane_id, workspace_id: leaving.workspace_id } } }));
+  next.send(moveList([staying]));
+  const whole = await askUntil(lane, "busy", result => !result.machines.includes(LANE_NODE_ID));
+  assert.deepEqual(named(whole.busy), ["staying"]);
+});
+
+function statusChange(snapshot: RawAgentSnapshot, status: RawAgentSnapshot["agent_status"]): string {
+  return serializeFrame({ type: "connector.feed", event: { event: "pane.agent_status_changed",
+    data: { pane_id: snapshot.pane_id, workspace_id: snapshot.workspace_id, agent_status: status, agent: snapshot.agent! } } });
+}
+
+async function restingScreens(): Promise<(paneId: string) => string> {
+  const [claude, codex, gemini] = await Promise.all(["claude-windows-idle.txt", "codex-mac-idle-ansi.txt", "agy-1.5.27-empty-plain.txt"]
+    .map(async name => await readFile(new URL(`./fixtures/prompt/${name}`, import.meta.url), "utf8")));
+  return paneId => paneId.startsWith("codex") ? codex! : paneId.startsWith("agy") ? gemini! : claude!;
+}
+
+/** Resolves once the host's feed shows each named agent waiting, after the message count given. */
+async function shownWaiting(lane: Awaited<ReturnType<typeof openLane>>, names: readonly string[], from = 0): Promise<void> {
+  await waitFor(() => names.every(name => lane.messages.slice(from).some(message =>
+    message.type === "agent.state" && message.name === name && message.state === "waiting")), `${names.join(", ")} shown waiting`);
+}
+
+void test("CAI-7412: rest after a status change isn't proven until the next list", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true, screenOf: await restingScreens() });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  const claude = moveSnapshot("claude-turn", "claude", "working", { claude_session_status: "busy" });
+  const codex = moveSnapshot("codex-turn", "codex", "working");
+  world.control.send(moveList([claude, codex]));
+  await askUntil(lane, "busy", result => result.busy.length === 2);
+  const changed = lane.messages.length;
+  world.control.send(statusChange(claude, "idle"));
+  world.control.send(statusChange(codex, "idle"));
+  await shownWaiting(lane, ["claude-turn", "codex-turn"], changed);
+  const between = await askMove(lane);
+  assert.ok(between.kind === "busy");
+  assert.deepEqual(named(between.notKnown).toSorted(), ["claude-turn", "codex-turn"]);
+
+  const listed = lane.messages.length;
+  world.control.send(moveList([{ ...claude, agent_status: "idle", claude_session_status: "idle" }, { ...codex, agent_status: "idle" },
+    moveSnapshot("claude-file-busy", "claude", "idle", { claude_session_status: "busy" }),
+    moveSnapshot("claude-starting", "claude", "working", { agent_session: null, interactive_ready: true })]));
+  await shownWaiting(lane, ["claude-file-busy"], listed);
+  const after = await askUntil(lane, "busy", result => !named(result.notKnown).includes("claude-turn") && !named(result.notKnown).includes("codex-turn")
+    && named(result.notKnown).includes("claude-starting"));
+  assert.deepEqual([named(after.busy), named(after.notKnown).toSorted()], [[], ["claude-file-busy", "claude-starting"]]);
+});
+
+void test("CAI-7412: without session readings a resting Claude and a resting Antigravity agent are not known", async (context) => {
+  const world = await startWorld(context, undefined, { launchRoutes: {}, screenOf: await restingScreens() });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  world.control.send(moveList([moveSnapshot("claude-quiet", "claude", "idle"), moveSnapshot("agy-quiet", "agy", "idle"), moveSnapshot("codex-quiet", "codex", "idle")]));
+  await shownWaiting(lane, ["claude-quiet", "agy-quiet", "codex-quiet"]);
+  const reply = await askMove(lane);
+  assert.ok(reply.kind === "busy");
+  assert.deepEqual([named(reply.busy), named(reply.notKnown).toSorted()], [[], ["agy-quiet", "claude-quiet"]]);
+});
+
+void test("CAI-7412: an agent away for its permission switch is not known", async (context) => {
+  const world = await startWorld(context, undefined, { readsClaudeStatus: true, screenOf: await restingScreens() });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  const agent = moveSnapshot("claude-away", "claude", "idle", { claude_session_status: "idle" });
+  world.control.send(moveList([agent]));
+  await shownWaiting(lane, ["claude-away"]);
+  world.control.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [], open_switches: [{ id: "switch",
+    state: "waiting", permissionMode: "bypass", pane_id: agent.pane_id, terminal_id: agent.terminal_id, session_id: "claude-away-session" }] } }));
+  const reply = await askUntil(lane, "busy", result => result.notKnown.length === 1);
+  assert.deepEqual(named(reply.notKnown), ["claude-away"]);
+});
+
+void test("CAI-7412: a pane that closes after a replaced connection's first partial list leaves the machine whole", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world);
+  const staying = moveSnapshot("staying", "codex", "working");
+  const leaving = moveSnapshot("leaving", "codex", "working");
+  world.control.send(moveList([staying, leaving]));
+  await askUntil(lane, "busy", result => result.busy.length === 2);
+  const next = await world.openControl("lane-control-next", true);
+  next.send(moveList([staying]));
   await askUntil(lane, "busy", result => result.machines.includes(LANE_NODE_ID));
   next.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed", data: { pane_id: leaving.pane_id, workspace_id: leaving.workspace_id } } }));
   next.send(moveList([staying]));

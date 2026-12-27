@@ -1848,7 +1848,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "gateway.move.agents.request" },
       requestId: usageRequestIdField,
-      // The entries of an earlier busy answer, as it gave them; absent asks who is busy now.
+      // The busy and notKnown entries of an earlier busy answer, as it gave them; absent asks who is busy now.
       busy: { kind: "array", items: { kind: "object", fields: gatewayMoveAgentFields }, optional: true },
     },
   },

@@ -1,13 +1,12 @@
 import { displayedLiveness, type AgentStateMessage, type GatewayMoveAgentsRequestMessage, type GatewayMoveAgentsResultMessage } from "@cairn/contract";
 import { type LaunchRoutes, type RawAgentSnapshot } from "@cairn/contract/fleet";
-import type { FeedConsumer } from "./feed/index.ts";
+import type { FeedConsumer, ListedAgent } from "./feed/consumer.ts";
 import { agentKindForSnapshot, displayNameForSnapshot, usableSessionId } from "./feed/mapping.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
 
 type Entry = NonNullable<GatewayMoveAgentsRequestMessage["busy"]>[number];
 type Stopped = Extract<GatewayMoveAgentsResultMessage["result"], { kind: "stopped" }>["agents"][number];
-type Agent = Readonly<{ snapshot: RawAgentSnapshot; message: AgentStateMessage | undefined }>;
-type Listed = ReadonlyMap<string, readonly Agent[] | undefined>;
+type Listed = ReadonlyMap<string, readonly ListedAgent[] | undefined>;
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "listedAgents">;
@@ -31,17 +30,29 @@ function routeOf(snapshot: RawAgentSnapshot, routes: LaunchRoutes | undefined): 
 }
 
 /**
- * What Cairn itself shows for the agent decides, not Herdr's raw status: undefined is at rest, and
- * "unknown" is anything Cairn can't say, a start it has seen nothing of included.
+ * Whether the last list proves a resting row. A status change remaps without the session file and run
+ * stamps; a Gemini task strip is on a screen that isn't kept; a Claude's own "busy" outranks its screen.
  */
-function atWork(message: AgentStateMessage | undefined): Entry["state"] {
-  if (message === undefined || message.state === "unknown") return "unknown";
+function restProven({ snapshot, mappedFromList, mappedWithSessionStatus }: ListedAgent): boolean {
+  const kind = agentKindForSnapshot(snapshot);
+  if (!mappedFromList || kind === "gemini") return false;
+  return kind !== "claude" || mappedWithSessionStatus && snapshot.claude_session_status !== "busy";
+}
+
+/** From the state Cairn itself shows: undefined is rest, and only proven rest; "unknown" is anything else it can't say. */
+function atWork(agent: ListedAgent): Entry["state"] {
+  const { message, snapshot } = agent;
+  // An away agent's row is the one from before its switch stopped it.
+  if (message === undefined || message.away === true || message.state === "unknown") return "unknown";
   if (message.state === "running") return "working";
   if (message.state === "question" || message.state === "blocked") return "blocked";
   // A live run-and-notify run wakes the agent again, possibly in the middle of the move.
-  if (message.state === "waiting") return message.activeRun === undefined ? undefined : "working";
+  if (message.state === "waiting") return message.activeRun !== undefined ? "working" : restProven(agent) ? undefined : "unknown";
   const shown = displayedLiveness({ liveness: message.state, hasWorked: message.hasWorked === true, inputReady: message.inputReady === true });
-  return shown === "live" ? "working" : shown === "idle" ? undefined : "unknown";
+  if (shown === "live") return "working";
+  // A start counts as ready whatever Herdr's status says, so rest needs that status too.
+  const resting = snapshot.agent_status === "idle" || snapshot.agent_status === "done";
+  return shown === "idle" && resting && restProven(agent) ? undefined : "unknown";
 }
 
 function entryOf(machine: string, snapshot: RawAgentSnapshot): Entry {
@@ -54,8 +65,9 @@ function busyNow(listed: Listed, routesFor: Options["routesFor"]): GatewayMoveAg
   const busy: Entry[] = [];
   const notKnown: Entry[] = [];
   for (const [machine, snapshots] of listed) {
-    for (const { snapshot, message } of snapshots ?? []) {
-      const state = atWork(message);
+    for (const agent of snapshots ?? []) {
+      const { snapshot } = agent;
+      const state = atWork(agent);
       if (state === undefined) continue;
       const route = routeOf(snapshot, routesFor(machine));
       if (route === undefined) continue;
@@ -68,7 +80,7 @@ function busyNow(listed: Listed, routesFor: Options["routesFor"]): GatewayMoveAg
 const unlisted = (listed: Listed): string[] => [...listed].flatMap(([machine, snapshots]) => snapshots === undefined ? [machine] : []);
 
 /** Why a person has to look at an agent that was busy; undefined for a Codex agent known to be the same one, which finishes its turn. */
-function reasonFor(earlier: Entry, snapshots: readonly Agent[] | undefined): Stopped["reason"] | undefined {
+function reasonFor(earlier: Entry, snapshots: readonly ListedAgent[] | undefined): Stopped["reason"] | undefined {
   if (snapshots === undefined) return "machine-not-known";
   const now = snapshots.find(({ snapshot }) => snapshot.terminal_id === earlier.agentId)?.snapshot;
   if (now === undefined) return "gone";
