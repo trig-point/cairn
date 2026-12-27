@@ -2706,3 +2706,15 @@ void test("the unchecked Muse refusals are one sentence for Forget and one for R
     resume: "Could not check whether that Muse conversation is running",
   });
 });
+
+void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
+  const type = "connector.github-token.reply";
+  const read = (browserOrigin: string) => {
+    const frame = parseSidecarFrame(JSON.stringify({ type, requestId: randomUUID(), result: { kind: "missing", browserOrigin } }));
+    assert.ok(frame.type === type && frame.result.kind === "missing");
+    return frame.result.browserOrigin;
+  };
+  assert.equal(read("https://cairn-host"), "https://cairn-host");
+  for (const bad of ["https://user:pw@cairn-host", "https://cairn-host/?key=1", "https://cairn-host/#t",
+    "https://cairn-host/", "http://cairn-host", "cairn"]) assert.equal(read(bad), undefined, bad);
+});

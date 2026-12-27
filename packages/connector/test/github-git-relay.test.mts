@@ -411,7 +411,7 @@ void test("real Git push -u routes each owner through the relay and never consul
     socketPath, key, relay: () => Promise.reject(new Error("Unexpected spawn")),
     readGitHubToken: (owner: string) => {
       lookups.push(owner);
-      return Promise.resolve(owner === "missing" ? { kind: "missing" as const } : { kind: "available" as const, token: token(owner) });
+      return Promise.resolve(owner === "missing" ? { kind: "missing" as const, browserOrigin: "https://cairn-host" } : { kind: "available" as const, token: token(owner) });
     },
   };
   if (windows) {
@@ -507,7 +507,7 @@ void test("real Git push -u routes each owner through the relay and never consul
       assert.ok(result.ok, "Synthetic push failed for " + owner);
     }
     const missing = await runGit(lane, ["push", "-u", `https://${GITHUB_HOST}/missing/repo.git`, "main"], signal);
-    assert.ok(!missing.ok && missing.detail.includes("No GitHub token for missing. Add it in Settings."));
+    assert.ok(!missing.ok && missing.detail.includes("No GitHub token for missing. Add it at https://cairn-host/settings#github-access."));
     const ssh = await runGit(lane, ["push", "-u", `ssh://git@${GITHUB_HOST}:22/first/repo.git`, "main"], signal);
     assert.ok(!ssh.ok && ssh.detail.includes("Use an HTTPS GitHub remote."));
     assert.ok((await runGit(lane, ["-c", "protocol.version=0", "ls-remote", `https://${GITHUB_HOST}/first/repo.git`], signal)).ok);

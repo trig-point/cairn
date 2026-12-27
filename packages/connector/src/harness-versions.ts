@@ -28,6 +28,7 @@ import type { ConfiguredRoute } from "./launch-routes.ts";
 import { resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { resolveCodexHome } from "./transcript/codex/app-server.ts";
 import { readWindowsCopy, type WindowsHarnessPort, type WindowsHarnessReading } from "./windows-pane-harness.ts";
+import { CODEX_CONFIG_MAX_BYTES } from "./trust/codex-trust.ts";
 
 /** File-backed fields: cheap, so a new sync run shows within a minute. */
 export const HARNESS_FILE_REFRESH_MS = 60_000;
@@ -322,9 +323,9 @@ export class HarnessProbe {
   }
 
   /** Undefined when the file is absent, null when it is present but cannot be read. */
-  private readOptional(path: string): string | undefined | null {
+  private readOptional(path: string, limit = CONFIG_MAX_BYTES): string | undefined | null {
     try {
-      return this.readText(path, CONFIG_MAX_BYTES);
+      return this.readText(path, limit);
     } catch (error: unknown) {
       const code = (error as NodeJS.ErrnoException).code;
       return code === "ENOENT" || code === "ENOTDIR" ? undefined : null;
@@ -346,7 +347,7 @@ export class HarnessProbe {
     if (source.kind === "gateway") return { status: "read", value: { kind: "endpoint", host: GATEWAY_HOST, port: source.port } };
     if (source.kind === "unusable" || source.kind === "claude-settings") return { status: "unknown", reason: "unparsed" };
     const configuredProvider = source.kind === "codex-provider" ? source.provider : undefined;
-    const text = this.readOptional(join(this.options.codexHome, "config.toml"));
+    const text = this.readOptional(join(this.options.codexHome, "config.toml"), CODEX_CONFIG_MAX_BYTES);
     if (text === null) return { status: "unknown", reason: "command-failed" };
     if (text === undefined) {
       return configuredProvider === undefined ? harnessRouteReading({ outcome: "not-set" }) : { status: "unknown", reason: "not-installed" };

@@ -1,0 +1,57 @@
+/** The framing of a packed gateway: one byte of kind, four of length, then the bytes. */
+import type { Readable } from "node:stream";
+
+export const FRAME = { manifest: 1, item: 2, data: 3, itemEnd: 4, end: 5 } as const;
+type FrameKind = (typeof FRAME)[keyof typeof FRAME];
+export type Frame = Readonly<{ kind: number; bytes: Buffer }>;
+
+const CHUNK_BYTES = 1024 ** 2;
+/** A volume's file list is the largest single frame. */
+const LARGEST_FRAME_BYTES = 64 * CHUNK_BYTES;
+
+export function frame(kind: FrameKind, bytes: Buffer): Buffer[] {
+  const header = Buffer.alloc(5);
+  header.writeUInt8(kind, 0);
+  header.writeUInt32BE(bytes.length, 1);
+  return [header, bytes];
+}
+
+export const jsonFrame = (kind: FrameKind, value: unknown) => frame(kind, Buffer.from(JSON.stringify(value)));
+
+export function* dataFrames(bytes: Buffer): Generator<Buffer> {
+  for (let at = 0; at < bytes.length; at += CHUNK_BYTES) yield* frame(FRAME.data, bytes.subarray(at, at + CHUNK_BYTES));
+}
+
+export class PackProblem extends Error {}
+const cut = (cause?: string) => new PackProblem("The packed data is cut off or damaged.", { cause });
+
+/** Reads one frame at a time, so no more than a frame is held. */
+export function frameReader(input: Readable): (kind?: FrameKind) => Promise<Frame> {
+  const chunks = input[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+  let held: Buffer = Buffer.alloc(0);
+  const take = async (length: number): Promise<Buffer> => {
+    const parts = [held];
+    let size = held.length;
+    while (size < length) {
+      const next = await chunks.next().catch((error: Error) => { throw cut(error.name); });
+      if (next.done) throw cut();
+      parts.push(next.value);
+      size += next.value.length;
+    }
+    const all = Buffer.concat(parts);
+    held = all.subarray(length);
+    return all.subarray(0, length);
+  };
+  return async (expected) => {
+    const header = await take(5);
+    const kind = header.readUInt8(0), length = header.readUInt32BE(1);
+    if (length > LARGEST_FRAME_BYTES || expected !== undefined && kind !== expected) throw cut();
+    return { kind, bytes: await take(length) };
+  };
+}
+
+export function parseFrame<Value>({ bytes }: Frame): Value {
+  try { return JSON.parse(bytes.toString("utf8")) as Value; }
+  // The parser's words quote the frame, which can hold a sign-in, so only the kind of error goes along.
+  catch (error) { throw cut((error as Error).name); }
+}

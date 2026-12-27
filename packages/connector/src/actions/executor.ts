@@ -40,7 +40,7 @@ import { claudePaidKey } from "../model-gateway/paid-panes.ts";
 import { PAID_ROUTE_REFUSAL } from "../model-gateway/index.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, type LocalResume, type LocalResumeNotice, withoutClosingSeparator } from "../local-resume.ts";
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
-import { codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
+import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
 import { agentProcessId, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, programName } from "../launch-readback.ts";
@@ -4858,8 +4858,9 @@ export class ActionExecutor {
         if (launch !== undefined && !signal.aborted && this.matchesLaunchProfile(entry, source, launch)
           && launch.environment.CODEX_HOME && launch.environment.CODEX_SQLITE_HOME
           && launch.environment.CODEX_HOME !== launch.environment.CODEX_SQLITE_HOME) return launch;
-      } catch {
-        this.onDiagnostic("Managed profile verification failed.");
+      } catch (error) {
+        this.onDiagnostic(error instanceof CodexProfileFileTooLargeError
+          ? `Managed profile verification failed: ${error.message}` : "Managed profile verification failed.");
       } finally {
         cancelTimer();
       }

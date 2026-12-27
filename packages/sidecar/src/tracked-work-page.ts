@@ -655,7 +655,11 @@ function reviewRounds(reviews: Observation<"reviews"> = { outcome: "unread" }, n
     const status = match === null || prStatusOf === undefined ? null : confirmedPrStatus(prStatusOf(prRef));
     if (match === null || status?.snapshot.state === "merged") return {};
     const pullRequest = { repository: `${match[1]!}/${match[2]!}`, number: Number(match[3]!) };
-    return { reviewRound: reviewRoundText(pullRequestReview(reviews, pullRequest, head, now)) };
+    const review = pullRequestReview(reviews, pullRequest, head, now);
+    // Neither a result nor the commit it was given for: the row has nothing to report.
+    const known = review.state === "failed" ? review.lastGood?.review : review;
+    if (known?.state === "round" && known.round.result === "not-recorded" && known.judged === "current-commit-unknown") return {};
+    return { reviewRound: reviewRoundText(review) };
   };
 }
 type StartedPrRow = NonNullable<PageMember["pullRequests"]>[number];
