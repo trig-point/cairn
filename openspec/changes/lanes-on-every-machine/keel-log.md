@@ -91,4 +91,4 @@
 - 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.98.
 - 2026-12-27 | 12.99 | added | split | An agent away for its switch must keep its lane, which 12.98 left out, ahead of 12.87.
 - 2026-12-27 | 12.87 | dependency | split | It switches on only once the lane survives the switch, which is 12.99.
-- 2026-12-27 | 12.100 | added | bug | a Codex config file with many trusted folders stops pinned starts and resumes
+- 2026-12-27 | 12.100 | added | bug | a new user was told to add a token in Settings, with no address

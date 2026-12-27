@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, workflow as INSTALL_WORKFLOW, type Run } from "../ci/install-watch-evidence.mts";
+import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
 import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
@@ -15,10 +15,7 @@ import { archiveName, bootstrapName } from "./archive-names.mts";
 import { isMainModule } from "./main-module.mts";
 import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readPushRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
-type PrivateWorkflow = Readonly<{ file: string; platforms: readonly ("windows" | "macos")[] }>;
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
-/** Starts and updates an installed build. Its result file looks like the install run's. */
-const START_AND_UPDATE: PrivateWorkflow = { file: "nightly-proof.yml", platforms: ["windows"] };
 const CI_WORKFLOW = "ci.yml";
 /** Private result files are deleted after 7 days. */
 const RUN_DAYS = 7;
@@ -78,8 +75,8 @@ type Published = Readonly<{ files: readonly ReleaseFile[]; proven: readonly Prov
 async function newStarts(sources: ProofSources, { files, proven }: Published, requested?: string): Promise<Map<string, PrivateRun & { from: UpdatedFrom }>> {
   const used = new Set(proven.map(({ proof }) => String(proof.runs.startAndUpdate.id)));
   const startOf = new Map<string, PrivateRun & { from: UpdatedFrom }>();
-  for (const run of (await passedRuns(sources, START_AND_UPDATE)).filter(run => !used.has(run.id))) {
-    const tested = await testedBuild(sources, START_AND_UPDATE, run);
+  for (const run of (await passedRuns(sources, startAndUpdate)).filter(run => !used.has(run.id))) {
+    const tested = await testedBuild(sources, startAndUpdate, run);
     if (tested === undefined) continue;
     const { build, from } = tested;
     if (startOf.has(build) || requested !== undefined && build !== requested) continue;

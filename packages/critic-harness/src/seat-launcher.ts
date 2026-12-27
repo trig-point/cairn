@@ -14,6 +14,7 @@ import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
 import { within } from "./seat-repo-tools.ts";
 import { checkoutGit, checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
+import type { PatchExclusion } from "./seat-snapshot.ts";
 
 const DEFAULT_SEAT_TIMEOUT_MS = 20 * 60 * 1000;
 const SEAT_IDLE_MS = 5 * 60 * 1000;
@@ -54,6 +55,7 @@ export interface ReviewSeatLaunch {
   /** Called as soon as a request's process cannot be verified to have ended, before the seat has a result. */
   readonly unverifiedDrain?: (words: string) => void;
   readonly gitCommand?: string;
+  readonly exclusion?: PatchExclusion;
 }
 
 interface SeatArtifacts {
@@ -316,6 +318,7 @@ async function runHarness(
       ...(gitCommand && { gitCommand }),
       ...(preparation && { preparation }),
       ...(baseCommit === undefined ? {} : { baseCommit }),
+      ...(input.exclusion && { exclusion: input.exclusion }),
     });
     const result = await main({
       ...dependencies,
