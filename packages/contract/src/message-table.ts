@@ -1,5 +1,6 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
+import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
 import { PROMPT_IMAGE_TYPES, SENT_IMAGE_STATES } from "./prompt-attachments.ts";
 import { PROMPT_SENDER_KINDS, PROMPT_SENDER_REF_KINDS, PROMPT_SENDER_RELATIONS, PROMPT_SENDER_VIAS } from "./prompt-sender.ts";
@@ -166,7 +167,12 @@ const rulingEntryField = {
     id: nonEmptyStringField,
     kind: { kind: "enum", values: ["temporary", "standing", "work-bound"] },
     rule: nonEmptyStringField,
-    raw: { kind: "object", fields: { ...rulingWordsFields, session: { ...nonEmptyStringField, nullable: true } } },
+    raw: { kind: "object", fields: {
+      ...rulingWordsFields,
+      words: { ...nonEmptyStringField, optional: true },
+      option: { ...nonEmptyStringField, optional: true },
+      session: { ...nonEmptyStringField, nullable: true },
+    } },
     until: { ...nonEmptyStringField, optional: true },
     work: { kind: "array", items: nonEmptyStringField, optional: true },
     setAt: nonEmptyStringField,
@@ -505,7 +511,7 @@ const harnessAgentConfigFields = {
   result: { kind: "enum", values: ["success", "failed"] },
   commit: { kind: "string", pattern: "^[0-9a-f]{40}$", nullable: true },
   time: nonEmptyStringField,
-  reason: { kind: "string", maxLength: 200 },
+  reason: { kind: "string", pattern: `^[\\s\\S]{0,${AGENT_CONFIG_REASON_MAX}}$` },
   skipped: { kind: "array", optional: true, items: nonEmptyStringField },
 } as const;
 const harnessVersionFields = { version: nonEmptyStringField } as const;
