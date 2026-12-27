@@ -30,7 +30,7 @@ type Step = Readonly<{
 }>;
 type Job = Readonly<WorkflowJob & {
   "timeout-minutes"?: number;
-  concurrency?: { group: string; "cancel-in-progress": boolean };
+  concurrency?: { group: string; "cancel-in-progress": boolean; queue?: string };
   env?: Readonly<Record<string, string>>;
   "continue-on-error"?: boolean;
   environment?: string;
@@ -743,6 +743,17 @@ void test("public download secrets reach only two main-only steps in the environ
     needs: { ...dispatch.needs, publish: { result: "success" }, release: { result: "success" } } };
   assert.equal(evaluateJob(build.jobs.page, push), true);
   assert.equal(evaluateJob(build.jobs.page, { ...push, needs: { ...push.needs, publish: { result: "failure" } } }), false);
+});
+void test("the proof job runs only on main in its environment, where one step reads the private token, and takes no result from outside", async () => {
+  const { source, workflow } = await readWorkflow("build-proof.yml"), job = workflow.jobs.prove!;
+  assert.deepEqual(Object.keys(workflow.on).sort(), ["schedule", "workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ["commit"]);
+  assert.deepEqual([Object.keys(workflow.jobs), job.environment, job.permissions], [["prove"], "build-proof", { actions: "read", contents: "write" }]);
+  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency], Array(2).fill({ group: "clean-builds", "cancel-in-progress": false, queue: "max" }));
+  const on = (ref: string) => evaluateJob(job, { github: { event_name: "workflow_dispatch", ref } });
+  assert.deepEqual([on("refs/heads/main"), on("refs/heads/agent/example")], [true, false]);
+  assert.deepEqual(job.steps.filter(step => Object.values(step.env ?? {}).some(value => value.includes("secrets."))).map(step => step.run), ['node scripts/build-proof.mts --commit "$BUILD_COMMIT"']);
+  assert.equal(source.match(/secrets\./gu)?.length, 1);
 });
 void test("the release job confirms a published build on a rerun, and the clean-up follows a failed release but no skipped one", async () => {
   const { workflow: { jobs } } = await readWorkflow("build-archive.yml");

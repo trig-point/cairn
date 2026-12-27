@@ -1,0 +1,46 @@
+name: Build proof
+
+# Once an hour, writes the proof file of the newest published build whose CI, install, and start and update runs all passed.
+# The job finds and reads every run itself, so nothing outside main can tell it that a build passed.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit of the build to prove; empty takes the newest one
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  prove:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The clean-up's own group: a build cannot be deleted while its proof is written.
+    concurrency:
+      group: clean-builds
+      cancel-in-progress: false
+      queue: max
+    # The token that reads the private runs lives only here, and the environment's branch rule allows only main.
+    environment: build-proof
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+
+      - name: Prove the newest build that passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAIRN_INSTALL_RUNS_TOKEN: ${{ secrets.CAIRN_INSTALL_RUNS_TOKEN }}
+          BUILD_COMMIT: ${{ inputs.commit }}
+        run: node scripts/build-proof.mts --commit "$BUILD_COMMIT"
