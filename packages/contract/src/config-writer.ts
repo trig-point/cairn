@@ -249,7 +249,11 @@ export async function writeConfigFileAtomically(
     }
     throw error;
   }
-  if (options.flushFolder !== true) return;
+  if (options.flushFolder === true) await confirmConfigFileSurvives(configPath, operations);
+}
+
+/** Flushes the folder of a file that is already in place; also for a retry after an "unconfirmed" write. */
+export async function confirmConfigFileSurvives(configPath: string, operations: ConfigWriteOperations = nodeConfigWriteOperations): Promise<void> {
   try { await (operations.flushFolder ?? flushFolder)(dirname(configPath)); } catch (error: unknown) {
     if (FOLDER_FLUSH_UNSUPPORTED_CODES.has((error as NodeJS.ErrnoException).code ?? "")) return;
     throw new ConfigPublicationError("unconfirmed", `${configPath} is written, but may not survive a power cut`, { cause: error });

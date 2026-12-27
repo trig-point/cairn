@@ -209,6 +209,26 @@ void test("a record that does not read back as written is an error", async (cont
   await assert.rejects(recordMoveOutcome({ role: "host", number: 2 }, "started", environment, lost), { message: `${recordPath} did not read back as written.` });
 });
 
+void test("a yes and an outcome repeated after an unconfirmed write flush again, and succeed only once the flush does", async (context) => {
+  const { environment, recordPath } = await machine(context);
+  await recordFirstHost("this", environment);
+  let flushes = 0;
+  const failing = { ...nodeConfigWriteOperations, flushFolder: () => { flushes += 1; return Promise.reject(new Error("input/output error")); } };
+  const working = { ...nodeConfigWriteOperations, flushFolder: () => { flushes += 1; return Promise.resolve(); } };
+  for (const [name, write] of [
+    ["yes", (operations: typeof working) => recordOpenMove(MOVE, environment, operations)],
+    ["outcome", (operations: typeof working) => recordMoveOutcome({ role: "host", number: 2 }, "started", environment, operations)],
+  ] as const) {
+    flushes = 0;
+    await assert.rejects(write(failing), { outcome: "unconfirmed" }, name);
+    const written = await readFile(recordPath, "utf8");
+    await assert.rejects(write(failing), { outcome: "unconfirmed" }, `${name} repeated`);
+    await write(working);
+    assert.equal(flushes, 3, name);
+    assert.equal(await readFile(recordPath, "utf8"), written, name);
+  }
+});
+
 void test("a move the record could not be read with is refused before anything is written", async (context) => {
   const { environment, recordPath, save } = await machine(context);
   const before = { version: 1, entries: [entry(1, "this")] };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -137,9 +137,13 @@ void test("only a write that asks for it flushes the folder, after the move, and
   });
 });
 
-void test("the real flush reaches the folder: a folder that is not there makes it fail", { skip: process.platform === "win32" && "Node can't flush a folder on Windows" }, async () => {
+void test("the real flush syncs the folder, and a folder that is not there makes it fail", { skip: process.platform === "win32" && "Node can't flush a folder on Windows" }, async (context) => {
   await withDirectory(async (directory) => {
+    const handle = await open(directory, "r");
+    const sync = context.mock.method(Object.getPrototypeOf(handle) as typeof handle, "sync");
+    await handle.close();
     await nodeConfigWriteOperations.flushFolder!(directory);
+    assert.equal(sync.mock.callCount(), 1);
     await assert.rejects(nodeConfigWriteOperations.flushFolder!(join(directory, "missing")), { code: "ENOENT" });
   });
 });

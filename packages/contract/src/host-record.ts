@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
-import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
+import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
@@ -169,7 +169,11 @@ export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironm
   const last = entries.findLast(({ role }) => role === move.role)?.number ?? 0;
   const running = entries.find(({ outcome }) => outcome === "open" || outcome === "started");
   const recorded = move.number === undefined ? running : entries.find(({ role, number }) => role === move.role && number === move.number);
-  if (recorded !== undefined && isDeepStrictEqual({ ...recorded, ...move }, recorded)) return recorded;
+  if (recorded !== undefined && isDeepStrictEqual({ ...recorded, ...move }, recorded)) {
+    // The earlier write may have ended "unconfirmed".
+    await confirmConfigFileSurvives(recordPath, operations);
+    return recorded;
+  }
   const entry: HostRecordEntry = { number: last + 1, at: new Date().toISOString(), ...move, outcome: "open" };
   if (running !== undefined) throw new Error(`Moving ${running.role} to ${running.machine} (number ${running.number}).`);
   if (entry.number <= last) throw new Error(`The last ${entry.role} entry is number ${last}, so number ${entry.number} can't be added.`);
@@ -187,7 +191,7 @@ export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, 
   const record = await readHostFile(recordPath, recordSchema);
   const entry = record?.entries.find((candidate) => candidate.role === role && candidate.number === number);
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
-  if (entry.outcome === outcome) return;
+  if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
   await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), { flushFolder: true }, operations);
 }
