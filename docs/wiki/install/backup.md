@@ -46,9 +46,11 @@ If you uninstalled first, you used the [uninstaller](day-two.md#uninstall). It k
 
 You need the backup of the corpus folder. On a new machine, leave the old configs and state in the backup, because setup makes new ones.
 
-1. On a new machine, [install the host](../onboarding.md#install-in-order). Setup makes an empty corpus.
+1. On a new machine, [install the host](../onboarding.md#install-in-order). If the whole host is gone, give the new one the
+   old host's node ID and hostnames, and keep the old host off. If the old host ran the gateways, choose the same
+   gateways here and [add their accounts](reference.md#gateway-sign-in) again. Setup makes an empty corpus.
 2. Connect the drive with the backup, or copy the backup to this machine.
-3. Run this with the path of the backed-up corpus folder (the one containing `_global`):
+3. Run this with the path to the backed-up corpus folder (the one containing `_global`):
 
    ```text
    cairn corpus restore "<folder>"
@@ -64,6 +66,12 @@ You need the backup of the corpus folder. On a new machine, leave the old config
    Your backup stays as it is. If the command is interrupted, run it again.
 4. Run `cairn setup`.
 5. Open **Corpus** in the web app and look for a document you know.
+6. If the whole host was gone, the new one doesn't know your other machines yet. On each member, run the install script
+   again with `--join <uplink hostname>` and approve its code in the web app, as in the member steps for
+   [macOS](macos.md#member) or [Windows](windows.md#member).
+
+A member can't change to a host with another node ID or hostname. If the new host has one,
+[uninstall](day-two.md#uninstall) Cairn on the member first, then add it again.
 
 If you put the backup back at the corpus path yourself, run the command with that path. It copies nothing and accepts the folder as it is.
 

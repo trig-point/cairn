@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readdir, readFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 
@@ -9,6 +9,9 @@ export type CorpusTree = Readonly<{ folders: readonly string[]; files: ReadonlyM
 export type CorpusDigests = ReadonlyMap<string, string>;
 
 const PARALLEL_FILES = 16;
+// Only the owner's bits: a backup tool can widen the modes, and Cairn refuses a profile or log others can open.
+const PRIVATE_FOLDER = 0o700;
+const privateMode = (file: CorpusFile): number => file.executable ? 0o700 : 0o600;
 /** Written by the desktop into any folder a person opens, even while the folder is being copied. */
 const DESKTOP_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 
@@ -43,11 +46,10 @@ export async function corpusDocuments(root: string, tree: CorpusTree): Promise<s
 
 /** Copies the tree into the empty folder `target` and returns the digest of what was read from each file. */
 export async function copyCorpusTree(source: string, target: string, tree: CorpusTree): Promise<CorpusDigests> {
-  for (const folder of tree.folders) await mkdir(join(target, folder), { mode: 0o700 });
+  for (const folder of tree.folders) await mkdir(join(target, folder), { mode: PRIVATE_FOLDER });
   return eachFile(tree, async (path, file) => {
     const bytes = await readFile(join(source, path));
-    // Only the owner's bits: a backup tool can widen the modes, and Cairn refuses a profile or log others can open.
-    const handle = await open(join(target, path), "wx", file.executable ? 0o700 : 0o600);
+    const handle = await open(join(target, path), "wx", privateMode(file));
     try {
       await handle.writeFile(bytes);
       await handle.utimes(file.modified, file.modified);
@@ -55,6 +57,12 @@ export async function copyCorpusTree(source: string, target: string, tree: Corpu
     } finally { await handle.close(); }
     return sha256(bytes);
   });
+}
+
+/** Gives every folder and file the modes a copy gets. */
+export async function keepFromOthers(root: string, tree: CorpusTree): Promise<void> {
+  for (const folder of tree.folders) await chmod(join(root, folder), PRIVATE_FOLDER);
+  for (const [path, file] of tree.files) await chmod(join(root, path), privateMode(file));
 }
 
 export function digestCorpusTree(root: string, tree: CorpusTree): Promise<CorpusDigests> {

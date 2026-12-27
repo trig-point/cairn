@@ -13,7 +13,7 @@ import { recordMissingWriteLock } from "./corpus-lock-init.ts";
 import { isOlderCorpusRecord } from "./corpus-older-install.ts";
 import { writeCorpusPending } from "./corpus-pending.ts";
 import { nativeDirectoryProtection } from "./corpus-private-directories.ts";
-import { copyCorpusTree, corpusDocuments, digestCorpusTree, firstChange, firstDifference, readCorpusTree, type CorpusTree } from "./corpus-tree.ts";
+import { copyCorpusTree, corpusDocuments, digestCorpusTree, firstChange, firstDifference, keepFromOthers, readCorpusTree, type CorpusTree } from "./corpus-tree.ts";
 import { installWait } from "./install-progress.ts";
 import { recordInstallWrite } from "./install-receipt-writes.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -33,7 +33,7 @@ const EMPTY_PREFIX = `${STAGING_PREFIX}empty-`;
 export async function putCorpusInPlace(source: string, configured: CorpusPlaces, context: CorpusInitContext): Promise<CorpusInPlace> {
   // Corpus init compares the record with the corpus path after its links are resolved.
   const places = { ...configured, root: resolvedPath(configured.root) };
-  const step = <Result>(label: string, run: () => Promise<Result>) => installWait(context, label, context.progressClock ?? admissionClock, run);
+  const step = <Result>(label: string, run: () => Promise<Result>) => installWait({ ...context, elapsed: true }, label, context.progressClock ?? admissionClock, run);
   const backup = await step("Checking the backup", async () => {
     await refuseUnusableRecords(places);
     return readBackup(source);
@@ -41,7 +41,11 @@ export async function putCorpusInPlace(source: string, configured: CorpusPlaces,
   const { root } = places;
   if (await step("Checking the corpus folder", () => holdsBackup(root, backup))) {
     await clearEarlierTry(dirname(root), backup);
-    await step("Finishing the corpus", () => underWriteLock(context, () => recordCorpus(places, context)));
+    await step("Finishing the corpus", () => underWriteLock(context, async () => {
+      // A backup tool that put the files here can have opened them to others.
+      await keepFromOthers(root, backup.tree);
+      await recordCorpus(places, context);
+    }));
     return { root, files: backup.tree.files.size };
   }
   await mkdir(dirname(root), { recursive: true, mode: 0o700 });
@@ -87,7 +91,8 @@ function parseRecord(text: string, path: string): unknown {
 async function readBackup(source: string): Promise<Backup> {
   const path = await realpath(source).catch((error: unknown) => { throw new Error(`${source} can't be opened.`, { cause: error }); });
   if (!(await lstat(path)).isDirectory()) throw new Error(`${path} is not a folder.`);
-  if (!(await readdir(path)).includes("_global")) throw new Error(`${path} is not a corpus: it has no _global folder.`);
+  const names = await readdir(path, { withFileTypes: true });
+  if (!names.some(entry => entry.name === "_global" && entry.isDirectory())) throw new Error(`${path} is not a corpus: it has no _global folder.`);
   const tree = await readCorpusTree(path);
   if (tree.files.has(SNAPSHOT_MARKER_FILENAME)) throw new Error(`${path} is a member's read-only copy, not a backup of the corpus.`);
   if ((await corpusDocuments(path, tree)).length === 0) throw new Error(`${path} holds no documents.`);

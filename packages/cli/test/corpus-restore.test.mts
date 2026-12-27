@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import filesystem, { appendFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import filesystem, { appendFile, chmod, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -106,6 +106,12 @@ async function texts(folder: string): Promise<Record<string, string>> {
   return Object.fromEntries(found);
 }
 
+async function othersCanOpen(folder: string): Promise<string[]> {
+  const paths = await readdir(folder, { recursive: true });
+  const modes = await Promise.all(paths.map(async path => (await lstat(join(folder, path))).mode & 0o077));
+  return paths.filter((_path, index) => modes[index] !== 0);
+}
+
 async function assertRestored({ paths, environment, output }: Machine): Promise<void> {
   assert.deepEqual(await texts(paths.authoringRoot), DOCUMENTS, output.join("\n"));
   assert.deepEqual((await readdir(dirname(paths.authoringRoot))).filter(name => name.startsWith(".cairn-corpus-")), []);
@@ -120,7 +126,10 @@ const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 void test("a backup becomes the corpus of a machine that has none, and corpus init then takes it over", options, () => withMachine(async machine => {
   const { backup, context, output, paths } = machine;
   const before = await contents(backup);
-  assert.equal(await restore(machine), 0, output.join("\n"));
+  const steps: string[] = [];
+  const progress = { write: (text: string) => { steps.push(text); }, isTerminal: false };
+  assert.equal(await restore({ ...machine, context: { ...context, progress } }), 0, output.join("\n"));
+  assert.ok(steps.includes("cairn: Copying 6 files (0s)\n"), steps.join(""));
   assert.deepEqual(output, [`Corpus ready: ${paths.authoringRoot} (6 files)`, "Next: cairn setup"]);
   await install(machine);
   assert.equal(await runCorpusCommand(["init"], context), 0, output.join("\n"));
@@ -152,12 +161,14 @@ void test("a corpus folder put back by hand is accepted where it stands, and onl
   assert.equal(await runCorpusCommand(["init"], context), 0, output.join("\n"));
   await rename(paths.authoringRoot, join(machine.root, "gone"));
   await cp(backup, paths.authoringRoot, { recursive: true });
+  for (const [path, mode] of [["_knowledge", 0o755], ["_knowledge/identity.jsonl", 0o644]] as const) await chmod(join(paths.authoringRoot, path), mode);
   assert.equal(await runCorpusCommand(["init"], context), 1);
   assert.match(output.at(-1)!, /CORPUS_CHECKOUT_IDENTITY_CHANGED/u);
   const corpus = await contents(paths.authoringRoot);
   assert.equal(await restore(machine, paths.authoringRoot), 0, output.join("\n"));
   await assertRestored(machine);
   assert.deepEqual(await contents(paths.authoringRoot), corpus);
+  if (process.platform !== "win32") assert.deepEqual(await othersCanOpen(paths.authoringRoot), []);
   assert.equal(await inspectCorpusInitialization(context), true);
 }));
 
@@ -182,6 +193,10 @@ const REFUSALS: readonly Readonly<{ name: string; prepare: (machine: Machine) =>
   }, says: /already holds documents/u },
   { name: "the folder is missing", prepare: ({ root }) => Promise.resolve(join(root, "nowhere")), says: /nowhere can't be opened\./u },
   { name: "the folder is not a corpus", prepare: ({ backup }) => Promise.resolve(dirname(backup)), says: /is not a corpus: it has no _global folder\./u },
+  { name: "a file is named _global", prepare: async ({ root }) => {
+    await put(join(root, "files", "_global"), "A file.\n");
+    return join(root, "files");
+  }, says: /is not a corpus: it has no _global folder\./u },
   { name: "the backup holds only the template", prepare: async ({ root }) => {
     for (const file of createBootstrapTemplate().files) await put(join(root, "empty", file.path), file.text);
     return join(root, "empty");
