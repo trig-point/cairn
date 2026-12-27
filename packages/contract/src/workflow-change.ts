@@ -44,7 +44,7 @@ export function workflowChangeProblem(change: WorkflowChange): string | undefine
     if ((kind === "deleted") !== (text === undefined)) return `${path}: only a file that is not deleted has text`;
     if (text === undefined) continue;
     // A lone surrogate is the one thing a decoded string can hold that UTF-8 cannot.
-    if (!text.isWellFormed()) return `${path}: the text is not UTF-8`;
+    if (/\p{Surrogate}/u.test(text)) return `${path}: the text is not UTF-8`;
     bytes += new TextEncoder().encode(text).length;
   }
   return bytes > WORKFLOW_CHANGE_MAX_TEXT_BYTES ? `The files can hold at most ${WORKFLOW_CHANGE_MAX_TEXT_BYTES / 1024} KiB of text together` : undefined;

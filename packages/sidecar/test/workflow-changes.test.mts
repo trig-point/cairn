@@ -41,7 +41,7 @@ async function fixture(context: TestContext) {
   const feed = new FeedConsumer([hostFeed], { heartbeatSilenceMs: timeout });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("owner"), rawAgent("other")]));
-  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => undefined });
+  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null });
   const failures: unknown[] = [];
   const open = () => workflowChangeDisposition({ path: join(directory, storeFile), hosted: true, feed, identities,
     onError: error => { failures.push(error); } });
