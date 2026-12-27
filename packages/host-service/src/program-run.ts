@@ -1,6 +1,6 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { readProgramRun, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
@@ -42,6 +42,8 @@ async function readStartedRun(run: string, steps: readonly ProgramStep[], enviro
 /** Goes on with the open run from its journal. A journal that can't be read or saved throws, so nothing happens unrecorded. */
 export async function continueProgramRun({ run, steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
   let journal = await readStartedRun(run, steps, environment);
+  // The write before the break may have ended "unconfirmed".
+  await confirmConfigFileSurvives(resolveProgramRunPath(run, environment), operations);
   if (journal.end !== null) return journal.end;
 
   async function save(change: Partial<ProgramRun>): Promise<void> {

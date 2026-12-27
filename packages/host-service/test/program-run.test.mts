@@ -127,6 +127,8 @@ for (const { name, fault, end, reason } of cases) {
       const saved = await journal(environment);
       assert.equal(saved.end, result, at);
       if (cut === NEVER) assert.equal(saved.reason, reason ?? null);
+      // Once the journal says why the run turned back, it must not end moved.
+      if (moved) assert.equal(saved.reason, null, at);
       return fleet.points;
     };
     const points = await runWithCut(NEVER);
@@ -182,6 +184,18 @@ void test("a step past the point of no return whose effect is gone at the next s
   assert.partialDeepStrictEqual(await journal(environment), { direction: "forward", end: null });
   assert.equal((await journal(environment)).steps[1]?.reason, "the machine is down");
   machine.canStart = true;
+  assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "completed");
+});
+
+void test("no step runs on a journal that a power cut could take away, not even at the next start", async (context) => {
+  const environment = await home(context);
+  await openProgramRun({ run: RUN, id: "host-2", steps: ["copy"] }, environment);
+  let copies = 0;
+  const steps: ProgramStep[] = [{ name: "copy", isDone: () => Promise.resolve(copies > 0), run: () => { copies += 1; return Promise.resolve(); }, undo: () => assert.fail("went back") }];
+  const failing = { ...nodeConfigWriteOperations, flushFolder: () => Promise.reject(new Error("input/output error")) };
+  await assert.rejects(continueProgramRun({ run: RUN, steps, environment, operations: failing }), { outcome: "unconfirmed" });
+  await assert.rejects(continueProgramRun({ run: RUN, steps, environment, operations: failing }), { outcome: "unconfirmed" });
+  assert.equal(copies, 0);
   assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "completed");
 });
 
