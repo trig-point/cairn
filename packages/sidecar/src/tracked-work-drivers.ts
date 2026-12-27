@@ -1,3 +1,4 @@
+import type { ListedProject } from "./tracked-work-store.ts";
 import type { RefreshResult, StoredSnapshot, TrackedState } from "@cairn/contract/tracked-work";
 
 /** What a read spent at its source: requests sent and summed points, null when any request got no reply or a reply did not report them. */
