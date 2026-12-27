@@ -128,9 +128,9 @@ function useMoveYes() {
     if (state.sending) return;
     const attempt = state.attempt + 1;
     setState({ sending: true, attempt: state.attempt });
-    // A read that started before the yes must not put the lever back afterwards.
-    await queryClient.cancelQueries({ queryKey: moveKeys.view() });
     const { view, ...outcome } = await giveMoveYes(digest);
+    // A read that began before the yes was saved must not put the lever back.
+    await queryClient.cancelQueries({ queryKey: moveKeys.view() });
     if (view === undefined) await queryClient.invalidateQueries({ queryKey: moveKeys.view() });
     else queryClient.setQueryData(moveKeys.view(), view);
     setState({ sending: false, attempt, ...outcome });

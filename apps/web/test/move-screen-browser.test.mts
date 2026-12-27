@@ -139,6 +139,26 @@ void test("a changed plan is said and asked again, and only the plan on the scre
   assert.deepEqual(host.digests, ["first", "third"]);
 });
 
+void test("an answer from before the yes doesn't bring the lever back", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, lever } = await open(context, ready);
+  await lever.waitFor();
+  const [asked, saved, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  await page.route(`**${MOVE_YES_API_PATH}`, async (route) => { await saved.promise; await route.fulfill({ json: given }); });
+  await page.route(`**${MOVE_VIEW_API_PATH}`, async (route) => { asked.resolve(); await answered.promise; await route.fulfill({ json: ready }); }, { times: 1 });
+  await drag(page, 400);
+  await page.clock.runFor(5_000);
+  await asked.promise;
+  const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
+  const readEnded = Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
+  saved.resolve();
+  await page.getByText("Yes given").waitFor();
+  answered.resolve();
+  await readEnded;
+  // Two frames, so an answer that arrived has been drawn.
+  await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+  assert.equal(await lever.count(), 0);
+});
+
 void test("the page stays through the switch and finds the new machine by itself", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const steps = [{ label: "Last copy", state: "done", detail: "38 MB" }, { label: "Switch", state: "now" }, { label: "Check", state: "waiting" }] as const;
   const { page, host } = await open(context, { ...given, progress: { steps: [...steps], end: null } });
