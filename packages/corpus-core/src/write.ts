@@ -153,6 +153,17 @@ function validateDocument(cleanRel: string, content: string, allowSecrets: boole
 	return kind?.id;
 }
 
+const REVIEW_MARK_KEYS = ["reviewed", "reviewed_at", "reviewed_by", "human_reviewed", "approved", "approved_at", "approved_by"];
+const isReviewMarkKey = (key: string): boolean => REVIEW_MARK_KEYS.includes(key.toLowerCase().replaceAll("-", "_"));
+
+/** Whether a person had marked this text, which a direct update takes away. */
+export function hasReviewMark(content: string): boolean {
+	const header = parseFrontmatterYaml(content);
+	if (header === null || !isMap(header.contents)) return false;
+	return header.contents.items.some((pair) => isScalar(pair.key) && typeof pair.key.value === "string" &&
+		(isReviewMarkKey(pair.key.value) || (pair.key.value === "trust" && header.get("trust") === "trusted")));
+}
+
 /** A `null` status removes the key. */
 function directContent(content: string, status: string | null | undefined): string {
 	const header = parseFrontmatterYaml(content);
@@ -161,8 +172,7 @@ function directContent(content: string, status: string | null | undefined): stri
 	}
 	for (const pair of [...header.contents.items]) {
 		if (!isScalar(pair.key) || typeof pair.key.value !== "string") continue;
-		const key = pair.key.value.toLowerCase().replaceAll("-", "_");
-		if (["reviewed", "reviewed_at", "reviewed_by", "human_reviewed", "approved", "approved_at", "approved_by"].includes(key)) {
+		if (isReviewMarkKey(pair.key.value)) {
 			header.delete(pair.key.value);
 		}
 	}
@@ -238,8 +248,12 @@ function prepareDirectContent(cleanRel: string, stamped: string, {status, existi
 	try {
 		assertPromotionCandidateClean(scanForSecrets, ready, cleanRel, false);
 	} catch (error) {
-		throw new WriteError(error instanceof PromoteSecretDetectedError ? "SECRET_DETECTED" : "SECRET_SCAN_FAILED",
-			"The publication secret check refused the document");
+		if (!(error instanceof PromoteSecretDetectedError)) {
+			throw new WriteError("SECRET_SCAN_FAILED", "The publication secret check refused the document");
+		}
+		throw new WriteError("SECRET_DETECTED", existingDocument
+			? "This document contains secret-like text, so it can't be updated directly."
+			: "The publication secret check refused the document");
 	}
 	validateDocument(cleanRel, ready, false, existingDocument);
 	return ready;

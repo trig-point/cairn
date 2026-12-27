@@ -56,7 +56,7 @@ import {publishToLive} from "./stage-live.ts";
 import {assertFileVersion, bindStagedLocation, rawDigest, stagedWriteConflict, withCheckedStagedWrite} from "./staged-write.ts";
 import {topicWarningForStage} from "./topic-warning.ts";
 import {mintProposedTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
-import {SERVER_VERSION, CONVENTION_VERSION, directAdmission, documentWriteTurn, validateStatus, validateTopicSlugs} from "./write.ts";
+import {SERVER_VERSION, CONVENTION_VERSION, directAdmission, documentWriteTurn, validateStatus, validateTopicSlugs, hasReviewMark} from "./write.ts";
 import {isLiveUpdate} from "./write-forwarding.ts";
 
 const STAGING_CONTROL_KEYS = new Set([
@@ -487,7 +487,7 @@ async function directUpdate(req: UpdateRequest, {cleanRel, admission, topics}: D
 				});
 			},
 			place: async (ready, warnings) => {
-				const wipe = req.allowWipe ? null : detectWipe(stripGateRecords(live), ready);
+				const wipe = req.allowWipe ? null : detectWipe(stripGateRecords(live), stripGateRecords(ready));
 				if (wipe !== null) {
 					throw new WriteError("WOULD_DELETE_BODY",
 						`This update would shrink ${cleanRel} from ${wipe.liveBytes} to ${wipe.nextBytes} characters. ` +
@@ -496,6 +496,7 @@ async function directUpdate(req: UpdateRequest, {cleanRel, admission, topics}: D
 				if (!await stagedCopyWasAbsent(root, cleanRel)) {
 					warnings.push(`A copy still waits at _inbox/${cleanRel}. It was made from an older text, so promoting it will be refused as out of date.`);
 				}
+				if (hasReviewMark(live)) warnings.push("The document is no longer marked as reviewed.");
 				return publishToLive(cleanRel, ready, root, {
 					admission, overwrite: true,
 					beforeReplace: () => assertLiveUnchanged(join(root, ...cleanRel.split("/")), baseSha256),

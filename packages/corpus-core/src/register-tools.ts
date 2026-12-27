@@ -411,7 +411,7 @@ registerTool(
 				"a LIVE-tree path (no prefix) is published directly or reviewed first; the reply reports which happened. " +
 				"Published directly: the live file changes at once, replace and replace_section need expected_sha256 " +
 				"(the sha256 aidb_get gives), an update that removes more than half of a longer document needs allow_wipe, " +
-				"secrets are always refused, and a write that mints a topic is still reviewed. " +
+				"a document that contains secret-like text can't be updated directly, and a write that mints a topic is still reviewed. " +
 				"Reviewed: this does NOT change the live file: it stages the complete proposed revision into " +
 			"_inbox/, where the user reviews a diff vs the live doc and promotes it (which " +
 			"overwrites the live file) or discards it. A live handoff (a *-handoff.md under handoffs/) is the " +
@@ -716,7 +716,7 @@ registerTool(
 			"The formatted HTML reply starts with AIDB HTML 1 and a JSON header, then the visible text and source " +
 			"at the stated UTF-8 byte lengths, followed by the read-root footer. Typed HTML replies place " +
 			"the exact source in structuredContent.content and the header and visible text in the text block. " +
-			"HTML is supported outside dedicated Markdown folders. The formatted reply for a Markdown document gives " +
+			"HTML is supported outside dedicated Markdown folders. The reply for a Markdown document, formatted or typed, gives " +
 			"its `sha256`, which aidb_update takes as expected_sha256; a redacted document gets none. Read-only.",
 		inputSchema: {
 			relative_path: z.string().describe("AIDB-relative path to an existing .md or lowercase .html document. No _inbox/ prefix."),
@@ -731,8 +731,8 @@ registerTool(
 		const result = await serveRead(deps.resolveReadRoot, async (corpus) => {
 			const doc = await getDoc({relativePath: relative_path, includeStatus: include_typed ? undefined : include_status, typed: include_typed, corpus});
 			if (include_typed) {
-				const {path, content, provenance, redactions, html} = doc;
-				const typed = typedCorpusDocumentSchema.safeParse({path, content, provenance, redactions});
+				const {path, content, provenance, redactions, html, sha256} = doc;
+				const typed = typedCorpusDocumentSchema.safeParse({path, content, provenance, redactions, ...(sha256 === undefined ? {} : {sha256})});
 				if (html !== undefined && !typed.success) throw new ReadError("HTML_TOO_LARGE", "HTML reply exceeds the structured read limit");
 				if (!typed.success) throw new ReadError("IO_ERROR", "Document exceeds the structured read limits");
 				const reply = html === undefined ? {content: [{type: "text" as const, text: "Document read"}]}

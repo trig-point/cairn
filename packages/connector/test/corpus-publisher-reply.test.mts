@@ -426,11 +426,11 @@ void test("a direct update reads as written only when its audit line records tha
   const audit = {tool: "aidb_update", requested: path, resolved: `/corpus/${path}`, sha256, outcome: "published",
     publicationMode: "direct", bytesWritten: 42};
   const parse = (entry: unknown) => interpretPublisherReply("update", {isError: false,
-    text: `A copy still waits at _inbox/${path}.\n\nUpdated live at ${path} (42 bytes). sha256=${sha256}. base_sha256=${baseSha256}.`,
+    text: `A copy still waits at _inbox/${path}.\nThe document is no longer marked as reviewed.\n\nUpdated live at ${path} (42 bytes). sha256=${sha256}. base_sha256=${baseSha256}.`,
     stderr: `[cairn-mcp audit] ${JSON.stringify(entry)}`});
   assert.deepEqual(parse(audit), {outcome: "written", written: {kind: "update", stagedRelativePath: path, promotesTo: path,
     bytesWritten: 42, contentSha256: sha256, writeResult: null, handoffResult: null,
-    updateResult: {baseSha256, inPlace: true, topicWarning: `A copy still waits at _inbox/${path}.`}}});
+    updateResult: {baseSha256, inPlace: true, topicWarning: `A copy still waits at _inbox/${path}.\nThe document is no longer marked as reviewed.`}}});
   for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}, {...audit, sha256: baseSha256}]) {
     assert.equal(parse(wrong).outcome, "unreadable");
   }

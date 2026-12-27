@@ -252,11 +252,11 @@ describe("write tools and the host's forwarder", () => {
 		expect(getResponseText(result).startsWith(opening)).toBe(true);
 	});
 
-	it("a sha256 read through a member is accepted by the host's update", async () => {
+	it.each([["formatted", false], ["typed", true]])("accepts a sha256 from a %s read through a member in the host's update", async (_name, typed) => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
 		await authorizeRoot(aidbRoot);
 		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
-		const root = realpathSync(aidbRoot);
+		const root = realpathSync.native(aidbRoot);
 		const path = "_global/personal/cairn/notes.md";
 		mkdirSync(join(root, "_global/personal/cairn"), {recursive: true});
 		writeFileSync(join(root, path), "---\ntitle: Notes\n---\n# Notes\n\nold\n");
@@ -273,8 +273,10 @@ describe("write tools and the host's forwarder", () => {
 		const member = await connectTo({forwardRead: async (tool, args) =>
 			({outcome: "forward", result: await host.callTool({name: tool, arguments: {...args}}) as never})});
 
-		const read = getResponseText(await member.callTool({name: "aidb_get", arguments: {relative_path: path}}));
-		const expected = /^sha256: ([0-9a-f]{64})$/mu.exec(read)?.[1];
+		const read = await member.callTool({name: "aidb_get", arguments: {relative_path: path, include_typed: typed}});
+		const expected = typed ? (read.structuredContent as {sha256?: string} | undefined)?.sha256
+			: /^sha256: ([0-9a-f]{64})$/mu.exec(getResponseText(read))?.[1];
+		expect(expected).toBeDefined();
 		const updated = await host.callTool({name: "aidb_update", arguments: {relative_path: path, mode: "replace", content: "# Notes\n\nnew\n", expected_sha256: expected}});
 
 		expect(getResponseText(updated)).toContain(`Updated live at ${path}`);
