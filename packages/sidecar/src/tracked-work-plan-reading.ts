@@ -145,7 +145,9 @@ export function ticketNaming(entries: readonly TicketEntry[], connectionId: stri
     if (answer.ticket !== null) return { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } };
     return hasTeam(connectionId, key.slice(0, key.lastIndexOf("-"))) ? { kind: "no-ticket" } : { kind: "not-known" };
   };
-  return { named, memberKeyOf: (issueRef) => keys.get(refKey(issueRef)),
+  // The list of a project given up is never read again, so a counted read's key goes before it.
+  const newest = newestReads(entries);
+  return { named, memberKeyOf: (issueRef) => newest.get(refKey(issueRef))?.member.identifier ?? keys.get(refKey(issueRef)),
     isNameOf: (issueRef, name) => names.get(refKey(issueRef))?.has(name.toUpperCase()) === true, namesOf: (issueRef, also = []) => [...new Set([...names.get(refKey(issueRef)) ?? [], ...also.map((name) => name.toUpperCase())])] };
 }
 

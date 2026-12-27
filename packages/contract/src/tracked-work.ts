@@ -273,9 +273,9 @@ const mergedSnapshot = zod.object({ repositoryRef: externalRefSchema, state: zod
 /** The merge agreement: state, repository and delivered revision. The page's `merge` object is exactly this. */
 export const mergeSnapshotSchema = zod.discriminatedUnion("state", [unmergedSnapshot, mergedSnapshot]);
 
-/** The keel read failure for a change whose tasks.md is not on the default branch yet; it is waiting, not broken. */
 /** The plan's ref does not exist, which says nothing about the file. */
 export const KEEL_REF_NOT_FOUND = "keel-ref-not-found";
+/** The keel read failure for a change whose tasks.md is not on the default branch yet; it is waiting, not broken. */
 export const KEEL_NOT_FOUND = "keel-not-found";
 
 /** A PR read as anything but open is never read again under the same scope, so the read is final. */

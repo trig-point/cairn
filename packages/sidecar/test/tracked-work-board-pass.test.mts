@@ -23,7 +23,7 @@ function board(context: TestContext, members: Members = { "CAI-1": "started" }, 
   const itemOf = (ref = PROJECT) => run.store.listItems().find(({ projectRef }) => projectRef.externalId === ref.externalId)!.itemId;
   const list = (...refs: readonly (typeof PROJECT)[]) => assert.equal(run.store.changeBoardSetting({ projects: refs.map(itemOf), limit: 9 }, DIRECTOR).kind, "saved");
   const fleet = () => run.fleet ?? assert.fail("no lanes");
-  const restart = () => { state.passes = new BoardPasses({ hasTeam: () => true, store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
+  const restart = () => { state.passes = new BoardPasses({ hasTeam: (_, prefix) => prefix !== "GONE", store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
   const pass = async (count = 1, minutes = 1) => {
     for (let index = 0; index < count; index++) {
       run.now += minutes * MINUTE;
@@ -274,8 +274,10 @@ void test("a ticket keeps its entry while any listed project may still have it",
 
 void test("a finished ticket with nothing left ends although another ticket of the plan stays unread, and not while a listed project may have it", async (context) => {
   const members: Members = { "CAI-1": "started", "CAI-2": "started", "CAI-4": "started" };
-  const it = board(context, members, ["CAI-9"]);
-  const own = () => { it.run.poll(); for (const key of ["CAI-1", "CAI-2", "CAI-4"]) if (members[key] === "completed") it.run.merged(key, Number(key.at(-1)), "merged"); else it.run.links(key); };
+  // CAI-9 is never read, so only a ticket that the plan holds is judged.
+  const planned = () => [...Object.keys(members).filter((key) => members[key] !== "completed"), "CAI-9"];
+  const it = board(context, members, planned());
+  const own = () => { it.run.poll(PROJECT, members, planned()); for (const key of ["CAI-1", "CAI-2", "CAI-4"]) if (members[key] === "completed") it.run.merged(key, Number(key.at(-1)), "merged"); else it.run.links(key); };
   it.second({ "CAI-2": "started" }, []);
   it.list(PROJECT, OTHER);
   it.reads = () => { own(); it.second({ "CAI-2": "started" }, []); };
@@ -287,7 +289,7 @@ void test("a finished ticket with nothing left ends although another ticket of t
   it.reads = () => { own(); it.run.fail(OTHER, { role: "membership" }); };
   await it.pass(2);
   assert.deepEqual(it.entries().slice(0, 4), [UNREAD, `${FIRST}7 cleared`, SECOND, LEFT], "the one that left may be in the other project now");
-  it.reads = () => { own(); it.run.poll(PROJECT, members, []); it.run.fail(OTHER, { role: "membership" }); };
+  it.reads = () => { own(); it.run.fail(OTHER, { role: "membership" }); };
   await it.pass(2);
   assert.equal(it.entries()[3], LEFT, "also when its own project was read whole");
 });
@@ -515,6 +517,45 @@ void test("an order that could not be judged is stored as that, and a project wi
   it.plan.tasks = [];
   await it.pass(2);
   assert.deepEqual(it.orders(), ["1 not-judged", "3 CAI-1 CAI-2 CAI-3"]);
+});
+
+void test("a plan name nobody can resolve starts nothing that no plan holds, until Linear names it or the name goes", async (context) => {
+  const answered = (it: Board, ticket: object | null, failure: object | null) =>
+    it.run.store.saveOutsideTickets("linear", new Map([["GONE-1", { answer: failure === null ? { readAt: new Date(it.run.now).toISOString(), ticket } : null, failure }]]) as never);
+  const unknown: Readonly<Record<string, (it: Board) => void>> = {
+    "never asked": () => {},
+    "answered with a failure": (it) => answered(it, null, { at: new Date(it.run.now).toISOString(), reason: "source-error" }),
+    "not found under a prefix no team has": (it) => answered(it, null, null),
+  };
+  const held = { issueId: "id-CAI-1", key: "CAI-1", url: `${LINEAR}/cai/issue/CAI-1`, statusName: "unstarted", category: "unstarted", blockedBy: [], descriptionWait: null };
+  for (const place of ["own", "another project's"] as const) for (const [name, answer] of Object.entries(unknown)) for (const [label, step] of [["mechanical", "start-build"], ["judgment", "approach-check"]] as const) {
+    await context.test(`${place} plan, ${name}, ${label}`, async (inner) => {
+      const it = board(inner, { "CAI-1": "unstarted" }, []);
+      it.run.classes = [label];
+      it.run.check = null as never;
+      const plan = { names: ["GONE-1"], answer: () => answer(it) };
+      const holding = place === "own" ? PROJECT : OTHER;
+      if (holding === OTHER) it.second({}, []);
+      it.reads = () => {
+        it.run.poll();
+        if (holding === OTHER) it.run.poll(OTHER, {}, []);
+        it.run.commit(holding, { role: "keel", ...KEEL_SOURCE }, { snapshot: { sections: [{ section: 1, title: "Build" }], tasks: plan.names.map((ticket) =>
+          ({ task: "1.1", section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn: [], complexity: "standard", waitsFor: "a release" })) } });
+        it.run.links("CAI-1");
+        it.run.reviews();
+        plan.answer();
+      };
+      const said = () => it.entries().filter((entry) => entry.startsWith("CAI-1 ")).map((entry) => entry.split(" ")[1]);
+      await it.pass(7);
+      assert.deepEqual(said(), ["plan-not-read"]);
+      plan.answer = () => answered(it, held, null);
+      await it.pass(7);
+      assert.deepEqual(said(), ["plan-not-read", "waits-for-event"]);
+      plan.names = [];
+      await it.pass(7);
+      assert.deepEqual(said(), ["plan-not-read", "waits-for-event", step]);
+    });
+  }
 });
 
 void test("an error in the order is reported and costs the project no answer", async (context) => {

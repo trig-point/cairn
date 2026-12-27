@@ -253,7 +253,8 @@ const latestHolders = (placed: PlacedTickets, newest: ReadonlyMap<string, Newest
 
 /** The one rule for a task's state, "ready" included: the page shows it and the refresher reads by it. */
 export function planTaskStates(snapshot: ResolvedPlan, present: readonly PresentMember[] | null, placed: PlacedTickets, answered: Categories, unread = NO_ANSWERS.unread) {
-  const elsewhere = [...[...placed.tracked.values()].map(({ member: { identifier, category } }) => ({ identifier, category })),
+  // By the key the holder was placed under, which another project's newer read may have changed.
+  const elsewhere = [...[...placed.tracked].map(([identifier, { member: { category } }]) => ({ identifier, category })),
     ...[...placed.outside].flatMap((identifier) => { const category = answered.get(identifier); return category === undefined ? [] : [{ identifier, category }]; })];
   const listed = new Set((present ?? []).map(({ identifier }) => identifier.toUpperCase()));
   // The planner matches by key. A name without one issue keeps its name for the outside answers, but must match no member.
@@ -320,7 +321,7 @@ export function readyTickets(items: readonly KeelItem[], answersOf: (connectionI
     const confirmed = confirmedMembers(evidence);
     const present = confirmed === null ? null : asNewestRead(confirmed, newest);
     const resolved = resolverOf(item)(snapshot, present);
-    const placed = placeTickets(resolved, present, ticketsOf(item));
+    const placed = latestHolders(placeTickets(resolved, present, ticketsOf(item)), newest);
     const answers = answersOf(connectionId);
     const { planned } = planTaskStates(resolved, present, placed, answers);
     const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));

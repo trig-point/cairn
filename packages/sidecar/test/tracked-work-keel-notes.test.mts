@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { ExternalRef, KeelNote, Observation, ScopeFor, StoredSnapshot, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { ExternalRef, KeelNote, Observation, ScopeFor, StoredSnapshot, TrackedItem, WorkflowCategory } from "@cairn/contract/tracked-work";
 import { checkKeel, KEEL_BEHIND_MEMBERSHIP_MS, type KeelCheckInput } from "../src/tracked-work-keel-notes.ts";
+import { planResolver } from "../src/tracked-work-plan-reading.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 
 const T0 = Date.parse("2026-12-11T10:00:00.000Z");
@@ -33,8 +34,15 @@ function task(number: string, ticket: string | null, options: Partial<Pick<Task,
 
 const keelRead = (tasks: readonly Task[], readAt?: string) => observed({ role: "keel", ...KEEL_SOURCE }, { sections: [{ section: 1, title: "Build" }], tasks: [...tasks] }, readAt);
 const membershipRead = (members: readonly Present[], readAt?: string) => observed({ role: "membership" }, { members: [...members] }, readAt);
-const check = (tasks: readonly Task[], members: readonly Present[], overrides: Partial<KeelCheckInput> = {}) =>
-  checkKeel({ keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS, blockerState: ({ identifier, category }) => ({ open: category !== "completed" && category !== "canceled", identifier }), ...overrides });
+const ITEM = { itemId: "item-1", projectRef: { connectionId: "linear", externalId: "project-1" }, abandonment: null } as TrackedItem;
+const check = (tasks: readonly Task[], members: readonly Present[], overrides: Partial<KeelCheckInput> = {}) => {
+  const input = { keel: keelRead(tasks), membership: membershipRead(members), now: T0, staleAfterMs: STALE_AFTER_MS,
+    blockerState: ({ identifier, category }: Parameters<KeelCheckInput["blockerState"]>[0]) => ({ open: category !== "completed" && category !== "canceled", identifier }), ...overrides };
+  // The projects that hold the sample's other tickets are among the lists the plan is resolved from.
+  const holders = [...overrides.resolved?.values() ?? []].map(({ member: held }, index) => ({
+    item: { ...ITEM, itemId: `item-${index + 2}` }, evidence: { membership: [membershipRead([held])] } }));
+  return checkKeel({ resolve: planResolver([{ item: ITEM, evidence: { membership: [input.membership] } }, ...holders])(ITEM), ...input });
+};
 const ref = (identifier: string) => ({ connectionId: "linear", externalId: `id-${identifier}` });
 
 /** A keel and project that agree on tickets, states and edges; each test breaks one thing. */

@@ -229,13 +229,16 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     return { value: { category, classLabels, blockedBy: open, descriptionWait: descriptionWaitOf(descriptionWait) }, readAt };
   }
 
-  function plansOf({ ref, issueRef }: Ticket): BoardInput["plan"] {
+  function plansOf({ ref, issueRef, found }: Ticket): BoardInput["plan"] {
     // A plan's failed read puts only the tickets it names, or may name, in doubt.
     if (plan.doubt !== null && (plan.names === null || plan.names(issueRef))) return { doubt: plan.doubt };
     const holding = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
     // An unread plan hides a hold when it named the ticket before; one that was never read may name a ticket without a plan.
     const hidden = otherPlans.find(({ doubt, names }) => doubt !== null && (names === null ? holding.length === 0 : names(issueRef)));
     if (hidden !== undefined) return { doubt: hidden.doubt! };
+    // A name nobody can resolve may be this ticket's, and no plan that was read holds it.
+    const isToDo = found === undefined || isOpen(found.member.category);
+    if (isToDo && holding.length === 0 && naming.mayBeNamed) return { doubt: "ticket-not-read" };
     const [readAt = plan.readAt] = holding.map((read) => read.readAt).sort();
     return { value: holding.length === 0 && plan.none ? null : holding.map(({ tasks }) => tasks.get(ref)!), readAt };
   }

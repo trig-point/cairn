@@ -188,12 +188,12 @@ void test("another project's unread plan holds a ticket only when it named the t
   const deleted = (run: Run) => run.commit(OTHER, { role: "project" }, { outcome: "absent" });
   const rows: Readonly<Record<string, readonly [held: boolean, change: (run: Run) => void]>> = {
     "it named the ticket and failed since": [true, (run) => { plan(run, "CAI-1"); failed(run); }],
-    "it did not name the ticket and failed since": [false, (run) => { plan(run, "CAI-9"); failed(run); }],
+    "it did not name the ticket and failed since": [false, (run) => { plan(run, "CAI-2"); failed(run); }],
     "it was never read": [true, (run) => project(run, { keelSource: KEEL_SOURCE })],
     "its link cannot be read": [true, (run) => project(run, { keelLinkUnreadable: true })],
     "its project was never read": [true, () => {}],
     "it named the ticket and its project was deleted": [true, (run) => { plan(run, "CAI-1"); deleted(run); }],
-    "it did not name the ticket and its project was deleted": [false, (run) => { plan(run, "CAI-9"); deleted(run); }],
+    "it did not name the ticket and its project was deleted": [false, (run) => { plan(run, "CAI-2"); deleted(run); }],
     "its project had no plan and was deleted": [false, (run) => { project(run); deleted(run); }],
   };
   for (const [name, [held, change]] of Object.entries(rows)) await context.test(name, (inner) => {

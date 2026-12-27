@@ -16,7 +16,8 @@ import { parseDescriptionWait } from "../src/tracked-work-readiness.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import type { OutsideEntry } from "../src/tracked-work-outside-tickets.ts";
-import { readyOrderOf } from "../src/tracked-work-page.ts";
+import { refKey } from "../src/tracked-work-state.ts";
+import { readyOrderOf, readyTickets } from "../src/tracked-work-page.ts";
 import { ticketNaming } from "../src/tracked-work-plan-reading.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
@@ -777,6 +778,16 @@ void test("a ticket name is an issue by a present key, then an earlier one, then
   assert.equal(said("GONE-1"), "not-known", "no team has the prefix, so it may be a renamed team's key");
   assert.deepEqual(["cai-1", "OLD-2", "CAI-2", "OLD-1", "PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"].map(said),
     ["id-CAI-1", "id-CAI-2", "id-CAI-2", "not-known", "uuid-9", "no-ticket", "not-known", "not-known", "uuid-9", "not-known"]);
+  // A ticket's key is the newest counted read's, also when a project given up is listed after it.
+  const dropped = run.register("dropped", false);
+  run.later(1);
+  run.membership("board", { "CAI-1": "unstarted" }, { "CAI-1": "WEB-1" });
+  run.later(1);
+  run.membership("dropped", { "CAI-1": "unstarted" });
+  assert.equal(run.store.updateInputs(dropped, run.store.item(dropped)!.version, { abandoned: true }).kind, "updated");
+  const entries = run.store.listItems().map((tracked) => ({ item: tracked, evidence: loadItemEvidence(run.store, tracked) }))
+    .sort((left, right) => Number(left.item.abandonment !== null) - Number(right.item.abandonment !== null));
+  assert.equal(ticketNaming(entries, "linear", new Map(), { now: run.state.now, staleAfterMs: STALE_MS, hasTeam: () => true }).memberKeyOf(issue("CAI-1")), "WEB-1");
 });
 
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
@@ -1050,6 +1061,35 @@ void test("a neighbour's plan that writes a ticket's old key keeps it out of thi
   run.later(5);
   run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" }, { "CAI-2": "WEB-4" });
   assert.deepEqual(pageDetail(run, run.itemId).keelNotes.notInKeel, []);
+});
+
+void test("a third project's plan finds a ticket that two projects list under different keys", async (context) => {
+  for (const [name, order, givenUp] of [["the old list first", ["older", "newer"], false], ["the new list first", ["newer", "older"], false], ["the old list given up", ["newer", "older"], true]] as const) await context.test(name, (inner) => {
+    const run = host(inner);
+    const ids = new Map(order.map((project) => [project, run.register(project, false)]));
+    const itemId = run.register("board");
+    run.membership("older", { "CAI-2": "unstarted" });
+    run.later(1);
+    run.membership("newer", { "CAI-2": "started" }, { "CAI-2": "WEB-2" });
+    if (givenUp) assert.equal(run.store.updateInputs(ids.get("older")!, run.store.item(ids.get("older")!)!.version, { abandoned: true }).kind, "updated");
+    run.membership("board", {});
+    run.keel("board", [{ ticket: "CAI-2" }]);
+    assert.deepEqual(pageDetail(run, itemId).keel?.tasks.map(({ state }) => state), ["in-flight"]);
+  });
+});
+
+void test("a ticket finished only in the newer of two other lists frees the task that waits for it", (context) => {
+  const run = host(context);
+  run.register("older", false);
+  run.register("newer", false);
+  run.register("board");
+  run.membership("older", { "CAI-1": "unstarted" });
+  run.later(1);
+  run.membership("newer", { "CAI-1": "completed" });
+  run.membership("board", { "CAI-2": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2", dependsOn: ["1.1"] }]);
+  const items = run.store.listItems().map((item) => ({ item, evidence: loadItemEvidence(run.store, item) }));
+  assert.deepEqual([...readyTickets(items)], [refKey(issue("CAI-2"))]);
 });
 
 void test("a lane that began under a ticket's old key counts on it without a row", (context) => {
