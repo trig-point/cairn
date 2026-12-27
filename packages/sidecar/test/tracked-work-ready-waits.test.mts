@@ -551,6 +551,23 @@ void test("a blocker that another project lists without a row, also read as an o
   assert.deepEqual(run.answer(itemId), { waits: [["id-CAI-1", at(run.state.now)]], cannotTell: [], switchedOff: [] });
 });
 
+void test("one pass over several projects parses a plan again only after a new read of it landed", (context) => {
+  const run = host(context);
+  const names = ["board", "other", "third"];
+  for (const name of names) {
+    run.register(name);
+    run.membership(name, {});
+    run.keel(name, []);
+  }
+  const list = run.store.listObservations.bind(run.store);
+  let parsed = 0;
+  run.store.listObservations = ((role, subject) => { parsed += role === "keel" ? 1 : 0; return list(role, subject); });
+  const passParses = () => { parsed = 0; run.pass(); return parsed; };
+  assert.deepEqual([passParses(), passParses()], [3, 0]);
+  run.keel("other", []);
+  assert.equal(passParses(), 1);
+});
+
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
   const run = host(context);
   // Each keeps its own index, so neither can lend the other a fresh one.

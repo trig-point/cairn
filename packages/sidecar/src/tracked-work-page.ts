@@ -245,7 +245,7 @@ export function plannedTickets(items: readonly KeelItem[]): Readonly<{ named: Re
  * What a project's plan names, from its last accepted read, also after a failed read or a broken link. `snapshot` is null
  * when it names nothing; `unread` is the failure, or "unread", of a plan that may name tickets and was never read.
  */
-export function planNames(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "keel">): Readonly<{ snapshot: StoredSnapshot<"keel"> | null; unread: string | null }> {
+export function planNames(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "keel">): Readonly<{ snapshot: StoredSnapshot<"keel"> | null; unread: string | null; ofProject?: true }> {
   const project = newestConfirmed(evidence.project);
   const keel = keelObservation(item, evidence);
   const none = { snapshot: null, unread: null };
@@ -253,12 +253,15 @@ export function planNames(item: TrackedItem, evidence: Pick<ItemEvidence, "proje
     const broken = project === null || keelLinkUnreadable(item, project);
     // A deleted project names no plan any more, so its last one is looked up.
     const accepted = broken || project.outcome !== "read" ? newestConfirmed(evidence.keel ?? [])?.snapshot ?? null : null;
-    return accepted === null && broken ? { snapshot: null, unread: "unread" } : { snapshot: accepted, unread: null };
+    if (accepted !== null || !broken) return { snapshot: accepted, unread: null };
+    if (project !== null) return { snapshot: null, unread: "keel-link-unreadable" };
+    const latest = evidence.project[0]?.latest;
+    return latest?.outcome === "failed" ? { snapshot: null, unread: latest.failure ?? "read-error", ofProject: true } : { snapshot: null, unread: "unread" };
   }
   if (!("latest" in keel)) return { snapshot: null, unread: "unread" };
   if (keel.confirmed?.outcome === "read") return { snapshot: keel.confirmed.snapshot, unread: null };
-  const failure = keel.latest.outcome === "failed" ? keel.latest.failure : null;
-  return failure === KEEL_NOT_FOUND ? none : { snapshot: null, unread: failure ?? "unread" };
+  const failure = keel.latest.outcome === "failed" ? keel.latest.failure ?? "read-error" : "unread";
+  return failure === KEEL_NOT_FOUND ? none : { snapshot: null, unread: failure };
 }
 
 type KeelTaskState = PageKeel["tasks"][number]["state"];
@@ -901,13 +904,13 @@ function nextStepOf({ item, evidence, attention }: Derived, input: PageInput, se
 function unreadPlansElsewhere(own: TrackedItem, items: readonly KeelItem[]): NonNullable<ProjectDetail["failedReads"]> {
   return items.flatMap(({ item, evidence }) => {
     if (item.itemId === own.itemId || item.abandonment !== null || item.projectRef.connectionId !== own.projectRef.connectionId) return [];
-    const { unread } = planNames(item, evidence);
-    // Only a failed read of a known plan has something to name.
+    const { unread, ofProject } = planNames(item, evidence);
+    // Only a read that has not happened yet, right after adding, goes unnamed.
     if (unread === null || unread === "unread") return [];
     const project = newestConfirmed(evidence.project);
     const name = project?.outcome === "read" ? project.snapshot.name : item.words;
     const plan = keelSourceOf(item, project)?.changeId;
-    return [{ read: "keel" as const, subject: (plan === undefined ? name : `${name}: ${plan}`).slice(0, 200), failure: unread }];
+    return [{ read: ofProject ? "project" as const : "keel" as const, subject: (plan === undefined ? name : `${name}: ${plan}`).slice(0, 200), failure: unread }];
   });
 }
 

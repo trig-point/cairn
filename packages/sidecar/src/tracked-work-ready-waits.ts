@@ -280,6 +280,7 @@ export class ReadyWaits {
   readonly #now: () => number;
   readonly #startedAt: number;
   #board: (Board & Readonly<{ stamp: number }>) | undefined;
+  readonly #plans = new Map<string, Readonly<{ stamp: number; rows: NonNullable<Evidence["keel"]> }>>();
   #lanes: string | undefined;
 
   constructor(options: ReadyWaitsOptions) {
@@ -339,7 +340,8 @@ export class ReadyWaits {
     outsideOf?: (connectionId: string) => OutsideEntries): ReadyWaitsInput {
     const { store } = this.#options;
     const outsideEntries = (outsideOf ?? ((connectionId: string) => store.outsideTickets(connectionId)))(item.projectRef.connectionId);
-    const readsOf = loaded ?? ((wanted: TrackedItem) => evidenceOf(store, wanted));
+    const readsOf = loaded ?? ((wanted: TrackedItem) => ({
+      project: store.listObservations("project", wanted.projectRef), membership: store.listObservations("membership", wanted.projectRef), keel: this.#planOf(wanted) }));
     const now = this.#now();
     const board = this.#boardNow(readsOf);
     const rows = store.readyWaits(item.itemId);
@@ -354,10 +356,21 @@ export class ReadyWaits {
       return current;
     };
     const items = board.items.map(({ item: tracked, evidence }) => ({ item: tracked, evidence: { ...evidence,
-      keel: loaded === undefined ? store.listObservations("keel", tracked.projectRef) : loaded(tracked).keel ?? [] } }));
+      keel: loaded === undefined ? this.#planOf(tracked) : loaded(tracked).keel ?? [] } }));
     const { plan, readiness, outside = [] } = readinessOf(item, readsOf(item), rows, { ...board, items }, outsideEntries, { now, staleAfterMs, holderIsCurrent });
     return { rows, plan, readiness, fleet, ...ticketNames(board, outside), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
       now, startedAt: this.#startedAt };
+  }
+
+  /** A project's plan reads, parsed again only after one of them was stored. */
+  #planOf({ projectRef }: TrackedItem): NonNullable<Evidence["keel"]> {
+    const { store } = this.#options;
+    const stamp = store.keelStamp(projectRef);
+    const known = this.#plans.get(refKey(projectRef));
+    if (known?.stamp === stamp) return known.rows;
+    const rows = store.listObservations("keel", projectRef);
+    this.#plans.set(refKey(projectRef), { stamp, rows });
+    return rows;
   }
 
   /** Who holds each ticket across the projects, rebuilt only after a project or membership read landed. */
@@ -369,12 +382,6 @@ export class ReadyWaits {
     return this.#board = { stamp, ...boardOf(items) };
   }
 }
-
-const evidenceOf = (store: TrackedWorkStore, { projectRef }: TrackedItem) => ({
-  project: store.listObservations("project", projectRef),
-  membership: store.listObservations("membership", projectRef),
-  keel: store.listObservations("keel", projectRef),
-});
 
 const sameRow = (next: ReadyWaitRow, row: ReadyWaitRow | undefined): boolean =>
   row !== undefined && next.since === row.since && next.planKey === row.planKey && JSON.stringify(next.cover) === JSON.stringify(row.cover);

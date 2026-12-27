@@ -276,6 +276,7 @@ export class TrackedWorkStore {
   #observationRead: Map<EvidenceRole, ObservationRows> | undefined;
   #membershipGeneration = 0;
   #outsideGeneration = 0;
+  readonly #keelGenerations = new Map<string, number>();
 
   private constructor(database: TrackedWorkDatabase, options: TrackedWorkStoreOptions) {
     this.#database = database;
@@ -490,7 +491,9 @@ export class TrackedWorkStore {
     if (item === undefined) return false;
     const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
     for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel]) {
-      if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes > 0 && role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
+      if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes === 0) continue;
+      if (role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
+      else this.#keelGenerations.set(refKey(item.projectRef), this.keelStamp(item.projectRef) + 1);
     }
     this.#database.prepare("DELETE FROM mirrors WHERE item_id = ?").run(itemId);
     this.#database.prepare("DELETE FROM keel_notices WHERE item_id = ?").run(itemId);
@@ -506,6 +509,11 @@ export class TrackedWorkStore {
    */
   public membershipStamp(): number {
     return this.#membershipGeneration;
+  }
+
+  /** Changes whenever one project's plan reads are written or dropped, so a plan is parsed once for each read. */
+  public keelStamp(project: ExternalRef): number {
+    return this.#keelGenerations.get(refKey(project)) ?? 0;
   }
 
   /** Changes whenever outside tickets are written or dropped, so a cache built from them knows to rebuild. */
@@ -832,6 +840,7 @@ export class TrackedWorkStore {
         if (snapshot !== null) Object.assign(row, timeColumns("good_", times), { good_snapshot: snapshot });
         if (ticket.role === "project" || ticket.role === "membership") this.#membershipGeneration += 1;
       }
+      if (ticket.role === "keel") this.#keelGenerations.set(refKey(ticket.subject), this.keelStamp(ticket.subject) + 1);
       this.#database.prepare(UPSERT_OBSERVATION).run(...OBSERVATION_COLUMNS.map((column) => row[column]));
       if (canonicalProjectId === undefined || ticket.itemId === undefined) return { kind: "accepted" };
       const filled = this.#database.prepare("UPDATE tracked_items SET canonical_project_id = ? WHERE item_id = ? AND canonical_project_id IS NULL")
