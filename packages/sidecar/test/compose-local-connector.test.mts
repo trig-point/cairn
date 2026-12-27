@@ -2023,8 +2023,10 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         assert.partialDeepStrictEqual(JSON.parse(await readFile(rosterPath, "utf8")), {
           agents: { [launch.name]: { parentName, parentNode: leaderNode } },
         });
+        const fleetLines = mode !== "remote" ? "" : `\nMachines: this agent runs on ${LOCAL_NODE_ID}. The others: ${REMOTE_NODE_ID}, ${sourceNode}. What you find here is true for ${LOCAL_NODE_ID} only.`
+          + "\nA count, audit, search or change about agents, settings, skills, rules, memories or installed programs covers every machine, or your report's first lines name the machines left out.";
         assert.equal(daemon.requestsFor("agent.prompt").at(-1)?.params?.text,
-          `${launch.firstPrompt}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
+          `${launch.firstPrompt}${fleetLines}\nDONE report parent ${JSON.stringify({ name: parentName, machine: leaderNode })}`);
       }
     });
   });

@@ -1651,6 +1651,9 @@ async function composeStartedSidecar(
     senders: senderIdentity,
     canarySpawnRoot: config.connector?.paths.spawnRoot,
     readSpawnProfile,
+    fleet: () => admissionGate.availability() === "unavailable" ? undefined
+      : [...new Set([hostNodeId, ...machineRegistry.admittedGenerations().keys()])].map(nodeId => ({
+        nodeId, name: machineNameFor(nodeId) ?? nodeId, connected: nodeId === hostNodeId || uplink?.hasControlLeg(nodeId) === true })),
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
   });
