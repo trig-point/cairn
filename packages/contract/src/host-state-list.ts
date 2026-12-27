@@ -118,6 +118,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("It names what other programs hold.", { state: ["mcp-registration.json"], launcher: ["git-credential-helpers.json", "bootstrap-installs.json", "install-receipt.jsonl"] }),
   ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
+  ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
   ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
   ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
   ...leftAlone("Review runs go on during an update.", { state: ["review-runs"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
