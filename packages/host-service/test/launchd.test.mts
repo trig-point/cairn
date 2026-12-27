@@ -74,11 +74,51 @@ function jobBehind(path: string): string {
   return program !== undefined && dirname(program).endsWith("/current") ? readFileSync(join(dirname(program), "service.plist"), "utf8") : text;
 }
 
+/** What `launchctl print` gave for a running connector on macOS 26.6.2; only the values in angle brackets are the fake's. */
+const MACOS_PRINT = `<target> = {
+	active count = 1
+	path = <path>
+	type = LaunchDaemon
+	state = running
+
+	program = <program>
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		PATH => <PATH>
+	}
+
+	domain = system
+	username = <username>
+	group = staff
+
+	minimum runtime = 10
+	exit timeout = 5
+	runs = <runs>
+	pid = <pid>
+	immediate reason = inefficient
+	last exit code = 1
+
+	resource coalition = {
+		ID = 1110
+		type = resource
+		state = active
+		active count = 1
+		name = cairn.connector
+	}
+
+	spawn type = daemon (3)
+}
+`;
+
 function scopedJobReading(target: string, job: FakeJob): string {
-  const environment = job.pathVariable === undefined ? "" : `\tenvironment = {\n\t\tPATH => ${job.pathVariable}\n\t}\n`;
-  const username = job.username === undefined ? "" : `\tusername = ${job.username}\n`;
-  const process = job.pid === undefined ? "\tstate = spawn scheduled\n" : `\tstate = running\n\tpid = ${job.pid}\n`;
-  return `${target} = {\n\tpath = ${job.path}\n${process}\tprogram = ${job.program}\n${username}\truns = ${job.runs}\n${environment}}\n`;
+  const values = new Map(Object.entries({ target, path: job.path, program: job.program, PATH: job.pathVariable, username: job.username, runs: job.runs, pid: job.pid }));
+  return MACOS_PRINT.replace("state = running", job.pid === undefined ? "state = spawn scheduled" : "state = running").split("\n")
+    .filter(line => ![...values].some(([key, value]) => value === undefined && line.includes(`<${key}>`)))
+    .map(line => line.replace(/<(\w+)>/u, (_match, key: string) => String(values.get(key)))).join("\n");
 }
 
 function fakeLaunchdPrint(target: string | undefined, loaded: Set<string>, jobs: Map<string, FakeJob> | undefined, missingGui: ToolRun | undefined): ToolRun {
@@ -517,7 +557,7 @@ void test("a waiting Herdr daemon is started again without a password", { skip: 
   let waits = 5;
   const waiting = createLaunchdServiceManager({ ...options, async runTool(program, args, signal, input) {
     const result = await options.runTool(program, args, signal, input);
-    return waits === 0 ? result : { ...result, stdout: result.stdout.replace(/state = running\n\tpid = \d+/u, "state = spawn scheduled") };
+    return waits === 0 ? result : { ...result, stdout: result.stdout.replace("state = running", "state = spawn scheduled").replace(/\tpid = \d+\n/u, "") };
   }, pauseBetweenChecks: () => { waits -= 1; return options.pauseBetweenChecks(); } });
   assert.equal(await waiting.preflight?.(herdr.target, definitions), undefined);
   assert.equal((await waiting.start(herdr.target, definitions)).outcome, "started");
