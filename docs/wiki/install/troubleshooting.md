@@ -331,7 +331,11 @@ model gateway: no move can start: laptop knows mini for gateways (number 5); thi
 ```
 
 `laptop` followed a newer move than this host has in `host-record.json`. This usually means the host was
-restored from an old copy. The host refuses to move the gateways until you tell it which machine runs them:
+restored from an old copy. The host refuses to move the gateways until you tell it which machine runs them.
+
+A move that has already begun can stop for the same reason. Then `cairn role-move status` names the machine that runs the
+gateways and points here, and `cairn role-move end` refuses. Take the number from its `Reason` line in step 4; step 5 then
+clears the stopped move away.
 
 1. Find out which machine runs the gateways now. In this example it is `mini`.
 2. If this host has gateways of its own and step 1 names another machine, run `cairn model-gateway stop` on the host.

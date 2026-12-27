@@ -180,7 +180,8 @@ void test("role-move end clears away a move that a person or a newer move closed
     { name: "went back by hand", entries: [{ ...own, outcome: "went-back" }], steps: [step("open", "finished"), waits], says: LEFT_BACK, isAhead: true },
     { name: "done by hand", entries: [{ ...own, outcome: "done" }], steps: [step("open", "finished"), step("started", "finished"), step("done", "waiting")], says: LEFT_DONE },
     { name: "no entry, and the old side may be stopped", entries: [], steps: [step("open", "finished"), step("copy", "begun")],
-      says: LEFT_BACK.map((line) => line.replaceAll(/\b(?:new|old)\b(?! says)/gu, (one) => `the ${one} machine`).replace("on old says", "on the old machine says").replace("old still", "the old machine still")) },
+      says: ["If host-record.json on the old machine still says open, change it to went-back. Check that the new machine doesn't run, then start the old machine if it isn't running.",
+        "The record on the new machine may still say open. It can't start then. The next move corrects that."] },
     { name: "a machine was away before anything opened", entries: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", { reason: "Waiting for old: old not reached" })], says: [] },
     { name: "a newer entry", entries: [{ ...own, outcome: "went-back" }, newer], steps: [step("open", "finished"), waits], says: [] },
   ] as ReadonlyArray<{ name: string; entries: HostRecordEntry[]; direction?: "back"; steps: ProgramRun["steps"]; says: readonly string[]; isAhead?: true }>) {

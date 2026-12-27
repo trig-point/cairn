@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
 import { nodeConfigWriteOperations } from "../src/config-writer.ts";
-import { hostStandingProblem, readAnnouncedRole, readGatewayWritesPaused, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
+import { hostStandingProblem, readAnnouncedRole, readGatewayWritesPaused, readHostRefusal, readHostStanding, readMoveRefusal, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, saveRecordCopy, writeHostFault, type HostRecordEntry } from "../src/host-record.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
 const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> = {}): HostRecordEntry =>
@@ -311,6 +311,40 @@ void test("an outcome changes only from open to started or went-back and from st
   await assert.rejects(recordMoveOutcome({ role: "host", number: 1 }, "started", environment), { message: "No host entry has number 1." });
   await save(recordPath, { version: 1, entries: [entry(1, "other", { outcome: "open" })] });
   await assert.rejects(recordMoveOutcome({ role: "gateways", number: 1 }, "started", environment), { message: "No gateways entry has number 1." });
+});
+
+void test("a copy takes the host's entries in one write, and one that says anything else is refused as it is", async (context) => {
+  const gateways = (number: number, outcome: HostRecordEntry["outcome"], rest: Partial<HostRecordEntry> = {}) => entry(number, "new", { role: "gateways", previousMachine: "old", outcome, ...rest });
+  const setup = entry(1, "this", { how: "setup" });
+  const host = [setup, gateways(5, "done", { machine: "old", previousMachine: null })];
+  const seven = (outcome: HostRecordEntry["outcome"]) => [...host, gateways(7, outcome)];
+  const rows: ReadonlyArray<Readonly<{ name: string; copy: HostRecordEntry[]; target: HostRecordEntry[]; written?: HostRecordEntry[]; refused?: string }>> = [
+    { name: "an empty copy gets the moved role only", copy: [], target: seven("open"), written: seven("open").slice(1) },
+    { name: "a copy that knows a host gets both roles", copy: [setup], target: seven("open"), written: seven("open") },
+    ...([["open", "went-back"], ["open", "started"], ["open", "done"], ["started", "done"], ["done", "done"]] as const).map(([said, decided]) =>
+      ({ name: `${said} becomes ${decided}`, copy: seven(said), target: seven(decided), written: seven(decided) })),
+    { name: "an old went-back comes with the newer entry", copy: [gateways(6, "open")], target: [...host, gateways(6, "went-back"), gateways(7, "open")], written: [host[1]!, gateways(6, "went-back"), gateways(7, "open")] },
+    { name: "a leftover of the other role is settled too", copy: [setup, entry(2, "new", { outcome: "open" })], target: [setup, entry(2, "new", { outcome: "went-back" }), gateways(7, "open")],
+      written: [setup, entry(2, "new", { outcome: "went-back" }), gateways(7, "open")] },
+    ...([["started", "open"], ["started", "went-back"], ["done", "started"], ["went-back", "started"], ["done", "went-back"]] as const).map(([said, decided]) =>
+      ({ name: `${said} never becomes ${decided}`, copy: seven(said), target: seven(decided), refused: `gateways 7 to new is ${said}` })),
+    ...[{ machine: "third" }, { previousMachine: "third" }, { at: "2027-01-10T18:30:00.000Z" }].map((other) =>
+      ({ name: `the number for another move: ${Object.keys(other).join("")}`, copy: [gateways(7, "open", other)], target: seven("done"), refused: `gateways 7 to ${other.machine ?? "new"} is open` })),
+    // The border of the guide's way: only a higher "done" that isn't this move's own is a person's word.
+    { name: "an unknown entry below a done one", copy: [gateways(4, "done"), gateways(6, "started")], target: [...host, gateways(8, "done"), gateways(7, "open", { number: 9 })], written: [host[1]!, gateways(8, "done"), gateways(9, "open")] },
+    { name: "an unknown entry below this move's own done", copy: [gateways(6, "done")], target: seven("done"), refused: "gateways 6 to new is done" },
+    { name: "an unknown entry below a started one", copy: [gateways(6, "done")], target: [...host, gateways(8, "started"), gateways(7, "open", { number: 9 })], refused: "gateways 6 to new is done" },
+    { name: "an unknown entry above the done one", copy: [gateways(6, "done")], target: seven("open"), refused: "gateways 6 to new is done" },
+    { name: "a done entry of the other role", copy: [gateways(6, "done")], target: [entry(8, "this"), gateways(7, "open")], refused: "gateways 6 to new is done" },
+  ];
+  for (const { name, copy, target, written, refused } of rows) {
+    const { environment, recordPath, save } = await machine(context);
+    if (copy.length > 0) await save(recordPath, { version: 1, entries: copy });
+    const move = { role: "gateways", number: target.at(-1)!.number } as const;
+    if (refused === undefined) await saveRecordCopy(target, move, environment);
+    else await assert.rejects(saveRecordCopy(target, move, environment), { message: `its record says ${refused}, which doesn't fit the host's.` }, name);
+    assert.deepEqual(await entriesIn(recordPath), written ?? copy, name);
+  }
 });
 
 void test("a record that does not read back as written is an error", async (context) => {
