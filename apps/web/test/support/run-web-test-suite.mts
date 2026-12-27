@@ -18,6 +18,7 @@ import {
   writeWebTestServerDiagnostics,
 } from "./shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./smoke-runtime.mts";
+import { endWebTestRunner, tolerateLostReader } from "./web-test-exit.mts";
 import {
   buildStorybook,
   SHARED_STORYBOOK_DIRECTORY_ENV,
@@ -297,6 +298,7 @@ try {
   process.stderr.write(`WEB_TEST_RUNNER_ERROR ${String(error)}\n`);
   runnerExitCode = 1;
 } finally {
+  if (commandProcess !== undefined) tolerateLostReader();
   webTestServerDiagnostics.recording = false;
   if (commandProcess !== undefined && commandProcess.exitCode === null && commandProcess.signalCode === null) {
     commandProcess.kill("SIGTERM");
@@ -324,4 +326,6 @@ try {
   process.exitCode = runnerExitCode;
   process.removeListener("SIGINT", onSigint);
   process.removeListener("SIGTERM", onSigterm);
+  // A failed start-up can leave the Storybook build running, so only a run with a test batch is ended here.
+  if (commandProcess !== undefined) endWebTestRunner(runnerExitCode);
 }
