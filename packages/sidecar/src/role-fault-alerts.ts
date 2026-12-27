@@ -49,7 +49,7 @@ export class RoleFaultAlerts {
       this.options.onError(new Error(`Stopped host ask not posted: ${refusal}`));
       return { taken: false, reason: "not-saved" };
     }
-    // A disk restored to an earlier stop reports that one again, which must not close the ask of the later one.
+    // A disk restored to an earlier stop reports it again, which must not close the later stop's ask.
     if (asks.openRoleFaultAsks().some((ask) => ask.id === id)) this.withdraw((ask) => ask.machine === sender && ask.id !== id);
     return { taken: true, machine: host.nodeId };
   }
