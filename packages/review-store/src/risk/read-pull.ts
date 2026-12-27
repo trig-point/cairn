@@ -83,9 +83,10 @@ function belongsTo(row: unknown, headSha: string): boolean {
 }
 
 /** The pull request's own paged list, which only describes its current head. */
-async function readList(request: GitHubRequest, route: string, headSha: string): Promise<ChangedFile[]> {
+async function readList(request: GitHubRequest, route: string, headSha: string, base: string): Promise<ChangedFile[]> {
   const before = await readPull(request, route);
   need(before.head === headSha, "head");
+  need(before.baseRef === base, "changed");
   need(before.count < PULL_FILES_CAP, "page-limit");
   const files = new Map<string, ChangedFile>();
   for (let page = 1; page <= Math.ceil(before.count / FILES_PER_PAGE); page += 1) {
@@ -100,7 +101,7 @@ async function readList(request: GitHubRequest, route: string, headSha: string):
   }
   const after = await readPull(request, route);
   need(after.head === headSha, "head");
-  need(after.base === before.base && after.count === before.count, "changed");
+  need(after.base === before.base && after.baseRef === base && after.count === before.count, "changed");
   return [...files.values()];
 }
 
@@ -136,11 +137,11 @@ async function readChange(target: PullTarget, request: GitHubRequest, headSha: s
   const comparison = await compare(request, repository, base, headSha);
   if (comparison.inBase) {
     need(route !== undefined && (await readPull(request, route)).head === headSha, "in-base");
-    return { pr, files: await readList(request, route, headSha) };
+    return { pr, files: await readList(request, route, headSha, base) };
   }
   if (comparison.files.length < COMPARE_FILES_CAP) return { pr, files: comparison.files };
   need(route !== undefined, "file-limit");
-  return { pr, files: await readList(request, route, headSha) };
+  return { pr, files: await readList(request, route, headSha, base) };
 }
 
 /** The change's files at exactly `headSha`, or what could not be read. Never a partial list. */

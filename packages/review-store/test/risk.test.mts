@@ -255,6 +255,12 @@ void test("300 files are read from the paged list of the pull request", async ()
   assert.equal(reading.read && reading.files.length, 301);
 });
 
+void test("a paged list against another base than the named one is missing", async () => {
+  const retargeted = { ...metadata(1), base: { sha: other, ref: "release" } };
+  assert.equal(await missing({ ...atCap, [pull]: retargeted, [page(1)]: [file("src/a.ts")] }), "changed");
+  assert.equal(await missing({ [compared]: comparison([], "behind"), [pull]: retargeted, [page(1)]: [file("src/a.ts")] }), "changed");
+});
+
 void test("a list that changes while it is read is missing", async () => {
   let asked = 0;
   const answer = (route: string) => Promise.resolve(route === compared ? comparison(many(300))

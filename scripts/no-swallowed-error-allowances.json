@@ -1825,7 +1825,7 @@
   },
   "packages/review-store/src/query-review.ts": {
     "count": 1,
-    "reason": "prMatch: catch without a binding."
+    "reason": "roundKeyPrNumbers: catch without a binding."
   },
   "packages/review-store/src/review-tools.ts": {
     "count": 1,
