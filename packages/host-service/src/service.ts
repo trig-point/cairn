@@ -89,6 +89,8 @@ export type ServiceResult =
   | Readonly<{ outcome: "started"; name: string; definitionPath: string; alreadyRunning?: true }>
   | Readonly<{ outcome: "refused"; name: string } & ServiceRefusal>
   | Readonly<{ outcome: "failed"; name: string; step: string; message: string; previousJob?: PreviousJobState; recovery?: ServiceRecovery;
+    /** What became of the previous release, in Cairn's own fixed words and never a tool's. */
+    previousRelease?: string;
     /** A restore started the previous definition again; "restored" alone also covers a job that was not running. */
     previousStarted?: true }>;
 
@@ -167,7 +169,11 @@ export type ServiceInspection =
  * an empty operation never reads as success.
  */
 export interface ServiceManager {
-  preflight?(target: ServiceTarget, definitions: readonly ServiceDefinition[]): Promise<string | undefined>;
+  /**
+   * Why the change cannot start. A `replace` that leaves the installed service file as it is, and the `start` of a loaded
+   * job, need no administrator; without an operation the check is for a removal.
+   */
+  preflight?(target: ServiceTarget, definitions: readonly ServiceDefinition[], operation?: "register" | "replace" | "start"): Promise<string | undefined>;
   render(spec: ServiceSpec): Promise<ServiceRendering>;
   inspect(target: ServiceTarget, options?: ServiceInspectionOptions): Promise<ServiceInspection>;
   register(spec: ServiceSpec, apply?: ServiceApplyOptions): Promise<ServiceResult>;

@@ -3,11 +3,14 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { RetryClock } from "@cairn/contract/connect-retry";
 import { openProgramRun, programRunProgress, readProgramRun } from "@cairn/contract/program-run";
 import { localRecordCopy, roleMoveSteps, type MoveReference, type RecordCopy } from "../src/move-record.ts";
 import { continueProgramRun, type ProgramStep } from "../src/program-run.ts";
 
 const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button" } as const;
+/** Holds no timer for a program that a test cuts. */
+const quietClock: RetryClock = { now: () => 0, wait: (_, signal) => new Promise((resolve) => { if (signal.aborted) resolve(); else signal.addEventListener("abort", () => { resolve(); }, { once: true }); }) };
 type Machines = Readonly<{ host: string; old: string; new: string }>;
 
 /** Machines with their real record files, which a test keeps over several moves. */
@@ -49,7 +52,7 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
   const environment = home("program");
   await openProgramRun({ run: "role-move", id: `gateways-${String(entry.number)}`, steps: steps.map(({ name }) => name) }, environment);
   const waitsFor = async () => { const reading = await readProgramRun("role-move", environment); return reading.kind === "run" ? programRunProgress(reading.run) : undefined; };
-  return { log, state, waitsFor, start: () => continueProgramRun({ run: "role-move", steps, environment }) };
+  return { log, state, waitsFor, start: () => continueProgramRun({ run: "role-move", steps, environment, clock: quietClock }) };
 }
 
 void test("a move writes open on host, old and new before anything stops, and started on the host before the new machine", async (context) => {
@@ -121,6 +124,8 @@ void test("the operator can end the wait for an old machine that never comes bac
   assert.equal(await start(), "completed");
   assert.deepEqual(log.slice(-3), ["host: done", "new: done", "forget plan"]);
   assert.equal(await localRecordCopy("old", home("old")).outcome(ENTRY), "open");
+  // The two roles count separately, so the same number of the other role is another move.
+  assert.equal(await localRecordCopy("old", home("old")).outcome({ ...ENTRY, role: "host" }), undefined);
 });
 
 void test("a machine left open by a move that went back takes part in a later one, but only if the host's record says it went back", async (context) => {

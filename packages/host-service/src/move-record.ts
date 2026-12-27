@@ -1,5 +1,5 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { readRecordEntries, recordMoveOutcome, recordOpenMove, type HostRecordEntry, type OpenMove } from "@cairn/contract/host-record";
+import { readMoveOutcome, readRunningMove, recordMoveOutcome, recordOpenMove, type HostRecordEntry, type OpenMove } from "@cairn/contract/host-record";
 import type { ProgramStep } from "./program-run.ts";
 
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
@@ -26,8 +26,8 @@ export function localRecordCopy(machine: string, environment: ConfigEnvironment)
     machine,
     open: async (entry) => { await recordOpenMove(entry, environment); },
     settle: (move, outcome) => recordMoveOutcome(move, outcome, environment),
-    outcome: async ({ role, number }) => (await readRecordEntries(environment)).find((entry) => entry.role === role && entry.number === number)?.outcome,
-    running: async () => (await readRecordEntries(environment)).find(({ outcome }) => outcome === "open" || outcome === "started"),
+    outcome: (move) => readMoveOutcome(move, environment),
+    running: () => readRunningMove(environment),
   };
 }
 

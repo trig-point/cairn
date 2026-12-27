@@ -825,6 +825,8 @@ export const configSchemaForHome = (home?: string) => zod
         // the whole file unreadable. Add it only once every binary on the machine that reads this
         // strict config (connector, sidecar, installer) runs a release that knows the key (CAI-2048).
         agentRoutes: zod.record(zod.string(), zod.record(zod.string(), zod.string())).optional(),
+        // "machine" (also when absent) or "cairn". Any text, so a typing error refuses starts, not the whole file.
+        githubForAgentsWithoutRepository: zod.string().optional(),
         modelGateway: modelGatewaySchema,
         // Beside modelGateway, not inside it: a reinstall can replace that whole block.
         reviewSeatsUsePool: zod.boolean().optional().describe(

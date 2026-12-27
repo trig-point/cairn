@@ -65,6 +65,25 @@ export function readBootstrapUrl(root: string, build: string, onWarning: (messag
   return undefined;
 }
 
+/** The commit count the release was packed with, which orders main's builds; null when the stamp has none for `build`. */
+export function commitCountOf(capabilities: string, build: string): number | null {
+  const stamp = JSON.parse(capabilities) as { build?: unknown; commitCount?: unknown } | null;
+  const count = stamp?.commitCount;
+  return stamp?.build === build && typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : null;
+}
+
+/** This release's own commit count; null for a checkout, or a stamp that cannot be read. */
+export function readCommitCount(root: string, build: string, onWarning: (message: string) => void): number | null {
+  const path = join(root, BUILD_CAPABILITIES_FILE);
+  if (!existsSync(path)) return null;
+  try {
+    return commitCountOf(readFileSync(path, "utf8"), build);
+  } catch (error: unknown) {
+    onWarning(`${path} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
 function releaseBuildFrom(revisionPath: string, onWarning: (message: string) => void): string {
   let text: string;
   try {

@@ -27,8 +27,8 @@ export type YesPort<Plan extends Readonly<{ madeAt: string }>, Yes extends Reado
   readShown(): Promise<ShownPlan<Plan> | undefined>;
   saveShown(shown: ShownPlan<Plan>): Promise<void>;
   readYes(): Promise<Yes | undefined>;
-  removeYes(): Promise<void>;
-  removeShown(): Promise<void>;
+  removeYes(): Promise<unknown>;
+  removeShown(): Promise<unknown>;
 }>;
 
 export type YesClock = Readonly<{ now(): number; wait(milliseconds: number): Promise<void> }>;
