@@ -44,6 +44,28 @@ export function isPromptDeliveryAgentKind(kind: string | undefined): kind is Pro
   return kind === "claude" || kind === "codex" || kind === "gemini";
 }
 
+/** Strips CR/LF to LF and drops ESC, DEL, and other C0/C1 control bytes except LF and TAB. */
+export function stripControlsForPaste(text: string): string {
+  const normalized = text.replace(/\r\n?/gu, "\n");
+  let cleaned = "";
+  for (const character of normalized) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f))) {
+      cleaned += character;
+    }
+  }
+  return cleaned;
+}
+
+export function wrapBracketedPaste(text: string): string {
+  return `\u001b[200~${stripControlsForPaste(text)}\u001b[201~`;
+}
+
+export function codexPasteMarkerText(text: string): string {
+  const safe = stripControlsForPaste(text);
+  return `[Pasted Content ${String([...safe].length)} chars]`;
+}
+
 export function resolvePromptDelivery(
   kind: string | undefined,
   way: PromptDeliveryWay,

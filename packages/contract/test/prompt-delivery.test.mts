@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PROMPT_DELIVERY_MODES,
+  codexPasteMarkerText,
   resolvePromptDelivery,
+  stripControlsForPaste,
+  wrapBracketedPaste,
   type PromptDeliveryAgentKind,
   type PromptDeliveryWay,
 } from "../src/fleet/prompt-delivery.ts";
-import { parseSidecarFrame, serializeFrame, type ConnectorActionRequestFrame } from "../src/fleet.ts";
-import { sessionPromptSchema } from "../src/index.ts";
+import { parseSidecarFrame, parseConnectorFrame, serializeFrame, type ConnectorActionRequestFrame } from "../src/fleet.ts";
+import { inputLineRows, sessionPromptSchema, errorSchema } from "../src/index.ts";
 
 function promptActionFrame(payload: Readonly<Record<string, unknown>>): string {
   return serializeFrame({
@@ -99,4 +102,41 @@ void test("session.prompt and agent.prompt accept optional delivery now or queue
   assert.equal(queuedAction.type === "connector.action.request" && queuedAction.action === "agent.prompt" ? queuedAction.payload.delivery : "wrong", "queue");
 
   assert.throws(() => parseSidecarFrame(promptActionFrame({ paneId: "w1:p1", text: "hello", delivery: "later" })));
+});
+
+void test("wrapBracketedPaste strips unsafe controls, normalizes newlines, and computes Codex paste marker length", () => {
+  const dirty = "/slashLead\r\nline2\tcol2\r!bang\u001b[201~spoof\u0007\u009b201~end";
+  const cleaned = "/slashLead\nline2\tcol2\n!bang[201~spoof201~end";
+  assert.equal(stripControlsForPaste(dirty), cleaned);
+  assert.equal(wrapBracketedPaste(dirty), `\u001b[200~${cleaned}\u001b[201~`);
+
+  const fiveThousand = `${"a".repeat(4980)}\nEND5K`;
+  assert.equal(codexPasteMarkerText(fiveThousand), "[Pasted Content 4986 chars]");
+});
+
+void test("inputLineRows and wire schemas preserve clearable false for non-Claude refusals", () => {
+  assert.deepEqual(inputLineRows(["first line"]), { rows: ["first line"] });
+  assert.deepEqual(inputLineRows(["first line"], false), { rows: ["first line"], clearable: false });
+
+  const reply = parseConnectorFrame(serializeFrame({
+    type: "connector.action.reply",
+    requestId: "draft-1",
+    action: "agent.prompt",
+    outcome: "refused",
+    reason: { code: "prompt-draft-present", inputLine: { rows: ["line 1"], clearable: false } },
+  }));
+  assert.equal(reply.type, "connector.action.reply");
+  if (reply.type === "connector.action.reply" && reply.outcome === "refused"
+    && reply.reason.code === "prompt-draft-present" && "inputLine" in reply.reason) {
+    assert.deepEqual(reply.reason.inputLine, { rows: ["line 1"], clearable: false });
+  }
+
+  const parsedError = errorSchema.parse({
+    type: "error",
+    requestId: "err-1",
+    code: "operator-session-required",
+    message: "Prompt not typed: Input line has text",
+    inputLine: { rows: ["line 1"], clearable: false },
+  });
+  assert.deepEqual(parsedError.inputLine, { rows: ["line 1"], clearable: false });
 });

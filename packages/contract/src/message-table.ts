@@ -247,6 +247,7 @@ const askDeliveryFields = {
     kind: "object", optional: true,
     // The conversation that refused: Clear line is offered only while the pane still holds it.
     fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+      clearable: { kind: "literal", value: false, optional: true },
       sessionId: { ...nonEmptyStringField, optional: true }, occurrenceId: { ...nonEmptyStringField, optional: true } },
   },
 } as const;
@@ -2584,7 +2585,8 @@ export const wireMessageTable = {
       // The rows in the input line of a refused message.
       inputLine: {
         kind: "object", optional: true,
-        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+          clearable: { kind: "literal", value: false, optional: true } },
       },
       operationId: corpusOperationIdField,
       code: {
@@ -3398,7 +3400,8 @@ export const wireMessageTable = {
       // Answers a clearLine request: the rows that stand in the input line now.
       inputLine: {
         kind: "object", optional: true,
-        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+          clearable: { kind: "literal", value: false, optional: true } },
       },
     },
     variants: [

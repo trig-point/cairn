@@ -3310,7 +3310,13 @@ function parseClearLine(value: unknown): NonNullable<KeysInputActionPayload["cle
 
 function parseInputLine(value: unknown): InputLineRows {
   const record = asRecord(value, "Uplink pane.keys inputLine");
-  return record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) };
+  if (record.clearable !== undefined && record.clearable !== false) {
+    throw new UplinkWireError("Uplink inputLine clearable may only be false");
+  }
+  return {
+    ...(record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) }),
+    ...(record.clearable === false ? { clearable: false } : {}),
+  };
 }
 
 function parseDirectoryListPayload(value: unknown): DirectoryListActionPayload {

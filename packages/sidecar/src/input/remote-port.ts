@@ -221,7 +221,7 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
           ...(verify ? { verifySubmission: true as const } : {}),
           ...(options?.delivery === undefined ? {} : { delivery: options.delivery }),
-          ...this.#inputLineCheck(nodeId, admission),
+          ...this.#inputLineCheck(nodeId, admission, options?.delivery !== undefined),
         },
         admission,
         onLateAccepted,
@@ -249,9 +249,11 @@ export class RemoteInputPort implements DaemonInputPort {
     return this.#clearLineFor(nodeId);
   }
 
-  /** Only the operator's own messages, and only to a machine whose Clear line can then empty the box. */
-  #inputLineCheck(nodeId: string, admission: InputAdmissionValidator): { inputLineCheck?: true } {
-    return admission.inputAdmission.origin === "operator" && this.#clearLineFor(nodeId) ? { inputLineCheck: true } : {};
+  /** Claude checks when Clear line is offered; delivery prompts also check Codex and Gemini lines. */
+  #inputLineCheck(nodeId: string, admission: InputAdmissionValidator, hasDelivery = false): { inputLineCheck?: true } {
+    return admission.inputAdmission.origin === "operator" && (hasDelivery || this.#clearLineFor(nodeId))
+      ? { inputLineCheck: true }
+      : {};
   }
 
   async #submitSessionCommand(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,

@@ -554,7 +554,7 @@ function gatewayKeyOptions(options: FleetConnectorOptions): Pick<ActionExecutorO
 
 function transcriptOptions(
   options: FleetConnectorOptions,
-): Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes"> {
+): Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes" | "geminiHome"> {
   return {
     transcripts: {
       registry: new TranscriptReaderRegistry(options.transcript?.readers),
@@ -567,6 +567,7 @@ function transcriptOptions(
       }
       return link.socket.bufferedBytes();
     },
+    ...(options.transcript?.geminiHome === undefined ? {} : { geminiHome: options.transcript.geminiHome }),
   };
 }
 

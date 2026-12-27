@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  promptStandsInLine,
   readAgentInputLine,
   readIdleEmptyComposer,
   readInputLine,
@@ -292,4 +293,30 @@ void test("readAgentInputLine reads Codex and Gemini boxes without treating dim 
   assert.deepEqual(readAgentInputLine("codex", codexTyped), { state: "text", rows: ["half a codex draft"] });
   assert.deepEqual(readAgentInputLine("gemini", geminiEmpty), { state: "empty" });
   assert.deepEqual(readAgentInputLine("agy", geminiTyped), { state: "text", rows: ["half a gemini draft"] });
+});
+
+void test("readAgentInputLine handles real captured Codex and Gemini screens, unruled Codex, and paste markers", () => {
+  const unruledIdle = readFileSync(new URL("../../sidecar/test/fixtures/prompt/codex-windows-idle-ansi.txt", import.meta.url), "utf8");
+  const unruledTyped = unruledIdle.replace("\u001b[2mAsk Codex to do anything\u001b[0m", "unruled draft line");
+
+  assert.deepEqual(readAgentInputLine("codex", screen("codex-0.179.0-empty-ansi")), { state: "empty" });
+  assert.deepEqual(readAgentInputLine("codex", screen("codex-0.179.0-twoline-ansi")), {
+    state: "text",
+    rows: ["first line draft", "second line draft"],
+  });
+  assert.deepEqual(readAgentInputLine("codex", unruledIdle), { state: "empty" });
+  assert.deepEqual(readAgentInputLine("codex", unruledTyped), { state: "text", rows: ["unruled draft line"] });
+  assert.deepEqual(readAgentInputLine("agy", screen("agy-1.6.4-empty-ansi")), { state: "empty" });
+  assert.deepEqual(readAgentInputLine("gemini", screen("agy-1.6.4-twoline-ansi")), {
+    state: "text",
+    rows: ["first line draft", "second line draft"],
+  });
+
+  const fiveK = `${"a".repeat(4980)}\nEND5K`;
+  assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), true);
+  assert.equal(promptStandsInLine("codex", screen("codex-0.179.0-twoline-ansi"), "first line draft\nsecond line draft"), true);
+  assert.equal(promptStandsInLine("codex", screen("codex-0.179.0-empty-ansi"), fiveK), false);
+  assert.equal(promptStandsInLine("gemini", screen("agy-1.6.4-twoline-ansi"), "first line draft\nsecond line draft"), true);
+  assert.equal(promptStandsInLine("gemini", screen("agy-1.6.4-empty-ansi"), "first line draft"), false);
+  assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0[Pasted text #2 +2 lines]", RULE].join("\n"), "one\ntwo\nthree"), true);
 });

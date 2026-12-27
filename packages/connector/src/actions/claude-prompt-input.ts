@@ -1,4 +1,11 @@
-import { ATTACHMENT_LINE_PREFIX, dimSuggestionGlyph, styledCharacters } from "@cairn/contract";
+import {
+  ATTACHMENT_LINE_PREFIX,
+  codexPasteMarkerText,
+  dimSuggestionGlyph,
+  stripControlsForPaste,
+  styledCharacters,
+  type PromptDeliveryAgentKind,
+} from "@cairn/contract";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
 export type ClaudeImagePrompt = Readonly<{
@@ -42,6 +49,7 @@ const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
+const ANY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -176,7 +184,7 @@ export function readInputLine(screen: string): InputLineReading {
 
 /**
  * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
- * Returns unclear for other kinds or screens without the expected rule-framed prompt box.
+ * Supports both ruled and unruled Codex boxes.
  */
 export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {
   if (kind === "claude") return readInputLine(screen);
@@ -187,27 +195,87 @@ export function readAgentInputLine(kind: string | undefined, screen: string): In
   const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
   const bottomRuleIndex = lines.findLastIndex((line) => RULE_PATTERN.test(line));
   const topRuleIndex = lines.slice(0, Math.max(0, bottomRuleIndex)).findLastIndex((line) => RULE_PATTERN.test(line));
-  if (bottomRuleIndex === -1 || topRuleIndex === -1 || bottomRuleIndex <= topRuleIndex + 1) return { state: "unclear" };
-  const contentLines = lines.slice(topRuleIndex + 1, bottomRuleIndex);
+  if (bottomRuleIndex !== -1 && topRuleIndex !== -1 && bottomRuleIndex > topRuleIndex + 1) {
+    return readMarkerBoxContent(lines, styled, topRuleIndex + 1, bottomRuleIndex, marker);
+  }
+  if (kind !== "codex") return { state: "unclear" };
+  const unruled = unruledCodexBounds(lines);
+  return unruled === undefined ? { state: "unclear" } : readMarkerBoxContent(lines, styled, unruled.startIndex, unruled.endIndex, marker);
+}
+
+function unruledCodexBounds(lines: readonly string[]): Readonly<{ startIndex: number; endIndex: number }> | undefined {
+  let end = lines.length;
+  while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
+  const footer = lines[end - 1]?.trim() ?? "";
+  const hint = /^(?:← for agents · )?\?\s+for shortcuts(?:\s|$)/u.test(footer);
+  if (!hint && !/\bContext\s+\d+%\s+used\b/u.test(footer)) return undefined;
+  const statusIndex = hint ? end - 2 : end - 1;
+  if (statusIndex < 2 || !/^ {2,}[^\s›❯>]/u.test(lines[statusIndex] ?? "")) return undefined;
+  const markerIndex = lines.slice(0, statusIndex).findLastIndex((line) => /^ ?›(?:[\u00a0 ]|$)/u.test(line));
+  if (markerIndex < 1 || lines[markerIndex - 1]?.trim() !== "") return undefined;
+  const continuation = lines.slice(markerIndex + 1, statusIndex);
+  if (continuation.some((line) => line.trim() !== "" && (!line.startsWith(CONTINUATION_INDENT) || /^\s*(?:[›❯>]|Select\b)/iu.test(line)))) {
+    return undefined;
+  }
+  let endIndex = statusIndex;
+  while (endIndex > markerIndex + 1 && lines[endIndex - 1]!.trim() === "") endIndex -= 1;
+  return { startIndex: markerIndex, endIndex };
+}
+
+function readMarkerBoxContent(
+  lines: readonly string[],
+  styled: readonly (ReturnType<typeof styledCharacters>)[],
+  startIndex: number,
+  endIndex: number,
+  marker: string,
+): InputLineReading {
+  const contentLines = lines.slice(startIndex, endIndex);
   const firstLine = contentLines[0] ?? "";
-  if (!firstLine.startsWith(marker)) return { state: "unclear" };
-  const typed = contentLines.some((_, offset) => styled[topRuleIndex + 1 + offset]!
+  const markerOffset = firstLine.startsWith(marker) ? 0 : firstLine.startsWith(` ${marker}`) ? 1 : -1;
+  if (markerOffset === -1) return { state: "unclear" };
+  const afterMarker = firstLine[markerOffset + 1];
+  if (afterMarker !== undefined && afterMarker !== " " && afterMarker !== "\u00a0") return { state: "unclear" };
+  const typed = contentLines.some((_, offset) => styled[startIndex + offset]!
     .filter(({ character }) => character.trim() !== "")
     .slice(offset === 0 ? 1 : 0)
     .some(({ dim }) => !dim));
   if (!typed) return { state: "empty" };
   return {
     state: "text",
-    rows: contentLines.map((row, offset) => (offset === 0 ? row.slice(1).replace(/^[\u00a0 ]/u, "") : row).trimEnd()),
+    rows: contentLines.map((row, offset) => (
+      offset === 0
+        ? row.slice(markerOffset + 1).replace(/^[\u00a0 ]/u, "")
+        : row.slice(row.startsWith(CONTINUATION_INDENT) ? CONTINUATION_INDENT.length : 0)
+    ).trimEnd()),
   };
 }
 
-export function codexPromptStandsInLine(screen: string, promptText: string): boolean {
-  const expected = normalizePromptWords(promptText);
-  if (!expected) return false;
-  const line = readAgentInputLine("codex", screen);
+export function promptStandsInLine(kind: PromptDeliveryAgentKind, screen: string, promptText: string): boolean {
+  const safe = stripControlsForPaste(promptText);
+  const compactExpected = withoutWhitespace(safe);
+  if (compactExpected.length === 0) return false;
+  const line = readAgentInputLine(kind, screen);
   if (line.state !== "text") return false;
-  return endsWithPromptWords(normalizePromptWords(line.rows.join("\n")), expected);
+  const joined = line.rows.join("\n");
+  const actualWords = normalizePromptWords(joined);
+  const expectedWords = normalizePromptWords(safe);
+  if (expectedWords.length > 0 && endsWithPromptWords(actualWords, expectedWords)) return true;
+  if (withoutWhitespace(joined).endsWith(compactExpected)) return true;
+  if (kind === "codex") {
+    const marker = codexPasteMarkerText(safe);
+    return endsWithPromptWords(actualWords, marker) || actualWords.includes(marker);
+  }
+  if (kind === "claude") {
+    const placeholder = ANY_PASTED_TEXT_PLACEHOLDER.exec(joined.trim());
+    if (placeholder === null) return false;
+    const extraLines = placeholder[1] === undefined ? 0 : Number(placeholder[1]);
+    return extraLines > 0 ? extraLines === safe.split("\n").length - 1 : !safe.includes("\n") && safe.length >= 200;
+  }
+  return false;
+}
+
+export function codexPromptStandsInLine(screen: string, promptText: string): boolean {
+  return promptStandsInLine("codex", screen, promptText);
 }
 
 /** The contiguous non-blank lines directly above the composer, where Claude Code draws its pickers. */
