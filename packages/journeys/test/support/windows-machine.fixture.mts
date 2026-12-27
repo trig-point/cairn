@@ -47,6 +47,11 @@ export async function fakeWindowsMachine(context: TestContext) {
         queueMicrotask(() => callback(null, "cairn-task-result:" + JSON.stringify({ status: "resolved", path: "C:\\\\guest\\\\npm", source: found }), ""));
         return new EventEmitter();
       }
+      if (args.join(" ") === "/d /c gh auth status") {
+        const signedIn = process.env.FIXTURE_GITHUB_LOGIN === "1";
+        queueMicrotask(() => callback(signedIn ? null : Object.assign(new Error("signed out"), { code: 1 }), "", signedIn ? "Logged in" : "You are not logged into any GitHub hosts."));
+        return {};
+      }
       if (program !== "cmd.exe" || args.join(" ") !== "/d /c claude auth status --json") throw new Error("Unexpected fixture command");
       const configured = existsSync(join(home, ".claude/settings.json"));
       console.log("Claude status after stand-in: " + configured);

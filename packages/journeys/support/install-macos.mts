@@ -15,6 +15,7 @@ import { InstallerDidNotStart, installStartMarker, launchInstaller, type Install
 import { pairRevokeConfirmed, ProductAgentCheckError, recordProductBrowser, recordProductStep } from "../../../ci/installed-product.mts";
 import { requireProductAgents } from "../../../ci/installed-product-agents.mts";
 import { LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, CAPTURE_STAGES, recoverCaptureDns } from "./install-macos-capture.mts";
+import { GITHUB_TOKEN_VARIABLES, requireNoGitHubLogin } from "./no-github-login.mts";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainInventory, keychainLabels, launchdInventory, macInventoryProbes, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasInstalledAccess, installedBrowserCommand, installedOutputDirectory, laneRowLines, clearReplicaAccessPolicies, prepareInstalledAccess, probeInstalledAccess, probeInstalledAccessHealth, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, prepareRunAnswers } from "./install-run-files.mts";
@@ -106,7 +107,7 @@ export function bootstrapEnvironment(args: readonly string[], environment = proc
   const child = { ...environment };
   if (args.includes("--downloads")) {
     for (const name of Object.keys(child)) {
-      if (["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "CAIRN_BOOTSTRAP_TOKEN"].includes(name.toUpperCase())) delete child[name];
+      if ([...GITHUB_TOKEN_VARIABLES, "CAIRN_BOOTSTRAP_TOKEN"].includes(name.toUpperCase())) delete child[name];
     }
   }
   return child;
@@ -280,6 +281,8 @@ async function readInputs(): Promise<Inputs> {
   return input;
 }
 
+const gitHubHostsFile = () => join(process.env.GH_CONFIG_DIR ?? join(home, ".config", "gh"), "hosts.yml");
+
 async function signIns(): Promise<SignIns> {
   const files = await existingPaths([".codex/auth.json", ".config/gh/hosts.yml", ".cloudflared/cert.pem"].map(path => join(home, path)));
   return { files: Object.fromEntries(files.map(path => [relative(home, path), "present"])), keys: keychainInventory(await checked("/usr/bin/security", ["dump-keychain"]), /Claude Code-credentials/iu) };
@@ -354,6 +357,7 @@ async function inventory(): Promise<void> {
   }
   if (guestRun()) await clearReplicaAccessPolicies("macos", inputs.answersFile, inputs.cloudflareTokenFile!);
   state.keysBefore = [...await existingPaths(cairnKeyPaths(join(runDirectory(state), "state"), home, answers.answers.nodeId)), ...keychainLabels(await checked("/usr/bin/security", ["dump-keychain"]))];
+  await requireNoGitHubLogin("at the start", gitHubHostsFile());
   state.signInsBefore = await signIns();
   state.planted = await plantOwnedFiles(home, basename(runDirectory(state)), join(home, ".zprofile"), state.keysBefore.filter(isAbsolute));
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[state.planted.profile.path, ...state.planted.files.map(file => file.path)].join("; ")}\nSign-ins that must survive: Claude Code keychain item, Codex auth.json, gh hosts, cloudflared cert.\n`);
@@ -740,8 +744,12 @@ export function verifyExcludedSignIns(before: SignIns, after: SignIns): void {
 }
 
 async function verify(state: State): Promise<void> {
-  if (!state.installStarted) return;
-  const errors: unknown[] = [], record = macStageReceipts();
+  const errors = await collectFailures([() => requireNoGitHubLogin("at the end", gitHubHostsFile())]);
+  if (!state.installStarted) {
+    if (errors.length > 0) throw errors[0];
+    return;
+  }
+  const record = macStageReceipts();
   await runUninstallChecks({
     "nothing-running": async () => {
       const remaining = await macRunning(home, checked);

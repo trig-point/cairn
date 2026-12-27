@@ -586,8 +586,8 @@ void test("Mac boot, task and report refuse a base, kill a guest with no IP, and
   assert.equal(await macTaskIn(macHost().host, "mac-run", "task.bin", Buffer.from([0xff, 0x00, 0xfe])), true);
 });
 
-void test("Mac carry refuses missing or empty saves and keeps the previous save when the guest file is missing or empty", async () => {
-  const config = { guest: "mac-run", home: "/Users/guest", node: "/usr/local/bin/node", gh: "/usr/local/bin/gh", codex: "/usr/local/bin/codex", claude: "/usr/local/bin/claude", store: "/private/carry", claudeRepair: ["/private/repair.mts"] };
+void test("Mac carry takes the Codex save alone, refuses a missing or empty one, and keeps the previous save when the guest file is missing or empty", async () => {
+  const config = { guest: "mac-run", home: "/Users/guest", node: "/usr/local/bin/node", store: "/private/carry" };
   const files = new Map<string, Buffer>([["gh-hosts.yml", Buffer.from("saved-gh")], ["codex-auth.json", Buffer.from("saved-codex")]]);
   const { host, guests } = macHost();
   guests.set(config.guest, { running: true, files: new Set() });
@@ -602,16 +602,15 @@ void test("Mac carry refuses missing or empty saves and keeps the previous save 
     return Promise.resolve({ code: 0, stdout: createHash("sha256").update(Buffer.from(request.data, "base64")).digest("hex"), stderr: "" });
   };
   assert.equal(await macCarry(host, config, store, "in"), true);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls.map(call => { const request = JSON.parse(call) as { path: string; data: string }; return [request.path, Buffer.from(request.data, "base64").toString()]; }), [["/Users/guest/.config/gh/hosts.yml", "saved-gh"], ["/Users/guest/.codex/auth.json", "saved-codex"]]);
+  assert.deepEqual(calls.map(call => { const request = JSON.parse(call) as { path: string; data: string }; return [request.path, Buffer.from(request.data, "base64").toString()]; }), [["/Users/guest/.codex/auth.json", "saved-codex"]]);
   for (const absent of [undefined, Buffer.alloc(0)]) {
     const missing = { ...store, read: () => absent };
     await assert.rejects(macCarry(host, config, missing, "in"), /save missing, empty or too large/u);
   }
   for (const response of [{ code: 1, stdout: "", stderr: "missing" }, { code: 0, stdout: "", stderr: "" }]) {
-    const reading: MacHost = { ...host, run: (program, args, input) => args[0] === "list" ? host.run(program, args, input) : Promise.resolve((JSON.parse(String(input)) as { path: string }).path.endsWith("hosts.yml") ? { code: 0, stdout: Buffer.from("new-gh").toString("base64"), stderr: "" } : response) };
+    const reading: MacHost = { ...host, run: (program, args, input) => args[0] === "list" ? host.run(program, args, input) : Promise.resolve(response) };
     await assert.rejects(macCarry(reading, config, store, "out"), /stored copy kept/u);
-    assert.equal(files.get("gh-hosts.yml")!.toString(), "saved-gh");
+    assert.equal(files.get("codex-auth.json")!.toString(), "saved-codex");
   }
 });
 
@@ -809,6 +808,20 @@ void test("carry-out writes back only changed rotating files, keeps the stored c
   const first = memoryStore({ "claude.json": "{\"t\":1}" });
   assert.equal(await windowsCarryOut(carryOps({ [claude]: "{\"t\":1}", [windows]: "{\"w\":1}" }).ops, config, first.store, say), true);
   assert.deepEqual(first.replaced, ["windows.json"]);
+});
+
+void test("a store that still lists a GitHub login never gets it into a guest or back out, and needs no file for it", async () => {
+  const login: CarryEntry = { name: "gh-hosts.yml", guest: "C:\\Users\\person\\AppData\\Roaming\\GitHub CLI\\hosts.yml", sddl, writeBack: true }, claude = entries[0]!.guest;
+  for (const held of [{}, { "gh-hosts.yml": "saved login" }]) {
+    const lines: string[] = [], { store, replaced } = memoryStore({ "claude.json": "{}", "windows.json": "{}", ...held });
+    const listed: CarryStore = { ...store, list: () => [login, ...entries] };
+    const { ops, inputs } = carryOps({ [claude]: "{\"t\":2}", [login.guest]: "login made in the guest" });
+    assert.equal(await windowsCarryIn(ops, config, listed, line => { lines.push(line); }), true);
+    assert.deepEqual(inputs.map(({ values }) => values[0]), entries.map(entry => entry.guest));
+    assert.equal(await windowsCarryOut(ops, config, listed, line => { lines.push(line); }), true);
+    assert.deepEqual(replaced, ["claude.json"]);
+    assert.equal(lines.filter(line => line === "CARRY_SKIP gh-hosts.yml: no guest gets a GitHub login").length, 2);
+  }
 });
 
 void test("runner-ready needs a listener and a 'Listening for Jobs' log from this boot, waits otherwise, and errors on unreadable state", async () => {

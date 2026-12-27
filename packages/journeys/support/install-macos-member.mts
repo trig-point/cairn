@@ -7,7 +7,8 @@ import { MEMBER_INSTALL_SERVICE_PREFIX, resolveMemberInstallPaths } from "@cairn
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { cairnKeyPaths, changedOwnedFiles, existingPaths, keychainLabels, launchdInventory, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
+import { gitHubLoginProblems, LOGIN_CHECKS, requireNoGitHubLogin } from "./no-github-login.mts";
+import { cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainLabels, launchdInventory, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { atomicJson, checked, destroy, packHarness, execute, guestAgents, guestConfig, guestPath, guestReport, guestSignInHistory, identity, inGuest, memberConfig, names, privateFile, privateIn, readGuest, required,
   stopGuestTask, prepareMacRunner, macGuestReadiness, tart, tartList, tool, launchFailed, launchPhase, launchReceipt, launchTerminalTask, waitForMacGuest, GUEST_START_MS, type GuestConfig, type GuestReport } from "./install-macos-host-guest.mts";
 import { installBootstrapArguments, redactStageError } from "./install-macos.mts";
@@ -25,7 +26,7 @@ import { deployedSignInEnabled, inspectJourneyOutput, signInPublicationSecrets }
 
 type Identity = ReturnType<typeof identity>;
 type MemberTask = Identity & { config: GuestConfig; nodeId: string; installBy: number; bootstrap: string[]; selected: PublishedBuild; productPair?: boolean; adopt?: AdoptMode };
-type MemberReport = GuestReport & { uninstallFailure?: string };
+type MemberReport = GuestReport & { uninstallFailure?: string; gitHubLogins?: string[] };
 type UninstallCheck = "CLI exit" | "receipt check" | "stage exception";
 
 const STAGES = ["inventory", "install", "reinstall", "uninstall", "verify"];
@@ -193,10 +194,11 @@ async function finishLeg(config: GuestConfig, id: Identity): Promise<void> {
     ? inspectJourneyOutput([bytes], await signInPublicationSecrets([], () => guestSignInHistory(config, id, 120_000)))
     : bytes.toString("utf8");
   const report: MemberReport = guestReport(text, id);
+  const logins = gitHubLoginProblems(report.gitHubLogins ?? []);
   const productPair = process.env.CAIRN_PRODUCT_PAIR === "windows-host";
   if (!productPair || adopting) await reportMemberExit(report);
   const stages = adopting ? ADOPT_STAGES : STAGES;
-  const passed = report.finished && (!productPair || report.image === config.image && process.env.CAIRN_PAIR_ADMISSION === "success") && Object.keys(report.stages).every(name => stages.includes(name))
+  const passed = report.finished && logins.length === 0 && (!productPair || report.image === config.image && process.env.CAIRN_PAIR_ADMISSION === "success") && Object.keys(report.stages).every(name => stages.includes(name))
     && stages.every(name => name === "reinstall" && !reinstall || report.stages[name] === 0);
   if (productPair && report.finished) {
     await recordMacPairOutcome(required("CAIRN_PAIR_MACHINE"), "member", report, passed);
@@ -334,11 +336,13 @@ async function memberStages(task: MemberTask, address: string, approvalBy: numbe
     await atomicJson(join(folder, "report.json"), report);
     return report.stages[name] === 0;
   };
+  const noGitHubLogin = (moment: typeof LOGIN_CHECKS[number]) => requireNoGitHubLogin(moment, join(config.home, ".config/gh/hosts.yml"), { say: line => { (report.gitHubLogins ??= []).push(line); } });
   let planted: Planted | undefined, keysBefore: string[] = [], uninstalled = "", installArgs: string[] | undefined, adopted: AdoptedMember | undefined;
   if (!await stage("inventory", async () => {
     const running = await macRunning(config.home, checked);
     if (running.length > 0 || await lstat(launcher).then(() => true, () => false)) throw new Error("The member base already holds a Cairn install");
     requireJoinName(hostname(), task.nodeId);
+    await noGitHubLogin("at the start");
     keysBefore = await keys();
     planted = await plantOwnedFiles(config.home, `${task.run}-${task.attempt}`, join(config.home, ".zprofile"));
   })) return;
@@ -416,11 +420,14 @@ async function memberStages(task: MemberTask, address: string, approvalBy: numbe
         }
       }
     });
-    await stage("verify", () => runUninstallChecks({
+    await stage("verify", async () => {
+      const failures = await collectFailures([() => noGitHubLogin("at the end"), () => runUninstallChecks({
       "nothing-running": async () => (await macRunning(config.home, checked)).filter(line => !expectedLeftover(adopted, line)),
       "keys-removed": async () => unnamedKeys(await keys(), keysBefore, uninstalled),
       "owned-files-unchanged": () => changedOwnedFiles(planted!),
-    }, {}));
+    }, {})]);
+      if (failures.length > 0) throw new AggregateError(failures, failures.map(failure => failure instanceof Error ? failure.message : String(failure)).join("; "));
+    });
   });
 }
 

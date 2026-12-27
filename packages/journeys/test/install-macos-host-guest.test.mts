@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, carriedSecrets, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
+import { chooseGuestAgent, guestAgentEnvironment, macGuestReadiness, prepareGuestAgents, approveWhileMemberRuns, installStagesThenJoin, execute, exportJoin, launchFailed, launchPhase, launchReceipt, stageLaunchReceipt, finishGuest, finishMemberBeforeTeardown, requireHostCleanup, hostStagesWithMemberCleanup, memberBeforeHostCleanup, cleanupCapture, destroy, guestAgents, guestConfig, guestPath, guestReport, hostPhaseAllowed, recordHostStage, recordGuestStage, shouldExportFailureCaptures, memberJobFinished, publish, removeRunFolder, requiredEvidence, shutDownCapture, sidecarSecret, sweep, sweepTargets } from "../support/install-macos-host-guest.mts";
 import { typeTerminalTask, waitForDesktop } from "../support/install-macos-terminal.mts";
 import { captureOnFailure, failureReceipt, saveCapture, startReadinessCapture } from "../support/install-failure-evidence.mts";
 import { readCaptureOutcome, TRANSFER_EVIDENCE, transferErrorSummary } from "../support/install-windows-evidence-export.mts";
@@ -41,8 +41,8 @@ import { runUninstallChecks } from "../support/install-inventory.mts";
 
 const guestTool = fileURLToPath(new URL("../support/install-guests.mts", import.meta.url));
 const config = { root: "/tart", image: "example/macos@sha256:abc", namePrefix: "cai3840-host-", home: "/guest-home",
-  workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", gh: "/opt/homebrew/bin/gh", codex: "/usr/local/bin/codex",
-  claude: "/usr/local/bin/claude", store: "/signins", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
+  workDirectory: "/guest-home/cairn-task", stateDirectory: "/state", node: "/usr/local/bin/node", codex: "/usr/local/bin/codex",
+  claude: "/usr/local/bin/claude", vncModule: "/tools/vnc.mts", uvx: "/opt/homebrew/bin/uvx", path: "/guest-home/.local/bin:/usr/bin:/bin", provision: [] };
 
 void test("capture export diagnostics retain the OS error without exception text", () => {
   const denied = { operation: "locate capture folder", category: "PermissionDenied", type: "UnauthorizedAccessException", hresult: -2147024891, message: "private original exception" };
@@ -1139,16 +1139,6 @@ void test("only a disposable guest with no gateway skips balancer sign-ins, and 
   assert.deepEqual(installedAgents(), ["codex"]);
 });
 
-void test("the carried gh token is the only carried secret, and a store without one refuses publication", async context => {
-  const store = await mkdtemp(join(tmpdir(), "carried-")), folder = join(store, "cai3840-host-run");
-  context.after(() => rm(store, { recursive: true, force: true }));
-  await mkdir(folder);
-  await writeFile(join(folder, "gh-hosts.yml"), "user: example\n", { mode: 0o600 });
-  assert.deepEqual(await carriedSecrets(guestConfig({ ...config, store })), [""]);
-  await writeFile(join(folder, "gh-hosts.yml"), "oauth_token: FAKE-GH-TOKEN-0000000000\n", { mode: 0o600 });
-  assert.deepEqual(await carriedSecrets(guestConfig({ ...config, store })), ["FAKE-GH-TOKEN-0000000000"]);
-});
-
 void test("service logs are kept privately before uninstall and a missing one is reported", async context => {
   const root = await mkdtemp(join(tmpdir(), "service-logs-")), logs = join(root, "logs"), kept = (name: string) => join(root, "private", `41-2-${name}`);
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -1894,7 +1884,7 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   const printed = context.mock.method(console, "log", () => undefined);
   const root = await mkdtemp(join(tmpdir(), "cairn-pair-teardown-")), exitCode = process.exitCode;
   const id = { run: "41", attempt: "1", sha: "a".repeat(40) }, folder = join(root, `${config.namePrefix}41-1`);
-  const guest = guestConfig({ ...config, root, stateDirectory: root, store: root });
+  const guest = guestConfig({ ...config, root, stateDirectory: root });
   const settings = { GITHUB_RUN_ID: id.run, GITHUB_RUN_ATTEMPT: id.attempt, GITHUB_REPOSITORY: "fixture/repo", RUNNER_TEMP: root,
     CAIRN_INSTALL_BUILD: id.sha, CAIRN_PRODUCT_BROWSER_FAILURE: "off", CAIRN_RUN_WITHOUT_CODEX: "", CAIRN_REPLICA_INPUT: join(root, "replica"),
     NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE: join(root, "token"), CAIRN_REPLICA_ACCESS_FILE: join(root, "access"),
@@ -1907,9 +1897,8 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   });
   Object.assign(process.env, settings);
   await writeReceiptFile(root, "machine.json", { platform: "macos", run: id.run, attempt: id.attempt, build: id.sha, image: config.image, instance: "fixture" });
-  await mkdir(join(root, `${config.namePrefix}run`));
   for (const [path, contents] of [[settings.CAIRN_REPLICA_INPUT, "{}"], [settings.NIGHTLY_M1_CLOUDFLARE_TOKEN_FILE, "test-cloudflare-secret"],
-    [settings.CAIRN_REPLICA_ACCESS_FILE, '{"clientSecret":"test-access-secret"}'], [join(root, `${config.namePrefix}run`, "gh-hosts.yml"), "oauth_token: test-gh-secret"]]) {
+    [settings.CAIRN_REPLICA_ACCESS_FILE, '{"clientSecret":"test-access-secret"}']]) {
     await writeFile(path!, contents!, { mode: 0o600 });
   }
   const report = { ...id, image: config.image, desktop: true, finished: true, stages: {} as Record<string, number> };

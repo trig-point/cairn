@@ -33,6 +33,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
+import { requireNoGitHubLogin } from "./no-github-login.mts";
 import { otherChoice, removeCodex, withoutCodex } from "./only-claude.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
@@ -164,6 +165,7 @@ async function inventory(): Promise<State> {
   const inputs = parseWindowsReplicaInputs(JSON.parse(await readFile(required("CAIRN_WINDOWS_REPLICA_INPUT"), "utf8")));
   await session(inputs);
   await cleanInventory();
+  await requireNoGitHubLogin("at the start", windowsSignInPaths(home)[0]!);
   const run = attempt(), owned = ownedRun({ run });
   const answers = JSON.parse(await readFile(inputs.answersFile, "utf8")) as { answers: { nodeId: string } };
   const keysBefore = await existingPaths(keyPaths(answers.answers.nodeId));
@@ -453,7 +455,7 @@ export function waitForWindowsRemoval(parent: string, paths: string[], signal = 
 
 async function verify(state: State): Promise<void> {
   const summary = required("GITHUB_STEP_SUMMARY");
-  const errors: unknown[] = [];
+  const errors = await collectFailures([() => requireNoGitHubLogin("at the end", windowsSignInPaths(home)[0]!)]);
   if (state.started) {
     // Lets uninstall's after-exit cleaner finish before nothing-running looks; a folder it leaves is allowed.
     await waitForWindowsRemoval(required("LOCALAPPDATA"), [join(required("LOCALAPPDATA"), "Cairn", "tools"), join(required("LOCALAPPDATA"), "Cairn", "bin")])
