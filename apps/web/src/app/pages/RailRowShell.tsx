@@ -149,6 +149,7 @@ function RailRowShell({
       </RailRowMenu>
       <RestartNote restart={restart} />
       <SwitchNote row={row} />
+      {role.setByDirector === undefined ? null : <span className="fleet-rail__role-by">{role.setByDirector}</span>}
       {role.notice === null ? null : (
         <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>
       )}

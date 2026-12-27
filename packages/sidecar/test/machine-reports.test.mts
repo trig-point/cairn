@@ -106,3 +106,12 @@ void test("a failed save is reported, keeps the value and is repeated by the sam
   await reports.written();
   assert.deepEqual(open().read(NODE), { os: "linux", build: "build-1" });
 });
+
+void test("the connector protocol a machine reported stays through a restart and a report without it", async (context) => {
+  const { open } = world(context);
+  const reports = open();
+  reports.record(NODE, 1, { build: "build-1", connectorProtocol: 59 });
+  reports.record(NODE, 1, { build: "build-2" });
+  await reports.written();
+  assert.deepEqual(open().read(NODE), { build: "build-2", connectorProtocol: 59 });
+});
