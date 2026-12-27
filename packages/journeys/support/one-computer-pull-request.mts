@@ -2,23 +2,30 @@ import { randomInt } from "node:crypto";
 import { join } from "node:path";
 import { branchName, CHANGED_CONTENT, CHANGED_FILE, CHECKOUT, COMMIT_MESSAGE, COMMIT_STEP, PULL_REQUEST_BODY, PULL_REQUEST_STEP, PULL_REQUEST_TITLE, type Step } from "./stand-in-work.mts";
 
-/** Runs `git` or `gh` and answers its standard output, unchanged. A failed command throws. */
-export type Runner = (program: string, args: string[]) => Promise<string>;
-export type TestRepository = Readonly<{ name: string; id: number; visibility: "public" | "private" }>;
+/**
+ * Runs `git` or `gh` with `env` added to its environment and answers its standard output, unchanged.
+ * A failed command throws, with the program's error output in the message.
+ */
+export type Runner = (program: string, args: string[], env: Readonly<Record<string, string>>) => Promise<string>;
+type TestRepository = Readonly<{ name: string; id: number; visibility: "public" | "private" }>;
 
 export const COMMIT_AUTHOR = { name: "one-computer test", email: "one-computer@test.invalid" };
+// A private repository of ours that the run's key must not reach.
+const UNREACHABLE_REPOSITORY = "trig-point/cairn-install-ops";
 const OUR_BRANCH = new RegExp(`^${branchName(0).slice(0, -1)}[1-9][0-9]*$`, "u");
 
-/** Which repository the run uses, named in this one place. */
-function oneComputerRepository(env: NodeJS.ProcessEnv = process.env): TestRepository {
+type Settings = Readonly<{ repository: TestRepository; key: string }>;
+
+/** Which repository the run uses and with which key, named in this one place. */
+function oneComputerSettings(env: NodeJS.ProcessEnv = process.env): Settings {
   const name = env.CAIRN_ONE_COMPUTER_REPOSITORY, id = Number(env.CAIRN_ONE_COMPUTER_REPOSITORY_ID);
   if (!name || !/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/u.test(name) || !Number.isSafeInteger(id) || id <= 0) {
     throw new Error("Set CAIRN_ONE_COMPUTER_REPOSITORY (owner/name) and CAIRN_ONE_COMPUTER_REPOSITORY_ID");
   }
-  return { name, id, visibility: "public" };
+  return { repository: { name, id, visibility: "public" }, key: env.CAIRN_ONE_COMPUTER_GITHUB_KEY ?? "" };
 }
 
-type Run = Readonly<{ repository: TestRepository; run: Runner }>;
+type Run = Readonly<{ repository: TestRepository; run: (program: string, args: string[]) => Promise<string> }>;
 const owner = (repository: TestRepository): string => repository.name.split("/")[0]!;
 const api = async ({ repository, run }: Run, path: string, ...args: string[]): Promise<unknown> => {
   const answer = await run("gh", ["api", `repos/${repository.name}${path}`, ...args]);
@@ -26,13 +33,22 @@ const api = async ({ repository, run }: Run, path: string, ...args: string[]): P
 };
 
 async function requireTestRepository(context: Run): Promise<void> {
-  const { repository, run } = context;
-  const account = JSON.parse(await run("gh", ["api", "user"])) as { login?: unknown } | null;
-  if (account?.login !== owner(repository)) throw new Error("GitHub account differs from the test repository's owner");
+  const { repository } = context;
   const found = await api(context, "") as { id?: unknown; full_name?: unknown; private?: unknown } | undefined;
   if (found?.id !== repository.id || found.full_name !== repository.name || found.private !== (repository.visibility === "private")) {
     throw new Error("GitHub did not confirm the test repository");
   }
+}
+
+/** Only "not found" proves the key is narrow: GitHub answers that for a repository a key cannot read. */
+async function requireNarrowKey({ run }: Run): Promise<void> {
+  try {
+    await run("gh", ["api", `repos/${UNREACHABLE_REPOSITORY}`]);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("(HTTP 404)")) return;
+    throw new Error(`Could not check what the key can read: ${error instanceof Error ? error.message : "unknown failure"}`, { cause: error });
+  }
+  throw new Error("The key can do too much: it reads another private repository");
 }
 
 async function ourBranches(context: Run): Promise<string[]> {
@@ -103,13 +119,19 @@ export type Ask = (step: Step, prompt: string) => Promise<string>;
 /**
  * One run's commit and pull request. The agent starts in `folder`. It is asked to push only after its commit
  * is the expected one, and the pull request and branch are removed however the run ends. One run at a time.
+ * The run's own commands use `key` alone. The agent pushes with the access Cairn holds on its computer.
  */
 export async function runOneComputerPullRequest(options: Readonly<{
-  folder: string; repository?: TestRepository; run: Runner; startAgent: () => Promise<Ask>; number?: number;
+  folder: string; settings?: Settings; run: Runner; startAgent: () => Promise<Ask>; number?: number;
 }>): Promise<void> {
-  const context: Run = { repository: options.repository ?? oneComputerRepository(), run: options.run };
+  const { repository, key } = options.settings ?? oneComputerSettings();
+  // Without a key, gh would fall back to whatever sign-in the machine has saved.
+  if (key.trim() === "") throw new Error("Set CAIRN_ONE_COMPUTER_GITHUB_KEY to the test repository's key");
+  const env = { GH_TOKEN: key, GH_CONFIG_DIR: join(options.folder, "one-computer-gh") };
+  const context: Run = { repository, run: (program, args) => options.run(program, args, env) };
   const number = options.number ?? randomInt(1, 2 ** 31), branch = branchName(number);
   await requireTestRepository(context);
+  await requireNarrowKey(context);
   await removeLeftovers(context);
   const base = await prepareCheckout(context, options.folder, branch);
   const failures: unknown[] = [];
