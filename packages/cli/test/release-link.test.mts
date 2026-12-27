@@ -591,6 +591,42 @@ void test("upgrade prune: a Cairn launch file outside the install record keeps i
   }
 });
 
+void test("upgrade prune: a Mac keeps what its start links and system services name, and everything when a link leads nowhere", { skip: process.platform === "win32" }, async (context) => {
+  const { root, releases, first, second, run } = upgraded(context);
+  const services = join(root, ".local", "state", "cairn", "services", "cairn.connector"), launchDaemons = join(root, "LaunchDaemons");
+  const [running, daemon, unused] = [unpack(releases, "d"), unpack(releases, "e"), unpack(releases, "f")];
+  for (const [folder, release] of [["now", first], ["before", running]] as const) {
+    mkdirSync(join(services, folder), { recursive: true });
+    writeFileSync(join(services, folder, "service.plist"), release);
+  }
+  mkdirSync(launchDaemons);
+  writeFileSync(join(launchDaemons, "cairn.herdr.plist"), daemon);
+  const upgrade = () => run(psLine(1, "node unrelated.mjs"), { platform: "darwin", launchDaemons });
+  for (const [link, folder] of [["current", "now"], ["confirmed", "before"]] as const) {
+    symlinkSync("gone", join(services, link));
+    assert.deepEqual(await upgrade(), [`Kept old releases: ${join(services, link)} leads to no service`]);
+    assert.equal(existsSync(unused), true);
+    rmSync(join(services, link));
+    symlinkSync(folder, join(services, link));
+  }
+  assert.deepEqual(await upgrade(), []);
+  assert.deepEqual([first, running, daemon, second, unused].map((release) => existsSync(release)), [true, true, true, true, false]);
+});
+
+void test("upgrade prune: what a killed update left half-made neither stops the cleanup nor keeps a release", { skip: process.platform === "win32" }, async (context) => {
+  const { root, releases, first, run } = upgraded(context);
+  const services = join(root, ".local", "state", "cairn", "services"), leftover = unpack(releases, "f");
+  for (const [folder, release] of [["now", first], [".next-killed", leftover]] as const) {
+    mkdirSync(join(services, "cairn.connector", folder), { recursive: true });
+    writeFileSync(join(services, "cairn.connector", folder, "service.plist"), release);
+  }
+  symlinkSync("now", join(services, "cairn.connector", "current"));
+  symlinkSync("gone", join(services, "cairn.connector", ".link-killed"));
+  writeFileSync(join(services, ".DS_Store"), "");
+  assert.deepEqual(await run(psLine(1, "node unrelated.mjs"), { platform: "darwin", launchDaemons: join(root, "none") }), []);
+  assert.deepEqual([first, leftover].map((release) => existsSync(release)), [true, false]);
+});
+
 void test("upgrade prune: an old launcher that names no release deletes nothing", async (context) => {
   const { first, run } = upgraded(context);
   assert.deepEqual(await run(psLine(1, "node unrelated.mjs"), { launcher: { writtenAt: LAUNCHER_WRITTEN, names: undefined } }),

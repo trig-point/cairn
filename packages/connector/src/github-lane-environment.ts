@@ -10,7 +10,7 @@ import { resolveAgentCliInLoginShell, securePrivateDirectory, type AgentCliResol
 import { quote } from "@cairn/host-service/windows-powershell";
 import { GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { normalizeRepositoryKey } from "@cairn/contract";
-import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS } from "@cairn/contract/fleet";
+import { EXPECTED_REPOSITORY_REFUSALS as REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS as WITHOUT_REPOSITORY } from "@cairn/contract/fleet";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 import { quoteForPosixShell } from "./environment-probe.ts";
 import type { AgentRole } from "@cairn/contract";
@@ -19,8 +19,9 @@ import { GIT_RELAY_PATH, githubRepositoryOwner } from "./github-git-relay.ts";
 import { installWindowsGitHubLauncher, windowsGitHubLauncherDirectory, writeWindowsLauncherManifest } from "./windows-gh-launcher.ts";
 
 const execute = promisify(execFile);
-export const GITHUB_CLI_NOT_FOUND = "GitHub CLI not found on this machine";
-export const GITHUB_GIT_RELAY_UNAVAILABLE = "GitHub Git relay unavailable.";
+export const GITHUB_CLI_NOT_FOUND = WITHOUT_REPOSITORY.cliMissing;
+export const GITHUB_LANE_GIT_NOT_FOUND = WITHOUT_REPOSITORY.gitMissing;
+export const GITHUB_GIT_RELAY_UNAVAILABLE = WITHOUT_REPOSITORY.relayUnavailable;
 export const originRemote = "origin";
 export const originUrlKey = `remote.${originRemote}.url`;
 export const gitIncludePathKey = "include.path";
@@ -136,11 +137,37 @@ export async function requireExpectedRepository(cwd: string | undefined, directo
     return undefined;
   });
   const relay = typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined;
-  const relayPath = relay !== undefined && url.startsWith(relay) ? url.slice(relay.length) : undefined;
-  const repo = githubRepositoryFromOrigin(URL.parse(url), relayPath);
+  const repo = repositoryFromRoute(url, relay);
   if (repo === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noAddress);
   if (normalizeRepositoryKey(repo) !== expected) throw new GitHubWorktreeRefusal(REFUSALS.otherRepository);
   if (relay === undefined) throw new GitHubWorktreeRefusal(REFUSALS.noLaneSetup, { cause: relayFailure });
+}
+
+/** The current folder's origin repository: undefined with no checkout or origin, empty for an origin Cairn doesn't take. */
+export async function readCheckoutRepository(program: string, laneBin: string, signal: AbortSignal,
+  environment: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const env = { ...gitProbeEnvironment(environment), LC_ALL: "C" };
+  const git = async (args: readonly string[]) => (await execute(program, args, { env, signal, windowsHide: true })).stdout.trim();
+  try {
+    await git(["rev-parse", "--git-dir"]);
+    const url = await git(["config", "--includes", "--get", originUrlKey]);
+    const port = url.startsWith("http://127.0.0.1:") ? await readGitRelayRoute(join(laneBin, "gitconfig")) : undefined;
+    return repositoryFromRoute(url, typeof port === "number" ? `http://127.0.0.1:${port}${GIT_RELAY_PATH}` : undefined) ?? "";
+  } catch (error) {
+    if (isNotGitRepository(error) || (error instanceof Error && "code" in error && error.code === 1)) return undefined;
+    // No Git text: an address can hold a token.
+    throw new GitHubWorktreeRefusal("Could not read this checkout's GitHub origin.", { cause: error });
+  }
+}
+
+/** Whose GitHub login an agent without a repository gets. An unreadable or unknown value never means "machine". */
+export async function githubWithoutRepository(read: (() => Promise<string | undefined>) | undefined): Promise<"machine" | "cairn"> {
+  const value = await read?.().catch((cause: unknown) => {
+    throw new GitHubWorktreeRefusal(WITHOUT_REPOSITORY.settingUnreadable, { cause });
+  });
+  if (value === undefined || value === "machine") return "machine";
+  if (value === "cairn") return value;
+  throw new GitHubWorktreeRefusal(WITHOUT_REPOSITORY.settingUnknown);
 }
 
 export async function probeGitHubWorktree(cwd: string, directory: string, signal: AbortSignal,
@@ -150,7 +177,7 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
   const laneBin = windows ? dirname(directory) : directory;
   const env = gitProbeEnvironment(environment);
   const program = await findNativeGit(laneBin, environment);
-  if (program === undefined) throw new Error("Git unavailable");
+  if (program === undefined) throw new GitHubWorktreeRefusal(GITHUB_LANE_GIT_NOT_FOUND);
   const git = (args: readonly string[], activeSignal?: AbortSignal) =>
     execute(program, args, { cwd, env: { ...env, LC_ALL: "C" }, signal: activeSignal, windowsHide: true });
   const top = await git(["rev-parse", "--show-toplevel"], signal)
@@ -197,20 +224,16 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
     return `http://127.0.0.1:${port}${GIT_RELAY_PATH}`;
   };
   const relay = githubRepo !== undefined || loopback ? await readRelay() : undefined;
-  const repository = (url: string, route: string | undefined) => {
-    const relayPath = route !== undefined && url.startsWith(route) ? url.slice(route.length) : undefined;
-    return githubRepositoryFromOrigin(URL.parse(url), relayPath);
-  };
-  const repo = githubRepo ?? repository(originUrl, relay);
+  const repo = githubRepo ?? repositoryFromRoute(originUrl, relay);
   if (savedRepo !== undefined && repo?.toLowerCase() !== savedRepo.toLowerCase()) throw recordedRepoMismatch(savedRepo);
   if (repo === undefined || relay === undefined) return undefined;
   const verifyDestinations = async () => {
     const route = await readRelay();
-    if (repository(await readOrigin(), route)?.toLowerCase() !== repo.toLowerCase()) throw recordedRepoMismatch(repo);
+    if (repositoryFromRoute(await readOrigin(), route)?.toLowerCase() !== repo.toLowerCase()) throw recordedRepoMismatch(repo);
     const urls = await Promise.all([[], ["--push"]].map(flags =>
       git(["-c", `${gitIncludePathKey}=${path}`, "remote", "get-url", ...flags, "--all", originRemote], signal)));
     if (urls.some(result => result.stdout.trim().split(/\r?\n/u).some(url => !url.startsWith(route) ||
-      repository(url, route)?.toLowerCase() !== repo.toLowerCase()))) {
+      repositoryFromRoute(url, route)?.toLowerCase() !== repo.toLowerCase()))) {
       await readRelay();
       throw new GitHubWorktreeRefusal("Remove the conflicting GitHub URL rewrite.");
     }
@@ -289,6 +312,11 @@ export async function probeGitHubWorktree(cwd: string, directory: string, signal
       throw error;
     }
   } };
+}
+
+function repositoryFromRoute(url: string, route: string | undefined): string | undefined {
+  const relayPath = route !== undefined && url.startsWith(route) ? url.slice(route.length) : undefined;
+  return githubRepositoryFromOrigin(URL.parse(url), relayPath);
 }
 
 function githubRepositoryFromOrigin(origin: URL | null, relayPath: string | undefined): string | undefined {
@@ -396,6 +424,8 @@ export async function installGitHubLaneCommands(stateRoot: string, credentialPat
       // Claude sources this after Git Bash's login profile resets PATH order.
       writeLaneScript(shim, "claude-env", githubLaneSetup(bashShim)),
     ]);
+    if (executable === undefined) report?.(GITHUB_CLI_NOT_FOUND);
+    if (git === undefined) report?.(GITHUB_LANE_GIT_NOT_FOUND);
     return shim;
   }
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -477,8 +507,14 @@ function cmdStartEnvironment(environment: AgentStartEnvironment | undefined): st
 
 export function githubLaneLaunchSetup(directory: string, repo: string, claude: boolean, announce: boolean): string {
   const hook = claude ? `; export CLAUDE_ENV_FILE=${quoteForPosixShell(join(directory, "claude-env"))}` : "";
-  const notice = announce ? `; printf '%s\\n' ${quoteForPosixShell(`GitHub relay on for ${repo}`)}` : "";
+  // A lane without a repository has an empty one and no name to announce.
+  const notice = announce && repo !== "" ? `; printf '%s\\n' ${quoteForPosixShell(`GitHub relay on for ${repo}`)}` : "";
   return `${githubLaneSetup(directory)}; export CAIRN_GITHUB_REPO=${quoteForPosixShell(repo)}${hook}${notice}`;
+}
+
+/** Succeeds only when gh and git each resolve to Cairn's own command. */
+export function githubLaneProof(directory: string): string {
+  return ["gh", "git"].map(tool => `[ "$(command -v ${tool})" = ${quoteForPosixShell(join(directory, tool))} ]`).join(" && ");
 }
 
 export function skipGitHubLaneSetup(directory: string): string {
@@ -506,7 +542,7 @@ const windowsGhConfigDirectoryCmd = '@if defined XDG_CONFIG_HOME if not defined 
 export async function prepareWindowsGitHubShell(directory: string, ready: string, shell: "ps" | "cmd",
   repo: string | undefined, claude: boolean, announce = false, environment?: AgentStartEnvironment): Promise<string> {
   if (directory.includes(";")) throw new Error("GitHub command directory unusable");
-  const notice = repo === undefined ? "GitHub lane setup skipped" : announce ? `GitHub relay on for ${repo}` : undefined;
+  const notice = repo === undefined ? "GitHub lane setup skipped" : announce && repo !== "" ? `GitHub relay on for ${repo}` : undefined;
   const hook = join(directory, "claude-env");
   const useHook = repo !== undefined && claude;
   // Herdr's Windows agent.start inherits the pane environment.
@@ -515,7 +551,10 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
     ...powerShellStartEnvironment(environment),
     useHook ? `$env:CLAUDE_ENV_FILE = ${quote(hook)}`
       : `if ($env:CLAUDE_ENV_FILE -ieq ${quote(hook)}) {Remove-Item Env:CLAUDE_ENV_FILE}`,
-    ...(repo === undefined ? [windowsGhConfigDirectoryPowerShell, `[IO.File]::WriteAllText(${quote(ready)}, '')`] : [
+    ...(repo === undefined ? [
+      `$env:Path = (($env:Path -split ';') | Where-Object {$_ -ne ${quote(directory)}}) -join ';'`,
+      `$env:CAIRN_GITHUB_REPO = $null; $env:CAIRN_TEST_GIT_DIRECTORY = $null`,
+      windowsGhConfigDirectoryPowerShell, `[IO.File]::WriteAllText(${quote(ready)}, '')`] : [
       `$env:CAIRN_GITHUB_REPO = ${quote(repo)}`,
       `$env:CAIRN_TEST_GIT_DIRECTORY = ${quote(join(directory, "test-git"))}`,
       `Get-ChildItem Env: | Where-Object {$_.Name -match '^(GIT_CONFIG(_.*)?|${windowsGitHubOverrides.join("|")})$'} | ForEach-Object {Remove-Item -LiteralPath ('Env:' + $_.Name)}`,
@@ -536,7 +575,20 @@ export async function prepareWindowsGitHubShell(directory: string, ready: string
       `@setlocal EnableDelayedExpansion`,
       `@for %%D in ("%~dp0..\\claude-env") do @if /i "!CLAUDE_ENV_FILE!"=="%%~fD" (endlocal & set "CLAUDE_ENV_FILE=") else endlocal`,
     ]),
-    ...(repo === undefined ? [windowsGhConfigDirectoryCmd] : [
+    ...(repo === undefined ? [
+      // Doubled separators let one replacement take every copy. No delayed expansion, which would eat a "!" in PATH.
+      `@setlocal DisableDelayedExpansion`,
+      `@set "CAIRN_PATH="`,
+      `@for %%D in ("%~dp0..") do @set "CAIRN_LANE_DIR=%%~fD"`,
+      `@if defined PATH set "CAIRN_PATH=;%PATH:;=;;%;"`,
+      `@if defined CAIRN_PATH call set "CAIRN_PATH=%%CAIRN_PATH:;%CAIRN_LANE_DIR%;=%%"`,
+      `@if not defined CAIRN_PATH set "CAIRN_PATH=;;"`,
+      `@set "CAIRN_PATH=%CAIRN_PATH:;;=;%"`,
+      `@endlocal & set "PATH=%CAIRN_PATH:~1,-1%"`,
+      `@set "CAIRN_GITHUB_REPO="`,
+      `@set "CAIRN_TEST_GIT_DIRECTORY="`,
+      windowsGhConfigDirectoryCmd,
+    ] : [
       `@set "CAIRN_GITHUB_REPO=${repo}"`,
       `@for %%D in ("%~dp0..\\test-git") do @set "CAIRN_TEST_GIT_DIRECTORY=%%~fD"`,
       `@for /f "tokens=1 delims==" %%V in ('set GIT_CONFIG 2^>nul') do @set "%%V="`,

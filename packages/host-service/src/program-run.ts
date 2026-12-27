@@ -1,0 +1,137 @@
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, type ProgramRun } from "@cairn/contract/program-run";
+
+/** One step of a run. A break can come at any moment, so each function must be safe to call again. */
+export type ProgramStep = Readonly<{
+  name: string;
+  /**
+   * Whether the step's effect is there now. Before the point of no return a throw turns the run back, so that no machine
+   * stays stopped for a question that failed. At that point and after it a throw means "can't tell", never "no".
+   */
+  isDone(): Promise<boolean>;
+  run(): Promise<void>;
+  /** Takes the effect back, also after a break in the middle of `run`, or when `run` was never called. */
+  undo(): Promise<void>;
+  /**
+   * Once this step is done, the run only goes forward. Its effect lasts, and it comes before the first step that lets the
+   * other machine run. So `isDone` reads a saved fact, and its "no" means that machine was never allowed to start.
+   */
+  noWayBack?: true;
+}>;
+
+/** "again": the run is still open and its journal says why; the service that runs the program starts it again. */
+export type ProgramRunResult = "completed" | "went-back" | "again";
+
+export type ProgramRunOptions = Readonly<{
+  run: string;
+  steps: readonly ProgramStep[];
+  environment?: ConfigEnvironment;
+  operations?: ConfigWriteOperations;
+  clock?: RetryClock;
+  report?: (line: string) => void;
+}>;
+
+type Direction = "on" | "back" | "again";
+const text = (error: unknown): string => (error instanceof Error ? error.message : String(error)) || "unknown error";
+
+async function readStartedRun(run: string, steps: readonly ProgramStep[], environment: ConfigEnvironment): Promise<ProgramRun> {
+  const reading = await readProgramRun(run, environment);
+  if (reading.kind === "none") throw new Error(`No ${run} run was started.`);
+  if (reading.kind === "unreadable") throw new Error(`Can't read ${reading.path}: ${reading.cause}`);
+  const known = reading.run.steps.map(({ name }) => name).join(", ");
+  if (reading.run.end === null && known !== steps.map(({ name }) => name).join(", ")) throw new Error(`${reading.run.id} was started with other steps: ${known}.`);
+  return reading.run;
+}
+
+/** Until the work ends, whatever step it is at. One missed sign is harmless, so a failure doesn't stop the work. */
+async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void): Promise<void> {
+  while (!signal.aborted) {
+    try { await showProgramRunAlive(run, environment); } catch (error) { report(`can't show that ${run} is running: ${text(error)}`); }
+    await clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
+  }
+}
+
+/** Goes on with the open run from its journal. A journal that can't be read or saved throws, so nothing happens unrecorded. */
+export async function continueProgramRun(options: ProgramRunOptions): Promise<ProgramRunResult> {
+  const { run, steps, environment = process.env, operations, clock = systemRetryClock, report = (line) => { process.emitWarning(line); } } = options;
+  const started = await readStartedRun(run, steps, environment);
+  // The write before the break may have ended "unconfirmed".
+  await confirmConfigFileSurvives(resolveProgramRunPath(run, environment), operations);
+  if (started.end !== null) return started.end;
+  const working = new AbortController();
+  const alive = keepShowingAlive(run, environment, clock, working.signal, report);
+  try { return await workThrough(started, options); } finally {
+    working.abort();
+    await alive;
+  }
+}
+
+async function workThrough(started: ProgramRun, { steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
+  let journal = started;
+
+  async function save(change: Partial<ProgramRun>): Promise<void> {
+    const next = { ...journal, ...change };
+    await saveProgramRun(next, environment, operations);
+    journal = next;
+  }
+  const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null): Pick<ProgramRun, "steps"> => ({
+    steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, at: step.state === state ? step.at : new Date().toISOString() } : step),
+  });
+  const recordFailure = (index: number, state: "begun" | "undoing", error: unknown) => save(mark(index, state, text(error)));
+  const pastNoWayBack = () => steps.some(({ noWayBack }, index) => noWayBack === true && journal.steps[index]!.state === "finished");
+
+  async function forward(index: number): Promise<Direction> {
+    const step = steps[index]!;
+    if (journal.steps[index]!.state === "waiting") await save(mark(index, "begun"));
+    let failure: string | undefined;
+    try {
+      if (!await step.isDone()) {
+        await step.run();
+        if (!await step.isDone()) failure = `${step.name} had no effect.`;
+      }
+    } catch (error) { failure = text(error); }
+    if (failure !== undefined && step.noWayBack === true) {
+      // The step may have worked although it failed, so its effect decides, and "can't tell" never goes back.
+      try { if (await step.isDone()) failure = undefined; } catch (error) {
+        await recordFailure(index, "begun", error);
+        return "again";
+      }
+    }
+    if (failure === undefined) {
+      await save(mark(index, "finished"));
+      return "on";
+    }
+    if (pastNoWayBack()) {
+      await recordFailure(index, "begun", failure);
+      return "again";
+    }
+    await save({ ...mark(index, "begun", failure), direction: "back", reason: failure });
+    return "back";
+  }
+
+  if (journal.direction === "forward") {
+    let direction: Direction = "on";
+    for (let index = 0; index < steps.length && direction === "on"; index += 1) {
+      if (journal.steps[index]!.state !== "finished") direction = await forward(index);
+    }
+    if (direction === "again") return "again";
+    if (direction === "on") {
+      await save({ end: "completed" });
+      return "completed";
+    }
+  }
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const { state, reason } = journal.steps[index]!;
+    if (state === "waiting" || state === "undone") continue;
+    if (state !== "undoing") await save(mark(index, "undoing", reason));
+    try { await steps[index]!.undo(); } catch (error) {
+      await recordFailure(index, "undoing", error);
+      return "again";
+    }
+    await save(mark(index, "undone"));
+  }
+  await save({ end: "went-back" });
+  return "went-back";
+}
