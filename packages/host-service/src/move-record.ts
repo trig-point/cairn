@@ -112,8 +112,8 @@ export function roleMoveSteps({ copies, reference, entry, isOldGivenUp, prepare,
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo, undo: startOldAgain },
     openEverywhere,
     ...move,
-    // The host's record is the lasting mark: the new machine may start only once it says so.
-    { ...started("started", host), noWayBack: started("started", host).isDone },
+    // Written before anything lets the new machine start, on the machine the program runs on.
+    { ...started("started", host), noWayBack: true },
     { ...started("started-new", copies.new), run: () => waitFor(copies.new, () => copies.new.settle(reference, "started")) },
     ...start,
     {
