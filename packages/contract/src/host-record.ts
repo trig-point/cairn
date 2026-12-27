@@ -204,19 +204,14 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
 
 const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ outcome }) => outcome === "open" || outcome === "started");
 
+/** Every entry of this machine's record, oldest first. A damaged record throws. */
+export async function readRecordEntries(environment: ConfigEnvironment = process.env): Promise<readonly HostRecordEntry[]> {
+  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? [];
+}
+
 /** The move of either role that is open or started on this machine. A damaged record throws. */
 export async function readRunningMove(environment: ConfigEnvironment = process.env): Promise<HostRecordEntry | undefined> {
-  return runningMove((await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? []);
-}
-
-/** What this machine's record says about one move, or undefined without an entry. A damaged record throws. */
-export async function readMoveOutcome({ role, number }: Pick<HostRecordEntry, "role" | "number">, environment: ConfigEnvironment = process.env): Promise<HostRecordEntry["outcome"] | undefined> {
-  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries.find((entry) => entry.role === role && entry.number === number)?.outcome;
-}
-
-/** The highest number this machine's record has for a role, whatever became of that move. A damaged record throws. */
-export async function readNewestNumber(role: HostRecordEntry["role"], environment: ConfigEnvironment = process.env): Promise<number | undefined> {
-  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries.findLast((entry) => entry.role === role)?.number;
+  return runningMove(await readRecordEntries(environment));
 }
 
 export type OpenMove = Pick<HostRecordEntry, "role" | "machine" | "by"> & Partial<Pick<HostRecordEntry, "number" | "at">>

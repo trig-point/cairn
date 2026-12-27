@@ -72,7 +72,6 @@ function Plan({ plan }: Readonly<{ plan: MovePlan }>): React.JSX.Element {
       <Group name="Busy" summary={countAgents(busy)} entries={busy.map(place)} />
       <Group name="Unsaved work" summary={unknown === 0 ? counted : `${counted === "none" ? "" : `${counted}, `}${String(unknown)} not known`} entries={unsaved.map(agent => `${place(agent)}, ${describeFiles(agent)}`)} />
       <Group name="Deletes" summary={plan.leftovers.length === 0 ? "nothing" : count(plan.leftovers.length, "leftover")} entries={plan.leftovers} />
-      {plan.notReported.length === 0 ? null : <Group name="Not heard from" summary={count(plan.notReported.length, "machine")} entries={plan.notReported} />}
       <dl className="m-0">
         <Row name="Model calls">{plan.modelCalls === "go-on" ? "go on" : "stop"}</Row>
         <Row name="Way back">{plan.wayBack}</Row>

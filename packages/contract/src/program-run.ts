@@ -94,10 +94,11 @@ export async function openProgramRun(request: Readonly<{ run: string; id: string
 export type ProgramRunProgress = Readonly<{ step: string | null; since: string; next: string | null; reason: string | null }>;
 
 /** The step a run is at, since when, and the one after it in the direction it goes. */
-export function programRunProgress({ steps, direction, startedAt, reason }: ProgramRun): ProgramRunProgress {
+export function programRunProgress({ steps, direction, startedAt, reason, end }: ProgramRun): ProgramRunProgress {
   const ahead = direction === "forward" ? steps.filter(({ state }) => state !== "finished")
     : steps.filter(({ state }) => state !== "waiting" && state !== "undone").reverse();
   const [current, next] = ahead;
   const last = steps.reduce((latest, { at }) => at !== null && at > latest ? at : latest, startedAt);
-  return { step: current?.name ?? null, since: current?.at ?? last, next: next?.name ?? null, reason: current?.reason ?? reason };
+  return { step: current?.name ?? null, since: current?.at ?? last, next: next?.name ?? null,
+    reason: end === null ? current?.reason ?? reason : reason };
 }

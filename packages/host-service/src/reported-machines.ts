@@ -6,7 +6,7 @@ import { readKnownRoles, UnreadableHostFile } from "@cairn/contract/host-record"
 import { readRunLockAcquisition } from "./run-lock.ts";
 
 export type ReportedMachines =
-  | Readonly<{ kind: "read"; machines: readonly Readonly<{ nodeId: string; name?: string; hasReported: boolean }>[] }>
+  | Readonly<{ kind: "read"; machines: readonly Readonly<{ nodeId: string; hasReported: boolean }>[] }>
   /** Nobody counts as reported; `reason` is one sentence for the screen. */
   | Readonly<{ kind: "unreadable"; reason: string }>;
 
@@ -28,10 +28,9 @@ export async function readReportedMachines(statePath: string): Promise<ReportedM
     const admitted = await admittedMachines(statePath);
     const end = await runningStart(statePath);
     if (end !== start) return { kind: "unreadable", reason: end === undefined ? NO_START : "Cairn's server just restarted on the host. Try again." };
-    return { kind: "read", machines: admitted.map(({ nodeId, credentialGeneration, machineName, operatorMachineName }) => {
+    return { kind: "read", machines: admitted.map(({ nodeId, credentialGeneration }) => {
       const report = reports.get(nodeId);
-      const name = operatorMachineName || machineName;
-      return { nodeId, ...name === undefined ? {} : { name }, hasReported: report?.credentialGeneration === credentialGeneration && report.reportedStart === start };
+      return { nodeId, hasReported: report?.credentialGeneration === credentialGeneration && report.reportedStart === start };
     }) };
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;

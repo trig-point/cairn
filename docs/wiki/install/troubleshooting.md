@@ -313,6 +313,8 @@ machine's tunnel your connector address uses. This is your decision, so make the
   4. Run `cairn role-move end`, which removes what is left of an unfinished move. `No move is running.` is fine too. If
      it says `Can't end it` and names the other role, settle that role first with its own section:
      [host](#this-machine-stopped-as-host) or [gateways](#no-move-can-start).
+     If it says that the move still goes back, waits or finishes, and the machine it waits for won't come back, give the
+     move up with the command it prints. It then says what you have to start yourself.
 
   The sidecar starts at its next retry: within about 10 seconds on macOS and a minute on Windows. If a Windows
   machine has been stopped for more than 16 hours, sign out and back in. The old `host-fault.json` no longer
@@ -349,6 +351,8 @@ restored from an old copy. The host refuses to move the gateways until you tell 
 5. Run `cairn role-move end`, which removes what is left of an unfinished move. `No move is running.` is fine too. If
    it says `Can't end it` and names the other role, settle that role first with its own section:
    [host](#this-machine-stopped-as-host) or [gateways](#no-move-can-start).
+   If it says that the move still goes back, waits or finishes, and the machine it waits for won't come back, give the
+   move up with the command it prints. It then says what you have to start yourself.
 6. On a machine that uses the gateways now, not on the host, open Cairn's `config.json` (in the `cairn` folder in
    `.config` under `~`, or `XDG_CONFIG_HOME/cairn` if set). Note the address in `connector.modelGateway.relayUrl`
    without `wss://`: that is the relay hostname. The host's own copy can be too old.
