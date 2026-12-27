@@ -22,7 +22,8 @@ import { readOptionalText } from "./host-install-config.ts";
 import { isHerdrService, readInstallRecord, writeInstallRecord, type InstallRecord } from "./host-install-record.ts";
 import { cleanupHerdrSession, herdrDirectoryOfDefinition } from "./install-herdr-lanes.ts";
 import { keptDeployKeyLines, offMachineNotices } from "./uninstall-off-machine.ts";
-import { discoverGateway, GATEWAY_KEY_NOTICE, heldCodexLogins } from "./uninstall-gateway.ts";
+import { teamClaudeCaPath } from "./model-gateway-install.ts";
+import { codexLoginDockers, discoverGateway, GATEWAY_KEY_NOTICE, heldCodexLogins, recordedGateway, type KeptGateway } from "./uninstall-gateway.ts";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import { clientKeyPath } from "./fleet-model-gateway.ts";
 import { githubOwnerRepositoryKey, parseGithubRepository } from "./backup/git.ts";
@@ -50,6 +51,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   discoverLaunchdLabels: (prefix: string | RegExp) => Promise<readonly string[]>; tunnelStrays?: TunnelStraySweeper;
   /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
   docker: ModelGatewayDockerAdapter; runningProgram?: string;
+  /** The adapter for a handed-over gateway's Docker address, when it is not the present one's. */
+  gatewayDocker?: (endpoint: string | undefined) => ModelGatewayDockerAdapter;
   /** Only the CLI entry passes the real start of the after-exit removal; without it, the bootstrap folders are named, never removed (CAI-3187). */
   removeAfterExit?: AfterExitStart; runningProcess?: Readonly<{ pid: number; parent: number }>;
   /** Only the CLI entry passes the signed-in gh; without it, deploy keys are named, never deleted (CAI-3202). */
@@ -90,6 +93,7 @@ export type UninstallPlan = Readonly<{
   stateOnly: boolean;
   /** The balancer resources to remove: from the record, or found by name when there is none. */
   gateway: ModelGatewayInstallRecord | undefined;
+  keptGateways?: readonly KeptGateway[];
   bootstrap: BootstrapPlan | undefined;
   /** Nothing is left to remove, but named things remain that the user removes by hand. */
   namedOnly: boolean;
@@ -241,6 +245,17 @@ function producerRemedy(location: string, target: { taskName: string } | { label
   return `Left ${location}: producer ${label} remains registered. Run ${command}`;
 }
 
+function recordedGateways({ record, config, paths }: ArtifactInputs, context: UninstallContext) {
+  if (record.member?.retainedAdmission !== undefined) return { gateway: undefined, keptGateways: [] };
+  const block = config?.connector?.modelGateway;
+  const presentHost = block?.mode === "gateway" ? block.dockerHost : undefined;
+  return recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, (host) => {
+    if (host === presentHost) return context.docker;
+    if (context.gatewayDocker === undefined) throw new Error("No Docker adapter for a moved gateway.");
+    return context.gatewayDocker(host);
+  });
+}
+
 /** `recordRemovals` are removed first by the recorded plan; listing them lets an emptied Cairn folder go too. */
 /** The record's gateway CA path is never planned: install writes it inside `model-gateway`, which the layout covers. */
 async function planNamedState(inputs: ArtifactInputs, context: UninstallContext, recordRemovals: readonly string[] = [], producerKeys = false): Promise<StatePlan> {
@@ -261,7 +276,8 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   // Keep restoration evidence while unrelated named state is removed.
   const heldHelperRecord = bootstrap !== undefined && (inputs.bootstrap?.unresolvedHelpers.length ?? 0) > 0 ? join(bootstrap.root, HELPER_RECORD) : undefined;
   const kept = [...layout.kept];
-  for (const held of await heldCodexLogins(inputs.paths.cairnState, context.docker)) if (!await inputs.retained.protects(held.path)) kept.push(held);
+  const dockers = codexLoginDockers(recordedGateways(inputs, context), context.docker);
+  for (const held of await heldCodexLogins(inputs.paths.cairnState, dockers)) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }
@@ -482,6 +498,7 @@ async function publisherArtifacts(context: UninstallContext, paths: UninstallPla
     } };
 }
 
+// A moved gateway's old machine is a client now, so its key stays listed.
 export async function planUninstall(context: UninstallContext, manager: ServiceManager, receiptPaths: readonly string[] = []): Promise<UninstallPlan> {
   const paths = resolveHostInstallPaths(context.environment, "");
   const { movedLogins, protectedRoots } = loginRoots(context.environment, paths);
@@ -836,7 +853,7 @@ async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager
     ...record.member?.retainedAdmission === undefined ? [paths.recordPath] : []];
   const state = problems.length === 0 ? await planNamedState(inputs, context, recordRemovals, record.member === undefined) : { remove: [], kept: [], folders: [] };
   return { paths, record, recordValid: true, nothingToRemove: false, services, files, keys, cache, producerKeys, left, problems, tunnelConfig: inputs.config,
-    state, protectedRoots: inputs.protectedRoots, stateOnly: false, gateway: record.member?.retainedAdmission === undefined ? record.modelGateway : undefined,
+    state, protectedRoots: inputs.protectedRoots, stateOnly: false, ...recordedGateways(inputs, context),
     bootstrap: inputs.bootstrap, namedOnly: false, deployKeys: inputs.deletion.deployKeys, herdrSockets: ownedHerdrSockets(inputs, services) };
 }
 

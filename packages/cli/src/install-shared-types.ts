@@ -8,7 +8,7 @@ import type { AdmissionAttempt } from "./admission-record.ts";
 import type { OwnedSidecar, AdmissionCommand, TaskProcessReader } from "./admission-service.ts";
 import type { ReloadInputs, ReloadReportOutcome } from "./admission-reload-client.ts";
 import type { readAdmissionSnapshot, readProtectedText } from "./admission-files.ts";
-import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import type { ModelGatewayInstallRecord, MovedGateway } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayRuntime } from "./model-gateway-runtime.ts";
 import type { RegistrationRecord } from "./mcp-registration-record.ts";
 import type { InstallPhases, InstallProgress } from "./install-progress.ts";
@@ -296,6 +296,8 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
+  /** The containers and volumes moved gateways left, one entry for each Docker address. */
+  movedGateways?: readonly MovedGateway[];
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */
   fleetModelGateway?: "gateway" | "own-logins";
   /** The release folder of the last install whose config was confirmed; absent on records written before CAI-3124. */
