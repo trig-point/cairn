@@ -402,7 +402,7 @@ export function resolveMemberContext(supplied: Omit<MemberInstallContext, "docke
   if (options.platform !== "win32") {
     const launchd = (runner: typeof commandOptions) => options.manager ?? createCairnLaunchdManager({
       resolveAgentCli: options.resolveCli ?? resolveAgentCliInLoginShell, ...runner,
-    }, options.servicePrefix, launchDaemon);
+    }, options.servicePrefix, launchDaemon === true ? "machine" : undefined);
     return { ...options, manager: launchd(commandOptions),
       ...(options.recoveryTool === undefined ? {} : { recoveryManager: launchd({ runTool: options.recoveryTool }) }) };
   }

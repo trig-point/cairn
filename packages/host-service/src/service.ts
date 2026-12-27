@@ -167,7 +167,8 @@ export type ServiceInspection =
  * an empty operation never reads as success.
  */
 export interface ServiceManager {
-  preflight?(target: ServiceTarget, definitions: readonly ServiceDefinition[]): Promise<string | undefined>;
+  /** Why the change cannot start. A `replace` that leaves the installed service file as it is needs no administrator. */
+  preflight?(target: ServiceTarget, definitions: readonly ServiceDefinition[], operation?: "replace"): Promise<string | undefined>;
   render(spec: ServiceSpec): Promise<ServiceRendering>;
   inspect(target: ServiceTarget, options?: ServiceInspectionOptions): Promise<ServiceInspection>;
   register(spec: ServiceSpec, apply?: ServiceApplyOptions): Promise<ServiceResult>;

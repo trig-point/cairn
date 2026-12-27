@@ -29,7 +29,7 @@ function runLockFiles(statePath: string): string[] {
   return [...withJournals(runLockPath), ...Object.values(installLockDiagnosticPaths(runLockPath))];
 }
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
-const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "corpus", "narrowed-folders", "ask-receipts", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
+const STATE_TREES = ["credentials", "keys", "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
 const STATE_FILES = ["setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",

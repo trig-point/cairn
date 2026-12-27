@@ -2,16 +2,17 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES } from "@cairn/contract/config";
 import { agentCliRefusal } from "./agent-cli-refusal.ts";
 import { launchdAgentDirectories, resolveAgentCliInLoginShell, resolveServiceAgentCli, servicePathDirectories, type AgentCliLookup, type AgentCliResolver } from "./agent-cli-lookup.ts";
-import { keepAgentWinners } from "./launchd-agent-winners.ts";
-import { launchdLaunchCommand, launchdPlistDifferences } from "./launchd-plist.ts";
-import { createLaunchdDaemon, launchdRemovalCommand, launchdSudoInvocation, SYSTEM_LAUNCHCTL, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
+import { keepAgentWinners, launchdRecordedEnvironment } from "./launchd-agent-winners.ts";
+import { launchdLaunchCommand, launchdPlistDifferences, escapeXml } from "./launchd-plist.ts";
+import { isStartProgram, launchdStart, moveStartLink, pruneStartFolders, readInstalledStart, startFolderName, writeStartFolder, type InstalledStart, type LaunchdStart } from "./launchd-start.ts";
+import { createLaunchdDaemon, launchdRemovalCommand, SYSTEM_LAUNCHCTL, UPDATE_NEEDS_SUDO, type LaunchdBootOptions, type LaunchdDaemon } from "./launchd-daemon.ts";
 import { AGY_LAUNCHER_PATH_KEY, AGY_PATH_KEY, antigravityPathProblem, antigravityRenderEvidence, definitionHasAntigravity, readAntigravityPaths,
-  revalidateServiceApply, serviceFileExists, verifyAntigravityPaths, verifyOwnedDefinitions, withAntigravityEnvironment, type PreparedAntigravityPaths } from "./antigravity-service.ts";
+  matchAcceptedDefinitions, revalidateServiceApply, serviceFileExists, verifyAntigravityPaths, verifyOwnedDefinitions, withAntigravityEnvironment, type PreparedAntigravityPaths } from "./antigravity-service.ts";
 import { parseLaunchdReading } from "./darwin-launchd-reading.ts";
 import { serviceCommand } from "./service-log.ts";
 import { pathLeadProblem, serviceName, servicePathLead, SERVICE_ENVIRONMENT_KEYS, type AgentWinner, type ConnectorSnapshot, type PreviousJobState, type ServiceDefinition, type ServiceInspection,
@@ -42,6 +43,8 @@ export type LaunchdServiceOptions = Readonly<{
   pauseBetweenChecks?: () => Promise<void>;
   probeProcess?: (pid: number) => boolean;
   deadline?: (milliseconds: number) => AbortSignal;
+  now?: () => number;
+  endProcess?: (pid: number) => void;
 }>;
 
 export const LAUNCHD_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] as const;
@@ -61,9 +64,15 @@ const START_CHECK_LIMIT = 50;
 const CHECK_SPACING_MILLISECONDS = 100;
 const BOOTOUT_DEADLINE_MILLISECONDS = 10_000;
 const INSPECT_DEADLINE_MILLISECONDS = 8_000;
+/** launchd's default minimum run time: a process that ends sooner is one it holds back before the next start. */
+const PROVEN_RUN_MILLISECONDS = 10_000;
+/** The old process's shutdown, launchd's longest wait before a start, and room for the start itself. */
+const RELEASE_START_MILLISECONDS = 45_000;
 
-type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: string; environment: ReturnType<typeof launchdServiceEnvironment>;
+/** `plist` is the whole job. With `start` it lies behind the link, and `start.file` is what launchd reads. */
+type PreparedJob = Readonly<{ label: string; definitionPath: string; plist: string; start?: LaunchdStart; environment: ReturnType<typeof launchdServiceEnvironment>;
   pair?: PreparedAntigravityPaths; agentWinners?: readonly AgentWinner[] }>;
+type EndedProcess = Readonly<{ pid?: number; runs?: number }>;
 type StepFailure = Readonly<{ step: string; message: string }>;
 type DefinitionState = Readonly<{ text: string | undefined; loaded: boolean }>;
 type StopMode = "stop" | "stop owned replacement" | "observe";
@@ -111,9 +120,10 @@ export function createLaunchdServiceManager(options: LaunchdServiceOptions = {})
     if (target.kind !== "launchd" || !LABEL_PATTERN.test(target.label) || !boot.labels.includes(target.label)) return { current: agent, desired: agent };
     const name = target.label;
     try {
-      if (boot.requested !== true) {
+      if (boot.start !== "machine") {
         const installed = await Promise.all(boot.labels.map(label => system.read(label)));
         if (installed.every(text => text === undefined)) return { current: agent, desired: agent };
+        if (boot.start === "sign-in") return { problem: "Cairn starts with this Mac. It cannot change back to starting at sign-in yet." };
       }
       const installed = await daemon.manager.inspect(target, reading);
       if (installed.status === "unreadable") return { problem: installed.message };
@@ -143,12 +153,14 @@ export function createLaunchdServiceManager(options: LaunchdServiceOptions = {})
       }
       return scope.desired.manager.render(spec);
     },
-    async preflight(target, definitions) {
+    async preflight(target, definitions, operation) {
       const scope = await select(target);
       if (scope.problem !== undefined) return scope.problem;
       const name = serviceName(target);
-      if (!definitions.some(({ path }) => path === system.definitionPath(name))) return undefined;
-      return system.authorize();
+      const definition = definitions.find(({ path }) => path === system.definitionPath(name));
+      if (definition === undefined) return undefined;
+      if (operation !== "replace" || scope.current !== daemon) return system.authorize();
+      return await daemon.keepsServiceFile(name, definition.text) ? undefined : system.authorize(UPDATE_NEEDS_SUDO);
     },
     async register(spec, apply) {
       const scope = await select(spec.target);
@@ -189,10 +201,11 @@ export async function launchdDaemonRestartInvocation(label: string, options: Lau
   if (actual.status !== "present" || !actual.loaded || actual.definitions[0]?.path !== system.definitionPath(label)) {
     throw new Error(`${label} LaunchDaemon is unloaded. Rerun cairn install to start it.`);
   }
-  const kickstart = ["kickstart", "-k", `system/${label}`];
-  const denied = await system.authorize(["sudo", "launchctl", ...kickstart].join(" "));
-  if (denied !== undefined) throw new Error(denied);
-  return launchdSudoInvocation(SYSTEM_LAUNCHCTL, kickstart);
+  if (actual.pid === undefined) throw new Error(`${label} is not running yet. launchd is about to start it.`);
+  const running = await readProcess(options.runTool ?? runToolProcess, actual.pid);
+  if (running?.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(actual.pid)} of ${label} belongs to another account.`);
+  // The daemon's KeepAlive starts it again, so the account needs no sudo to restart its own process.
+  return { executable: "/bin/kill", arguments: ["-TERM", String(actual.pid)] };
 }
 
 type PriorLaunchdDomain = Readonly<{
@@ -224,13 +237,17 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   // A crash can leave a guarded stage behind, so each attempt owns a distinct path.
   const stagedPathFor = (label: string, guarded = false): string => join(agentsDirectory, `${label}.plist.next${guarded ? `-${randomUUID()}` : ""}`);
   const removeDefinition = daemon?.remove ?? files.remove;
+  const now = options.now ?? (() => performance.now());
+  const endProcess = options.endProcess ?? ((pid: number) => { process.kill(pid, "SIGTERM"); });
+  /** The service file and link behind each job text read here, for putting exactly that back. */
+  const installedAs = new Map<string, Readonly<{ file: string; start?: InstalledStart }>>();
   async function publishDefinition(staged: string, job: PreparedJob, fresh: boolean, progress?: PublicationProgress): Promise<void> {
     if (daemon === undefined) {
       if (fresh) await link(staged, job.definitionPath);
       else await files.move(staged, job.definitionPath);
       return;
     }
-    const { error, cleanupWarning } = await daemon.publish(job.plist, job.definitionPath, fresh);
+    const { error, cleanupWarning } = await daemon.publish(serviceFileText(job), job.definitionPath, fresh);
     if (cleanupWarning !== undefined) {
       if (progress === undefined) process.emitWarning(cleanupWarning);
       else progress.cleanupWarning = cleanupWarning;
@@ -309,7 +326,17 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       return `launchctl bootstrap exited ${String(bootstrap.exitCode)}: ${bootstrap.stderr.trim()}`;
     }
     const loaded = guarded ? (await readJob(label, teardownDeadline(), definitionPathFor(label))).loaded : await isLoaded(label);
-    return loaded ? undefined : `launchctl bootstrap returned 0 but ${label} is not loaded`;
+    return loaded ? await unloadWrongAccount(label) : `launchctl bootstrap returned 0 but ${label} is not loaded`;
+  }
+
+  /** The start program belongs to the Cairn account, so launchd must never keep a job that runs it as another one. */
+  async function unloadWrongAccount(label: string): Promise<string | undefined> {
+    if (daemon === undefined) return undefined;
+    const fields = serviceBlockFields((await printJob(label, teardownDeadline())).stdout);
+    const username = typeof fields === "string" ? undefined : fields.get("username")?.[0];
+    if (username === daemon.username()) return undefined;
+    await changeLaunchctl(["bootout", `${domain()}/${label}`]);
+    return `launchd would run ${label} as ${username ?? "root"}, so it was unloaded`;
   }
 
   async function confirmRestoredProcess(label: string): Promise<boolean> {
@@ -342,13 +369,17 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   // Staging and linting before any bootout means a bad definition never costs the running job.
   async function stage(job: PreparedJob, stagedPath: string, guarded: boolean): Promise<StepFailure | undefined> {
     let ownsStage = !guarded;
+    const text = serviceFileText(job);
+    try {
+      if (job.start !== undefined) await writeStartFolder(job.start.root, job.plist, runTool);
+    } catch (error) { return { step: "stage", message: errorText(error) }; }
     try {
       await files.makeDirectory(agentsDirectory);
       if (guarded) {
         const staged = await open(stagedPath, "wx", 0o600);
         ownsStage = true;
-        try { await staged.writeFile(job.plist); } finally { await staged.close(); }
-      } else await files.write(stagedPath, job.plist);
+        try { await staged.writeFile(text); } finally { await staged.close(); }
+      } else await files.write(stagedPath, text);
       const lint = await runTool(PLIST_LINTER, ["-lint", stagedPath]);
       if (lint.exitCode === 0) return undefined;
       await files.remove(stagedPath).catch(() => undefined);
@@ -366,6 +397,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         if (job.pair !== undefined) await verifyAntigravityPaths(job.pair);
       } catch (error) { return { step: "verify", message: errorText(error) }; }
       try {
+        if (job.start !== undefined) await moveStartLink(job.start.root, startFolderName(job.plist));
         await publishDefinition(stagedPath, job, fresh, progress);
       } catch (error) {
         return { step: "install", message: `could not move the staged definition into place: ${errorText(error)}` };
@@ -452,11 +484,14 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   }
 
   async function writePreviousDefinition(path: string, previous: string, guardedJob?: PreparedJob, fresh = false): Promise<StepFailure | undefined> {
+    const { file, start } = installedAs.get(previous) ?? { file: previous };
+    if (start !== undefined) await moveStartLink(start.root, start.folder);
     if (guardedJob === undefined) {
-      await files.write(path, previous);
+      await files.write(path, file);
       return undefined;
     }
-    const restore = { ...guardedJob, plist: previous };
+    const { start: _replaced, ...restored } = guardedJob;
+    const restore = { ...restored, plist: file };
     const stagedPath = stagedPathFor(restore.label, true);
     const staged = await stage(restore, stagedPath, true);
     if (staged !== undefined) return staged;
@@ -492,7 +527,9 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         : withAntigravityEnvironment({ ...spec.environment, PATH: asRecorded.path }, asRecorded.antigravityPaths);
       const identified = identity === undefined ? proposed : { ...proposed, USER: identity.username };
       const { environment, pair } = asRecorded === undefined ? await keptPathReading(spec, identified) : { environment: identified, pair: undefined };
-      return { label: name, definitionPath: definitionPathFor(name), plist: renderPlist(name, spec, environment, identity), environment,
+      const plist = renderPlist(name, spec, environment, identity);
+      const linked = options.boot?.labels.includes(name) === true && spec.run.kind === "always";
+      return { label: name, definitionPath: definitionPathFor(name), plist, environment, ...(linked ? { start: launchdStart(name, plist) } : {}),
         ...(pair === undefined ? {} : { pair }), ...(agentWinners === undefined ? {} : { agentWinners }) };
     } catch (error) { return refused(name, "invalid-spec", errorText(error)); }
   }
@@ -506,13 +543,36 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
 
   async function readDefinition(label: string): Promise<string | undefined | StepFailure> {
     try {
-      return daemon === undefined ? await files.read(definitionPathFor(label)) : await daemon.read(label);
+      const file = await readServiceFile(label);
+      return file === undefined ? undefined : await readWholeJob(file, label);
     } catch (error) {
       return { step: "read", message: `could not read ${definitionPathFor(label)}: ${errorText(error)}` };
     }
   }
 
+  const readServiceFile = (label: string) => daemon === undefined ? files.read(definitionPathFor(label)) : daemon.read(label);
+
+  async function readWholeJob(file: string, label: string): Promise<string> {
+    const start = await readInstalledStart(file, label);
+    const definition = start?.definition ?? file;
+    installedAs.set(definition, start === undefined ? { file } : { file, start });
+    return definition;
+  }
+
+  /** Whether installing `definition` leaves the service file as it is, so an update only moves the link. */
+  async function keepsServiceFile(label: string, definition: string): Promise<boolean> {
+    return await readServiceFile(label) === launchdStart(label, definition).file && await isLoaded(label);
+  }
+
   const printJob = (name: string, signal: AbortSignal) => runTool(launchctl, ["print", `${domain()}/${name}`], signal);
+
+  /** A linked job's environment lies behind the link; launchd's reading then only proves which program it starts. */
+  async function environmentApplied(name: string, printed: ToolRun, program: string | undefined, path: string, pair?: ServiceSpec["antigravityPaths"]): Promise<boolean> {
+    if (!isStartProgram(program, name)) return environmentMatches(name, printed, path, pair);
+    const definition = await readDefinition(name);
+    const applied = typeof definition === "string" ? launchdRecordedEnvironment(definition) : undefined;
+    return applied?.path === path && applied.antigravityPaths?.binary === pair?.binary && applied.antigravityPaths?.launcher === pair?.launcher;
+  }
 
   function environmentMatches(name: string, printed: ToolRun, path: string, pair?: ServiceSpec["antigravityPaths"]): boolean {
     const blocks = ["default environment", "inherited environment", "environment"];
@@ -539,7 +599,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       const printed = await printJob(job.label, signal);
       const state = launchdInspectionState(printed);
       if (typeof state === "string" || !state.loaded || state.path !== job.definitionPath
-        || !environmentMatches(job.label, printed, job.environment.PATH, job.pair?.paths)) break;
+        || !await environmentApplied(job.label, printed, state.program, job.environment.PATH, job.pair?.paths)) break;
       confirmAgentWinners(job);
       if (job.pair === undefined) return;
       if (state.pid !== undefined && !processExited(state.pid, options.probeProcess)) {
@@ -552,10 +612,18 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   }
 
   async function readOwnedDefinition(job: PreparedJob, expected: readonly ServiceDefinition[], recovery = false): Promise<string | undefined> {
-    const text = await files.read(job.definitionPath);
-    if (text === undefined && await serviceFileExists(job.definitionPath)) throw new Error("Service definition exists without readable bytes");
-    await verifyOwnedDefinitions(text === undefined ? [] : [{ path: job.definitionPath, text }], expected, recovery, daemon?.owner);
+    const path = job.definitionPath;
+    const file = await files.read(path);
+    if (file === undefined && await serviceFileExists(path)) throw new Error("Service definition exists without readable bytes");
+    const text = file === undefined ? undefined : await readWholeJob(file, job.label);
+    await verifyInstalled(path, text, expected, recovery);
     return text;
+  }
+
+  async function verifyInstalled(path: string, text: string | undefined, expected: readonly ServiceDefinition[], recovery = false): Promise<void> {
+    matchAcceptedDefinitions(text === undefined ? [] : [{ path, text }], expected, recovery);
+    const onDisk = text === undefined ? [] : [{ path, text: installedAs.get(text)?.file ?? text }];
+    await verifyOwnedDefinitions(onDisk, onDisk, false, daemon?.owner);
   }
 
   async function guardDefinition(job: PreparedJob, expected: readonly ServiceDefinition[]): Promise<DefinitionState> {
@@ -577,7 +645,8 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
   }
 
   async function checkStaged(job: PreparedJob, path: string): Promise<void> {
-    await verifyOwnedDefinitions([{ path, text: job.plist }], [{ path, text: job.plist }]);
+    const staged = [{ path, text: serviceFileText(job) }];
+    await verifyOwnedDefinitions(staged, staged);
   }
 
   async function replacementOwnershipFailure(job: PreparedJob, stagedPath: string, expected: readonly ServiceDefinition[] | undefined,
@@ -597,7 +666,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
 
   async function inspectAntigravity(printed: ToolRun, name: string, state: Exclude<ReturnType<typeof launchdInspectionState>, string>,
       pair: PreparedAntigravityPaths | undefined): Promise<boolean> {
-    if (!state.loaded || state.pid === undefined || pair === undefined || !environmentMatches(name, printed, pair.path, pair.paths)
+    if (!state.loaded || state.pid === undefined || pair === undefined || !await environmentApplied(name, printed, state.program, pair.path, pair.paths)
         || processExited(state.pid, options.probeProcess)) return false;
     await verifyAntigravityPaths(pair);
     return !processExited(state.pid, options.probeProcess);
@@ -613,7 +682,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (typeof definition === "object") return { status: "unreadable", name, message: definition.message };
       const definitions = definition === undefined ? [] : [{ path: definitionPathFor(name), text: definition }];
       const expected = reading?.antigravity;
-      if (expected !== undefined) await verifyOwnedDefinitions(definitions, definitions, false, daemon?.owner);
+      if (expected !== undefined) await verifyInstalled(definitionPathFor(name), definition, definitions);
       const pair = expected !== undefined && definition !== undefined && definitionHasAntigravity(definition)
         ? await readAntigravityPaths(expected.paths, expected.path).catch(() => undefined) : undefined;
       const printed = await printJob(name, (options.deadline ?? AbortSignal.timeout)(INSPECT_DEADLINE_MILLISECONDS));
@@ -635,7 +704,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         ...(expected === undefined ? {} : { antigravityReady }),
         ...(state.loaded && state.pid !== undefined ? { pid: state.pid } : {}),
         // A waiting job has no PID but launchd still reports the program it will run.
-        ...(state.loaded && state.program !== undefined ? { loadedProgram: state.program } : {}) };
+        ...(state.loaded && state.program !== undefined ? { loadedProgram: programBehind(state.program, name, definition) } : {}) };
     } catch (error) {
       return { status: "unreadable", name, message: `could not inspect ${name}: ${errorText(error)}` };
     }
@@ -765,6 +834,92 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     return replacementFailure(job.label, failure, appendRestoreWarning(restored, warnings));
   }
 
+  /** Ends the job's current process and no other: launchd names it for this label, and it is read twice before the signal. */
+  async function endOwnProcess(job: PreparedJob): Promise<EndedProcess> {
+    const signal = teardownDeadline();
+    const readRunning = async () => {
+      const state = await readJob(job.label, signal, job.definitionPath);
+      if (!state.loaded) throw new Error(`${job.label} is no longer loaded`);
+      const running = state.pid === undefined ? undefined : await readProcess(runTool, state.pid, signal);
+      return { state, running };
+    };
+    for (;;) {
+      const first = await readRunning();
+      const { pid, runs } = first.state;
+      const counted = runs === undefined ? {} : { runs };
+      if (pid === undefined) return counted;
+      const second = await readRunning();
+      if (first.running !== undefined && second.state.pid === pid && second.running?.identity === first.running.identity) {
+        if (first.running.userId !== (options.userId ?? process.getuid?.())) throw new Error(`Process ${String(pid)} of ${job.label} belongs to another account`);
+        try { endProcess(pid); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+        return { pid, ...counted };
+      }
+      await pauseCheck(signal);
+    }
+  }
+
+  /** Waits for launchd's next process of this job and until it has run long enough to count as started. */
+  async function confirmStarted(job: PreparedJob, ended: EndedProcess): Promise<void> {
+    const limit = now() + RELEASE_START_MILLISECONDS;
+    let started: Readonly<{ pid: number; at: number }> | undefined;
+    for (;;) {
+      const signal = teardownDeadline();
+      const state = await readJob(job.label, signal, job.definitionPath);
+      if (!state.loaded) throw new Error(`${job.label} is no longer loaded`);
+      const pid = state.running && state.pid !== ended.pid ? state.pid : undefined;
+      // launchd counts a start that ended between two readings.
+      const endedAtOnce = started === undefined && !state.running && ended.runs !== undefined && state.runs !== undefined && state.runs > ended.runs;
+      if (endedAtOnce || (started !== undefined && pid !== started.pid)) throw new Error(`${job.label} ended right after it started`);
+      if (started === undefined && pid !== undefined) started = { pid, at: now() };
+      if (started !== undefined && now() - started.at >= PROVEN_RUN_MILLISECONDS) return;
+      if (started === undefined && now() > limit) throw new Error(`${job.label} did not start`);
+      await pauseCheck(signal);
+    }
+  }
+
+  type LinkHooks = Readonly<{ beforeStop: Parameters<ServiceManager["replace"]>[1]; apply: Parameters<ServiceManager["replace"]>[2];
+    beforeRestore: Parameters<ServiceManager["replace"]>[3]; guarded: boolean; accepted: readonly ServiceDefinition[] | undefined }>;
+
+  /** The update of a job whose service file stays as it is: the link moves, the old process ends, launchd starts the new release. */
+  async function replaceBehindLink(job: PreparedJob, previous: string, hooks: LinkHooks): Promise<ServiceResult> {
+    const { root, folder } = installedAs.get(previous)!.start!;
+    let next: string;
+    try { next = await writeStartFolder(root, job.plist, runTool); }
+    catch (error) { return failed(job.label, { step: "stage", message: errorText(error) }, undefined, "untouched"); }
+    const blocked = await checkReplacementBoundary(hooks.beforeStop, hooks.guarded, hooks.apply, job, async () => {
+      const current = await guardDefinition(job, hooks.accepted ?? []);
+      if (current.text !== previous) throw new Error("Service definition changed during preparation");
+    });
+    if (blocked !== undefined) return refused(job.label, "replacement-blocked", blocked);
+    let ended: EndedProcess | undefined;
+    try {
+      await moveStartLink(root, next);
+      ended = await endOwnProcess(job);
+      await confirmStarted(job, ended);
+      await confirmEnvironment(job);
+    } catch (error) {
+      return replacementFailure(job.label, { step: "start", message: errorText(error) }, await linkBack(job, previous, ended, hooks.beforeRestore));
+    }
+    await pruneStartFolders(root, [next, folder]).catch((error: unknown) => { process.emitWarning(`Could not remove old start folders: ${errorText(error)}`); });
+    return appliedResult(job, "replaced");
+  }
+
+  async function linkBack(job: PreparedJob, previous: string, ended: EndedProcess | undefined, beforeRestore?: Parameters<ServiceManager["replace"]>[3]): Promise<RestoreResult> {
+    const { root, folder } = installedAs.get(previous)!.start!;
+    try {
+      const refusal = ended === undefined ? undefined : await beforeRestore?.([{ path: job.definitionPath, text: previous }]);
+      if (refusal !== undefined) return { state: "lost", note: refusal, refusal };
+      await moveStartLink(root, folder);
+      if (ended === undefined) return { state: "untouched", note: "the previous release still runs" };
+      await confirmStarted(job, await endOwnProcess(job));
+      return { state: "restored", note: "the previous release runs again" };
+    } catch (error) {
+      if (ended === undefined) return { state: "untouched", note: `the previous release still runs, but the link could not be put back: ${errorText(error)}` };
+      return { state: "lost", note: `the previous release does not run: ${errorText(error)}`, recovery: "definition restored, not running" };
+    }
+  }
+
   const currentDomain = { definitionPathFor, readReplacedDefinition, readJob, bootOut, guardDefinition, restorePrevious,
     restoreMigratedAgent } satisfies PriorLaunchdDomain;
   async function replace(spec: ServiceSpec, beforeStop?: Parameters<ServiceManager["replace"]>[1], apply?: Parameters<ServiceManager["replace"]>[2],
@@ -785,7 +940,10 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     if (!wasLoaded && previous === undefined) return refused(job.label, "not-registered", `${job.label} is not registered; use register`);
     const accepted = apply?.expectedDefinitions;
     if (guarded && accepted === undefined) return refused(job.label, "replacement-blocked", "Guarded replacement needs an accepted prior definition");
-    const denied = await daemon?.authorize();
+    if (job.start !== undefined && previous !== undefined && !migration && wasLoaded && installedAs.get(previous)?.file === job.start.file) {
+      return replaceBehindLink(job, previous, { beforeStop, apply, beforeRestore, guarded, accepted });
+    }
+    const denied = await daemon?.authorize(migration ? undefined : UPDATE_NEEDS_SUDO);
     if (denied !== undefined) return refused(job.label, "replacement-blocked", denied);
     const stagedPath = stagedPathFor(job.label, guarded);
     const staged = await stage(job, stagedPath, guarded);
@@ -812,10 +970,11 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
     return applyReplacement(job, stagedPath, guarded, wasPaired, restore);
   }
 
-  async function finishRemoval(name: string, path: string, guard: () => Promise<void> | undefined): Promise<ServiceResult> {
+  async function finishRemoval(name: string, path: string, guard: () => Promise<void> | undefined, existing: string | undefined): Promise<ServiceResult> {
     try {
       await guard();
       await removeDefinition(path);
+      if (existing !== undefined && options.boot?.labels.includes(name) === true) await rm(launchdStart(name, existing).root, { recursive: true, force: true });
     } catch (error) {
       return failed(name, { step: "delete", message: `${name} is unloaded but its definition could not be deleted: ${errorText(error)}` });
     }
@@ -888,7 +1047,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       let loaded = expected === undefined && await isLoaded(name);
       const path = definitionPathFor(name);
       const guard = () => expected === undefined ? undefined
-        : verifyOwnedDefinitions(existing === undefined ? [] : [{ path, text: existing }], expected, false, daemon?.owner);
+        : verifyInstalled(path, existing, expected);
       try { await guard(); }
       catch (error) { return failed(name, { step: "ownership", message: errorText(error) }); }
       if (loaded || expected !== undefined) {
@@ -902,7 +1061,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       if (!loaded && existing === undefined) {
         return refused(name, "not-registered", `${name} is not registered`);
       }
-      return finishRemoval(name, path, guard);
+      return finishRemoval(name, path, guard, existing);
     },
 
     async start(target: ServiceTarget, expected: readonly ServiceDefinition[]) {
@@ -938,7 +1097,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       return { outcome: "started", name, definitionPath: path };
     },
   };
-  return { ...currentDomain, manager, replace };
+  return { ...currentDomain, manager, replace, keepsServiceFile };
 }
 
 // With a snapshot, claude and codex come only from it; a missing or uncertain kind refuses rather than looking again.
@@ -976,6 +1135,20 @@ function keptPathOrder(kept: string | undefined, environment: ReturnType<typeof 
   return sameDirectories ? { ...environment, PATH: kept } : environment;
 }
 
+function serviceFileText(job: PreparedJob): string { return job.start?.file ?? job.plist; }
+
+/** What a loaded program stands for: the start program becomes the command behind the link. */
+function programBehind(program: string, label: string, definition: string): string {
+  return isStartProgram(program, label) ? launchdLaunchCommand(definition)?.[0] ?? program : program;
+}
+
+/** One process as `ps` names it. The start time tells it apart from a later one with the same number. */
+async function readProcess(runTool: ServiceToolRunner, pid: number, signal?: AbortSignal): Promise<Readonly<{ userId: number; identity: string }> | undefined> {
+  const listed = await runTool("/bin/ps", ["-o", "uid=,lstart=", "-p", String(pid)], signal);
+  const identity = listed.stdout.trim();
+  return listed.exitCode === 0 && /^\d+\s+\S/u.test(identity) ? { userId: Number.parseInt(identity, 10), identity } : undefined;
+}
+
 function appliedResult(job: PreparedJob, outcome: "registered" | "replaced"): ServiceResult {
   return { outcome, name: job.label, definitionPath: job.definitionPath, path: job.environment.PATH,
     ...(job.agentWinners === undefined ? {} : { agentWinners: job.agentWinners }) };
@@ -1003,7 +1176,7 @@ function rememberPid(pids: Set<number>, job: Readonly<{ loaded: boolean; pid?: n
   if (job.loaded && job.pid !== undefined) pids.add(job.pid);
 }
 
-function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGui = false): Readonly<{ loaded: false; running: false }> | Readonly<{ loaded: true; running: boolean; path: string; pid?: number; program?: string }> | string {
+function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGui = false): Readonly<{ loaded: false; running: false }> | Readonly<{ loaded: true; running: boolean; path: string; pid?: number; program?: string; runs?: number }> | string {
   if (printed.exitCode !== 0) return missingLaunchdService(printed, missingGui)
     ? { loaded: false, running: false }
     : `launchctl print exited ${String(printed.exitCode)}: ${printed.stderr.trim()}`;
@@ -1025,7 +1198,8 @@ function launchdInspectionState(printed: ToolRun, readAllPids = false, missingGu
   const running = state === "running";
   const inactive = ["waiting", "exited", "not running", "spawn scheduled", "xpcproxy", "SIGTERMed"].includes(state);
   const program = programs[0];
-  const job = { loaded: true, running, path, ...(program === undefined ? {} : { program }) } as const;
+  const runs = Number(fields.get("runs")?.[0]);
+  const job = { loaded: true, running, path, ...(program === undefined ? {} : { program }), ...(Number.isSafeInteger(runs) ? { runs } : {}) } as const;
   if (running || (inactive && readAllPids)) {
     const pids = fields.get("pid") ?? [];
     if (pids.length > 1) return "launchctl print reported multiple service-level pid entries";
@@ -1135,10 +1309,6 @@ function launchdProgramArgumentsElement(programArguments: readonly string[]): st
   return `<key>ProgramArguments</key><array>${programArguments.map((value) => `<string>${escapeXml(value)}</string>`).join("")}</array>`;
 }
 
-function escapeXml(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
-}
-
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1180,8 +1350,9 @@ function initialBootOutFailure(mode: RestoreMode, stopped: boolean, error: unkno
 }
 
 function isRecordedLaunchdJob(loadedPath: string, program: string | undefined, savedPath: string, definition: string | undefined): boolean {
-  return loadedPath === savedPath && program !== undefined && program !== "" && definition !== undefined
-    && launchdLaunchCommand(definition)?.[0] === program;
+  if (loadedPath !== savedPath || program === undefined || program === "" || definition === undefined) return false;
+  const label = basename(savedPath, ".plist");
+  return launchdLaunchCommand(definition)?.[0] === programBehind(program, label, definition);
 }
 
 function nextBootoutStep(job: Exclude<ReturnType<typeof launchdInspectionState>, string>, pids: ReadonlySet<number>, state: {

@@ -9,17 +9,21 @@ export const LAUNCH_DAEMONS_DIRECTORY = "/Library/LaunchDaemons";
 export const SYSTEM_LAUNCHCTL = "/bin/launchctl";
 const SUDO = "/usr/bin/sudo";
 const PRIVILEGES = "LaunchDaemon changes require administrator privileges";
+export const UPDATE_NEEDS_SUDO = "Run sudo -v in this terminal, then run the update again.";
 const RERUN_ADVICE = "Run sudo -v as the Cairn user, then rerun the command.";
 const SUDO_HINT = `${PRIVILEGES}. ${RERUN_ADVICE}`;
 
 type Account = Readonly<{ username: string; homedir: string }>;
-export function launchdSudoInvocation(program: string, args: readonly string[]) {
+function sudoInvocation(program: string, args: readonly string[]) {
   return { executable: SUDO, arguments: ["-n", program, ...args] };
 }
 
+/** When a Mac starts Cairn's connector and Herdr. Only the service file's place differs; the job behind the link is the same. */
+export type LaunchdStartChoice = "sign-in" | "machine";
 export type LaunchdBootOptions = Readonly<{
   labels: readonly string[];
-  requested?: boolean;
+  /** Absent keeps what is installed. */
+  start?: LaunchdStartChoice;
   directory?: string;
   account?: Account;
 }>;
@@ -64,22 +68,22 @@ export function createLaunchdDaemon(boot: LaunchdBootOptions, userId: number | u
     if (result.exitCode !== 0 || !/^[\p{L}\p{N}_.-]+$/u.test(group)) throw new Error("Cannot determine the Cairn account's primary group with id -gn.");
     return { username: current.username, group };
   }
-  /** `command`, when given, is a shell line the user can run instead of rerunning Cairn. */
-  async function authorize(command?: string): Promise<string | undefined> {
+  /** `refusal`, when given, is the whole answer to a missing sudo ticket. */
+  async function authorize(refusal?: string): Promise<string | undefined> {
     let detail: string;
     try {
       account();
       const result = await runTool(SUDO, ["-n", "-v"]);
       if (result.exitCode === 0) return undefined;
+      if (refusal !== undefined) return refusal;
       detail = result.stderr.trim();
     } catch (error) {
       detail = message(error);
     }
-    const advice = command === undefined ? RERUN_ADVICE : `Run: ${command}`;
-    return detail === "" ? `${PRIVILEGES}. ${advice}` : `${PRIVILEGES} (${detail}). ${advice}`;
+    return detail === "" ? SUDO_HINT : `${PRIVILEGES} (${detail}). ${RERUN_ADVICE}`;
   }
   async function elevated(program: string, args: readonly string[], signal?: AbortSignal, input?: string) {
-    const invocation = launchdSudoInvocation(program, args);
+    const invocation = sudoInvocation(program, args);
     const result = await runTool(invocation.executable, invocation.arguments, signal, input);
     if (result.exitCode !== 0 && /^sudo:/mu.test(result.stderr)) return { ...result, stderr: `${SUDO_HINT} ${result.stderr.trim()}` };
     return result;
@@ -107,7 +111,7 @@ export function createLaunchdDaemon(boot: LaunchdBootOptions, userId: number | u
     ) : undefined;
     return { error, cleanupWarning };
   }
-  return { owner, definitionPath, read, identity, authorize, elevated, remove, publish };
+  return { owner, definitionPath, username: () => account().username, read, identity, authorize, elevated, remove, publish };
 }
 
 export type LaunchdDaemon = ReturnType<typeof createLaunchdDaemon>;

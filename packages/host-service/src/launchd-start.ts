@@ -1,0 +1,149 @@
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { resolveFleetStatePath } from "@cairn/contract/config";
+import { trustedPath } from "./antigravity-service.ts";
+import type { ServiceToolRunner } from "./command-policy.ts";
+import { escapeXml, launchdProgramArguments, readLaunchdPlist, type PlistValue } from "./launchd-plist.ts";
+import { serviceProgramArguments } from "./service-log.ts";
+
+// packages/cli/src/release-link.ts names this folder and these files too: it runs before the build.
+const SERVICES_FOLDER = "services";
+const LINK = "current";
+const START_FILE = "start";
+const DEFINITION_FILE = "service.plist";
+const SERVICE_FILE_KEYS = ["Label", "UserName", "GroupName", "RunAtLoad", "KeepAlive", "ThrottleInterval"];
+
+/** Where one service's start folders are, the fixed program launchd starts, and the service file that names it. */
+export type LaunchdStart = Readonly<{ root: string; program: string; file: string }>;
+
+/** `definition` is the full job; the service file keeps only what launchd itself needs, so no build changes it. */
+export function launchdStart(label: string, definition: string): LaunchdStart {
+  const plist = readLaunchdPlist(definition);
+  const environment = textEntries(plist?.get("EnvironmentVariables"));
+  const state = dirname(resolveFleetStatePath(undefined, Object.fromEntries(environment)));
+  const root = join(state, SERVICES_FOLDER, label);
+  const program = join(root, LINK, START_FILE);
+  const entries = SERVICE_FILE_KEYS.flatMap(key => {
+    const value = plist?.get(key);
+    return value === undefined ? [] : [`<key>${key}</key>${scalarText(value)}`];
+  });
+  entries.push(`<key>ProgramArguments</key><array><string>${escapeXml(program)}</string></array>`);
+  return { root, program, file: `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${entries.join("")}</dict></plist>\n` };
+}
+
+export function isStartProgram(program: string | undefined, label: string): program is string {
+  return program?.endsWith(`/${SERVICES_FOLDER}/${label}/${LINK}/${START_FILE}`) === true;
+}
+
+export type InstalledStart = Readonly<{ definition: string; root: string; folder: string }>;
+
+/** The job behind a service file that names a start program; undefined when the file itself holds the whole job. */
+export async function readInstalledStart(serviceFile: string, label: string): Promise<InstalledStart | undefined> {
+  const program = launchdProgramArguments(serviceFile)?.[0];
+  if (!isStartProgram(program, label)) return undefined;
+  const link = dirname(program);
+  return { definition: await readFile(join(link, DEFINITION_FILE), "utf8"), root: dirname(link), folder: await readlink(link) };
+}
+
+export function startFolderName(definition: string): string {
+  return createHash("sha256").update(startScript(definition)).update("\0").update(definition).digest("hex").slice(0, 32);
+}
+
+/** Writes the whole folder aside and tries its start program, so the link can only ever name one that works. */
+export async function writeStartFolder(root: string, definition: string, runTool: ServiceToolRunner): Promise<string> {
+  const name = startFolderName(definition);
+  const next = join(root, `.next-${randomUUID()}`);
+  await mkdir(next, { recursive: true, mode: 0o700 });
+  try {
+    await writeFile(join(next, DEFINITION_FILE), definition, { mode: 0o600 });
+    await writeFile(join(next, START_FILE), startScript(definition), { mode: 0o700 });
+    await tryStart(join(next, START_FILE), definition, runTool);
+    if (!await sameFolder(join(root, name), next)) {
+      await rm(join(root, name), { recursive: true, force: true });
+      await rename(next, join(root, name));
+    }
+  } finally { await rm(next, { recursive: true, force: true }); }
+  return name;
+}
+
+/** The rename replaces the link in one step, so launchd finds the old folder or the new one, never none. */
+export async function moveStartLink(root: string, name: string): Promise<void> {
+  const user = process.getuid?.();
+  if (user === undefined) throw new Error("The start link needs a POSIX user");
+  await trustedPath(join(root, name, START_FILE), user, "The service's start program");
+  const next = join(root, `.link-${randomUUID()}`);
+  await symlink(name, next);
+  try { await rename(next, join(root, LINK)); }
+  catch (error) { await rm(next, { force: true }); throw error; }
+}
+
+export async function pruneStartFolders(root: string, kept: readonly string[]): Promise<void> {
+  for (const name of await readdir(root)) {
+    if (name !== LINK && !kept.includes(name)) await rm(join(root, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * The program launchd starts. It ends as the real program under the same process ID, so `ps` names the release.
+ * With `--check` it prints the command it would become instead of starting it.
+ */
+export function startScript(definition: string): string {
+  const { directory, environment, words } = launchParts(definition);
+  const program = serviceProgramArguments(words) ?? words;
+  const files = [...new Set([words[0]!, ...program.slice(0, 2).filter(word => word.startsWith("/"))])];
+  return [
+    "#!/bin/sh",
+    `cd ${shellQuote(directory)} || exit 1`,
+    ...[...environment].map(([key, value]) => `export ${key}=${shellQuote(value)}`),
+    `launch() { exec "$@" ${words.map(shellQuote).join(" ")}; }`,
+    "if [ \"$1\" = --check ]; then",
+    `  for file in ${files.map(shellQuote).join(" ")}; do [ -r "$file" ] || { echo "Cannot read $file" >&2; exit 1; }; done`,
+    ...(program === words ? [] : [`  ${shellQuote(words[0]!)} --version >/dev/null || exit 1`]),
+    "  launch /usr/bin/printf '%s\\0'",
+    "fi",
+    "launch",
+    "",
+  ].join("\n");
+}
+
+async function tryStart(path: string, definition: string, runTool: ServiceToolRunner): Promise<void> {
+  const tried = await runTool(path, ["--check"]);
+  if (tried.exitCode !== 0) throw new Error(`The new start program failed its check: ${tried.stderr.trim() || `exit ${String(tried.exitCode)}`}`);
+  if (tried.stdout !== launchParts(definition).words.map(word => `${word}\0`).join("")) throw new Error("The new start program would run another command.");
+}
+
+function launchParts(definition: string) {
+  const plist = readLaunchdPlist(definition);
+  const words = launchdProgramArguments(definition);
+  const directory = plist?.get("WorkingDirectory");
+  if (words === undefined || words.length === 0 || directory?.kind !== "string") throw new Error("The service definition has no command or folder");
+  return { words, directory: directory.value, environment: textEntries(plist?.get("EnvironmentVariables")) };
+}
+
+function textEntries(value: PlistValue | undefined): ReadonlyMap<string, string> {
+  return new Map(value?.kind !== "dict" ? [] : [...value.entries].flatMap(([key, entry]) => entry.kind === "string" ? [[key, entry.value] as const] : []));
+}
+
+function scalarText(value: PlistValue): string {
+  if (value.kind === "boolean") return value.value ? "<true/>" : "<false/>";
+  if (value.kind !== "string" && value.kind !== "integer") throw new Error(`Unexpected ${value.kind} in the service definition`);
+  return `<${value.kind}>${escapeXml(value.value)}</${value.kind}>`;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+async function sameFolder(existing: string, next: string): Promise<boolean> {
+  const present = await lstat(existing).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (present === undefined) return false;
+  const texts = await Promise.all([existing, next].flatMap(folder => [DEFINITION_FILE, START_FILE].map(name => readFile(join(folder, name), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }))));
+  return texts[0] === texts[2] && texts[1] === texts[3];
+}
