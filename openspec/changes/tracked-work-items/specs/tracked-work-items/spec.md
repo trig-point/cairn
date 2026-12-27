@@ -12,7 +12,7 @@ The operator SHALL be able to add and remove a project. The director named on th
 
 The director's add SHALL use the page's defaults, SHALL refuse a bare slug and a workspace that is not connected, and SHALL answer before Linear is read. An initiative address tracks the initiative, in the same tier a project gets. When the project or initiative is tracked already it SHALL write nothing. It can start a write to Linear only for a project that the mirror settings already list.
 
-Cairn SHALL record who added each project: the operator, the director by ref and name, or the initiative it came with. The project's detail SHALL show it, with "not recorded" for a project added before Cairn kept this.
+Cairn SHALL record who added each project: the operator, the director by ref and name, or the initiative it came with. The project's detail SHALL show it, and SHALL leave out a part that was never recorded.
 
 #### Scenario: The named director adds a project
 
@@ -748,13 +748,18 @@ A finding SHALL be open unless it was judged a false positive or a hallucination
 
 ### Requirement: The board shows each pull request's last review round
 
-The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown, which holds too for a commit last read too long ago. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them.
+The page and `cairn tracked-work show` SHALL show the stored last round of each open pull request in the same words: its number and result, that it judged another commit than the current one, or that the current commit is unknown, which holds too for a commit last read too long ago. "Not read yet", "No review yet" and "Could not be read" SHALL be different texts. A merged or closed pull request SHALL show none of them. A round whose result was not recorded SHALL be left out while the current commit is unknown, also behind a failed read; with a known commit it still reads "result not recorded".
 
 #### Scenario: A read fails after a good one
 
 - **WHEN** the latest review read fails after a good one
-- **THEN** each open pull request keeps its last round, with "(could not be read again)"
+- **THEN** each open pull request keeps its last round, with "(could not be read again)", unless it is left out by the rule above
 - **AND** a finished ticket's pull request still reads "current commit unknown"
+
+#### Scenario: A round without a result and without a current commit
+
+- **WHEN** an open pull request's last round has no recorded result and its current commit is unknown
+- **THEN** its row shows no review round
 
 ### Requirement: The host keeps which agent session worked on which ticket
 

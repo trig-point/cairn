@@ -22,7 +22,7 @@ export function otherProvidersKey(balancer: "gemini" | "claude" | "codex", key: 
 
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
-  "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
+  "moving", "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
   "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
 ]);
 
@@ -60,6 +60,7 @@ export type ProviderKeysResult = z.infer<typeof providerKeysResultSchema>;
 export type ProviderKeysUnavailable = z.infer<typeof reason>;
 
 export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable, string>> = {
+  moving: "Gateways are moving",
   "not-configured": "Not configured",
   unreachable: "Gateway machine unreachable",
   unsupported: "Add it on the gateway machine: cairn model-gateway login gemini",

@@ -49,6 +49,7 @@ import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
+import { directorMachines } from "./director-machines.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
@@ -102,6 +103,9 @@ import {
   stampLaneTickets,
   stampGeminiRoute,
 } from "@cairn/connector";
+import { GatewayPause } from "./gateway-pause.ts";
+import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
+import { readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -826,6 +830,8 @@ function localClaudeSessionStatusReader(
 export type HarnessStatusComposition = Readonly<{
   /** The machine's harness field, derived from a fresh snapshot; undefined on a plane with no uplink. */
   harnessFor: (nodeId: string) => HarnessStatusField | undefined;
+  /** The same field for a reader that is not the page, so the page is still told of the next change. */
+  harnessRead: (nodeId: string) => HarnessStatusField | undefined;
   /** How the machine's Cairn compares with the host's, without counting as stated. */
   cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
   /** Recomputes every field and restates each machine whose field moved since its last status. */
@@ -869,6 +875,7 @@ export function composeHarnessStatus(options: Readonly<{
       if (field !== undefined) stated.set(nodeId, field);
       return field;
     },
+    harnessRead: (nodeId) => options.uplink() === undefined ? undefined : derive().get(nodeId),
     cairnDriftFor: (nodeId) => derive().get(nodeId)?.drift.cairn,
     inputsChanged: () => {
       options.feed()?.restateStatuses(movedMachines(stated, derive()));
@@ -1024,7 +1031,11 @@ async function composeStartedSidecar(
   // One reading behind both the refused start and Fleet Health.
   const hasNoAccount = (provider: "claude" | "codex") => providerUsage.hasNoAccount(provider, config.modelRelay?.gatewayNodeId);
   const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
+  const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env,
+    (error) => diagnostics(new Error("The host record can't be read, so gateway writes are paused", { cause: error }))),
+    transitMilliseconds: config.sidecar.uplink.maximumTransitAllowanceMs });
   const providerAccountsDispatch = createProviderAccountsDispatch({
+    pause: gatewayPause,
     relay: config.modelRelay,
     usage: config.sidecar.providerUsage?.codex,
     authority: () => machineAuthority,
@@ -1104,6 +1115,7 @@ async function composeStartedSidecar(
   const provenBuilds = composeProvenBuilds(options, statePath, restateHost, diagnostics);
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   const gatewayKeys = composeGatewayKeys({
+    pause: gatewayPause,
     ...await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics),
     gatewayNodeId: config.modelRelay?.gatewayNodeId,
     balancers: config.modelRelay?.balancers,
@@ -1341,6 +1353,7 @@ async function composeStartedSidecar(
     corpusHostFor: (nodeId: string) => uplink?.corpusHostFor(nodeId),
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
+    harnessReadFor: harnessStatus.harnessRead,
     updateFor,
     updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
@@ -1962,8 +1975,8 @@ async function composeStartedSidecar(
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
   // One for Settings and the director's tool.
-  const providerEndpoints = createProviderEndpointsDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
-  const providerKeys = createProviderKeysDispatch({ relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
+  const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
   const router = new MessageRouter({
     dispositions: {
@@ -1995,6 +2008,7 @@ async function composeStartedSidecar(
         readAsks: asks.readStartupAskWords,
         onError: error => diagnostics(error),
       }),
+      "gateway.pause.request": gatewayPauseDisposition({ pause: gatewayPause, onError: error => diagnostics(error) }),
       "director.gateway.request": directorGatewayDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         dispatch: providerEndpoints,
@@ -2041,6 +2055,7 @@ async function composeStartedSidecar(
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
             : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
+        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build),
         diagnostics, fleet: readLanes,
         board: { sessions: sessionTickets, fleet: readLanes },
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },

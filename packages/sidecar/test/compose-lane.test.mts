@@ -21,6 +21,7 @@ import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-servi
 import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
@@ -33,6 +34,7 @@ import { ManualSourceTimer } from "./support/manual-source-timer.mts";
 import { ACCEPTED_GAP_NOTICE } from "../src/agent-profile.ts";
 
 const LANE_NODE_ID = "lane-member";
+const LANE_BUILD = "c".repeat(40);
 const LANE_SECRET = "lane-member-secret-value";
 const OTHER_NODE_ID = "other-member";
 const OTHER_SECRET = "other-member-secret-value";
@@ -293,7 +295,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     });
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
-      daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
+      build: LANE_BUILD, daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
@@ -1024,6 +1026,9 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     pane_id: "w9:p1", workspace_id: "paid-workspace", paid_record: "unreadable" }]));
   await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidRecord === "unreadable"), "the unreadable row");
   assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
+  const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
+  assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
+  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true, build: LANE_BUILD }]);
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });
@@ -2471,4 +2476,26 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   behind.terminate();
   await dial(oldBuild, 8, { os: "darwin", updateNeedsPassword: true });
   await waitFor(() => status()?.updateBlocked === "mac-password", "a Mac that needs its password reads as such");
+});
+
+void test("a composed host reads the move from its state folder: the lane's question, the director's list and Settings writes all say so", async (context) => {
+  const world = await startWorld(context, {});
+  const lane = await openLane(world);
+  const ask = async (requestId: string) => await exchange(lane, { type: "gateway.pause.request", requestId });
+  assert.partialDeepStrictEqual(await ask("before"), { type: "gateway.pause.result", state: "none" });
+  const environment = { XDG_STATE_HOME: world.stateHome };
+  await mkdir(dirname(resolveFleetStatePath(undefined, environment)), { recursive: true, mode: 0o700 });
+  await recordOpenMove({ role: "gateways", machine: OTHER_NODE_ID, previousMachine: LANE_NODE_ID, by: "test", how: "terminal" }, environment);
+  assert.partialDeepStrictEqual(await ask("open"), { state: "waiting", waitingOn: ["restart"] });
+  const listed = await exchange(lane, { type: "director.gateway.request", requestId: "list", operation: { op: "list" } });
+  assert.ok(listed?.type === "director.gateway.result" && listed.result.kind === "answered");
+  assert.deepEqual(JSON.parse(listed.result.reply), { status: "unavailable", reason: "moving" });
+  const assertion = await world.assertion(OPERATOR_EMAIL);
+  for (const [path, body] of [["/settings/provider-accounts", { balancer: "codex", op: "add" }],
+    ["/settings/provider-keys", { balancer: "codex", op: "remove", name: "work" }],
+    ["/settings/provider-endpoints", { balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }]] as const) {
+    const reply = await fetch(`http://127.0.0.1:${world.sidecar.address.port}${path}`, { method: "POST",
+      headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", "cf-access-jwt-assertion": assertion }, body: JSON.stringify(body) });
+    assert.deepEqual(await reply.json(), { status: "unavailable", reason: "moving" }, path);
+  }
 });
