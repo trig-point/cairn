@@ -372,3 +372,20 @@ button.fleet-dashboard__head:hover .fleet-dashboard__name {
 .fleet-dashboard__line:has(.one-shot-mark) .fleet-dashboard__name {
   min-width: 0;
 }
+
+.fleet-dashboard__switched {
+  display: grid;
+  min-width: 0;
+  grid-column: 1 / -1;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.fleet-dashboard__switched > .fleet-dashboard__card:not(.fleet-dashboard__card--needs) {
+  border-color: transparent;
+}
+
+.fleet-dashboard__switched > .fleet-rail__switch {
+  padding: 0 var(--spacing-3) var(--spacing-2);
+}

@@ -1182,6 +1182,7 @@ export async function attachPane(
   let snapshotPending = true;
   let acceptedObservationEpoch = 0;
   let acceptedSequence = 0;
+  let acceptedGeometry: PaneFrameGeometry | undefined;
   let pendingByteCount = 0;
   let pendingEvents: PaneFeedFrameEvent[] = [];
   let sequence = 0;
@@ -1312,6 +1313,7 @@ export async function attachPane(
     if (followsLostLeg && frame.full) {
       acceptedObservationEpoch = frame.observationEpoch;
       acceptedSequence = frame.sequence;
+      acceptedGeometry = frame.geometry;
       return "baseline";
     }
     if (frame.observationEpoch > acceptedObservationEpoch) {
@@ -1320,6 +1322,7 @@ export async function attachPane(
       }
       acceptedObservationEpoch = frame.observationEpoch;
       acceptedSequence = frame.sequence;
+      acceptedGeometry = frame.geometry;
       return "baseline";
     }
     if (
@@ -1329,14 +1332,19 @@ export async function attachPane(
       return "skip";
     }
     acceptedSequence = frame.sequence;
+    acceptedGeometry = frame.geometry;
     return "continuation";
   };
 
-  /** A page that was sent the whole replaced chain already shows what the new full frame draws. */
-  const isInStep = ({ renews, frame }: PaneFeedFrameEvent): boolean => renews !== undefined
-    && acceptedObservationEpoch === renews.observationEpoch
-    && acceptedSequence === renews.lastSequence
-    && sameGeometry(renews.geometry, frame.geometry)
+  /**
+   * A full frame that follows the last one this page was sent, at the same size, is drawn over its
+   * screen: Herdr repaints in the middle of a stream, and a filled history is read again.
+   */
+  const isInStep = ({ renews, frame, followsLostLeg }: PaneFeedFrameEvent): boolean => frame.full
+    && followsLostLeg !== true
+    && acceptedObservationEpoch === (renews?.observationEpoch ?? frame.observationEpoch)
+    && acceptedSequence === (renews?.lastSequence ?? frame.sequence - 1)
+    && sameGeometry(acceptedGeometry, frame.geometry)
     && queue.waitingCount === 0;
 
   const emitFrame = (
@@ -1360,8 +1368,9 @@ export async function attachPane(
           paneId: options.paneId,
           epoch,
           sequence: outputSequence,
-          // A filled history's redraw is drawn over an in-step page's screen: full would reset its terminal.
+          // An in-step page draws this over its screen: full would reset its terminal.
           full: redraw ? false : event.frame.full,
+          ...(redraw ? { redraw: true as const } : {}),
           geometry: {
             width: event.frame.geometry.width,
             height: event.frame.geometry.height,
@@ -1448,6 +1457,7 @@ export async function attachPane(
       snapshotGeometry = pendingFrame.geometry;
       snapshotEpochReason = pendingEvent.epochReason;
     }
+    acceptedGeometry = snapshotGeometry;
     const snapshotMessage: Extract<PaneStreamMessage, { type: "pane.snapshot" }> = {
       type: "pane.snapshot",
       requestId: options.requestId,

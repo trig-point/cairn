@@ -767,6 +767,12 @@ export type OperatorAskResultMessage = {
       deliveryReason?: string | undefined;
       deliveryCheckedAt?: string | undefined;
       retryableDelivery?: boolean | undefined;
+      deliveryInputLine?: {
+        rows?: Array<string> | undefined;
+        tooLong?: true | undefined;
+        sessionId?: string | undefined;
+        occurrenceId?: string | undefined;
+      } | undefined;
       directorDelivery?: {
         delivery?: "sending" | "delivered" | "not-delivered" | "unconfirmed" | undefined;
         deliveryPane?: string | undefined;
@@ -774,6 +780,12 @@ export type OperatorAskResultMessage = {
         deliveryReason?: string | undefined;
         deliveryCheckedAt?: string | undefined;
         retryableDelivery?: boolean | undefined;
+        deliveryInputLine?: {
+          rows?: Array<string> | undefined;
+          tooLong?: true | undefined;
+          sessionId?: string | undefined;
+          occurrenceId?: string | undefined;
+        } | undefined;
         machine?: string | undefined;
       } | undefined;
     };
@@ -1361,6 +1373,8 @@ export type AgentRestartsRequestMessage = {
   requestId: string;
   nodeId?: string | undefined;
   dismiss?: string | undefined;
+  switchId?: string | undefined;
+  switchStep?: "start" | "cancel" | undefined;
 };
 
 export type AgentSessionsListMessage = {
@@ -1834,6 +1848,10 @@ export type AgentQuestionAnswerMessage = {
 export type ErrorMessage = {
   type: "error";
   requestId?: string | undefined;
+  inputLine?: {
+    rows?: Array<string> | undefined;
+    tooLong?: true | undefined;
+  } | undefined;
   operationId?: string | undefined;
   code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
@@ -2424,6 +2442,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2436,6 +2455,7 @@ export type PaneOutputMessage = {
   epoch: number;
   sequence: number;
   full: boolean;
+  redraw?: true | undefined;
   geometry: {
     width: number;
     height: number;
@@ -2534,6 +2554,7 @@ export type AgentRestartsResultMessage = {
     since?: string | undefined;
     reason?: string | undefined;
     refused?: string | undefined;
+    unconfirmed?: boolean | undefined;
     entries?: Array<{
       cairnAgentId: string;
       name?: string | undefined;

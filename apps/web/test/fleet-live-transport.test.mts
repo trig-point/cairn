@@ -313,6 +313,26 @@ void test("guarded Stop takes control in the same session keys frame", () => {
   assert.equal(keyboardStore.get(target), "validation-failed: A question is open");
 });
 
+void test("a Ctrl+C Stop to a departed launch reports nothing on a late error or a closed connection", () => {
+  const keyboardStore = new KeyboardStateStore();
+  const harness = createFleetHelloHarness(undefined, {}, keyboardStore);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const receive = (message: object) => harness.bridge.callbacks.onMessage(new MessageEvent("message", { data: JSON.stringify(message) }));
+  receive({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available" });
+  const target = { nodeId: "node-a", sessionId: "session-a", targetOccurrenceId: "occurrence-a" };
+  assert.equal(harness.bridge.sendKeys(target, 1, "\x03"), true);
+  const frame = parseClientMessage(JSON.parse(harness.sentPayloads.at(-1) ?? "null"));
+  assert.equal(frame.type, "session.keys");
+  assert.equal(keyboardStore.pendingCount(target), 1);
+
+  receive({ type: "agent.feed.status", nodeId: "node-a", status: "feed-available", rosterComplete: true });
+  assert.equal(keyboardStore.pendingCount(target), 0);
+  receive({ type: "error", requestId: frame.requestId, code: "internal", message: "late" });
+  harness.bridge.callbacks.onClose?.({} as CloseEvent);
+  assert.equal(keyboardStore.get(target), null);
+});
+
 for (const failure of ["close", "deadline"]) {
   void test(`guarded Stop reports ${failure} as unconfirmed`, () => {
     let expire: (() => void) | undefined;
@@ -2450,4 +2470,26 @@ void test("CAI-5428: naming an orchestrator reads the page again once saved or u
   tracked.disconnect();
   assert.equal(await tracked.reader.setOrchestrator("tracker", null), "refused");
   assert.match(requestId, /^web-tracked-orchestrator-/u);
+});
+
+void test("CAI-6971: a board read outlives a change of selection, and ends with null on an error reply, a lost connection or a left page", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  const list = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], projects: [], stops: [], damaged: [], damagedLeftOut: 0 };
+  const sentId = () => lastSent(tracked.sent, "tracked-work.slice.get").requestId;
+  const answered = tracked.reader.readBoard("muse");
+  assert.deepEqual(JSON.parse(lastSent(tracked.sent, "tracked-work.slice.get").request), { list: "board", project: "muse" });
+  tracked.reader.select(select("nova"));
+  tracked.deliver(JSON.stringify({ type: "tracked-work.slice.snapshot", requestId: sentId(), slice: JSON.stringify(list) }));
+  assert.deepEqual(await answered, list);
+  const refused = tracked.reader.readBoard();
+  tracked.deliver(trackedError(sentId(), "internal"));
+  assert.equal(await refused, null);
+  const lost = tracked.reader.readBoard();
+  tracked.disconnect();
+  assert.equal(await lost, null);
+  tracked.connect();
+  const left = tracked.reader.readBoard();
+  tracked.leave();
+  assert.equal(await left, null);
 });

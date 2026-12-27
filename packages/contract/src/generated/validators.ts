@@ -742,6 +742,12 @@ export const operatorAskResultSchema = zod.object({
       "deliveryReason": zod.string().min(1).optional(),
       "deliveryCheckedAt": zod.string().min(1).optional(),
       "retryableDelivery": zod.boolean().optional(),
+      "deliveryInputLine": zod.object({
+        "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+        "tooLong": zod.literal(true).optional(),
+        "sessionId": zod.string().min(1).optional(),
+        "occurrenceId": zod.string().min(1).optional(),
+      }).strip().optional(),
       "directorDelivery": zod.object({
         "delivery": zod.enum(["sending", "delivered", "not-delivered", "unconfirmed"]).optional(),
         "deliveryPane": zod.string().min(1).optional(),
@@ -749,6 +755,12 @@ export const operatorAskResultSchema = zod.object({
         "deliveryReason": zod.string().min(1).optional(),
         "deliveryCheckedAt": zod.string().min(1).optional(),
         "retryableDelivery": zod.boolean().optional(),
+        "deliveryInputLine": zod.object({
+          "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+          "tooLong": zod.literal(true).optional(),
+          "sessionId": zod.string().min(1).optional(),
+          "occurrenceId": zod.string().min(1).optional(),
+        }).strip().optional(),
         "machine": zod.string().min(1).optional(),
       }).strip().optional(),
     }).strip(),
@@ -1294,6 +1306,8 @@ export const agentRestartsRequestSchema = zod.object({
   "requestId": zod.string().min(1),
   "nodeId": zod.string().min(1).optional(),
   "dismiss": zod.string().min(1).optional(),
+  "switchId": zod.string().min(1).optional(),
+  "switchStep": zod.enum(["start", "cancel"]).optional(),
 }).strict();
 export const agentSessionsListSchema = zod.object({
   "type": zod.literal("agent.sessions.list"),
@@ -1782,6 +1796,10 @@ export const agentQuestionAnswerSchema = zod.object({
 export const errorSchema = zod.object({
   "type": zod.literal("error"),
   "requestId": zod.string().min(1).optional(),
+  "inputLine": zod.object({
+    "rows": zod.array(zod.string()).max(200).refine((items) => new TextEncoder().encode(JSON.stringify(items)).byteLength <= 32768, "Entries must fit in 32768 UTF-8 bytes").optional(),
+    "tooLong": zod.literal(true).optional(),
+  }).strip().optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
   "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
   "message": zod.string().min(1),
@@ -2592,6 +2610,7 @@ const paneOutputValidator = zod.object({
   "epoch": zod.number().int().min(1),
   "sequence": zod.number().int().min(0),
   "full": zod.boolean(),
+  "redraw": zod.literal(true).optional(),
   "geometry": zod.object({
     "width": zod.number().int().min(1),
     "height": zod.number().int().min(1),
@@ -2699,6 +2718,7 @@ export const agentRestartsResultSchema = zod.object({
     "since": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
     "reason": zod.string().min(1).optional(),
     "refused": zod.string().min(1).optional(),
+    "unconfirmed": zod.boolean().optional(),
     "entries": zod.array(zod.object({
       "cairnAgentId": zod.string().min(1),
       "name": zod.string().min(1).optional(),

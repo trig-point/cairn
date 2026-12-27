@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { readComposer, readIdleEmptyComposer } from "./actions/claude-prompt-input.ts";
+export { readComposer, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
 export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, type ReviewClaudeRoute, type ReviewCodexRoute } from "./model-gateway/launch-route.ts";
@@ -241,7 +241,7 @@ export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyR
 export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";
 export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts } from "./lane-attempts.ts";
 
-export { probeBalancerPort, probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
+export { probeBalancerPort, probeGeminiFilter, probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
 export { writeClientKey } from "./model-gateway/key-file.ts";
 export { systemKeyVerdictProbes, teamClaudeVerdict, type KeyVerdict } from "./model-gateway/acceptance.ts";
 export { readClientKey } from "./model-gateway/client-key.ts";

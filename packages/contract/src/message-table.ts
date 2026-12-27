@@ -236,6 +236,13 @@ const askDeliveryFields = {
   deliveryReason: { ...nonEmptyStringField, optional: true },
   deliveryCheckedAt: { ...nonEmptyStringField, optional: true },
   retryableDelivery: { kind: "boolean", optional: true },
+  // Set when the answer was held back because the agent's input line holds text.
+  deliveryInputLine: {
+    kind: "object", optional: true,
+    // The conversation that refused: Clear line is offered only while the pane still holds it.
+    fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true },
+      sessionId: { ...nonEmptyStringField, optional: true }, occurrenceId: { ...nonEmptyStringField, optional: true } },
+  },
 } as const;
 export const OPERATOR_ANSWERS_PATH = "/operator-answers";
 const answerSummaryFields = {
@@ -2018,6 +2025,9 @@ export const wireMessageTable = {
       nodeId: { ...nodeIdField, optional: true },
       // Needs nodeId; the host refuses one without it.
       dismiss: { ...nonEmptyStringField, optional: true },
+      // Both, with nodeId: act on that saved switch, then answer with the machine's list.
+      switchId: { ...nonEmptyStringField, optional: true },
+      switchStep: { kind: "enum", values: ["start", "cancel"], optional: true },
     },
   },
   // One page of the provider session the feed lists for a pane on that machine, keyed on the
@@ -2527,6 +2537,11 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "error" },
       requestId: { kind: "string", minLength: 1, optional: true },
+      // The rows in the input line of a refused message.
+      inputLine: {
+        kind: "object", optional: true,
+        fields: { rows: { ...inputLineRowsField, optional: true }, tooLong: { kind: "literal", value: true, optional: true } },
+      },
       operationId: corpusOperationIdField,
       code: {
         kind: "enum",
@@ -3076,6 +3091,8 @@ export const wireMessageTable = {
       epoch: epochField,
       sequence: sequenceField,
       full: paneFrameFullField,
+      // A repaint of the whole screen sent with full false: the page draws it at its own geometry.
+      redraw: { kind: "literal", value: true, optional: true },
       geometry: paneGeometryField,
       epochReason: paneEpochReasonField,
       data: base64BytesField,
@@ -3165,6 +3182,8 @@ export const wireMessageTable = {
             reason: { ...nonEmptyStringField, optional: true },
             /** Why a dismissal took nothing away. */
             refused: { ...nonEmptyStringField, optional: true },
+            /** Nobody knows whether the switch step was done. */
+            unconfirmed: { kind: "boolean", optional: true },
             entries: {
               kind: "array",
               optional: true,

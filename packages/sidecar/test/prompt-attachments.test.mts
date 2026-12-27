@@ -218,11 +218,11 @@ const OPERATOR: PromptSender = { kind: "operator", via: "web" };
 const DELIVERY_ID = "0123456789abcdef";
 
 /** An input handler over a real sender store and image store; `row` is the history item the next send leaves. */
-async function keepingHarness(context: TestContext, { opened = true, notKeptOn = [] }: Readonly<{ opened?: boolean; notKeptOn?: readonly string[] }> = {}) {
+async function keepingHarness(context: TestContext, { opened = true }: Readonly<{ opened?: boolean }> = {}) {
   const root = await mkdtemp(join(tmpdir(), "sent-images-input-"));
   const directory = join(root, "images");
   const promptSender = new SenderIdentityStore({ path: join(root, "sender.sqlite"), mintDeliveryId: () => DELIVERY_ID });
-  const sentImages = new SentImageStore({ directory, index: promptSender, notKeptOn, onDiagnostic: () => undefined, privateDirectory: { platform: "linux" } });
+  const sentImages = new SentImageStore({ directory, index: promptSender, onDiagnostic: () => undefined, privateDirectory: { platform: "linux" } });
   context.after(async () => { await sentImages.close(); promptSender.close(); await rm(root, { recursive: true, force: true }); });
   if (opened) await sentImages.open();
   const world = harness("look", { promptSender, sentImages });
@@ -244,14 +244,12 @@ void test("the operator's images are on the disk before the prompt is typed", as
   assert.deepEqual(onDisk.map(bytes => bytes.toString("base64")), [png(1).data, png(2).data]);
 });
 
-void test("a prompt goes out with its image marked not kept when the store is not ready or the machine is on the list", async (context) => {
-  for (const options of [{ opened: false }, { notKeptOn: [NODE_ID] }]) {
-    const { port, directory, send, states } = await keepingHarness(context, options);
-    assert.notEqual((await send([png(1)])).type, "error");
-    assert.deepEqual(port.promptCalls.map(call => call.attachments), [[png(1)]]);
-    assert.deepEqual(states(), { recorded: true, images: ["not-kept"] });
-    assert.deepEqual(await readdir(directory).catch(() => []), []);
-  }
+void test("a prompt goes out with its image marked not kept when the store is not ready", async (context) => {
+  const { port, directory, send, states } = await keepingHarness(context, { opened: false });
+  assert.notEqual((await send([png(1)])).type, "error");
+  assert.deepEqual(port.promptCalls.map(call => call.attachments), [[png(1)]]);
+  assert.deepEqual(states(), { recorded: true, images: ["not-kept"] });
+  assert.deepEqual(await readdir(directory).catch(() => []), []);
 });
 
 void test("a lane's, an automation's and an ask's images are not kept", async (context) => {

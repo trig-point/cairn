@@ -2424,8 +2424,9 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   operator.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
   operator.socket.send(JSON.stringify({ type: "machine.update.subscribe", requestId: "updates" }));
   const old = await dial(oldBuild, 8);
-  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true, "the command of the machine behind");
-  assert.ok(status()!.actionCapabilities?.includes("terminal.run"), "the page offers Update only to a machine that runs commands");
+  // Changing actions are listed only once the machine has acknowledged the fence, which a first status can precede.
+  await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.actionCapabilities?.includes("terminal.run") === true,
+    "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
   const click = async (runId: string, endedRunId?: string) => {
     operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId }));

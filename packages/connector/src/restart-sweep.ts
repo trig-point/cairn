@@ -14,7 +14,7 @@ import { listedTuple } from "./agent-identity-binder.ts";
 import { foregroundShellVerdict } from "./environment-probe.ts";
 import type { HerdrRun, MissingAgent, RestartReason } from "./herdr-run.ts";
 import { argvNamesSession } from "./launch-readback.ts";
-import { LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
+import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
@@ -182,7 +182,7 @@ export class RestartSweep {
     const rows = records.flatMap((record): AgentNotBack[] => {
       const saved = record.switch;
       if (saved === undefined || saved.state === "closed" || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
-      const pane = lists.panes.find((candidate) => candidate.terminalId === saved.home.terminalId);
+      const pane = this.switchHome(record, saved, lists)?.pane;
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
         ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: "switch open", working: false, switch: shownSwitch(saved) }];
     });
@@ -532,17 +532,21 @@ export class RestartSweep {
     return true;
   }
 
+  /** The pane a switch belongs to: its own terminal, or the one that holds its agent after a Herdr restart. */
+  private switchHome(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists):
+    Readonly<{ pane: ListedPane; restored: boolean }> | undefined {
+    const own = lists.panes.find((pane) => pane.terminalId === saved.home.terminalId);
+    if (own !== undefined) return { pane: own, restored: false };
+    const restored = this.options.run.pane(record.cairnAgentId, lists.panes);
+    return restored === undefined ? undefined : { pane: restored, restored: true };
+  }
+
   private createSwitchStarts(switches: SwitchStartOptions): SwitchStarts {
     const options = this.options;
     return new SwitchStarts({
       switches, now: options.now, processInfo: options.processInfo, resume: options.resume, log: options.log,
       ready: () => options.ready() && this.inFlight < STARTS_AT_ONCE,
-      home: (record, saved, lists) => {
-        const own = lists.panes.find((pane) => pane.terminalId === saved.home.terminalId);
-        if (own !== undefined) return { pane: own, restored: false };
-        const restored = options.run.pane(record.cairnAgentId, lists.panes);
-        return restored === undefined ? undefined : { pane: restored, restored: true };
-      },
+      home: (record, saved, lists) => this.switchHome(record, saved, lists),
       restoreOff: async (generation) => await this.restoreOff(generation),
       holds: async (record, paneId) => {
         try {
@@ -561,6 +565,7 @@ export class RestartSweep {
         return assessed.kind === "reason" ? { reason: assessed.reason } : { folder: assessed.folder };
       },
       shellState: async (paneId) => await this.shellState(paneId),
+      platform: options.platform,
       launch: async (cairnAgentId, work) => await this.launch(cairnAgentId, this.epoch, work),
       current: (epoch) => epoch === this.epoch,
       passes: (error) => !error.routeMissing && !error.final && !error.asks && !error.paid
@@ -635,7 +640,8 @@ export class RestartSweep {
     if (folder === undefined) return reason("folder gone");
     // A pane fact that did not read is left out of the list, which says nothing either way.
     if (pane.cwd === undefined) return reason(WAITING_REASON);
-    if (pane.cwd !== place.cwd) return reason("another folder");
+    const named = (cwd: string) => saved !== undefined && this.options.platform === "win32" ? withoutClosingSeparator(cwd) : cwd;
+    if (named(pane.cwd) !== named(place.cwd)) return reason("another folder");
     const unfit = this.settingsReason(record, saved);
     if (unfit !== undefined) return reason(unfit);
     try { if (agentKind === "claude") await this.options.checkProfile(record.tuple.value); }

@@ -119,6 +119,10 @@ function cairnAgentIdStatusField(cairnAgentIdStatus: AgentStateMessage["cairnAge
   return cairnAgentIdStatus === undefined ? {} : { cairnAgentIdStatus };
 }
 
+function agentSwitchField(agentSwitch: AgentStateMessage["agentSwitch"]): Pick<AgentRow, "agentSwitch"> {
+  return agentSwitch === undefined ? {} : { agentSwitch };
+}
+
 function bypassMarkField(permissionMode: AgentStateMessage["permissionMode"]): Pick<AgentRow, "permissionMode"> {
   return permissionMode === "bypass" ? { permissionMode } : {};
 }
@@ -214,6 +218,7 @@ export function mapAgentStateMessage(
     ...cairnAgentIdStatusField(message.cairnAgentIdStatus),
     ...bypassMarkField(message.permissionMode),
     ...livePermissionModeField(message.livePermissionMode),
+    ...agentSwitchField(message.agentSwitch),
     ...geminiRouteField(message.geminiRoute),
     ...paidFields(message),
     ...backgroundField(message.background),

@@ -6,7 +6,7 @@ export {
   useSendRecords,
   useSendTransport,
 } from "./hooks/useSendState.ts";
-export type { SendKey, SendTransportContextValue, TerminalDataSource } from "./hooks/useSendState.js";
+export type { ClearLineReply, SendKey, SendTransportContextValue, TerminalDataSource } from "./hooks/useSendState.js";
 export { SendStateStore } from "./state.ts";
 export type { SendKind } from "./state.js";
 export {

@@ -1628,6 +1628,14 @@
       "arguments": "launch",
       "reason": "stopUnsupervisedConnector: a parameter reaches a PowerShell launch"
     },
+    "packages/connector/src/shell-prompt.ts#shellPrompt": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "shellPrompt: a parameter reaches windowsPrompt"
+    },
     "packages/connector/src/spawn-relay-client.ts#loadSpawnRelayKey": {
       "value": [
         ""
@@ -1891,6 +1899,14 @@
       ],
       "arguments": "launch",
       "reason": "atomicSupervisorFiles: hands out a PowerShell value; a parameter reaches a PowerShell string"
+    },
+    "packages/host-service/src/windows-console-mode.ts#readConsoleMode": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readConsoleMode: a parameter reaches openScriptSession; stores a PowerShell value callers can reach"
     },
     "packages/host-service/src/windows-job.ts#hasArguments": {
       "value": [
@@ -2685,6 +2701,9 @@
     "packages/host-service/src/windows-atomic-session.ts#ATOMIC_SESSION_SOURCE": {
       "reason": "ATOMIC_SESSION_SOURCE starts PowerShell inside and hands callers data only"
     },
+    "packages/host-service/src/windows-powershell.ts#copyPrivateText": {
+      "reason": "copyPrivateText runs a fixed clipboard script and returns whether it held"
+    },
     "packages/host-service/src/windows-powershell.ts#nativeArgumentProblem": {
       "reason": "nativeArgumentProblem checks one launch argument and returns a refusal message; it starts nothing"
     },
@@ -2771,6 +2790,7 @@
     "packages/host-service/src/index.ts#nativeUserPathsInvocation": "packages/host-service/src/native-file.ts#nativeUserPathsInvocation",
     "packages/host-service/src/index.ts#preparePowerShellScript": "packages/host-service/src/windows-powershell.ts#preparePowerShellScript",
     "packages/host-service/src/index.ts#protectPrivateDirectory": "packages/host-service/src/private-directory.ts#protectPrivateDirectory",
+    "packages/host-service/src/index.ts#readConsoleMode": "packages/host-service/src/windows-console-mode.ts#readConsoleMode",
     "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
     "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
     "packages/host-service/src/index.ts#readWindowsFileDescriptor": "packages/host-service/src/windows-key-acl.ts#readWindowsFileDescriptor",
@@ -3260,8 +3280,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 26,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stampIdentities (settles switches, reading a start time at most once a minute while one is open); ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readTable; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable"
+      "count": 27,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeInPane; ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3335,6 +3355,10 @@
       "count": 29,
       "reason": "a PowerShell string in readProcessIdentity (2); connectorRestartInvocation in presentSupervisorInvocation (2); connectorRestartInvocation in restartConnector (5); isRecordedProcessAlive in waitForReplacementConnector; isRecordedProcessAlive in waitForSystemdReplacement; isSupervisorAvailable in presentSupervisorInvocation; readProcessIdentity in isRecordedProcessAlive; readProcessIdentity in recordConnectorProcess (2); readProcessIdentity in stopUnsupervisedConnector (2); runCommand in readProcessIdentity (3); stopTaskJob in restartConnector; systemPowerShell in connectorRestartInvocation; systemPowerShell in isSupervisorAvailable (3); systemPowerShell in readProcessIdentity; systemPowerShell in runCommand; waitForReplacementConnector in restartConnector; waitForSystemdReplacement in restartConnector"
     },
+    "packages/connector/src/shell-prompt.ts": {
+      "count": 4,
+      "reason": "a PowerShell string in windowsPrompt (2); readConsoleMode in windowsPrompt; windowsPrompt in shellPrompt"
+    },
     "packages/connector/src/spawn-relay-client.ts": {
       "count": 6,
       "reason": "inspectNativeFile in readSpawnRelayIdentity (2); inspectNativeFile in requirePrivateRelayPath; readSpawnRelayIdentity in loadSpawnRelayKey; requirePrivateRelayPath in readSpawnRelayIdentity; withNativeFileHelper in loadSpawnRelayKey"
@@ -3402,6 +3426,10 @@
     "packages/host-service/src/windows-atomic-supervisor.ts": {
       "count": 1,
       "reason": "a PowerShell string in atomicSupervisorFiles"
+    },
+    "packages/host-service/src/windows-console-mode.ts": {
+      "count": 4,
+      "reason": "openScriptSession in readConsoleMode (4)"
     },
     "packages/host-service/src/windows-job.ts": {
       "count": 19,
@@ -3540,8 +3568,8 @@
       "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 102,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (2); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (5); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 103,
+      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); checkHostInstall in checkReleaseInstalls (2); checkHostInstall in rollBack; checkReleaseInstalls in unpack; checkResumes in runGo; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in startAndCheck; powershell in stopCairnTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (7); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack (2); readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in deploy; requireHerdrUnchanged in runGo; restoreForRollback in rollBack; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in checkHostInstall; runChild in checkReleaseInstalls (2); runChild in deploy; runChild in herdrListing; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack (3); runChild in runCanaryAttempts; runChild in trackedWork; runChild in unpack (5); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in rollBack; stopCairnTasks in rollBack; stopCairnTasks in saveStores; trackedWork in restoreForRollback; trackedWork in saveStores; trackReads in preflight; unpack in module scope; unpack in runGo"
     },
     "scripts/test-process-guard.mts": {
       "count": 53,
