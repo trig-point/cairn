@@ -1562,9 +1562,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         continue;
       }
       // An agent away for its switch has left, whoever sits in its pane, and returns as another process.
-      const occupantSeen = unsettledMembers.some((member) => away.get(member.target.terminalId)?.session_id !== member.target.sessionId && (
-        roster.get(member.target.terminalId) !== undefined
-        || [...roster.values()].some((snapshot) => snapshot.pane_id === member.target.paneId)));
+      const occupantSeen = unsettledMembers.some((member) => {
+        const open = away.get(member.target.terminalId);
+        // Only a switch that is there and names this conversation: a target may have none.
+        if (open !== undefined && open.session_id === member.target.sessionId) return false;
+        return roster.get(member.target.terminalId) !== undefined
+          || [...roster.values()].some((snapshot) => snapshot.pane_id === member.target.paneId);
+      });
       if (occupantSeen) {
         // agent.gone speaks for the whole occurrence, not for one request.
         for (const member of unsettledMembers) {
