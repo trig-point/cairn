@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeCodex, requireThrowawayGuest } from "../support/only-claude.mts";
 import { claudeSettings, claudeState, pointAgentsAtStandIn } from "../support/stand-in-model.mts";
+import { windowsHarnessDirectory } from "../support/install-windows-attempt.mts";
 import { fakeWindowsMachine } from "./support/windows-machine.fixture.mts";
 
 const environment = (context: TestContext, values: Record<string, string>) => {
@@ -102,7 +103,7 @@ void test("Windows inventory leaves only Claude in a reset guest, and refuses th
   ] as const) {
     const home = await mkdtemp(join(directory, "home-"));
     await writeFile(join(home, "codex.cmd"), "fixture");
-    const result = run("inventory", { FIXTURE_HOME: home, LOCALAPPDATA: home, RUNNER_TEMP: home, SystemRoot: "C:\\Windows", CAIRN_RUN_WITHOUT_CODEX: choice, ...proof });
+    const result = run("inventory", { FIXTURE_HOME: home, LOCALAPPDATA: home, RUNNER_TEMP: home, SystemRoot: "C:\\Windows", CAIRN_INSTALLED_AGENT: "claude", CAIRN_RUN_WITHOUT_CODEX: choice, ...proof });
     const codexSteps = result.stdout.split("\n").filter(line => line.startsWith("Fixture: "));
     if (failure) {
       assert.equal(result.status, 1);
@@ -115,5 +116,30 @@ void test("Windows inventory leaves only Claude in a reset guest, and refuses th
     assert.deepEqual(codexSteps, [choice === "true" ? "Fixture: npm uninstall --global --prefix C:\\guest\\npm @openai/codex" : "Fixture: codex login"]);
     assert.deepEqual((await readdir(home)).filter(name => name === ".codex" || name === "codex.cmd").sort(), choice === "true" ? [] : [".codex", "codex.cmd"]);
     assert.match(await readFile(join(home, ".claude", "settings.json"), "utf8"), /ANTHROPIC_BASE_URL/u);
+  }
+});
+
+void test("a Windows step given another choice than the run started with ends red and names both, and cleanup still runs by the first", async context => {
+  const { directory, run } = await fakeWindowsMachine(context);
+  for (const [chosen, given, agents] of [["true", "", "claude"], ["false", "true", "both agents"]] as const) {
+    const home = await mkdtemp(join(directory, "home-")), statePath = join(windowsHarnessDirectory(home, "1-1"), "state.json");
+    await writeFile(join(home, "codex.cmd"), "fixture");
+    const step = (stage: string, choice: string) => run(stage, { FIXTURE_HOME: home, LOCALAPPDATA: home, RUNNER_TEMP: home, SystemRoot: "C:\\Windows",
+      CAIRN_WINDOWS_GUEST_INSTANCE: "host/guest", CAIRN_WINDOWS_GUEST_RESET_ATTEMPT: "1-1", CAIRN_RUN_WITHOUT_CODEX: choice });
+    const state = async () => JSON.parse(await readFile(statePath, "utf8")) as { outcomes: Record<string, string> };
+    const both = (stage: string) => new RegExp(`Windows ${stage} has CAIRN_RUN_WITHOUT_CODEX=${given || "false"}, but this run started with ${chosen}`, "u");
+    assert.equal(step("inventory", chosen).status, 0);
+    const refused = step("save", given);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, both("save"));
+    assert.equal((await state()).outcomes.save, undefined);
+    await writeFile(statePath, JSON.stringify({ ...await state(), started: true }));
+    await mkdir(join(home, "Cairn", "bin"), { recursive: true });
+    await writeFile(join(home, "Cairn", "bin", "cairn.cmd"), "fixture launcher");
+    const cleaned = step("uninstall", given);
+    assert.equal(cleaned.status, 1);
+    assert.match(cleaned.stderr, both("uninstall"));
+    assert.equal((await state()).outcomes.uninstall, "success");
+    assert.match(cleaned.stdout, new RegExp(`^Later steps use: ${agents}$`, "mu"));
   }
 });

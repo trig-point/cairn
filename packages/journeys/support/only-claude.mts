@@ -11,6 +11,12 @@ export function withoutCodex(environment = process.env): boolean {
   return choice === "true";
 }
 
+/** Names both values when a later part of the run was given another choice than the run started with. */
+export function otherChoice(chosen: boolean, part: string, environment = process.env): string | undefined {
+  const given = withoutCodex(environment);
+  return given === chosen ? undefined : `${part} has CAIRN_RUN_WITHOUT_CODEX=${given}, but this run started with ${chosen}`;
+}
+
 /** Setup's own search, loaded late because the Mac sweep runs before any workspace package is built. */
 async function setupSearch(): Promise<AgentCliResolution> {
   const { createAgentCliResolver } = await import("@cairn/host-service");

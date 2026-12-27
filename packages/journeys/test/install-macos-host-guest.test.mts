@@ -1302,6 +1302,13 @@ void test("a Mac configured for Claude keeps its Codex when the run didn't choos
   assert.deepEqual(calls[2]?.command, CODEX_INSTALL);
 });
 
+void test("a Mac capture refuses a run without Codex before it reads its configuration", async () => {
+  const mac = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "darwin" });')}`;
+  const result = await execute(process.execPath, ["--import", mac, join(harnessRoot, "packages/journeys/support/install-macos-host-guest.mts"), "capture"], { timeoutMs: HANG_CEILING_MS,
+    env: { PATH: process.env.PATH, CAIRN_RUN_WITHOUT_CODEX: "true" } });
+  assert.deepEqual([result.code, result.stderr], [1, "A Mac capture can't run with CAIRN_RUN_WITHOUT_CODEX=true\n"]);
+});
+
 void test("the Mac driver applies the run's choice to the configuration it loads", async context => {
   const root = await mkdtemp(join(tmpdir(), "guest-choice-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -1797,7 +1804,13 @@ void test("product receipts distinguish each browser and fail on missing evidenc
   const noOutput = await result();
   assert.equal(noOutput.passed, false);
   assert.match(noOutput.summary, /macos browser-claude: not tested\nmacos browser-codex: not tested/u);
-  assert.match((await installedProductResults(directory, { ...env, CAIRN_RUN_WITHOUT_CODEX: "true" })).summary, /macos browser-claude: not tested\nmacos agent-start-stop: passed/u);
+  assert.match((await installedProductResults(directory, { ...env, CAIRN_RUN_WITHOUT_CODEX: "true" })).summary, /^Partial rerun refused\nThe results job has CAIRN_RUN_WITHOUT_CODEX=true, but this run started with false\n[^]*macos browser-claude: not tested\nmacos agent-start-stop: passed/u);
+  process.env.CAIRN_RUN_WITHOUT_CODEX = "true";
+  await recordProductStep("access", false);
+  delete process.env.CAIRN_RUN_WITHOUT_CODEX;
+  assert.match((await result()).summary, /The results job has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true/u);
+  await recordProductStep("access", false);
+  assert.doesNotMatch((await result()).summary, /CAIRN_RUN_WITHOUT_CODEX/u);
   await assert.rejects(readFile(claudeReceipt), { code: "ENOENT" });
   await assert.rejects(readFile(codexReceipt), { code: "ENOENT" });
   const codexPass = "INSTALLED browser=codex running=observed reply=observed stopped=confirmed";
@@ -1896,13 +1909,16 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
   for (const [index, output] of outputs.slice(1).entries()) assert.match(output, /pair_receipt=.*"stage":"pair-macos-host","role":"host","outcome":"failed"/u, index === 0 ? "failed join" : "missing cleanup proof");
   await rm(join(root, "cairn-guest-evidence-41-1-macos"), { recursive: true });
   await rm(join(root, "cairn-guest-staging-41-1-macos"), { recursive: true, force: true });
-  Object.assign(process.env, { CAIRN_RUN_WITHOUT_CODEX: "true", CAIRN_PAIR_STARTED: "", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "skipped", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: join(root, "output-without-codex") });
+  Object.assign(process.env, { CAIRN_RUN_WITHOUT_CODEX: "", CAIRN_PAIR_STARTED: "", CAIRN_MEMBER_JOIN_UPLOAD_OUTCOME: "skipped", CAIRN_INSTALL_CONTROLLER_RECEIPTS: "", GITHUB_OUTPUT: join(root, "output-without-codex") });
   report.stages = { browser: 1 };
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, "carried"), "");
+  await writeFile(join(folder, "without-codex"), "true");
   await finish();
   assert.deepEqual((await readdir(join(root, "cairn-guest-evidence-41-1-macos"))).filter(name => name.startsWith("panes-browser")), ["panes-browser-claude.enc"]);
   assert.equal(printed.mock.calls.filter(call => call.arguments[0] === "::warning::BROWSER_PANE_READ_FAILED panes-browser-codex.log").length, 1, "only the run with both agents misses Codex's screen");
+  assert.ok(printed.mock.calls.some(call => call.arguments[0] === "::error::Mac teardown has CAIRN_RUN_WITHOUT_CODEX=false, but this run started with true"));
+  assert.equal(process.exitCode, 1);
 });
 
 void test("member result keeps the first failure and requires current receipts", async context => {

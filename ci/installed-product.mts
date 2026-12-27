@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isEntry } from "../packages/journeys/support/driver-entry.mts";
-import { withoutCodex } from "../packages/journeys/support/only-claude.mts";
+import { otherChoice, withoutCodex } from "../packages/journeys/support/only-claude.mts";
 import { isInstallMachine, parseReceiptJson, parseStageReceipt, readReceiptFile, sameInstallMachine, writeInstallJson, writeReceiptFile, type InstallMachine, type InstallPlatform } from "../packages/journeys/support/install-stage-receipts.mts";
 
 export const productStages = ["access", "browser-claude", "browser-codex", "agent-start-stop", "cli-lifecycle"] as const;
@@ -18,7 +18,7 @@ type PairReceipt = InstallMachine & { stage: PairStage; role: PairRole } &
   ({ outcome: "passed" } | { outcome: "failed"; firstError: string; failedStage: string });
 const fixtureUnavailable = "fixture identity unavailable";
 export type ProductStage = typeof productStages[number];
-type ProductReceipt = InstallMachine & { stage: ProductStage; outcome: "passed" | "failed"; injected?: true; errorCode?: string };
+type ProductReceipt = InstallMachine & { stage: ProductStage; outcome: "passed" | "failed"; injected?: true; errorCode?: string; withoutCodex?: true };
 
 export type AdoptMode = "running" | "stopped";
 
@@ -138,12 +138,13 @@ function parsePairReceipt(value: unknown, stage: PairStage, role: PairRole, mach
 
 export function parseProductReceipt(value: unknown, stage: string, machine: InstallMachine): ProductReceipt | undefined {
   if (!productStages.some(name => name === stage) || !isInstallMachine(value) || !sameInstallMachine(value, machine) || value.stage !== stage
-    || (value.outcome !== "passed" && value.outcome !== "failed")) return undefined;
+    || (value.outcome !== "passed" && value.outcome !== "failed") || ("withoutCodex" in value && value.withoutCodex !== true)) return undefined;
+  const fields = Object.keys(value).length - Number("withoutCodex" in value);
   if ("injected" in value) {
-    if (value.injected !== true || value.outcome !== "failed" || stage !== "browser-claude" || Object.keys(value).length !== 9) return undefined;
+    if (value.injected !== true || value.outcome !== "failed" || stage !== "browser-claude" || fields !== 9) return undefined;
   } else if ("errorCode" in value) {
-    if (value.outcome !== "failed" || stage !== "agent-start-stop" || !isAgentStartStopCode(value.errorCode) || Object.keys(value).length !== 9) return undefined;
-  } else if (Object.keys(value).length !== 8) return undefined;
+    if (value.outcome !== "failed" || stage !== "agent-start-stop" || !isAgentStartStopCode(value.errorCode) || fields !== 9) return undefined;
+  } else if (fields !== 8) return undefined;
   return value as ProductReceipt;
 }
 
@@ -169,7 +170,7 @@ async function recordProduct(stage: ProductStage, outcome: ProductReceipt["outco
   if (!directory) throw new Error("Product receipt directory is missing");
   const machine = productMachine(parseReceiptJson(env.CAIRN_INSTALL_RECEIPT_MACHINE ?? ""), "macos");
   if (!machine) throw new Error("Product fixture identity is missing");
-  const receipt: ProductReceipt = { ...machine, stage, outcome, ...detail };
+  const receipt: ProductReceipt = { ...machine, stage, outcome, ...(withoutCodex(env) ? { withoutCodex: true } : {}), ...detail };
   await writeReceiptFile(directory, `${stage}.json`, receipt);
 }
 
@@ -243,21 +244,24 @@ export async function writeMemberResults(directory: string, env = process.env) {
 }
 
 export async function installedProductResults(directory: string, env = process.env) {
-  const selected = await Promise.all((["macos", "windows"] as const).flatMap(platform => {
+  const read = await Promise.all((["macos", "windows"] as const).flatMap(platform => {
     const machine = platform === "macos" ? productMachine(parseReceiptJson(env.MACOS_MACHINE ?? ""), platform, env) : undefined;
     const artifact = join(directory, `product-receipts-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${platform}`);
-    return productStages.filter(stage => stage !== "browser-codex" || !withoutCodex(env)).map(async stage => {
+    return productStages.map(async stage => {
       const receipt = machine && env.RECEIPT_DOWNLOAD === "success"
         ? parseProductReceipt(await readReceiptFile(join(artifact, `${stage}.json`)), stage, machine) : undefined;
       const detail = platform === "windows" ? fixtureUnavailable : receipt?.injected ? "forced" : receipt?.errorCode ?? "";
-      return { label: `${platform} ${stage}`, outcome: receipt?.outcome ?? "not tested", detail };
+      return { stage, receipt, label: `${platform} ${stage}`, outcome: receipt?.outcome ?? "not tested", detail };
     });
   }));
+  const selected = read.filter(({ stage, receipt }) => stage !== "browser-codex" || receipt !== undefined || !withoutCodex(env));
+  const problem = read.flatMap(({ receipt }) => receipt ? [otherChoice(receipt.withoutCodex === true, "The results job", env)] : []).find(text => text !== undefined);
   const fresh = env.GITHUB_RUN_ATTEMPT === "1";
   return {
-    passed: fresh && selected.every(row => row.outcome === "passed"),
+    passed: fresh && problem === undefined && selected.every(row => row.outcome === "passed"),
     summary: [
       ...(fresh ? [] : ["Partial rerun refused"]),
+      ...(problem === undefined ? [] : [problem]),
       ...[...selected, ...unwired.map(label => ({ label, outcome: "not tested", detail: "" }))]
         .map(({ label, outcome, detail }) => `${label}: ${outcome}${detail ? ` (${detail})` : ""}`),
     ].join("\n"),

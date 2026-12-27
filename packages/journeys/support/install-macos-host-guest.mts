@@ -13,7 +13,7 @@ import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { removeCodex, withoutCodex } from "./only-claude.mts";
+import { otherChoice, removeCodex, withoutCodex } from "./only-claude.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
@@ -471,6 +471,7 @@ async function waitFor(config: GuestConfig, path: string, deadline: number, prog
   return false;
 }
 
+const RUN_CHOICE = "without-codex";
 async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   const memberMachine = previousReleaseMode() ? undefined : process.env.CAIRN_MEMBER_MACHINE;
   const handoffKey = memberMachine ? process.send
@@ -481,6 +482,7 @@ async function runLeg(config: GuestConfig, id: Identity): Promise<void> {
   await mkdir(config.stateDirectory, { recursive: true, mode: 0o700 });
   await mkdir(folder, { mode: 0o700 });
   await mkdir(staging, { recursive: true, mode: 0o700 });
+  await writeFile(join(folder, RUN_CHOICE), String(withoutCodex()), { mode: 0o600 });
   await launchPhase(folder, "start");
   const previous = previousReleaseMode() ? await choosePreviousInstall(publishedBuild(), checked) : undefined;
   const receipts = previous ? undefined : await prepareInstallReceipts(required("RUNNER_TEMP"), required("GITHUB_OUTPUT"), {
@@ -667,6 +669,7 @@ async function removeCaptureDesktop(folder: string) {
 
 async function captureHost(): Promise<void> {
   if (process.platform !== "darwin") throw new Error("The Mac guest controller requires macOS");
+  if (withoutCodex()) throw new Error("A Mac capture can't run with CAIRN_RUN_WITHOUT_CODEX=true");
   const config: LocalCaptureConfig = { ...await loadConfig("CAIRN_MACOS_GUEST_CONFIG"), localCapture: true };
   const id = identity();
   const { build, downloads } = publishedBuild();
@@ -1111,8 +1114,11 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   if (row && ours && !row.Running) failures.push("The guest stopped before teardown; its evidence is unavailable");
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
   const base = browserStageFailed(exported.report) ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), "panes-browser.log") : undefined;
+  const chosen = (await readFile(join(jobFolder(config, id), RUN_CHOICE), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return String(withoutCodex()); throw error; })) === "true";
+  const problem = otherChoice(chosen, "Mac teardown");
+  if (problem !== undefined) failures.push(problem);
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
-  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, withoutCodex() ? ["claude"] : browserAgents,
+  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, chosen ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
   if (problems.length) await writeFile(join(staging, "bundle-status.txt"), bundleStatus(problems), { mode: 0o600 });

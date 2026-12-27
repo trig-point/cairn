@@ -33,7 +33,7 @@ import type { Browser } from "playwright";
 import { captureCommandOutput, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { choosePreviousInstall, previousReleaseMode, savePreviousReceipt, uninstallEntry, type PreviousInstall } from "./install-previous-release.mts";
 import { machineReady, reportNotTested } from "./install-preflight.mts";
-import { removeCodex, withoutCodex } from "./only-claude.mts";
+import { otherChoice, removeCodex, withoutCodex } from "./only-claude.mts";
 import { windowsAttemptDirectory, windowsEvidenceStaging, windowsHarnessDirectory } from "./install-windows-attempt.mts";
 import { captureSignInCommand, journeySignInStatus, type SignInOutput } from "./journey-sign-in-status.mts";
 import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachine, type ReadyCheck, type StageResult } from "./install-stage-receipts.mts";
@@ -41,7 +41,7 @@ import { isInstallMachine, parseReceiptJson, writeReceiptFile, type InstallMachi
 import type { WindowsIdentity } from "./install-inputs.mts";
 import type { WindowsInputs as Inputs } from "./install-inputs.mts";
 type SavedFile = { path: string; copy: string; sha256: string; modifiedMs?: number };
-type State = { run: string; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
+type State = { run: string; withoutCodex: boolean; runner: string; account: string; planted: Planted; keysBefore: string[]; signIns: SavedFile[];
   archives: Awaited<ReturnType<typeof saveBalancerSignIns>>; saved: boolean; started: boolean; inputs: Inputs;
   outcomes: Record<string, string>; bootstrapLog?: string; bootstrapDirectory?: string; runAnswersFile?: string;
   uninstallLog?: string; uninstallCode?: number; uninstallStoppedMs?: number; bootstrapSource?: string; previous?: PreviousInstall;
@@ -173,7 +173,7 @@ async function inventory(): Promise<State> {
   await appendFile(required("GITHUB_STEP_SUMMARY"), `Planted before install: ${[planted.profile.path, ...planted.files.map(file => file.path)].join("; ")}\n`);
   await privateDirectory(owned);
   await privateDirectory(runDirectory());
-  const state: State = { run: attempt(), runner: required("RUNNER_NAME"), account: inputs.account,
+  const state: State = { run: attempt(), withoutCodex: withoutCodex(), runner: required("RUNNER_NAME"), account: inputs.account,
     planted, keysBefore, inputs, archives: [], signIns: [], saved: false, started: false, outcomes: {} };
   await persist(state);
   await appendFile(required("GITHUB_OUTPUT"), `ready=true\ninstall-attempt=${required("GITHUB_RUN_ATTEMPT")}\n`);
@@ -1230,10 +1230,29 @@ async function reportWindowsReadiness(stage: "preflight" | "resume-preflight", a
   if (ready) await appendFile(required("GITHUB_OUTPUT"), "ready=true\n");
 }
 
+/** Windows has both agents unless this run removed Codex, whatever the runner's own environment says. */
+function chooseWindowsAgents(): void {
+  if (withoutCodex()) process.env.CAIRN_INSTALLED_AGENT = "claude";
+  else delete process.env.CAIRN_INSTALLED_AGENT;
+}
+
+const CLEANUP_STAGES = ["install-started", "evidence", "revoke-evidence", "uninstall", "verify", "restore", "summary", "check-signins", "uninstall-evidence"];
+/** Each stage reads its own environment, so it is held to the choice that inventory saved. Cleanup and evidence still run, by the saved choice, and end red. */
+async function keepRunChoice(stage: string): Promise<void> {
+  const state = await currentRunState();
+  const problem = state && otherChoice(state.withoutCodex, `Windows ${stage}`);
+  if (problem === undefined) return;
+  if (!CLEANUP_STAGES.includes(stage)) throw new Error(problem);
+  process.env.CAIRN_RUN_WITHOUT_CODEX = String(state!.withoutCodex);
+  chooseWindowsAgents();
+  console.error(problem);
+  process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   const actionsSummary = process.env.GITHUB_STEP_SUMMARY;
   if (process.env.CAIRN_PRODUCT_PAIR === "windows-host") process.env.GITHUB_STEP_SUMMARY = join(required("RUNNER_TEMP"), `pair-summary-${randomUUID()}.log`);
-  if (withoutCodex()) process.env.CAIRN_INSTALLED_AGENT = "claude";
+  chooseWindowsAgents();
   const stage = process.argv[2], started = Date.now();
   if (!stage) throw new Error("Windows install stage is required");
   switch (stage) {
@@ -1246,6 +1265,7 @@ async function main(): Promise<void> {
   if (stage === "receipt-selection") return initializeWindowsReceipts();
   requireWindowsPaths();
   requireInstallingAttempt();
+  if (stage !== "inventory") await keepRunChoice(stage);
   if (stage === "evidence") { await evidence(); return; }
   if (stage === "uninstall-evidence") { await uninstallEvidence(); return; }
   if (stage === "revoke-evidence") { await captureRevokeEvidence(await currentRunState(), home, process.env.CAIRN_MEMBER_MACHINE, revokeCapturePath()); return; }
