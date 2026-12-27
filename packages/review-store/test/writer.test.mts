@@ -976,6 +976,35 @@ void test("serializes concurrent retries to one round and one receipt", async (c
   assert.equal(sql.prepare("SELECT count(*) AS count FROM review_round").get()?.count, 1);
 });
 
+void test("a correction keeps the Neon mark of the round it replaces, and takes none the old one lacked", (context) => {
+  const { sql, open } = fixture(context);
+  const writer = open();
+  const stored = (round: Parameters<typeof writer.recordRound>[0]) => {
+    const result = writer.recordRound(round, timestamp);
+    assert.ok(result.ok, JSON.stringify(result));
+    const payload = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(result.roundKey)?.payload_json;
+    return { key: result.roundKey, neonVotes: (JSON.parse(payload as string) as { neonVotes?: boolean }).neonVotes };
+  };
+  const marked = stored({ ...input, correlationId: "marked", neonVotes: true });
+  const plain = stored({ ...input, correlationId: "plain" });
+  const kept = { ...input, correlationId: "marked-again", supersedesRoundKey: marked.key };
+  assert.deepEqual([stored(kept).neonVotes, stored({ ...input, correlationId: "plain-again", supersedesRoundKey: plain.key }).neonVotes], [true, undefined]);
+  const again = writer.recordRound(kept, timestamp);
+  assert.equal(again.ok && again.status, "already_recorded");
+});
+
+void test("review_record stores the Neon mark its caller sends", (context) => {
+  const { sql, open } = fixture(context);
+  const writer = open();
+  const store = { write: (request: { input: ReviewRoundInput }) => writer.recordRound(request.input, timestamp) } as unknown as ReviewToolStore;
+  const reply = dispatchReviewHistoryTool({ name: "review_record", operationId: "neon-mark",
+    arguments: { ...prRound("neon-mark"), neonVotes: true } as unknown as ReviewHistoryOperation["arguments"] }, store, timestamp);
+  assert.equal(reply.outcome, "tool-result");
+  assert.equal(reply.result.isError, undefined, JSON.stringify(reply));
+  const payload = sql.prepare("SELECT payload_json FROM review_round").get()?.payload_json;
+  assert.equal((JSON.parse(payload as string) as { neonVotes?: boolean }).neonVotes, true);
+});
+
 function toolPayload(value: unknown, isError = false) {
   return { outcome: "tool-result", result: {
     ...(isError ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(value, null, 2) }],

@@ -16,8 +16,9 @@
  */
 import {execFile, execFileSync} from "node:child_process";
 import {DEFAULT_CORPUS_PUBLISHER_CONFIG_RELATIVE_PATH} from "@cairn/contract/config";
+import {readHostRefusal} from "@cairn/contract/host-record";
 import {lstat, readFile, realpath, stat} from "node:fs/promises";
-import {hostname} from "node:os";
+import {homedir, hostname} from "node:os";
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath, KNOWLEDGE_PATH_REFUSAL} from "./inbox/knowledge-path.ts";
@@ -241,6 +242,7 @@ export async function assertWriteAuthorized(root: string, env: NodeJS.ProcessEnv
 	}
 
 	assertCorpusHost(config, observedHost);
+	await assertHostNotStopped(env);
 
 	const realRoot = await requireRealPath(root, "ROOT_UNRESOLVABLE");
 
@@ -299,6 +301,8 @@ export async function assertDestinationAuthorized(destination: string, env: Node
 		);
 	}
 
+	await assertHostNotStopped(env);
+
 	const realDestination = await resolveCorpusDestination(destination);
 	const snapshotsDir = await resolveSnapshotStore(config.corpusHome);
 	if (isInside(snapshotsDir, realDestination)) {
@@ -324,6 +328,13 @@ export async function assertDestinationAuthorized(destination: string, env: Node
 		);
 	}
 	return realDestination;
+}
+
+/** Without a host entry, the canonical host above decides alone: a corpus can exist without a Cairn host. */
+export async function assertHostNotStopped(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+	const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+	const refusal = await readHostRefusal({...env, HOME: home});
+	if (refusal !== undefined) throw new CorpusWriteRefusedError("HOST_STOPPED", refusal);
 }
 
 export function assertCorpusHost(config: CorpusConfig, observedHost?: string): void {

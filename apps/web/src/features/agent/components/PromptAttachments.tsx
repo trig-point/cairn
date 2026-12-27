@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
-import { toast } from "sonner";
 import { isSlashPrompt, type InputLineRows } from "@cairn/contract";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome, type HeldSendOutcome } from "../surfaceState.ts";
-import type { ComposerDraft, HeldDraft } from "../composerDrafts.ts";
+import { claimFreeComposerDraft, composerDraftHolds, type ComposerDraft, type HeldDraft, type PaneOccupant } from "../composerDrafts.ts";
+import { clearPhotoNote, refusePhoto, writePhotoNote } from "../photoNote.ts";
 import type { SendStateStore } from "../../send/index.ts";
 import {
   ATTACHMENT_HINT_TEXT,
@@ -154,6 +154,8 @@ export interface ComposerImages extends PromptAttachmentsControl {
   readonly refused: readonly RefusedSend[];
   readonly hasImages: boolean;
   readonly addImages: (files: readonly File[]) => void;
+  /** Called as a picker opens; returns where that trip's files go, on screen or not. */
+  readonly openPicker: () => (files: readonly File[]) => void;
   readonly onPaste: (clipboardEvent: FilePaste) => void;
   readonly onDragOver: (dragEvent: FileDrag) => void;
   readonly onDrop: (dragEvent: FileDrag) => void;
@@ -205,6 +207,9 @@ export function useComposerImages(options: Readonly<{
   draft: ComposerDraft;
   pageRef: RefObject<HTMLDivElement | null>;
   attachmentsAvailable: boolean;
+  /** True only when it is known that no image can go; a lost connection does not say. */
+  refusesImages: boolean;
+  occupant: PaneOccupant;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
   sendStore: HeldSendStore | undefined;
@@ -222,12 +227,37 @@ export function useComposerImages(options: Readonly<{
   };
   const handlers = imageInputHandlers(options.attachmentsAvailable, addImages);
   useViewImageEvents(options.pageRef, handlers);
-  return { ...control, hasImages: control.attachments.length > 0, addImages, ...handlers };
+  const mounted = useRef(false);
+  const refusing = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    refusing.current = options.refusesImages;
+    return () => {
+      mounted.current = false;
+      refusing.current = false;
+    };
+  });
+  const openPicker = (): ((files: readonly File[]) => void) => {
+    const { draft, occupant, onRouteChosen, onNotice } = options;
+    // Claimed now, so an agent that leaves while the picker is open takes even an untouched draft.
+    claimFreeComposerDraft(occupant);
+    writePhotoNote({ pane: draft.paneKey, terminalId: occupant.id, occurrenceId: occupant.occurrenceId, text: draft.text, route: draft.route });
+    return (files) => {
+      if (!composerDraftHolds(draft, occupant.id) || refusing.current) {
+        refusePhoto();
+        return;
+      }
+      onRouteChosen();
+      void draft.images.add(files).then((refusal) => {
+        if (mounted.current) onNotice(refusal);
+        else if (refusal !== null) refusePhoto();
+      });
+    };
+  };
+  return { ...control, hasImages: control.attachments.length > 0, addImages, openPicker, ...handlers };
 }
 
-export function refusePhoto(): void {
-  toast.error("Photo not added");
-}
+export { refusePhoto };
 
 export function imageInputHandlers(available: boolean, addImages: (files: readonly File[]) => void, onRejectedDrop?: () => void):
   Pick<ComposerImages, "onPaste" | "onDragOver" | "onDrop"> {
@@ -297,11 +327,13 @@ export function AttachImageButton({
   visible,
   disabled,
   onFiles,
+  onOpen,
   sizeClass,
 }: {
   visible: boolean;
   disabled: boolean;
   onFiles: (files: readonly File[]) => void;
+  onOpen?: () => (files: readonly File[]) => void;
   /** The icon button's size, matched to the text box beside it. */
   sizeClass: string;
 }): React.JSX.Element | null {
@@ -321,6 +353,7 @@ export function AttachImageButton({
       receiver.current = null;
     };
   });
+  const trip = useRef<typeof onFiles | null>(null);
   // Set on the element, not through React, so it still fires after React has removed the input.
   const listen = (kept: RefObject<HTMLInputElement | null>) => (element: HTMLInputElement | null): void => {
     kept.current = element;
@@ -330,19 +363,27 @@ export function AttachImageButton({
     element.onchange = () => {
       const files = Array.from(element.files ?? []);
       element.value = "";
+      const take = trip.current ?? receiver.current;
+      trip.current = null;
+      clearPhotoNote();
       if (files.length === 0) {
         return;
       }
-      if (receiver.current === null) {
+      if (take === null) {
         refusePhoto();
       } else {
-        receiver.current(files);
+        take(files);
       }
+    };
+    element.oncancel = () => {
+      trip.current = null;
+      clearPhotoNote();
     };
   };
   // Clicked inside the tap itself: a phone's browser refuses to open a file input later.
   const open = (input: RefObject<HTMLInputElement | null>): void => {
     setChoosing(false);
+    trip.current = onOpen?.() ?? null;
     input.current?.click();
   };
   const buttonProps = {

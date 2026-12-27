@@ -1,11 +1,10 @@
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
-import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
@@ -13,7 +12,7 @@ import type { HarnessReading, HarnessVersion } from "@cairn/contract/fleet";
 import { classifyHarness, parseConnectorFrame } from "@cairn/contract/fleet";
 
 import { FleetConnector } from "../src/index.ts";
-import { GIT_DEADLINE_MS, GIT_KILL_GRACE_MS, createRunGit, readCheckout, systemRunGit } from "../src/harness-git.ts";
+import { GIT_DEADLINE_MS, GIT_KILL_GRACE_MS, createRunGit } from "../src/harness-git.ts";
 import { parseClaudeRoute, parseCodexRoute } from "../src/harness-routing.ts";
 import {
   HARNESS_FILE_REFRESH_MS,
@@ -74,31 +73,38 @@ void test("an unreadable Claude Code version reports unknown, never a version", 
   assert.deepEqual(await versionOf(() => Promise.resolve(({ kind: "exited", code: 0, stdout: "2.1.296 (Claude Code)\n" }))), { status: "read", value: { version: "2.1.296" } });
 });
 
-void test("a checkout with local changes reports dirty, and a clean one does not", async () => {
-  const directory = join(scratch(), "claude-home");
-  const commit = checkout(directory);
-  const options = { ownRoot: true, platform: process.platform };
-  assert.deepEqual(await readCheckout(directory, systemRunGit, options), { status: "read", value: { commit, generation: 1, dirty: false } });
-  writeFileSync(join(directory, "AGENTS.md"), "rules, edited\n");
-  assert.deepEqual(await readCheckout(directory, systemRunGit, options), { status: "read", value: { commit, generation: 1, dirty: true } });
-});
-
-void test("a directory that is not its own checkout reads not a checkout", async () => {
+void test("the sync's outcome is read again on the file tick, with its reason made one short line without keys", async () => {
   const root = scratch();
-  const plain = join(root, "plain");
-  mkdirSync(plain);
-  const options = { ownRoot: true, platform: process.platform };
-  assert.deepEqual(await readCheckout(plain, systemRunGit, options), { status: "unknown", reason: "not-a-checkout" });
-  checkout(join(root, "home"));
-  const nested = join(root, "home", ".claude");
-  mkdirSync(nested);
-  assert.deepEqual(await readCheckout(nested, systemRunGit, options), { status: "unknown", reason: "not-a-checkout" });
-  assert.deepEqual(await readCheckout(join(root, "absent"), systemRunGit, options), { status: "unknown", reason: "not-installed" });
+  const file = join(root, "outcome.json");
+  const { probe, intervals } = probeIn(root);
+  const key = "gh" + "p_" + "x".repeat(36);
+  const run = { time: "2026-12-26T21:00:00.000Z", commit: "a".repeat(40), result: "success", reason: "Installed." };
+  writeFileSync(file, JSON.stringify(run));
+  await probe.refresh();
+  probe.start();
+  assert.deepEqual(intervals.map((interval) => interval.delayMs), [HARNESS_FILE_REFRESH_MS, HARNESS_VERSION_REFRESH_MS]);
+  assert.deepEqual(probe.sample()?.agentConfig, { status: "read", value: run });
+  writeFileSync(file, JSON.stringify({ ...run, commit: null, result: "failed", reason: `fetch refused\nfor ${"x ".repeat(76)}${key} ${"x ".repeat(20)}`, skipped: ["codex/AGENTS.md"] }));
+  intervals[0]?.callback();
+  await probe.stop();
+  const read = probe.sample()?.agentConfig;
+  assert.ok(read?.status === "read");
+  assert.deepEqual([read.value.commit, read.value.result, read.value.skipped], [null, "failed", ["codex/AGENTS.md"]]);
+  assert.match(read.value.reason, /^fetch refused for (x )+‹redacted:/u);
+  assert.equal(read.value.reason.length, 200);
+  assert.equal(JSON.stringify(read).includes(key.slice(0, 8)), false);
 });
 
-void test("a git that cannot run reads git missing, not clean", async () => {
-  const directory = scratch();
-  assert.deepEqual(await readCheckout(directory, () => Promise.resolve({ kind: "missing" }), { ownRoot: true, platform: "darwin" }), { status: "unknown", reason: "git-missing" });
+void test("a malformed outcome file reads unparsed", async () => {
+  const root = scratch();
+  const { probe } = probeIn(root);
+  const run = { time: "2026-12-26T21:00:00.000Z", commit: "a".repeat(40), result: "success", reason: "" };
+  for (const content of ["{", "null", JSON.stringify({ ...run, commit: null }), JSON.stringify({ ...run, time: "yesterday" }), JSON.stringify({ ...run, result: "skipped" })]) {
+    writeFileSync(join(root, "outcome.json"), content);
+    await probe.refreshFiles();
+    await probe.refresh();
+    assert.deepEqual(probe.sample()?.agentConfig, { status: "unknown", reason: "unparsed" }, content);
+  }
 });
 
 type Interval = { callback: () => void; delayMs: number };
@@ -110,6 +116,7 @@ function probeIn(root: string, overrides: Partial<ConstructorParameters<typeof H
     releaseBuild: "unknown",
     claudeHome: join(root, ".claude"),
     codexHome: join(root, ".codex"),
+    agentConfigOutcomeFile: join(root, "outcome.json"),
     routeSources: () => ({ claude: { kind: "none" }, codex: { kind: "none" }, muse: { kind: "none" }, gemini: { kind: "none" } }),
     readVersion: () => Promise.resolve({ status: "read", value: { version: "1.0.0" } }),
     timer: {
@@ -122,12 +129,11 @@ function probeIn(root: string, overrides: Partial<ConstructorParameters<typeof H
   return { probe, intervals };
 }
 
-void test("missing config homes report not tracked", async () => {
+void test("a machine without an outcome file or config homes reports each as missing or not set", async () => {
   const { probe } = probeIn(scratch());
   assert.equal(probe.sample(), undefined);
   await probe.refresh();
-  assert.deepEqual(probe.sample()?.codexConfig, { status: "unknown", reason: "not-tracked" });
-  assert.deepEqual(probe.sample()?.claudeConfig, { status: "unknown", reason: "not-tracked" });
+  assert.deepEqual(probe.sample()?.agentConfig, { status: "unknown", reason: "not-installed" });
   assert.deepEqual(probe.sample()?.routing, { claude: { status: "read", value: { kind: "not-set" } }, codex: { status: "read", value: { kind: "not-set" } } });
   assert.deepEqual(probe.sample()?.cairn, { status: "unknown", reason: "not-a-release" });
 });
@@ -158,112 +164,6 @@ void test("an installed release is ordered by the commit count packed with it, o
   const { probe } = probeIn(root, { releaseBuild: head });
   await probe.refresh();
   assert.deepEqual(probe.sample()?.cairn, { status: "read", value: { version: "1.0.0", build: head, generation: 1 } });
-});
-
-void test("plain config files are not tracked and a restored checkout is read on refresh", async () => {
-  const root = scratch();
-  mkdirSync(join(root, ".claude"));
-  mkdirSync(join(root, ".codex"));
-  writeFileSync(join(root, ".codex", "AGENTS.md"), "rules\n");
-  const { probe } = probeIn(root);
-  await probe.refresh();
-  assert.deepEqual(probe.sample()?.claudeConfig, { status: "unknown", reason: "not-tracked" });
-  assert.deepEqual(probe.sample()?.codexConfig, { status: "unknown", reason: "not-tracked" });
-  const commit = checkout(join(root, ".codex"));
-  await probe.refreshFiles();
-  assert.deepEqual(probe.sample()?.codexConfig, { status: "read", value: { commit, generation: 1, dirty: false } });
-  rmSync(join(root, ".codex", ".git"), { recursive: true });
-  await probe.refreshFiles();
-  assert.deepEqual(probe.sample()?.codexConfig, { status: "unknown", reason: "not-tracked" });
-});
-
-void test("a config directory inside an unrelated home checkout is not tracked", async () => {
-  const root = scratch();
-  checkout(root);
-  mkdirSync(join(root, ".claude"));
-  mkdirSync(join(root, ".codex"));
-  writeFileSync(join(root, ".codex", "AGENTS.md"), "rules\n");
-  const { probe } = probeIn(root);
-  await probe.refresh();
-  assert.deepEqual(probe.sample()?.claudeConfig, { status: "unknown", reason: "not-tracked" });
-  assert.deepEqual(probe.sample()?.codexConfig, { status: "unknown", reason: "not-tracked" });
-});
-
-void test("a directory-linked Codex home reads its containing checkout and prefers its own root", async () => {
-  const root = scratch();
-  const repository = join(root, "config-repository");
-  checkout(repository);
-  const configDirectory = join(repository, "codex");
-  mkdirSync(configDirectory);
-  writeFileSync(join(configDirectory, "AGENTS.md"), "rules\n");
-  git(repository, "add", "codex/AGENTS.md");
-  git(repository, "commit", "--quiet", "-m", "track Codex instructions");
-  const containingCommit = git(repository, "rev-parse", "HEAD");
-  const codexHome = join(root, ".codex");
-  await linkDirectory(configDirectory, codexHome);
-  assert.deepEqual(await readCheckout(codexHome, systemRunGit, { ownRoot: true, platform: process.platform }), { status: "unknown", reason: "not-a-checkout" });
-  const suffixes = process.platform === "win32"
-    ? ["", "\\", "\\\\", "/", "///", "\\/", "/\\", "\\.", "\\./"]
-    : ["", "/", "///", "/.", "/.//"];
-  const spellings = [codexHome, relative(process.cwd(), codexHome)].flatMap((home) => suffixes.map((suffix) => `${home}${suffix}`));
-  if (process.platform === "win32") spellings.push(`${codexHome.replaceAll("\\", "/")}/`);
-  const probes = spellings.map((home) => ({ home, probe: probeIn(root, { codexHome: home }).probe }));
-  for (const { home, probe } of probes) {
-    await probe.refresh();
-    assert.deepEqual(probe.sample()?.codexConfig, { status: "read", value: { commit: containingCommit, generation: 2, dirty: false } }, home);
-  }
-  const ownCommit = checkout(configDirectory);
-  for (const { home, probe } of probes) {
-    await probe.refreshFiles();
-    assert.deepEqual(probe.sample()?.codexConfig, { status: "read", value: { commit: ownCommit, generation: 1, dirty: false } }, home);
-  }
-});
-
-void test("git failures in config checkouts remain visible", async () => {
-  const root = scratch();
-  mkdirSync(join(root, ".claude"));
-  mkdirSync(join(root, ".codex"));
-  for (const run of [{ kind: "missing" }, { kind: "timed-out" }, { kind: "failed" }, { kind: "output", stdout: "malformed" }] as const) {
-    const { probe } = probeIn(root, { runGit: () => Promise.resolve(run) });
-    await probe.refresh();
-    const reason = run.kind === "missing" ? "git-missing" : run.kind === "timed-out" ? "timed-out" : run.kind === "output" ? "unparsed" : "command-failed";
-    assert.deepEqual(probe.sample()?.claudeConfig, { status: "unknown", reason });
-    assert.deepEqual(probe.sample()?.codexConfig, { status: "unknown", reason });
-  }
-});
-
-void test("the Codex config revision is the checkout its AGENTS.md links into", { skip: fileSymlinkSkip }, async () => {
-  const root = scratch();
-  const commit = checkout(join(root, "agent-config"));
-  mkdirSync(join(root, ".codex"));
-  symlinkSync(join(root, "agent-config", "AGENTS.md"), join(root, ".codex", "AGENTS.md"));
-  const { probe } = probeIn(root);
-  await probe.refresh();
-  assert.deepEqual(probe.sample()?.codexConfig, { status: "read", value: { commit, generation: 1, dirty: false } });
-});
-
-void test("a checkout that moves is re-read on the file tick, without a new connection", async () => {
-  const root = scratch();
-  const first = checkout(join(root, ".claude"));
-  const versionReads: string[] = [];
-  const { probe, intervals } = probeIn(root, {
-    readVersion: (kind) => { versionReads.push(kind); return Promise.resolve({ status: "read", value: { version: "1.0.0" } }); },
-  });
-  await probe.refresh();
-  probe.start();
-  assert.deepEqual(intervals.map((interval) => interval.delayMs), [HARNESS_FILE_REFRESH_MS, HARNESS_VERSION_REFRESH_MS]);
-  assert.deepEqual(probe.sample()?.claudeConfig, { status: "read", value: { commit: first, generation: 1, dirty: false } });
-  writeFileSync(join(root, ".claude", "settings.json"), "{}\n");
-  git(join(root, ".claude"), "add", "settings.json");
-  git(join(root, ".claude"), "commit", "--quiet", "-m", "second");
-  const second = git(join(root, ".claude"), "rev-parse", "HEAD");
-  intervals[0]?.callback();
-  await probe.refreshFiles();
-  assert.deepEqual(probe.sample()?.claudeConfig, { status: "read", value: { commit: second, generation: 2, dirty: false } });
-  assert.deepEqual(versionReads, ["claude", "codex", "muse", "gemini"]);
-  intervals[1]?.callback();
-  await probe.refreshVersions();
-  assert.deepEqual(versionReads, ["claude", "codex", "muse", "gemini", "claude", "codex", "muse", "gemini"]);
 });
 
 void test("the Codex route is the provider's host and port, read without the rest of config.toml", async () => {
@@ -343,6 +243,7 @@ void test("the report reads the configured Codex home when CODEX_HOME is unset o
   const homeDirectory = join(tmpdir(), "harness-home");
   const configured = harnessHomes({ codexHome: "/opt/team-codex" }, {}, homeDirectory);
   assert.equal(configured.codexHome, "/opt/team-codex");
+  assert.equal(configured.agentConfigOutcomeFile, join(homeDirectory, ".local", "state", "agent-config-sync", "outcome.json"));
   assert.equal(harnessHomes({}, { CODEX_HOME: "" }, homeDirectory).codexHome, join(homeDirectory, ".codex"));
   assert.equal(harnessHomes({}, { CODEX_HOME: "/srv/codex" }, homeDirectory).codexHome, "/srv/codex");
   assert.equal(harnessHomes({ claudeHome: "/opt/team-claude" }, { CLAUDE_CONFIG_DIR: "/srv/claude" }, homeDirectory).claudeHome, "/opt/team-claude");
@@ -389,12 +290,12 @@ void test("a git run that is aborted is killed and settles only after git has ex
     prefixArgs: ["-e", "setInterval(() => undefined, 1000);", "--"],
     onSpawned: (pid) => { childPid = pid; gitStarted(); },
   });
-  const run = runGit(scratch(), { kind: "status" }, abort.signal);
+  const run = runGit(scratch(), { kind: "count", revision: "HEAD" }, abort.signal);
   await started;
   abort.abort();
   assert.notDeepEqual(await run, { kind: "timed-out" }, "abort ended the run, not the deadline");
   assert.throws(() => process.kill(childPid, 0), "git is gone by the time the run settles");
-  assert.deepEqual(await runGit(scratch(), { kind: "status" }, abort.signal), { kind: "failed" }, "an aborted signal starts nothing");
+  assert.deepEqual(await runGit(scratch(), { kind: "count", revision: "HEAD" }, abort.signal), { kind: "failed" }, "an aborted signal starts nothing");
 });
 
 void test("a --version run that never settles does not hold back the hello", () => {
@@ -427,50 +328,17 @@ void test("a git that ignores SIGTERM still settles at the deadline and is kille
     while (isAlive(pid)) await new Promise((resolveTick) => setImmediate(resolveTick));
   };
   const root = scratch();
-  mkdirSync(join(root, ".claude"));
-  const { probe } = probeIn(root, { runGit });
 
   const firstSpawn = nextSpawn();
-  const first = probe.refreshFiles();
+  const first = runGit(root, { kind: "count", revision: "HEAD" });
   await firstSpawn;
   timer.runDelay(GIT_DEADLINE_MS);
-  await first;
+  assert.deepEqual(await first, { kind: "timed-out" });
   const [firstPid] = spawnedPids;
   assert.ok(firstPid !== undefined);
   assert.equal(isAlive(firstPid), true, "the child outlives its SIGTERM");
   timer.runDelay(GIT_KILL_GRACE_MS);
   await untilDead(firstPid);
-
-  const secondSpawn = nextSpawn();
-  const second = probe.refreshFiles();
-  assert.notEqual(second, first, "the single flight was released");
-  await secondSpawn;
-  timer.runDelay(GIT_DEADLINE_MS);
-  timer.runDelay(GIT_KILL_GRACE_MS);
-  await second;
-  await untilDead(spawnedPids[1] ?? firstPid);
-});
-
-void test("a git run past its deadline reads timed out", { skip: process.platform === "win32" }, async () => {
-  const timer = new ManualTimer();
-  let spawned!: () => void;
-  const started = new Promise<void>((resolveStarted) => { spawned = resolveStarted; });
-  let childPid = 0;
-  const runGit = createRunGit({
-    command: process.execPath,
-    prefixArgs: ["-e", "process.on('SIGTERM', () => undefined); setInterval(() => undefined, 1000);", "--"],
-    timer,
-    onSpawned: (pid) => { childPid = pid; spawned(); },
-  });
-  const directory = scratch();
-  const reading = readCheckout(directory, runGit, { ownRoot: true, platform: process.platform });
-  await started;
-  timer.runDelay(GIT_DEADLINE_MS);
-  assert.deepEqual(await reading, { status: "unknown", reason: "timed-out" });
-  timer.runDelay(GIT_KILL_GRACE_MS);
-  while ((() => { try { process.kill(childPid, 0); return true; } catch { return false; } })()) {
-    await new Promise((resolveTick) => setImmediate(resolveTick));
-  }
 });
 
 void test("a selected provider with no usable base_url reads unreadable, not not-set", async () => {
@@ -504,7 +372,7 @@ void test("after the grace the whole process group is killed, even when the git 
     try { process.kill(pid, 0); return true; } catch { return false; }
   };
   const tick = (): Promise<void> => new Promise((resolveTick) => setImmediate(resolveTick));
-  const run = runGit(root, { kind: "status" });
+  const run = runGit(root, { kind: "count", revision: "HEAD" });
   await started;
   while (!existsSync(pidFile) || readFileSync(pidFile, "utf8") === "") await tick();
   const grandchildPid = Number(readFileSync(pidFile, "utf8"));
@@ -514,20 +382,6 @@ void test("after the grace the whole process group is killed, even when the git 
   assert.equal(isAlive(grandchildPid), true, "the grandchild outlives SIGTERM and its parent");
   timer.runDelay(GIT_KILL_GRACE_MS);
   while (isAlive(grandchildPid)) await tick();
-});
-
-void test("reading a checkout never starts the fsmonitor hook its config names", { skip: process.platform === "win32" }, async () => {
-  const root = scratch();
-  const directory = join(root, "claude-home");
-  const commit = checkout(directory);
-  const marker = join(root, "fsmonitor-ran");
-  const hook = join(root, "fsmonitor-hook");
-  writeFileSync(hook, `#!/bin/sh\necho ran >> '${marker}'\n`);
-  chmodSync(hook, 0o755);
-  git(directory, "config", "core.fsmonitor", hook);
-  const reading = await readCheckout(directory, systemRunGit, { ownRoot: true, platform: process.platform });
-  assert.deepEqual(reading, { status: "read", value: { commit, generation: 1, dirty: false } });
-  assert.equal(existsSync(marker), false, "git started the fsmonitor hook");
 });
 
 void test("a present routing key with the wrong type reads unreadable, at any level", async () => {
