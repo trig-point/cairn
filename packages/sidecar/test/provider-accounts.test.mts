@@ -12,7 +12,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readGatewayWritesPaused, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
-import { GatewayPause, gatewayPauseDisposition } from "../src/gateway-pause.ts";
+import { GatewayPause } from "../src/gateway-pause.ts";
+import { gatewayPauseDisposition } from "../src/gateway-pause-request.ts";
 
 const origin = "https://localhost:8443";
 const available = { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [] } as const;

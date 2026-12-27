@@ -102,7 +102,8 @@ import {
   stampLaneTickets,
   stampGeminiRoute,
 } from "@cairn/connector";
-import { GatewayPause, gatewayPauseDisposition } from "./gateway-pause.ts";
+import { GatewayPause } from "./gateway-pause.ts";
+import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { readGatewayWritesPaused } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";

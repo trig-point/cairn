@@ -1,5 +1,4 @@
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, DEFAULT_UPLINK_MAXIMUM_TRANSIT_ALLOWANCE_MS } from "@cairn/contract/config";
-import type { RouterDispositionTable } from "./router/router.ts";
 
 /**
  * One send to the gateway machine. No answer ends its hold, an "ok" can hide a write that still runs: a move waits up to
@@ -69,14 +68,4 @@ export class GatewayPause {
     if (this.#now() - this.#startedAt < DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS + this.#transit) waiting.add("restart");
     return { state: waiting.size === 0 ? "reached" : "waiting", waitingOn: [...waiting] };
   }
-}
-
-export function gatewayPauseDisposition({ pause, onError }: Readonly<{ pause: GatewayPause; onError: (error: Error) => void }>): RouterDispositionTable["gateway.pause.request"] {
-  return { kind: "handler", async handle({ requestId }, context) {
-    try { context.send({ type: "gateway.pause.result", requestId, ...await pause.state() }); }
-    catch (error: unknown) {
-      onError(new Error("Gateway pause could not be read", { cause: error }));
-      context.send({ type: "gateway.pause.result", requestId, state: "waiting", waitingOn: ["unread"] });
-    }
-  } };
 }
