@@ -12,33 +12,24 @@ function reportUnreadable(program: string, pid: unknown, onDiagnostic: (message:
   onDiagnostic(`${program} process ${pid}: command line not readable (elevated or another user)`);
 }
 
-/** Their command lines, or undefined where they cannot be read. They can hold keys, so only match them. */
+/**
+ * Their command lines, or undefined where they cannot be read. They can hold keys, so only match them.
+ * For agy the caller's own children are left out: they are its readers, not agents.
+ */
 export async function readWindowsCommandLines(
   timeoutMs: number, maxBufferBytes: number, signal: AbortSignal, onDiagnostic: (message: string) => void = () => undefined,
+  program: "Codex" | "agy" = "Codex",
 ): Promise<readonly string[] | undefined> {
   const timeout = AbortSignal.timeout(timeoutMs);
-  const filter = CODEX_PROGRAMS.map((name) => `Name='${name}'`).join(" OR ");
-  const outcome = await runScript(undefined, "read-codex-command-lines",
+  const filter = program === "agy" ? `Name='agy.exe' AND ParentProcessId<>${process.pid}`
+    : CODEX_PROGRAMS.map((name) => `Name='${name}'`).join(" OR ");
+  const outcome = await runScript(undefined, program === "agy" ? "read-agy-command-lines" : "read-codex-command-lines",
     `$rows = @(Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction Stop | Select-Object @{n='name';e={$_.Name}}, @{n='pid';e={$_.ProcessId}}, @{n='line';e={$_.CommandLine}})
 Emit @{ status = 'done'; rows = (ConvertTo-Json -InputObject $rows -Compress) }`,
     undefined, [], AbortSignal.any([signal, timeout]));
   if (timeout.aborted || signal.aborted || "failure" in outcome) return undefined;
   const { rows } = outcome.answer;
-  return typeof rows === "string" ? parseWindowsCommandLines(rows, maxBufferBytes, onDiagnostic) : undefined;
-}
-
-/** Every agy but the caller's own children, which are its readers and not agents. */
-export async function readWindowsAgyCommandLines(
-  timeoutMs: number, maxBufferBytes: number, signal: AbortSignal, onDiagnostic: (message: string) => void = () => undefined,
-): Promise<readonly string[] | undefined> {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const outcome = await runScript(undefined, "read-agy-command-lines",
-    `$rows = @(Get-CimInstance Win32_Process -Filter "Name='agy.exe' AND ParentProcessId<>${process.pid}" -ErrorAction Stop | Select-Object @{n='name';e={$_.Name}}, @{n='pid';e={$_.ProcessId}}, @{n='line';e={$_.CommandLine}})
-Emit @{ status = 'done'; rows = (ConvertTo-Json -InputObject $rows -Compress) }`,
-    undefined, [], AbortSignal.any([signal, timeout]));
-  if (timeout.aborted || signal.aborted || "failure" in outcome) return undefined;
-  const { rows } = outcome.answer;
-  return typeof rows === "string" ? parseWindowsCommandLines(rows, maxBufferBytes, onDiagnostic, "agy") : undefined;
+  return typeof rows === "string" ? parseWindowsCommandLines(rows, maxBufferBytes, onDiagnostic, program) : undefined;
 }
 
 export function parseWindowsCommandLines(
