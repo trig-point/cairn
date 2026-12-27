@@ -213,11 +213,14 @@ export function providerAccountOptions(
  * Endpoint work is offered only by a gateway machine with the Gemini balancer. Key work takes the Gemini store from the
  * gateway and the Claude one from the accounts it was built with, so both share one lock on TeamClaude's file.
  */
-function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts }) {
+export function gatewayOptions(modelGateway: ModelGateway | undefined, { providerAccounts }: { providerAccounts?: BalancerAccounts },
+  environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void) {
   const providerKeys = { ...modelGateway?.providerKeys, ...(providerAccounts?.claude?.keys === undefined ? {} : { claude: providerAccounts.claude.keys }) };
   const google = modelGateway?.googleAccounts;
   const accounts = google === undefined ? providerAccounts : { ...providerAccounts, gemini: google };
   return {
+    // This machine's own record refuses a change that arrives after the host stopped sending them.
+    gatewaysMoving: () => readGatewayWritesPaused(environment, (error) => onDiagnostic("The host record can't be read.", error)),
     ...(accounts === undefined ? {} : { providerAccounts: accounts }),
     ...(Object.keys(providerKeys).length === 0 ? {} : { providerKeys }),
     ...(modelGateway === undefined ? {} : { gatewayKeys: modelGateway.keys, readPaidModel: modelGateway.readPaidModel.bind(modelGateway) }),
@@ -859,8 +862,7 @@ export async function buildConnector(
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
     gatewayHealthRoutes: () => fleetGateway.healthRoutes(),
-    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic)),
-    gatewaysMoving: () => readGatewayWritesPaused(environment, (error) => onDiagnostic("The host record can't be read.", error)),
+    ...gatewayOptions(modelGateway, providerAccountOptions(config, onDiagnostic), environment, onDiagnostic),
     ...withGatewayCa(gatewayCaReport(connectorConfig)),
     environmentProbe,
     transcript: {

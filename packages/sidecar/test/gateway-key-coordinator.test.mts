@@ -603,7 +603,7 @@ void test("no pass and no key while the gateways move, and a lost key issue hold
   clock.now = 100_000;
   const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", dispatch: fleet.dispatch, admittedNodeIds: () => ["gateway", "alpha"],
     isReady: () => true, timer, onDiagnostic: () => undefined, pause, actionMilliseconds: 50_000 });
-  fleet.issueReply = { kind: "failed", reason: "unknown after deadline", lost: true };
+  fleet.issueReply = { kind: "failed", reason: "unknown after deadline" };
   keys.helloReceived("alpha", missing);
   await turns();
   assert.equal(fleet.actions("gateway.key.issue").length, 1);
@@ -613,7 +613,7 @@ void test("no pass and no key while the gateways move, and a lost key issue hold
   timer.fireNext();
   await turns();
   assert.equal(fleet.sent.length, before);
-  clock.now += 50_000;
+  clock.now += 51_000;
   assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
   moving = false;
   fleet.issueReply = { kind: "ok", result: { key: KEY } };
@@ -621,4 +621,36 @@ void test("no pass and no key while the gateways move, and a lost key issue hold
   await turns();
   assert.equal(fleet.actions("gateway.key.store").length, 1);
   keys.stop();
+});
+
+void test("each send of a recovery has its own hold: a move between two refuses the second, and a refused second is waited for in full", options, async () => {
+  for (const second of ["refused-by-the-move", "refused-by-the-machine"] as const) {
+    const fleet = new ScriptedFleet();
+    let moving = false;
+    const clock = { now: 0 };
+    const pause = new GatewayPause({ paused: () => Promise.resolve(moving), now: () => clock.now });
+    clock.now = 100_000;
+    const keys = new GatewayKeyCoordinator({ gatewayNodeId: "gateway", dispatch: fleet.dispatch, admittedNodeIds: () => ["gateway", "alpha"],
+      isReady: () => true, timer: new SteppedTimer(), onDiagnostic: () => undefined, pause, actionMilliseconds: 50_000 });
+    const codex = { available: true as const, keys: [{ nodeId: "alpha", fingerprint: fingerprintOf(OLD), accepted: true }] };
+    fleet.listing = { codex, gemini: { available: true, keys: [] } };
+    fleet.issueFor = (payload) => {
+      const { only, inUseFingerprint } = payload as { only?: "gemini"; inUseFingerprint?: string };
+      if (only === "gemini" && inUseFingerprint === fingerprintOf(OLD)) return { kind: "failed", reason: "gateway-key-unwritable" };
+      if (only === "gemini") return { kind: "failed", reason: "gateway-container-unreachable", refused: true };
+      clock.now = 130_000;
+      moving = second === "refused-by-the-move";
+      return { kind: "ok", result: { key: KEY } };
+    };
+    keys.helloReceived("alpha", present(OLD));
+    await turns();
+    assert.equal(fleet.actions("gateway.key.issue").length, second === "refused-by-the-move" ? 2 : 3, second);
+    assert.deepEqual(fleet.actions("gateway.key.store"), []);
+    moving = true;
+    clock.now = second === "refused-by-the-move" ? 151_000 : 180_999;
+    assert.equal((await pause.state()).state, second === "refused-by-the-move" ? "reached" : "waiting", second);
+    clock.now = 181_000;
+    assert.equal((await pause.state()).state, "reached", second);
+    keys.stop();
+  }
 });

@@ -1008,7 +1008,9 @@ async function composeStartedSidecar(
   // One reading behind both the refused start and Fleet Health.
   const hasNoAccount = (provider: "claude" | "codex") => providerUsage.hasNoAccount(provider, config.modelRelay?.gatewayNodeId);
   const accountRefusalFor = createGatewayAccountRefusal({ launchRoutesFor: (nodeId) => uplink?.launchRoutesFor(nodeId), hasNoAccount });
-  const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env, diagnostics) });
+  const gatewayPause = new GatewayPause({ paused: () => readGatewayWritesPaused(options.stateEnvironment ?? process.env,
+    (error) => diagnostics(new Error("The host record can't be read, so gateway writes are paused", { cause: error }))),
+    ...(config.sidecar.fleet?.uplink === undefined ? {} : { transitMilliseconds: config.sidecar.fleet.uplink.maximumTransitAllowanceMs }) });
   const providerAccountsDispatch = createProviderAccountsDispatch({
     pause: gatewayPause,
     relay: config.modelRelay,

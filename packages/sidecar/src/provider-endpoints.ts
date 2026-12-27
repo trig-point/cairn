@@ -36,8 +36,9 @@ export function createProviderEndpointsDispatch({ relay, authority, uplink, paus
       { deadline: Deadline.after(PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
+    held?.left();
     const { settlement } = await outcome.settled;
-    if (settlement.outcome === "unknown" || settlement.outcome === "ok" && settlement.result.status === "unconfirmed") held?.lost();
+    if (settlement.outcome === "ok" && settlement.result.status !== "unconfirmed") held?.answered();
     if (settlement.outcome === "ok") return settlement.result;
     // A change that left this host may have been made, whatever became of its reply.
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };

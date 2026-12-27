@@ -18,7 +18,7 @@ export async function dispatchGatewayKeyAction<TAction extends GatewayKeyAction>
   payload: unknown,
 ): Promise<GatewayKeyDispatchResult<TAction>> {
   // An older connector drops an action it cannot parse without replying, so ask first.
-  if (uplink?.actionCapabilitiesFor(nodeId).includes(action) !== true) return { kind: "failed", reason: "unsupported" };
+  if (uplink?.actionCapabilitiesFor(nodeId).includes(action) !== true) return { kind: "failed", reason: "unsupported", unsent: true };
   const outcome = authority.dispatch(
     nodeId,
     { sessionKey: { nodeId, sessionId: "gateway-keys" }, ownerId: "sidecar-gateway-keys", epoch: 0 },
@@ -26,10 +26,10 @@ export async function dispatchGatewayKeyAction<TAction extends GatewayKeyAction>
     payload as never,
     { deadline: Deadline.after(GATEWAY_ACTION_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
   );
-  if (outcome.kind === "refused") return { kind: "failed", reason: outcome.reason };
+  if (outcome.kind === "refused") return { kind: "failed", reason: outcome.reason, unsent: true };
   const { settlement } = await outcome.settled;
   if (settlement.outcome === "ok") return { kind: "ok", result: settlement.result as never };
-  if (settlement.outcome === "unknown") return { kind: "failed", reason: `unknown after ${settlement.cause}`, lost: true };
+  if (settlement.outcome === "unknown") return { kind: "failed", reason: `unknown after ${settlement.cause}` };
   return { kind: "failed", reason: refusalWord(settlement.reason), ...(settlement.cause === "reply" ? { refused: true as const } : {}) };
 }
 

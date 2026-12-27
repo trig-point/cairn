@@ -128,9 +128,7 @@ export async function readHostStanding(environment: ConfigEnvironment = process.
 export async function readGatewayWritesPaused(environment: ConfigEnvironment = process.env,
   onUnreadable: (error: Error) => void = () => undefined): Promise<boolean> {
   try {
-    const record = await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema);
-    const outcome = record?.entries.findLast(({ role }) => role === "gateways")?.outcome;
-    return outcome === "open" || outcome === "started";
+    return (await readRunningMove(environment))?.role === "gateways";
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     onUnreadable(error);

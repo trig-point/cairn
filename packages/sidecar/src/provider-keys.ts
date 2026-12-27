@@ -50,8 +50,9 @@ export function createProviderKeysDispatch({ relay, authority, uplink, pause, de
       { deadline: Deadline.after(PROVIDER_KEYS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
+    held?.left();
     const { settlement } = await outcome.settled;
-    if (settlement.outcome === "unknown" || settlement.outcome === "ok" && settlement.result.status === "unconfirmed") held?.lost();
+    if (settlement.outcome === "ok" && settlement.result.status !== "unconfirmed") held?.answered();
     if (settlement.outcome === "ok") return withoutKey(request, settlement.result);
     // A key that left this host may be stored, whatever became of the reply.
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };

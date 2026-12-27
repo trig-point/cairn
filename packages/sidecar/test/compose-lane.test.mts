@@ -21,6 +21,7 @@ import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-servi
 import { TerminalRecord } from "../src/terminal-record.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
@@ -2455,4 +2456,26 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "updated"]);
+});
+
+void test("a composed host reads the move from its state folder: the lane's question, the director's list and Settings writes all say so", async (context) => {
+  const world = await startWorld(context, {});
+  const lane = await openLane(world);
+  const ask = async (requestId: string) => await exchange(lane, { type: "gateway.pause.request", requestId });
+  assert.partialDeepStrictEqual(await ask("before"), { type: "gateway.pause.result", state: "none" });
+  const environment = { XDG_STATE_HOME: world.stateHome };
+  await mkdir(dirname(resolveFleetStatePath(undefined, environment)), { recursive: true, mode: 0o700 });
+  await recordOpenMove({ role: "gateways", machine: OTHER_NODE_ID, previousMachine: LANE_NODE_ID, by: "test", how: "terminal" }, environment);
+  assert.partialDeepStrictEqual(await ask("open"), { state: "waiting", waitingOn: ["restart"] });
+  const listed = await exchange(lane, { type: "director.gateway.request", requestId: "list", operation: { op: "list" } });
+  assert.ok(listed?.type === "director.gateway.result" && listed.result.kind === "answered");
+  assert.deepEqual(JSON.parse(listed.result.reply), { status: "unavailable", reason: "moving" });
+  const assertion = await world.assertion(OPERATOR_EMAIL);
+  for (const [path, body] of [["/settings/provider-accounts", { balancer: "codex", op: "add" }],
+    ["/settings/provider-keys", { balancer: "codex", op: "remove", name: "work" }],
+    ["/settings/provider-endpoints", { balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }]] as const) {
+    const reply = await fetch(`http://127.0.0.1:${world.sidecar.address.port}${path}`, { method: "POST",
+      headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", "cf-access-jwt-assertion": assertion }, body: JSON.stringify(body) });
+    assert.deepEqual(await reply.json(), { status: "unavailable", reason: "moving" }, path);
+  }
 });

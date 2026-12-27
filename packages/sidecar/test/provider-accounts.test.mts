@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readGatewayWritesPaused, recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
-import { GatewayPause } from "../src/gateway-pause.ts";
+import { GatewayPause, gatewayPauseDisposition } from "../src/gateway-pause.ts";
 
 const origin = "https://localhost:8443";
 const available = { status: "available", observedAt: "2026-12-24T06:00:00.000Z", accounts: [] } as const;
@@ -398,6 +398,13 @@ void test("the pause is reached only once a lost write's deadline has passed, an
   assert.deepEqual(await pause.state(), { state: "none", waitingOn: [] });
   clock.now = 100_000;
   await keys({ balancer: "codex", op: "remove", name: "work" }, () => true);
+  // A refusal can be the machine's own time running out while the write still runs.
+  settlement = { outcome: "refused", reason: "budget-expired" };
+  await createProviderAccountsDispatch({ pause, usage: undefined, onAccountsAdded: () => undefined,
+    relay: { gatewayNodeId: "gateway-node", balancers: ["claude"] } as never,
+    authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.accounts"] as never }),
+  })({ balancer: "claude", op: "remove", handle: "a".repeat(43) }, () => true);
   settlement = { outcome: "ok", result: { status: "unconfirmed" } };
   await createProviderEndpointsDispatch({ pause, relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never,
     authority: () => ({ dispatch: () => ({ kind: "sent", settled: Promise.resolve({ settlement }) }) }) as never,
@@ -405,12 +412,14 @@ void test("the pause is reached only once a lost write's deadline has passed, an
   })({ balancer: "endpoints", op: "off", name: "local", revision: "a".repeat(43) }, () => true);
   const entry = await move("this");
   await recordMoveOutcome(entry, "started", environment);
-  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["keys", "endpoints"] });
-  clock.now += 55_000;
+  assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["keys", "accounts", "endpoints"] });
+  clock.now += 55_999;
+  assert.deepEqual((await pause.state()).state, "waiting");
+  clock.now += 1;
   assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
   const restarted = newPause();
   assert.deepEqual(await restarted.state(), { state: "waiting", waitingOn: ["restart"] });
-  clock.now += 60_000;
+  clock.now += 61_000;
   assert.deepEqual(await restarted.state(), { state: "reached", waitingOn: [] });
 });
 
@@ -442,10 +451,24 @@ void test("a list the gateways can't give while they move says they are moving, 
   const entry = await move("new");
   const moving = { status: "unavailable", reason: "moving" };
   assert.deepEqual(await lists(), [moving, moving, moving]);
+  // While the roles change, the old machine has no gateway in its record and answers "not-configured".
+  settlement = { outcome: "ok", result: { status: "unavailable", reason: "not-configured" } };
+  assert.deepEqual(await lists(), [moving, moving, moving]);
   settlement = { outcome: "ok", result: { status: "available" } };
   const shown = { status: "available" };
   assert.deepEqual(await lists(), [shown, shown, shown]);
   await recordMoveOutcome(entry, "went-back", environment);
   settlement = { outcome: "unknown" };
   assert.deepEqual(await lists(), [failed, failed, failed]);
+});
+
+void test("a pause that can't be worked out answers waiting on \"unread\", never reached", async () => {
+  const failure = new Error("made up");
+  const sent: unknown[] = [];
+  const reported: Error[] = [];
+  const handler = gatewayPauseDisposition({ pause: { state: () => Promise.reject(failure) } as never, onError: (error) => reported.push(error) });
+  assert.ok(handler.kind === "handler");
+  await handler.handle({ type: "gateway.pause.request", requestId: "ask" }, { send: (frame: unknown) => sent.push(frame) } as never);
+  assert.deepEqual(sent, [{ type: "gateway.pause.result", requestId: "ask", state: "waiting", waitingOn: ["unread"] }]);
+  assert.equal(reported[0]?.cause, failure);
 });

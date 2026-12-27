@@ -49,8 +49,9 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
       { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
+    held?.left();
     const { settlement } = await outcome.settled;
-    if (settlement.outcome === "unknown" || settlement.outcome === "ok" && settlement.result.status === "unconfirmed") held?.lost();
+    if (settlement.outcome === "ok" && settlement.result.status !== "unconfirmed") held?.answered();
     // A change that left this host may have been made, whatever became of its reply.
     // A lost poll changed nothing either, so the page asks again.
     const result: ProviderAccountsResult = settlement.outcome === "ok" ? settlement.result

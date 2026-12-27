@@ -17,7 +17,7 @@ export type GatewayKeyComposition = Readonly<{
   registry: RevocableMachineRegistry;
   onDiagnostic: (message: string) => void;
   onPass?: (pass: GatewayCleanupPass) => Promise<void>;
-  pause?: GatewayPause;
+  pause: GatewayPause;
 }>;
 
 /** The sidecar's key coordinator, or undefined where this plane has no gateway or no machine uplink. */
@@ -39,7 +39,8 @@ export function composeGatewayKeys(options: GatewayKeyComposition): GatewayKeyCo
       now: () => performance.now(),
     },
     onDiagnostic: options.onDiagnostic,
-    ...(options.pause === undefined ? {} : { pause: options.pause, actionMilliseconds: GATEWAY_ACTION_DEADLINE_MILLISECONDS }),
+    pause: options.pause,
+    actionMilliseconds: GATEWAY_ACTION_DEADLINE_MILLISECONDS,
     ...(options.onPass === undefined ? {} : { onPass: options.onPass }),
   });
 }
