@@ -799,11 +799,11 @@ function orderInputOf({ item, evidence }: KeelItem, input: PlanInput, { keel, pr
 }
 
 /** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
-export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet"> & Readonly<{ blockerState: BlockerState }>, answer: ReadyWaitsAnswer): ReadyOrder {
+export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
   if (!hasPlan(item, evidence)) return answer.judged === "no-plan" ? "no-plan" : "not-judged";
   const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs)(item);
   const selection = selectProject(item, evidence, undefined, null, () => ({}), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
-    rowReads(input, item.projectRef.connectionId, input.blockerState));
+    rowReads(input, item.projectRef.connectionId, blockerStateReader(input.items, input.outsideTickets)));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
   const ready = (order ?? []).flatMap(({ task, step }) => {

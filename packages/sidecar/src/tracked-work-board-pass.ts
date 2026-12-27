@@ -8,10 +8,8 @@ import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outsi
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { readyOrderOf } from "./tracked-work-page.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
-import type { BlockerState } from "./tracked-work-readiness.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
-import { blockerStateReader } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
@@ -31,7 +29,7 @@ type Facts = BoardFacts & Readonly<{ isReviewed: boolean; order: ReadyOrder }>;
 /** One pass over all listed projects. `held` are the tickets that a project still has, `judged` those that one has answered or may still have, which stay as they are, and `finished` those that ended. */
 type Run = { readonly setting: number; readonly settings: Omit<BoardSettings, "clearedCauses">; readonly mayClear: boolean; readonly held: Set<string>; readonly judged: Set<string>;
   readonly nothingLeft: Set<string>; readonly finished: Set<string>; readonly counted: BoardFinding[]; complete: boolean; saved: boolean;
-  readonly outsideTickets: (connectionId: string) => OutsideEntries; blockerState?: BlockerState };
+  readonly outsideTickets: (connectionId: string) => OutsideEntries };
 
 /** The last pass of an unbroken row of passes over a project, and the first one of that row. */
 type Span = Readonly<{ last: number; from: number }>;
@@ -217,13 +215,8 @@ export class BoardPasses {
     const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
     const facts = loadBoardFacts(item, { store, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
-    const order = this.#read(`ready tickets of ${item.itemId}`, () => {
-      const items = store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) }));
-      // One index of blockers serves the whole pass, from the reads of its first project.
-      const blockerState = run.blockerState ??= blockerStateReader(items, run.outsideTickets);
-      return readyOrderOf(item, own, { items, evaluatedAt: now, fleet, blockerState, policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets },
-        this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets));
-    }) ?? "not-judged";
+    const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
+      policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 
