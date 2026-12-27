@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
-import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, workflow as INSTALL_WORKFLOW, type Run } from "../ci/install-watch-evidence.mts";
+import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, sha, updateWorkflow, workflow as INSTALL_WORKFLOW, type Run } from "../ci/install-watch-evidence.mts";
 import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
 import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
@@ -18,7 +18,7 @@ import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publis
 type PrivateWorkflow = Readonly<{ file: string; platforms: readonly ("windows" | "macos")[] }>;
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
 /** Starts and updates an installed build. Its result file looks like the install run's. */
-const START_AND_UPDATE: PrivateWorkflow = { file: "nightly-proof.yml", platforms: ["windows"] };
+const START_AND_UPDATE: PrivateWorkflow = { file: updateWorkflow, platforms: ["windows"] };
 const CI_WORKFLOW = "ci.yml";
 /** Private result files are deleted after 7 days. */
 const RUN_DAYS = 7;

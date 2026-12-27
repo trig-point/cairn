@@ -13,6 +13,9 @@ export const buildRepository = REPOSITORY;
 /** Where Install runs are dispatched, found and downloaded. */
 export const runRepository = installRepository();
 export const workflow = "install-runs.yml";
+/** Starts and updates the installed build after the night's install run, in the same repository. */
+export const updateWorkflow = "nightly-proof.yml";
+const installTitle = (date: string) => `Install runs ${date}`;
 export const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 export const stageName = (value: unknown): value is InstallStage => installStages.some(stage => stage === value);
 const timestamp = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value) ? Date.parse(value) : NaN;
@@ -67,7 +70,7 @@ export async function findInstallRun(command: Command, date: string, deadline: n
   let earliest: { run: Run; number: number } | undefined;
   for (const row of await completeList(command, path, "workflow_runs")) {
     if (typeof row.display_title !== "string" || row.head_branch !== "main" || row.event !== "workflow_dispatch") throw new Error("GITHUB_RUN_INVALID");
-    if (row.display_title !== `Install runs ${date}`) continue;
+    if (row.display_title !== installTitle(date)) continue;
     const at = timestamp(row.created_at);
     if (!idNumber(row.run_number) || !sha(row.head_sha) || !Number.isFinite(at))
       throw new Error("GITHUB_RUN_INVALID");
@@ -75,6 +78,17 @@ export async function findInstallRun(command: Command, date: string, deadline: n
       earliest = { run: { id: String(row.id), harness: row.head_sha }, number: row.run_number };
   }
   return earliest?.run ?? confirmedAbsent;
+}
+
+/** The night's passed start and update run. Its workflow puts the install run's title behind "Nightly proof for". */
+export async function findPassedUpdateRun(command: Command, date: string): Promise<Run | undefined> {
+  const query = new URLSearchParams({ branch: "main", event: "workflow_run", created: `>=${date}`, per_page: "100" });
+  const rows = await completeList(command, `repos/${runRepository}/actions/workflows/${updateWorkflow}/runs?${query}`, "workflow_runs");
+  const passed = rows.find(row => row.display_title === `Nightly proof for ${installTitle(date)}`
+    && row.run_attempt === 1 && row.status === "completed" && row.conclusion === "success");
+  if (!passed) return undefined;
+  if (!sha(passed.head_sha)) throw new Error("GITHUB_RUN_INVALID");
+  return { id: String(passed.id), harness: passed.head_sha };
 }
 
 export async function listInstallArtifacts(command: Command, run: Run): Promise<Artifact[]> {
