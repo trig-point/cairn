@@ -15,6 +15,7 @@ export {
   FleetConnector,
   connectorFramePayload,
 } from "./connector.ts";
+export { roleFaultSender } from "./role-fault-reporter.ts";
 export type { ReviewCapacityPublisher } from "./uplink/review-capacity.ts";
 export {
   ClaudeSessionStatusReader,

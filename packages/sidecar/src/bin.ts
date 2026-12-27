@@ -110,6 +110,7 @@ async function main(): Promise<void> {
     const { readLocalPushChecks } = await import("@cairn/connector");
     const sidecar = await composeSidecar(config, {
       hostNumber: hostStart.number,
+      hostSince: hostStart.since,
       announcedGateways: await readAnnouncedRole("gateways"),
       releaseBuild,
       bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),

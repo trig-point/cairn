@@ -9,13 +9,15 @@ import { findUpdate, insertUpdate, latestUpdate, latestUpdates, readUpdateOutput
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
-import type { MachineUpdate } from "./update-command.ts";
+import type { MachineUpdate, UpdateBlock } from "./update-command.ts";
 
 export type MachineUpdateOptions = AskRunOptions & Readonly<{
   /** Undefined for a machine with nothing to update to, the host and Linux included. Read at the click. */
   updateFor: (nodeId: string) => MachineUpdate | undefined;
   /** Hears each machine whose `lastUpdateFailed` answer changed. */
   onFailedChange?: ((nodeId: string) => void) | undefined;
+  /** Called for each machine whose run starts or stops holding back its Update. */
+  onBusyChange?: ((nodeId: string) => void) | undefined;
   /** The machines admitted now; undefined while the fleet state cannot be read. */
   admitted: () => ReadonlySet<string> | undefined;
   /** Whether the machine is connected and opens terminals now. */
@@ -24,11 +26,14 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   reportedBuilds?: ReadonlyMap<string, string> | undefined;
 }>;
 
-type Click = Readonly<{ nodeId: string; runId: string; endedRunId?: string | undefined }>;
+type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId?: string | undefined }>;
 
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };
 const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine cannot open a terminal" };
+const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
+
+const OTHER_BUILD: Failure = { code: "validation-failed", message: "New build. Click Update again" };
 
 const view = (run: UpdateRun): MachineUpdateRun => ({ ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
   ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) });
@@ -41,6 +46,10 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   const listeners = new Set<() => void>();
   /** The machines whose `lastUpdateFailed` answer is yes, as last told. */
   const failed = new Set<string>();
+  /** Machines with a run that was going or awaiting a report when last told. */
+  const busy = new Set<string>();
+  const isBusy = (run: UpdateRun | undefined): boolean =>
+    run !== undefined && ["unfinished", "waiting"].includes(machineUpdateOutcome(run));
   const report = (error: unknown) => diagnostics(`Machine update failed: ${error instanceof Error ? error.message : String(error)}`);
 
   /** Only the output depends on this file, so a broken one stops nothing else. */
@@ -57,15 +66,20 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     const run = latestUpdate(db, nodeId);
     if (run === undefined || machineUpdateOutcome(run) === "updated") withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
     for (const listener of listeners) listener();
-    const isFailed = run !== undefined && machineUpdateOutcome(run) === "failed";
-    if (isFailed === failed.has(nodeId)) return;
-    if (isFailed) failed.add(nodeId);
-    else failed.delete(nodeId);
-    options.onFailedChange?.(nodeId);
+    if (mark(busy, nodeId, isBusy(run))) options.onBusyChange?.(nodeId);
+    if (mark(failed, nodeId, run !== undefined && machineUpdateOutcome(run) === "failed")) options.onFailedChange?.(nodeId);
+  }
+
+  /** Whether the set changed. */
+  function mark(set: Set<string>, nodeId: string, member: boolean): boolean {
+    if (member === set.has(nodeId)) return false;
+    if (member) set.add(nodeId);
+    else set.delete(nodeId);
+    return true;
   }
 
   const { database, start, ...runs } = createCommandRuns<UpdateRun>(options, {
-    label: "Machine update", nameOf: ({ runId }) => `run ${runId}`,
+    label: "Machine update", terminalLabel: "Cairn update", nameOf: ({ runId }) => `run ${runId}`,
     terminalRun: terminalUpdate, unfinishedRuns: unfinishedUpdates,
     saveRun(db, run) {
       saveUpdate(db, run);
@@ -103,19 +117,23 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   function check(nodeId: string): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
+    // Before the terminal: a refused machine opens none, and its copied command still asks for the password.
+    if (update.needsPassword === true) return NEEDS_PASSWORD;
     return options.opensTerminals(nodeId) ? update : NO_TERMINAL;
   }
 
   /** `command` is present only for a run this click created. */
-  const begin = (db: DatabaseSync, { nodeId, runId, endedRunId }: Click): Failure | { run: UpdateRun; command?: string } =>
+  const begin = (db: DatabaseSync, { nodeId, runId, build, endedRunId }: Click): Failure | { run: UpdateRun; command?: string } =>
     askTransaction(db, () => {
       const repeated = findUpdate(db, nodeId, runId);
       if (repeated !== undefined) return { run: repeated };
       const current = latestUpdate(db, nodeId);
       // Another update starts only for a click made after its page showed how the latest one ended.
-      if (current !== undefined && (current.runId !== endedRunId || !runEnded(current))) return { run: current };
+      // Nor while the latest one still waits for the machine's report.
+      if (current !== undefined && (current.runId !== endedRunId || isBusy(current))) return { run: current };
       const update = check(nodeId);
       if ("code" in update) return update;
+      if (update.build !== build) return OTHER_BUILD;
       const run: UpdateRun = { runId, terminalId: randomUUID(), nodeId, state: "opening", close: "later", wantedBuild: update.build };
       insertUpdate(db, run);
       return { run, command: update.command };
@@ -183,7 +201,10 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   }
 
   guarded(undefined, db => {
-    for (const run of latestUpdates(db)) if (machineUpdateOutcome(run) === "failed") failed.add(run.nodeId);
+    for (const run of latestUpdates(db)) {
+      mark(failed, run.nodeId, machineUpdateOutcome(run) === "failed");
+      mark(busy, run.nodeId, isBusy(run));
+    }
   });
   // The fleet was loaded before these updates were made, so a machine that left while the host was stopped goes now.
   keepAdmitted();
@@ -199,5 +220,19 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       return run !== undefined && machineUpdateOutcome(run) === "failed";
     }),
     keepAdmitted,
+    /** Whether a terminal holds an update that a close would end. */
+    isGoing: (terminalId: string): boolean => guarded(false, db => {
+      const run = terminalUpdate(db, terminalId);
+      return run !== undefined && !runEnded(run);
+    }),
+    /** Why the page shows no Update for a machine that has a command. The click makes the same checks. */
+    updateBlocked(nodeId: string): UpdateBlock | undefined {
+      // A refused machine sends no report, so its waiting run would block it forever.
+      if (guarded(false, db => isBusy(latestUpdate(db, nodeId))) && options.updateFor(nodeId) !== undefined
+        && options.opensTerminals(nodeId)) return "updating";
+      const checked = check(nodeId);
+      if (checked === NEEDS_PASSWORD) return "mac-password";
+      return checked === NO_TERMINAL ? "no-terminal" : undefined;
+    },
   };
 }
