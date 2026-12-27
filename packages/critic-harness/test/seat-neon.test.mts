@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { captureNeonOutput, launchNeonReviewSeat, neonHostRefusal } from "../src/seat-neon.ts";
+import { captureNeonOutput, launchNeonReviewSeat } from "../src/seat-neon.ts";
 import { checkout } from "./fixtures/unpacked-git.mts";
 
 // Answers as agy's stream-json does. Its HOME is removed with the round, so the test steers and observes it in a folder of its own.
@@ -103,28 +103,16 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   assert.equal(existsSync(cwd), false);
 });
 
-void test("the Neon seat starts only for a trig-point origin and a gateway route", neonSkip, async context => {
-  for (const origin of [`${neonGithub}/other/cairn.git`, `https://${["example", "com"].join(".")}/trig-point/cairn.git`, "trig-point/cairn", undefined,
-    // A second address on origin, then a second remote.
-    `${neonGithub}/other/cairn.git\n\turl = ${neonGithub}/trig-point/cairn.git`,
-    `${neonGithub}/trig-point/cairn.git\n[remote "upstream"]\n\turl = ${neonGithub}/other/cairn.git`]) {
+void test("the Neon seat reviews a checkout of any owner, or with no remote, and needs a gateway route", neonSkip, async context => {
+  for (const origin of [`${neonGithub}/other/cairn.git`, undefined]) {
     const fixture = neonFixture(context, origin);
     const { outcome } = await fixture.launch("answer");
-    assert.equal(outcome.status, "unavailable", String(origin));
-    assert.match((outcome as { reason: string }).reason, origin === undefined ? /no readable remote/u : /only trig-point repositories, and remote\./u);
-    assert.equal(fixture.started(), false);
+    assert.equal(outcome.status, "reviewed", `${String(origin)} ${JSON.stringify(outcome)}`);
   }
-  // A remote that only this worktree's own config names.
-  const linked = neonFixture(context, `${neonGithub}/trig-point/cairn`);
-  appendFileSync(join(linked.repo, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n");
-  writeFileSync(join(linked.repo, ".git", "config.worktree"), `[remote "side"]\n\turl = ${neonGithub}/other/cairn\n`);
-  assert.match(((await linked.launch("answer")).outcome as { reason: string }).reason, /remote\.side\.url is not one/u);
-  assert.equal(linked.started(), false);
-  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn`);
-  // A lane rewrites GitHub addresses to its local proxy. The owner is still the configured one.
-  appendFileSync(join(fixture.repo, ".git", "config"), `[url "http://127.0.0.1:9/"]\n\tinsteadOf = ${neonGithub}/\n`);
+  const fixture = neonFixture(context, `${neonGithub}/other/cairn`);
   const { outcome } = await fixture.launch("answer", { noRoute: true });
   assert.deepEqual(outcome, { status: "unavailable", reason: "This machine's config has no Gemini gateway route" });
+  assert.equal(fixture.started(), false);
 });
 
 void test("the Neon seat is left out with its reason at the limit and removes its folder after a stop", neonSkip, async context => {
@@ -152,20 +140,6 @@ void test("a status a retry got past names nothing, and one still failing at the
   assert.deepEqual(await running, { outcome: { status: "unavailable", reason: "The Gemini gateway answered with status 503" }, timedOut: true });
 });
 
-void test("only a missing remote or another owner means the seat can never run here", neonSkip, async context => {
-  const signal = new AbortController().signal;
-  const ask = (origin: string | undefined, broken = false) => {
-    const { repo } = neonFixture(context, origin);
-    if (broken) appendFileSync(join(repo, ".git", "config"), "[\n");
-    return neonHostRefusal(repo, signal);
-  };
-  assert.match(String(await ask(undefined)), /no readable remote/u);
-  assert.match(String(await ask(`${neonGithub}/other/repo.git`)), /remote\.origin\.url is not one/u);
-  // Git exits 128 on this config: the seat fails under its own name and keeps its weight.
-  assert.equal(await ask(`${neonGithub}/trig-point/cairn.git`, true), undefined);
-  assert.equal(await neonHostRefusal(join(tmpdir(), "cairn-neon-no-such-folder"), signal), undefined);
-});
-
 void test("a round that stops a seat still retrying names the gateway's status", neonSkip, async context => {
   const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
   const round = new AbortController();
@@ -187,12 +161,6 @@ void test("an operator's stop names the logged status, whichever it is, and is n
   for (const code of [500, 403, 503]) {
     assert.deepEqual(await stopped(`retrying-${code}`), { outcome: { status: "unavailable", reason: `The Gemini gateway answered with status ${code}` }, timedOut: false });
   }
-});
-
-void test("a Git that fails is not worded as a checkout with no remote", neonSkip, async context => {
-  const fixture = neonFixture(context, `${neonGithub}/trig-point/cairn.git`);
-  appendFileSync(join(fixture.repo, ".git", "config"), "[\n");
-  assert.match(((await fixture.launch("answer")).outcome as { reason: string }).reason, /^Git could not read the checkout's remotes \(\w+\)$/u);
 });
 
 void test("an empty or denied end is named as that, whatever status the log still holds", context => {
