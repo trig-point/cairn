@@ -1,9 +1,9 @@
 import { parsePromptSenderHeaders } from "@cairn/contract";
 
 /** One message still in Claude's queue: the id of an operator's own send, or undefined for anything else. */
-export type WaitingEntry = Readonly<{ content: string; sendId: string | undefined; unreadable?: unknown }>;
+type WaitingEntry = Readonly<{ content: string; sendId: string | undefined; unreadable?: unknown }>;
 /** One entry a `popAll` took back, and when the record says so. */
-export type PoppedEntry = Readonly<{ sendId: string | undefined; at: number }>;
+type PoppedEntry = Readonly<{ sendId: string | undefined; at: number }>;
 export type ClaudeQueue = Readonly<{ waiting: readonly WaitingEntry[]; popped: readonly PoppedEntry[] }>;
 
 const PASTED_CONTENT_PATTERN = /<pasted_content id="([^"\r\n]+)">([\s\S]*?)<\/pasted_content(?: id="\1")?>/gu;

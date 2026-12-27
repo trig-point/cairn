@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useContext } from "react";
-import { CancelWaitingContext } from "../send/cancelWaiting.ts";
+import { CancelWaitingContext } from "../send/index.ts";
 
 import { ChatPanelView, type ChatPanelViewProps, type ChatSegmentView } from "@cairn/chat-view/ChatPanel";
 import { SentCopiesProvider, type SentCopies } from "@cairn/chat-view/sentImages";

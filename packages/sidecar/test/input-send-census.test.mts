@@ -101,6 +101,11 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "one Escape into the checked session after a working screen with no dialog",
   "packages/connector/src/actions/executor.ts :: executeClearLine :: this.requestDaemon :: pane.send_keys":
     "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key",
+  // Test contract corrected because: CAI-7274 adds Cancel, which takes the operator's own waiting messages back into the input line.
+  "packages/connector/src/actions/executor.ts :: executeCancelWaiting :: this.requestDaemon :: pane.send_keys":
+    "operator's Cancel under the session lease, one Up into an empty input line while only his own messages wait",
+  "packages/connector/src/actions/executor.ts :: settleCancel :: this.requestDaemon :: pane.send_keys":
+    "one Down that leaves the typed history Up opens when nothing was waiting any more",
   "packages/connector/src/actions/executor.ts :: pasteClaudeImages :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":

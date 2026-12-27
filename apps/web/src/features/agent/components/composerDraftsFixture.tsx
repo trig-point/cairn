@@ -1,5 +1,5 @@
 import { StrictMode, useEffect, useRef, useState, useSyncExternalStore, useContext } from "react";
-import { CancelWaitingContext } from "../../send/cancelWaiting.ts";
+import { CancelWaitingContext } from "../../send/index.ts";
 
 import { AgentSurface } from "./AgentSurface.tsx";
 import { ComposerDraftReleaser } from "../composerDrafts.ts";

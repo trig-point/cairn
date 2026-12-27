@@ -93,7 +93,7 @@ import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type S
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
 import { InputLineNotice } from "./InputLineNotice.tsx";
 import type { ClearLineReply } from "../../send/index.ts";
-import { CANCEL_NOTICES, CancelWaitingContext, fileOfPicture, type CancelReply, type CanceledSend } from "../../send/cancelWaiting.ts";
+import { CANCEL_NOTICES, CancelWaitingContext, fileOfPicture, type CancelReply, type CanceledSend } from "../../send/index.ts";
 import { TerminalFailureNotice, type TerminalConnectionFailure } from "../../../shared/ui/terminal-failure-notice.tsx";
 import "./AgentSurface.css";
 import { readAgentView, readToolCalls, saveAgentView, saveToolCalls } from "../state/agentViewPreferences.ts";

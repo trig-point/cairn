@@ -1,4 +1,4 @@
-import type { CancelReply } from "../send/cancelWaiting.ts";
+import type { CancelReply } from "../send/index.ts";
 import { SESSION_COMMAND_CAPABILITY, isSessionCommandText } from "@cairn/contract/fleet";
 import type { GlossarySource } from "@cairn/chat-view/glossarySource";
 import { toast } from "sonner";

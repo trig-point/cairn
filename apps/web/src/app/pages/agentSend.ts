@@ -1,4 +1,4 @@
-import type { CancelReply } from "../../features/send/cancelWaiting.ts";
+import type { CancelReply } from "../../features/send/index.ts";
 import type { EncodedPromptAttachment } from "@cairn/contract";
 import type { SessionAgentRow } from "../../shared/fleet/model.js";
 import { STARTING_ATTACHMENT_TEXT } from "../../features/send/index.ts";
