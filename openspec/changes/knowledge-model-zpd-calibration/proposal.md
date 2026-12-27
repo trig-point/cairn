@@ -50,8 +50,8 @@ the same failures back in. Both are cited in `design.md`.
   vocabulary does not collapse back into a blanket downshift.
 - **A calibration-era flag** on early observations, so later consumers can exclude anchoring debt. A
   wrong prior is worse than `NO_DATA`.
-- **Reachable from any repo**, through the `cairn-aidb` MCP server, which is already installed at user
-  scope for exactly this reason.
+- **Reachable from any repo.** Where the `cairn-corpus` MCP server is registered, `knowledge_read`,
+  `knowledge_record` and `knowledge_name_topic` go through it.
 - **Adherence reported honestly.** The log gives a floor on demonstrated consultations and states that
   the denominator is unknown. It does not claim a missing entry proves a skipped lookup, because the
   same lapse skips both.

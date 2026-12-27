@@ -252,7 +252,7 @@ Status (Dec 10, 2026): the tracked-work page shows which tasks are open in each 
   - The operator's rule: 2 to 1 with only P1 or P2 findings means fix them and merge. A critical finding still goes to the operator.
 - [x] 10.86 agent-config: the review launcher accepts a clean Windows checkout whose files have CRLF line endings (CAI-6823, trig-point/agent-config#726 merged, 220d74f88)
 - [x] 10.87 The review panel has a second Codex seat on Terra, on the subscription, recorded apart from Sol (CAI-6826, #622 merged, 75b2fb1b1)
-  - In the default panel until Jan 3, 2027. Then the operator decides with the report's numbers.
+  - On Dec 26, 2026 the operator ended the Terra trial: the review launcher leaves Terra out of every panel, though Cairn's `profile.ts` still lists it as a seat without a vote.
 - [x] 10.88 agent-config: the review launcher starts Terra in the fast and normal panels, and the vote counts Sol and Terra as one family (CAI-6828, trig-point/agent-config#742 merged, 4a47cc409)
 - [x] 10.89 The normal panel can include a Neon seat through the real Antigravity program, for trig-point repositories only (CAI-6827, #629 merged, 8e7d2dd55)
   - Its first 20 reviews are recorded without a vote. Then the operator decides about the vote.

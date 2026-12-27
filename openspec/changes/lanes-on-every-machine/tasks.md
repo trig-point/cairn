@@ -168,7 +168,7 @@ Tasks 2.1, 2.3, 2.4, 2.6, 2.9, 2.13, 2.15, 2.16 and 2.17 are done, and 2.8 is ca
 - [x] 2.1 CAI-5718 A Codex lane started on the M5 takes its brief instead of stopping on hooks review
   - Cell: M5 codex. Needs the member upgrade that 1.1's deploy carries (CAI-5654's fix reaching the M5). Closes as a duplicate if the cause is CAI-5195, 4.7 or 4.8.
 - [ ] 2.2 CAI-5720 cairn lane start --kind gemini starts a lane on M5, M1, WSL and member-b (depends on: 1.1, 1.9, 12.1, 12.69, 12.76, 12.77)
-  - The start check has no role for a Gemini lane, so a start by an agent is refused until 12.1 lands. Then one start with a ticket and one without, on the M1 and on member-b, close this.
+  - Proved on Dec 26, 2026 on the M1, M5 and UM870 through the gateway (CAI-5720); jetragon passed on Dec 22. WSL is no longer a separate machine. The start check knows Gemini lanes (12.1).
   - Cells: all four gemini cells. A member upgrade plus an agy check per machine; the upgrade target ships with 1.1's deploy.
 - [x] 2.3 CAI-5658 A lane on a Windows machine with no repository can still use the user's gh login
   - Done (cairn #2755 merged).
@@ -643,7 +643,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "1.80", "ticket": "CAI-5958", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.81", "ticket": "CAI-5959", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5718", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1", "12.69", "12.76", "12.77"], "waitsFor": "Providers is set to API for Gemini (CAI-6985), and CAI-6975 for the Windows machines.", "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-5720", "noPr": null, "dependsOn": ["1.1", "1.9", "12.1", "12.69", "12.76", "12.77"], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-5658", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.4", "ticket": "CAI-5609", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "2.5", "ticket": "CAI-5121", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -823,7 +823,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
     { "task": "12.85", "ticket": "CAI-7049", "noPr": null, "dependsOn": ["12.83"], "complexity": "standard", "gate": "none" },
     { "task": "12.86", "ticket": "CAI-7050", "noPr": null, "dependsOn": ["12.66"], "complexity": "standard", "gate": "none" },
     { "task": "12.87", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["12.89", "12.91", "12.93", "12.94"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "waitsFor": "CAI-6975, which opens Gemini starts on Windows", "complexity": "judgment", "gate": "none" },
+    { "task": "12.88", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["12.66", "12.79"], "complexity": "judgment", "gate": "none" },
     { "task": "12.89", "ticket": "CAI-7063", "noPr": null, "dependsOn": ["12.90"], "complexity": "standard", "gate": "none" },
     { "task": "12.90", "ticket": "CAI-7066", "noPr": null, "dependsOn": ["12.73"], "complexity": "judgment", "gate": "none" },
     { "task": "12.91", "ticket": "CAI-7067", "noPr": null, "dependsOn": ["12.90", "12.93"], "complexity": "standard", "gate": "none" },

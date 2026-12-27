@@ -45,7 +45,7 @@
 
 Work is 17 tasks, with 15 PRs and two OPS tasks. The build span is 8, through 1.1, 1.2, 3.1, 3.4, 3.5, 1.5, 1.4 and 3.6. Average parallelism is approximately 2.1. The starting tasks are 1.1, 1.3, 2.5 and 2.6, subject to external blockers and lane approval.
 
-Mutation testing is paused until Web V1 ships under the CI and codebase diet change. Each build ticket needs its own operator-request allowlist entry during the freeze. Build PRs follow the repository's source-growth and test-line rules.
+Mutation testing is paused until Web V1 ships under the CI and codebase diet change. Each build ticket outside the approved projects in `scripts/lane-allowlist.json` needs its own entry. Build PRs follow the repository's source-growth and test-line rules.
 
 ## Keel
 

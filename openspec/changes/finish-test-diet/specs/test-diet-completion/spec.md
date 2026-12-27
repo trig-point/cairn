@@ -4,7 +4,7 @@
 
 The scheduled Nightly SHALL continue to run the single-runner Linux journeys and package tests on main. The Test diet closeout SHALL cite a passing `journeys` job from a scheduled Nightly on main. It SHALL record the latest scheduled result and the owning ticket for any open journey failure.
 
-The two installed pairings (CAI-3324 and CAI-4459) and the Windows window watcher (CAI-3826) are Web V1 fast follows. Installed product supplies their receipts (cut-orch, director-approved freeze cleanup, Dec 2).
+The installed-product journeys (CAI-4459) and the Windows window watcher (CAI-3826) are Web V1 fast follows. Installed product supplies their receipts (cut-orch, director-approved freeze cleanup, Dec 2).
 
 #### Scenario: Linux journeys pass on scheduled main
 
@@ -17,7 +17,7 @@ This requirement supersedes the replica scheduling, runner, and machine provisio
 
 This requirement applies to CAI-3324 and CAI-4459 in Web V1 fast follows. Under the `nightly-install-check` change (operator, Nov 25 2026), the watcher dispatches Installed product after the nightly Install check on the same pinned main commit. Installed product reports journey outcomes separately from each platform's Install check.
 
-Installed product SHALL use a new AWS Windows host with an M1 Tart macOS member and the M1 Tart macOS host with the AWS Windows member. Both installed pairings SHALL use the pinned build SHA, isolated test accounts and corpus, built entry points, and supported web, CLI, and wire boundaries. They SHALL use the installed tunnel and Access. The physical M1's production install SHALL stay untouched.
+Installed product SHALL use a new Tart clone on the M1 for macOS and the home Windows guest, put back to its clean checkpoint for each install check. The cloud pairings are retired. Installed product SHALL use the pinned build SHA, isolated test accounts and corpus, built entry points, and supported web, CLI, and wire boundaries. They SHALL use the installed tunnel and Access. The physical M1's production install SHALL stay untouched.
 
 On each pairing the deployed driver SHALL observe journeys 1 through 7 and 13 before either endpoint uninstalls. It SHALL exercise real Claude Code and Codex CLIs with sign-ins and observe a response in each direction, terminal output, rename and group persistence, isolated kill, remote admission and spawn, bidirectional messaging, and the installed member-to-host gateway. The host SHALL retain its Access inputs on the host. The gateway test SHALL use a run-owned relay route on the installed test tunnel, a stub upstream, and checks for host pool authentication, member attribution, the client key on the stub request, and credential refusal before the stub. Restore the test tunnel and remove the run-owned relay route before reinstall or uninstall verification. The corpus document SHALL be written and promoted through one machine and read and found by search from the other. Assertions SHALL check observed effects. Job evidence SHALL name the build, pairing and outcome per journey.
 
@@ -47,7 +47,7 @@ Each pairing SHALL verify both clean inventories and both sets of required sign-
 
 CAI-3826 tracks this Installed product check in Web V1 fast follows.
 
-The installed Windows host journey, on the per-run AWS Windows instance that replaces the Cloudzy host, SHALL verify that its setup, browser, and reinstall steps cause zero visible Cairn-owned child windows in the logged-in desktop session. Its watcher SHALL cover installer process trees and installed services started by Task Scheduler. It SHALL fail on an observed owned window or a missing required root. The step SHALL report its observed count and attribution result.
+The installed Windows host journey, on the home Windows guest, SHALL verify that its setup, browser, and reinstall steps cause zero visible Cairn-owned child windows in the logged-in desktop session. Its watcher SHALL cover installer process trees and installed services started by Task Scheduler. It SHALL fail on an observed owned window or a missing required root. The step SHALL report its observed count and attribution result.
 
 #### Scenario: An owned child opens a visible window
 

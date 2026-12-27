@@ -220,7 +220,7 @@ A stage exists for every ticket, but only a Done ticket gets past `not-done`. Th
 
 ## Who moves a ticket to Linear's In Review
 
-Cairn doesn't move a ticket to In Review. The lane or the orchestrator that queues a review round sets the ticket to In Review at that point, which is earlier than marking the PR ready (that comes after the round's findings are resolved). A fix round leaves it there, and the merge moves it to Done through Linear's GitHub automation. The page only reads that status from Linear (the membership read already stores it); it reads nothing from the review service.
+Cairn doesn't move a ticket to In Review. The lane or the orchestrator that queues the first review round sets the ticket to In Review at that point. In trig-point/cairn the PR is already ready then; other repositories mark it ready after the round's findings are resolved. A fix round leaves it there, and the merge moves it to Done through Linear's GitHub automation. The page only reads that status from Linear (the membership read already stores it); it reads nothing from the review service.
 
 Linear also has a no-code fallback. Each team has pull request automations under Settings > Teams > the team > Issues > Rules > "Pull request and commit automations". Setting "On PR open" to In Review and "On draft PR open" to In Progress would move a linked ticket on its own. See the "Workflow automation" section of Linear's GitHub integration docs.
 

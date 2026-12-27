@@ -72,7 +72,7 @@ The gateway owner SHALL enroll and revoke each approved review seat or tool inst
 
 ### Requirement: Muse preserves its session and delivers the first prompt after ready
 
-Muse placement and relay SHALL use `profile: null`. Managed Muse SHALL require CAI-2684 session binding and a qualified route. Until then ordinary managed starts SHALL return `muse-unqualified`; the operator-approved private run that qualifies the route (see "New routes qualify on their target before becoming eligible") is the only exception. The gateway route SHALL wait for the operator's authentication decision. Once qualified, it SHALL set the `/v1` base on start, serve and continuation, keep the model catalog at the origin root and apply the route again to `muse exec --session-id <id>`. First prompt delivery SHALL require ready evidence for the current pane occurrence and lease.
+Muse placement and relay SHALL use `profile: null`. Managed Muse SHALL require CAI-2684 session binding and a qualified route. Until then ordinary managed starts SHALL return `muse-unqualified`; the operator-approved private run that qualifies the route (see "New routes qualify on their target before becoming eligible") is the only exception. The gateway route SHALL use Meta plan sign-in through CLIProxyAPI and remain unavailable until qualified. Once qualified, it SHALL set the `/v1` base on start, serve and continuation, keep the model catalog at the origin root and apply the route again to `muse exec --session-id <id>`. First prompt delivery SHALL require ready evidence for the current pane occurrence and lease.
 
 #### Scenario: An unqualified Muse route is started for qualification
 - **WHEN** the operator approves a private qualification run for a Muse target that has no current receipt

@@ -60,14 +60,14 @@ Packages under `apps/` and `packages/` (`pnpm-workspace.yaml`).
 | Leg | Defined in | Version |
 |---|---|---|
 | Browser to sidecar | `packages/contract/src/message-table.ts` | Negotiated, 19 to 60 |
-| Sidecar to connector | `packages/contract/src/fleet/uplink-wire.ts` | 58 through 60 |
+| Sidecar to connector | `packages/contract/src/fleet/uplink-wire.ts` | 58 through 61 |
 | Connector to herdr | herdr's daemon protocol | 20 |
 
 The browser and herdr versions live in `packages/contract/src/protocol.ts`. The browser table
 generates the types and Zod validators in `packages/contract/src/generated/`,
 and `check:generated` fails if they drift. The connector leg is written by hand.
 
-A connector speaks only its own version, 60 today, and the host sidecar accepts 58 through 60
+A connector speaks only its own version, 61 today, and the host sidecar accepts 58 through 61
 (`CONNECTOR_PROTOCOL_VERSION` and `CONNECTOR_PROTOCOL_VERSION_MIN` in `uplink-wire.ts`). The comments
 beside those constants say what each version added. For example, version 27 added the spawn relay
 behind `cairn lane start`, so members on 25 or 26 have none, and version 55 carries a managed

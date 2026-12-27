@@ -6,7 +6,7 @@ The panel runner, writer and review history MCP tools still run from aidb-standa
 
 - Move the panel runner, review store, review MCP tools and review-facing ship-runner and readiness code into Cairn.
 - Keep the live review database and its history in place through a short planned pause while drydock and the approach panel switch to Cairn.
-- Measure review panel concurrency on the M5, the production fleet host named in CAI-4171, the M1 and the member-b. Retest the M5 result of four panels with starts 30 seconds apart.
+- Web V1 needs one full review panel at a time on each review machine, proven in CAI-4183. A higher number comes later, from real reviews.
 - Enforce measured panel limits at the review service and publish limits and live counts for the CAI-2492 benchmark service.
 
 ## Capabilities
