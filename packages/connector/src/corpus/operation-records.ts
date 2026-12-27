@@ -94,8 +94,10 @@ function freezeResult(value: unknown): void {
 }
 
 export function corpusWriteFingerprint(payload: CorpusWriteActionPayload): string {
-  const fields = fingerprintFields(payload.kind);
   const record = payload as unknown as Readonly<Record<string, unknown>>;
+  // Added after records were stored: an absent one is left out, so a stored fingerprint still matches.
+  const added = payload.kind === "update" ? ["expectedSha256", "allowWipe"].filter((field) => record[field] !== undefined) : [];
+  const fields = [...fingerprintFields(payload.kind), ...added];
   const requested = fields.map((field) => [field, record[field] === undefined ? ["omitted"] : ["supplied", record[field]]]);
   return createHash("sha256").update(JSON.stringify([payload.kind, requested])).digest("hex");
 }
