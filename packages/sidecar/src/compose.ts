@@ -49,6 +49,7 @@ import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
+import { directorMachines } from "./director-machines.ts";
 import { createTerminalView } from "./terminal-view.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { MachineReports } from "./machine-reports.ts";
@@ -829,6 +830,8 @@ function localClaudeSessionStatusReader(
 export type HarnessStatusComposition = Readonly<{
   /** The machine's harness field, derived from a fresh snapshot; undefined on a plane with no uplink. */
   harnessFor: (nodeId: string) => HarnessStatusField | undefined;
+  /** The same field for a reader that is not the page, so the page is still told of the next change. */
+  harnessRead: (nodeId: string) => HarnessStatusField | undefined;
   /** How the machine's Cairn compares with the host's, without counting as stated. */
   cairnDriftFor: (nodeId: string) => HarnessStatusField["drift"]["cairn"] | undefined;
   /** Recomputes every field and restates each machine whose field moved since its last status. */
@@ -872,6 +875,7 @@ export function composeHarnessStatus(options: Readonly<{
       if (field !== undefined) stated.set(nodeId, field);
       return field;
     },
+    harnessRead: (nodeId) => options.uplink() === undefined ? undefined : derive().get(nodeId),
     cairnDriftFor: (nodeId) => derive().get(nodeId)?.drift.cairn,
     inputsChanged: () => {
       options.feed()?.restateStatuses(movedMachines(stated, derive()));
@@ -1349,6 +1353,7 @@ async function composeStartedSidecar(
     corpusHostFor: (nodeId: string) => uplink?.corpusHostFor(nodeId),
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
+    harnessReadFor: harnessStatus.harnessRead,
     updateFor,
     updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
@@ -2050,6 +2055,7 @@ async function composeStartedSidecar(
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
             : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
+        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build),
         diagnostics, fleet: readLanes,
         board: { sessions: sessionTickets, fleet: readLanes },
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
