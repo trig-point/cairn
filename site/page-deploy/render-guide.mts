@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import GithubSlugger from "github-slugger";
 import { Marked } from "marked";
 import { parseFragment, serialize, type DefaultTreeAdapterTypes } from "parse5";
+import { CAIRN_SOURCE_REPOSITORY } from "../../packages/contract/src/config-values.ts";
 import type { PublicRelease } from "../../scripts/deploy-release.mts";
 
 type Node = DefaultTreeAdapterTypes.ChildNode;
@@ -16,11 +17,13 @@ const text = (node: Node): string => "value" in node ? node.value : "childNodes"
 const elements = (parent: Parent): Element[] => parent.childNodes.flatMap(node => "tagName" in node ? [node, ...elements(node)] : []);
 const mermaidScripts = '<script src="/guide/mermaid.min.js"></script><script>mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" }); mermaid.run();</script>';
 
+const privatePath = new RegExp(String.raw`(?:^|/)${CAIRN_SOURCE_REPOSITORY.replaceAll(".", String.raw`\.`)}(?:\.git)?(?:/|$)|/issues(?:/|$)`, "iu");
+
 function publicDestination(target: URL): string | undefined {
   if (target.protocol !== "https:") return undefined;
   let pathname: string;
   try { pathname = decodeURIComponent(target.pathname); } catch { return undefined; }
-  if (["github.com", "api.github.com", "raw.githubusercontent.com"].includes(target.hostname.replace(/\.$/u, "")) && /(?:^|\/)trig-point\/cairn(?:\.git)?(?:\/|$)|\/issues(?:\/|$)/iu.test(pathname)) return undefined;
+  if (["github.com", "api.github.com", "raw.githubusercontent.com"].includes(target.hostname.replace(/\.$/u, "")) && privatePath.test(pathname)) return undefined;
   return target.href;
 }
 
