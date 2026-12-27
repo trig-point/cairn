@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
-import { machineUpdateOutcome, type MachineUpdateRun } from "@cairn/contract";
+import { machineUpdateOutcome, machineUpdateStanding, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
 
-import { isFailureOver, isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
-import { updateLine, updateReason } from "../fleet/machineUpdateText.ts";
+import { isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
 import type { MachineFeed } from "../fleet/model.ts";
 
 function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JSX.Element {
@@ -48,13 +47,6 @@ function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }
       {problem === undefined ? null : <span role="alert">{problem}</span>}
     </>
   );
-}
-
-/** The host has no update button yet, so its row only says what stands. */
-function HostUpdate({ update }: Readonly<{ update: NonNullable<UpdatableMachine["hostUpdate"]> }>): React.JSX.Element {
-  const { build, updateFirst, unchecked } = update;
-  const text = updateFirst === undefined ? `Update available ${build.slice(0, 7)}` : `Update ${updateFirst.join(", ")} first`;
-  return <span className="text-step--1 text-ink-2">{unchecked === undefined ? text : `${text}, ${unchecked.join(", ")} not checked`}</span>;
 }
 
 /** Storybook and static renders have no router, so the link falls back to a plain anchor. */
@@ -129,12 +121,11 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
   const seen = useSeenRun(machine.machine, run);
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
-  // Only the host has this, and the host has no command, so it never meets a member's block.
-  if (machine.hostUpdate !== undefined) return <HostUpdate update={machine.hostUpdate} />;
-  // A refused machine sends no report, so its waiting run gives way to the command.
-  const updating = machine.updateBlocked === "updating" || outcome === "unfinished"
-    || (outcome === "waiting" && machine.unavailable !== "version-mismatch");
-  if (updating) {
+  const standing = machineUpdateStanding(machine, run);
+  if (standing === undefined) return null;
+  // The host has no update button yet, so its row only says what stands.
+  if (standing.kind === "host") return <span className="text-step--1 text-ink-2">{standing.text}</span>;
+  if (standing.kind === "updating") {
     return (
       <span className="inline-flex flex-wrap items-center gap-2">
         <span role="status">{view?.problem ?? "Updating"}</span>
@@ -142,12 +133,9 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
       </span>
     );
   }
-  const offer = updateOffer(machine, run);
-  const failed = run !== undefined && outcome === "failed" && !isFailureOver(run, machine);
-  const updated = run !== undefined && outcome === "updated" && offer === undefined && isUpdateShown(run, seen);
-  if (updated) return <span role="status">Updated</span>;
-  if (!failed && (offer === undefined || machine.machine === undefined)) return null;
-  return <UpdateOffer machine={machine} offer={offer} failure={failed ? run : undefined} />;
+  if (standing.kind === "updated") return run !== undefined && isUpdateShown(run, seen) ? <span role="status">Updated</span> : null;
+  if (standing.failure === undefined && machine.machine === undefined) return null;
+  return <UpdateOffer machine={machine} offer={updateOffer(machine, run)} failure={standing.failure} />;
 }
 
 /** One line for each machine with an update to tell about, for a list of agents that has no machine lines. */

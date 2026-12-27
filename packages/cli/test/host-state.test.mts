@@ -6,17 +6,17 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
-import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
+import { CONNECTOR_UPLINK_PATH, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
-import { runHostStateCommand } from "../src/host-state-command.ts";
+import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 
@@ -527,22 +527,25 @@ cases.push(suite.test("a restore ends by saying which tasks are off and how Cair
 }));
 
 cases.push(suite.test("a restore names the agents that started after the save, and what it could not read, also when it runs again", async (context) => {
-  const each = smallHost(context, ["lane-attempts", "terminals"]), { live, lines, folder, host: saved } = each;
+  const each = smallHost(context, ["lane-attempts", "terminals"]), { root, live, lines, folder } = each;
+  const claude = join(root, ".claude.json"), saved = { ...each.host, system: { ...each.host.system, registeredAgents: () => registeredAgents({ CLAUDE_CONFIG_DIR: root, CODEX_HOME: root }) } };
+  writeFileSync(claude, JSON.stringify({ mcpServers: { "cairn-corpus": {} } }));
+  writeFileSync(join(root, "config.toml"), "[mcp_servers.cairn-corpus]");
   const launched = (name: string, phase: string): string => `INSERT INTO launches (id, node_id, generation, name, kind, launch, management, held, phase) VALUES ('${name}', 'host-a', 1, '${name}', 'claude', '{}', 0, 0, '${phase}');`;
   run(live("lane-attempts"), launched("old-agent", "live"));
   assert.equal(await saveHostState(saved, folder), 0);
   run(live("lane-attempts"), launched("new-agent", "live") + launched("ended-agent", "ended") + launched("cairn-lane-canary", "live"));
   writeFileSync(live("terminals"), "damaged");
   writeFileSync(live("install-record"), "damaged");
-  const unread = { ...saved, system: { ...saved.system, registeredAgents: () => Promise.resolve({ found: ["codex"], unread: ["claude"] }) } };
+  writeFileSync(claude, "damaged");
   lines.length = 0;
-  assert.equal(await restoreHostState(stopping({ ...each, host: unread }, 5, false).host, folder), 1);
+  assert.equal(await restoreHostState(stopping({ ...each, host: saved }, 5, false).host, folder), 1);
   assert.equal(lines.length, 3, lines.join("\n"));
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder), 0);
-  assert.ok(["Started after the save: new-agent. Their model and effort are no longer known.", "claude's MCP servers cannot be read.", "The update's install record cannot be read (Error). Tasks it added stay."]
+  assert.ok(["Started after the save: new-agent. Their model and effort are no longer known.", "claude's MCP servers cannot be read (SyntaxError).", "The update's install record cannot be read (Error). Tasks it added stay."]
     .every((line) => lines.includes(line)) && lines.some((line) => /^terminals: .+not a database/u.test(line)), lines.join("\n"));
-  assert.ok(!lines.some((line) => line.includes("gone from claude")));
+  assert.ok(!lines.some((line) => line.includes("is gone from")), lines.join("\n"));
 }));
 
 cases.push(suite.test("a restore names every program that still runs and changes nothing, and goes on once they are stopped", async (context) => {
@@ -678,8 +681,9 @@ cases.push(suite.test("what a start writes by itself does not block the way back
   assert.equal(readFileSync(paths.fleetStatePath, "utf8"), registry(["host-a"], 9, "a typed name"), "a machine's typed name stays");
 }));
 
+type Asked = (who: "lane" | "operator", operation: AskOperation) => Promise<void>;
 /** Runs the real sidecar on this host's files, with a second machine that lists `agents`, until `done`. */
-async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean): Promise<void> {
+async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean, act?: (ask: Asked) => Promise<void>): Promise<void> {
   const machines = [["host-a", "a"], ["member", "b"]].map(([nodeId, letter]) => ({ nodeId: nodeId!, secret: letter!.repeat(43), credentialPath: join(root, `${nodeId!}.json`) }));
   for (const { credentialPath, ...credential } of machines) writeFileSync(credentialPath, JSON.stringify(credential), { mode: 0o600 });
   const config = buildHostInstallConfig({ nodeId: "host-a", browserOrigin: "https://127.0.0.1", uplinkHostname: "localhost", tunnelName: "test", reviewResearchHostNodeId: "host-a",
@@ -700,13 +704,29 @@ async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: read
     send({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "a".repeat(40), daemonProtocolVersion: 20, build: "b".repeat(40), capabilities: [] });
     send({ type: "connector.feed.status", status: "feed-available" });
     await until(done);
+    await act?.(async (who, operation) => {
+      const [port, path, protocols] = who === "lane" ? [sidecar.connectorUplink!.address().port, LANE_UPLINK_PATH, machineSubprotocols(machines[1]!.secret)]
+        : [sidecar.address.port, "/ws", [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from("a".repeat(43)).toString("base64url")]];
+      const socket = new WebSocket(`ws://127.0.0.1:${String(port)}${path}`, [...protocols], { origin: "https://127.0.0.1" });
+      try {
+        await once(socket, "open");
+        await runClientHello(socket, { requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MAX, max: PROTOCOL_VERSION_MAX }, capabilities: [], timeoutMilliseconds: BACKUP_TEST_HANG_CEILING_MILLISECONDS });
+        const replied = new Promise<{ type: string }>((resolve) => { socket.on("message", (data: Buffer) => {
+          const reply = JSON.parse(data.toString("utf8")) as { type: string; requestId?: string };
+          if (reply.requestId === operation.action) resolve(reply);
+        }); });
+        socket.send(JSON.stringify({ type: "operator.ask.request", requestId: operation.action, operation }));
+        const reply = await replied;
+        assert.equal(reply.type, "operator.ask.result", JSON.stringify(reply));
+      } finally { socket.terminate(); }
+    });
   } finally {
     machine.terminate();
     await sidecar.close();
   }
 }
 
-cases.push(suite.test("a real start of the sidecar between the save and the way back does not block it", async (context) => {
+cases.push(suite.test("a real start of the sidecar and an opened answer between the save and the way back do not block it", async (context) => {
   const each = host(context), { live, lines, folder, host: saved } = each;
   const asks = live("operator-asks"), at = "2026-12-27T08:00:00.000Z";
   const bound = (id: string, name: string, terminal: string): RawAgentSnapshot => ({ terminal_id: terminal, agent_status: "working", agent: "claude", name, pane_id: `pane-${terminal}`, workspace_id: "workspace",
@@ -714,7 +734,8 @@ cases.push(suite.test("a real start of the sidecar between the save and the way 
   const [old, successor, running, stuck] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   // The host's own registry and tables first, as on a host that has run before.
   rmSync(each.paths.fleetStatePath);
-  await runSidecar(each, [], () => true);
+  const answer = randomUUID();
+  await runSidecar(each, [], () => true, (ask) => ask("lane", { action: "post-answer", id: answer, crew: "crew", title: "title", question: "question", body: "body" }));
   const add = (path: string, table: string, ...values: (string | number)[]): void => {
     const database = new DatabaseSync(path);
     try { database.prepare(`INSERT INTO ${table} VALUES (${values.map(() => "?").join(", ")})`).run(...values); } finally { database.close(); }
@@ -733,12 +754,15 @@ cases.push(suite.test("a real start of the sidecar between the save and the way 
     record(live("lane-attempts"), "SELECT state FROM lane_attempts").live?.occurrenceId !== "earlier",
     String(query(asks, "SELECT record FROM rail_groups")[0]!.record).includes(`"memberIds":["${successor}"]`),
   ];
+  const opened = () => query(asks, "SELECT unread, json_extract(record, '$.readAt') IS NOT NULL AS stamped FROM answers");
   await runSidecar(each, [bound(successor, "agent", "successor"), bound(running, "lane", "lane"),
-    { terminal_id: "terminal-stuck", agent_status: "idle", agent: "claude", name: "stuck", pane_id: "pane-stuck", workspace_id: "workspace", interactive_ready: false }], () => written().every(Boolean));
+    { terminal_id: "terminal-stuck", agent_status: "idle", agent: "claude", name: "stuck", pane_id: "pane-stuck", workspace_id: "workspace", interactive_ready: false }], () => written().every(Boolean), (ask) => ask("operator", { action: "open-answer", id: answer }));
   assert.deepEqual(written(), [true, true, true, true]);
+  assert.deepEqual(opened(), [{ unread: 0, stamped: 1 }]);
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.deepEqual(written(), [false, false, false, false]);
+  assert.deepEqual(opened(), [{ unread: 1, stamped: 0 }]);
 }));
 
 cases.push(suite.test("an inbox entry that was only read or reminded of does not block the way back, an acknowledged one does", async (context) => {
