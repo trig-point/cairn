@@ -1,25 +1,39 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
 import { buildInstallConfig } from "@cairn/contract/install-config";
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { runScript, withSharedPowerShell } from "@cairn/host-service";
+import { openAsks, openInbox, openOperatorRulings, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { runHostStateCommand } from "../src/host-state-command.ts";
-import { saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
+import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
+import { settleStoppedSwap } from "../src/tracked-work-rollback.ts";
 
 const query = (path: string, sql: string) => {
   const database = new DatabaseSync(path);
   try { return database.prepare(sql).all().map((row) => ({ ...row })); } finally { database.close(); }
 };
+/** Every table with its rows, those in the WAL included. */
+const contents = (path: string) => query(path, "SELECT name FROM sqlite_master WHERE type = 'table'").map(({ name }) => [name, query(path, `SELECT * FROM "${String(name)}"`)]);
 const run = (path: string, sql: string): void => {
   const database = new DatabaseSync(path);
   try { database.exec(sql); } finally { database.close(); }
 };
+const lane = (requestId: string, phase: string) => JSON.stringify({
+  request: { requestId, nodeId: "host-a", name: requestId, kind: "codex" }, principal: "principal", digest: "digest", id: requestId, phase });
+const leftovers = (root: string) => readdirSync(root, { recursive: true }).filter((name) => /\.(?:restore|original)$/u.test(String(name)));
+const registry = (nodes: readonly string[], generation = 1, typedName?: string) => JSON.stringify({
+  version: 1, generation, revokedHashes: [],
+  admitted: nodes.map((nodeId) => ({ nodeId, secretHash: machineSecretHash(nodeId), credentialGeneration: 1, ...(typedName === undefined ? {} : { operatorMachineName: typedName }) })),
+});
+/** Changes the tables too, so the store cannot stay. */
+const reshape = (path: string): void => { run(path, "ALTER TABLE kept ADD COLUMN added TEXT; UPDATE kept SET words = 'new'"); };
 
 function layout(root: string) {
   const folders = ["state", "connector", "config", "publisher", "notify", "launcher", "commands", "herdr"] as const;
@@ -47,14 +61,21 @@ function leaveInWal(path: string): void {
 
 /** One file for every entry of the list. Made once and copied, because each new store waits for the disk. */
 function makeFiles(root: string): string {
-  const { live } = layout(root);
+  const { paths, live } = layout(root);
   for (const { name, kind, also = [] } of HOST_STATE) {
     mkdirSync(dirname(live(name)), { recursive: true });
-    if (kind === "sqlite") leaveInWal(live(name));
-    else for (const path of [live(name), ...also.map((each) => live(name, each))]) writeFileSync(path, `old ${basename(path)}`);
+    if (kind !== "sqlite") for (const path of [live(name), ...also.map((each) => live(name, each))]) writeFileSync(path, `old ${basename(path)}`);
   }
-  writeFileSync(live("fleet-registry"), JSON.stringify({ version: 1, generation: 1, revokedHashes: [], admitted: [] }));
+  writeFileSync(paths.fleetStatePath, registry(["host-a"]));
   writeFileSync(live("install-record"), JSON.stringify({ services: Object.fromEntries(["cairn.herdr", "cairn.sidecar"].map((taskName) => [taskName, { target: { kind: "windows-task", taskName }, recorded: [] }])) }));
+  const store = TrackedWorkStore.open(trackedWorkStorePath(paths.fleetStatePath));
+  assert.equal(store.kind, "opened");
+  if (store.kind === "opened") store.store.close();
+  openAsks(live("operator-asks")).close();
+  openOperatorRulings(paths.fleetStatePath).close();
+  openInbox(live("director-inbox")).close();
+  upgradeLaneAttempts(live("lane-attempts"));
+  for (const { name, kind } of HOST_STATE) if (kind === "sqlite" && !existsSync(live(name))) leaveInWal(live(name));
   return root;
 }
 const template = makeFiles(mkdtempSync(join(tmpdir(), "host-state-template-")));
@@ -67,14 +88,24 @@ function host(context: TestContext) {
   cpSync(template, root, { recursive: true });
   const { paths, live } = layout(root);
   const tasks = new Map([["cairn.herdr", "<Task>old</Task>"], ["cairn.sidecar", "<Task>old</Task>"], ["other.task", "<Task>other</Task>"]]);
+  const variables = new Map([["HERDR_SOCKET_PATH", "old"]]);
+  const link: { release: string; problem?: string } = { release: "cairn-old" }, agents = ["claude", "codex"];
   const system: HostSystem = {
     readTasks: (names) => Promise.resolve(Object.fromEntries([...tasks].filter(([name]) => names.includes(name)))),
-    variable: (name) => Promise.resolve({ value: name === "HERDR_SOCKET_PATH" ? "old" : undefined }),
-    readRelease: () => "cairn-old",
+    putTasks: (put, gone) => { for (const [name, xml] of Object.entries(put)) tasks.set(name, xml); for (const name of gone) tasks.delete(name); return Promise.resolve(); },
+    variable: (name, change) => {
+      if (change.action === "set") variables.set(name, change.value);
+      if (change.action === "delete") variables.delete(name);
+      return Promise.resolve({ value: variables.get(name) });
+    },
+    registeredAgents: () => Promise.resolve([...agents]),
+    readRelease: () => link.release,
+    releaseProblem: () => link.problem,
+    switchRelease: (release) => { link.release = release; return Promise.resolve(); },
   };
   const lines: string[] = [];
   const output = { print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
-  return { root, live, lines, tasks, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" } } };
+  return { root, paths, live, tasks, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" } } };
 }
 
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.
@@ -93,10 +124,233 @@ cases.push(suite.test("a saved set holds every file on the list, and the tasks, 
       const file = set.files.find((each) => each.live === place);
       assert.ok(file, `${place} is not in the set`);
       const path = join(folder, file.saved), digest = createHash("sha256").update(readFileSync(path)).digest("hex");
-      if (kind === "sqlite") assert.deepEqual(query(path, "SELECT words FROM kept"), [{ words: "old" }], name);
+      if (kind === "sqlite") assert.deepEqual(contents(path), contents(place), name);
       else assert.deepEqual(readFileSync(path), readFileSync(place), place);
       assert.equal(file.sha256, linked === true ? null : digest, place);
     }
+  }
+}));
+
+cases.push(suite.test("a way back puts back what the installer writes, with its tasks, variables and release link, and leaves the rest as it is", async (context) => {
+  const { root, paths, live, tasks, variables, link, lines, folder, host: saved } = host(context);
+  const entries = HOST_STATE.filter(({ after: rule, inPlace, name }) => rule !== "refuses" && inPlace !== true && name !== "install-record");
+  const words = () => entries.map(({ name, kind }) => [name, kind === "sqlite" ? query(live(name), "SELECT words FROM kept") : readFileSync(live(name), "utf8")]);
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  assert.match(lines.join("\n"), /^Saved \d+ files, [\d.]+ MB\.$/u);
+  for (const { name, kind } of entries) {
+    if (kind === "sqlite") run(live(name), "UPDATE kept SET words = 'new'");
+    else {
+      // The sidecar removes and adds images; it never rewrites one, and a write in place would reach the saved link too.
+      if (name === "images") rmSync(live(name));
+      writeFileSync(live(name), `new ${basename(live(name))}`);
+    }
+  }
+  writeFileSync(live("install-record"), JSON.stringify({ services: { "cairn.extra": { target: { kind: "windows-task", taskName: "cairn.extra" }, recorded: [] } } }));
+  const [added, ownPicture] = [join(root, "state", "launchers", "cairn.extra.ps1"), join(dirname(live("images")), "sent after the save")];
+  for (const path of [added, ownPicture]) writeFileSync(path, "");
+  tasks.set("cairn.sidecar", "<Task>new</Task>").set("cairn.extra", "<Task>new</Task>");
+  variables.set("HERDR_SOCKET_PATH", "new").set("HERDR_CONFIG_PATH", "new");
+  link.release = "cairn-new";
+  lines.length = 0;
+
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(words(), entries.map(({ name, kind, after: rule }) => {
+    const word = rule === "stays" ? "new" : "old";
+    return [name, kind === "sqlite" ? [{ words: word }] : `${word} ${basename(live(name))}`];
+  }));
+  assert.deepEqual([existsSync(added), existsSync(ownPicture)], [false, true]);
+  assert.deepEqual([Object.fromEntries(tasks), Object.fromEntries(variables), link], [{ "cairn.herdr": "<Task>old</Task>", "cairn.sidecar": "<Task>old</Task>", "other.task": "<Task>other</Task>" }, { HERDR_SOCKET_PATH: "old" }, { release: "cairn-old" }]);
+  assert.deepEqual(leftovers(root), []);
+  assert.match(lines.at(-3) ?? "", /^Put back: .*\bconfig, config-before-upgrade\b.*\.$/u);
+  assert.equal(lines.at(-2), "Removed what the update added: service-launchers.", "Herdr's task did not change, so nobody is asked to restart it");
+  assert.equal(new Set(hostStateFiles(paths).map(({ entry }) => entry.name)).size, HOST_STATE.length);
+}));
+
+cases.push(suite.test("a file that stays goes back, and is named, when the update changed its form or it is missing", async (context) => {
+  const { root, live, lines, folder, host: saved } = host(context);
+  const settings = (resume: boolean) => `[session]\nresume_agents_on_restore = ${String(resume)}\n`;
+  const record = live("model-settings", ".installed.json");
+  writeFileSync(live("agent-identities"), '{"version":1,"records":{}}');
+  writeFileSync(record, '{"version":1}');
+  writeFileSync(live("herdr-config"), settings(true));
+  const herdrBackup = live("herdr-config", "config.toml.cairn-member-restore.json");
+  rmSync(herdrBackup);
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  const holder = new DatabaseSync(live("terminals"));
+  holder.exec("INSERT INTO kept VALUES ('only in the WAL')");
+  const wal = readFileSync(`${live("terminals")}-wal`);
+  holder.close();
+  for (const name of ["terminals", "sender-identity"]) reshape(live(name));
+  writeFileSync(`${live("terminals")}-wal`, wal);
+  writeFileSync(live("agent-identities"), '{"version":2,"records":{}}');
+  writeFileSync(live("model-settings"), "NEW=1");
+  writeFileSync(record, '{"version":2}');
+  writeFileSync(live("herdr-config"), settings(false));
+  writeFileSync(herdrBackup, "{}");
+  rmSync(live("lane-templates"));
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(["agent-identities", "model-settings", "herdr-config", "lane-templates"].map((name) => readFileSync(live(name), "utf8")),
+    ['{"version":1,"records":{}}', "old my-models.env", settings(true), "old lane-templates.json"]);
+  assert.deepEqual(["terminals", "sender-identity"].map((name) => query(live(name), "SELECT words FROM kept")), [[{ words: "old" }], [{ words: "old" }]]);
+  assert.deepEqual([existsSync(`${live("terminals")}-wal`), existsSync(herdrBackup)], [false, false]);
+  assert.deepEqual(lines.filter((line) => !/^(?:Put back|Removed)/u.test(line)).sort(), [
+    ...["agent-identities", "herdr-config", "model-settings", "sender-identity", "terminals"].map((name) => `${name} went back. The update changed its form.`),
+    "lane-templates was missing. The saved one is used.", "Sent images were not checked. They have no checksum."].sort());
+  assert.deepEqual(leftovers(root), []);
+}));
+
+cases.push(suite.test("a restore removes or names what came after the save, and names what it cannot repair", async (context) => {
+  const { live, agents, lines, folder, host: saved } = host(context);
+  const absent = ["glossary", "operator-asks", "webhooks", "credentials"];
+  for (const name of absent) for (const side of ["", "-wal", "-shm"]) rmSync(live(name) + side, { force: true });
+  const record = JSON.parse(readFileSync(live("install-record"), "utf8")) as object;
+  writeFileSync(live("install-record"), JSON.stringify({ ...record, releaseLink: { intended: join("releases", "cairn-half") } }));
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  for (const name of absent) writeFileSync(live(name), "");
+  agents.pop();
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(absent.map((name) => existsSync(live(name))), [false, true, true, true]);
+  assert.deepEqual(lines.filter((line) => !line.startsWith("Put back:")), [
+    "Removed what the update added: glossary.", "Came after the save, not removed: operator-asks, webhooks, credentials.", "Sent images were not checked. They have no checksum.",
+    "Cairn's MCP server is gone from codex. Run cairn setup to add it.", "An install of cairn-half had not finished before the save."]);
+}));
+
+cases.push(suite.test("a corpus that was set up after the save blocks the restore, a corpus folder that an install wrote does not", async (context) => {
+  const { live, tasks, lines, folder, host: saved } = host(context);
+  const config = (corpus: object) => JSON.stringify({ corpus });
+  writeFileSync(live("config"), config({}));
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  tasks.set("cairn.sidecar", "<Task>new</Task>");
+  const setUp = config({ authoringRoot: "a", canonicalNodeId: "host-a" });
+  writeFileSync(live("config"), setUp);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 2);
+  assert.deepEqual([lines, readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar")], [["Restore blocked by changes in config."], setUp, "<Task>new</Task>"]);
+  writeFileSync(live("config"), config({ authoringRoot: "a" }));
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(readFileSync(live("config"), "utf8"), config({}));
+}));
+
+cases.push(suite.test("a saved set of another machine, a damaged one and an unknown entry are refused before anything moves", async (context) => {
+  const { live, lines, folder, host: saved } = host(context);
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  // A stopped restore's file: a refusal must not touch it either.
+  writeFileSync(`${live("config")}.original`, "aside");
+  const setFile = join(folder, "set.json"), whole = readFileSync(setFile, "utf8");
+  const refusal = async (machine = saved.machine): Promise<string> => {
+    lines.length = 0;
+    assert.equal(await restoreHostState({ ...saved, machine }, folder), 1);
+    assert.equal(readFileSync(`${live("config")}.original`, "utf8"), "aside");
+    return lines.join("\n");
+  };
+  assert.equal(await refusal({ nodeId: "host-b", computer: "computer-a" }), "The saved set is from host-a.");
+  assert.equal(await refusal({ nodeId: undefined as unknown as string, computer: "computer-b" }), "The saved set is from computer-a.");
+  writeFileSync(setFile, whole.replace('"saved":"config"', '"saved":"later-entry"'));
+  assert.equal(await refusal(), "This build does not know the saved later-entry.");
+  writeFileSync(setFile, whole);
+  writeFileSync(join(folder, "config"), "damaged");
+  assert.equal(await refusal(), "The saved config is missing or damaged.");
+  rmSync(setFile);
+  assert.equal(await refusal(), "The folder holds no complete saved set.");
+  assert.equal(await saveHostState(saved, join("relative", randomUUID())), 1);
+}));
+
+cases.push(suite.test("a way back that needs something busy stops before its first change", async (context) => {
+  for (const busy of ["notifications", "review-places", "link"]) {
+    const { live, tasks, link, folder, host: saved } = host(context);
+    assert.equal(await saveHostState(saved, folder), 0);
+    writeFileSync(live("config"), "new config");
+    tasks.set("cairn.sidecar", "<Task>new</Task>");
+    link.release = "cairn-new";
+    if (busy === "link") link.problem = "Not a release folder: cairn-old";
+    if (busy === "review-places") run(live(busy), "PRAGMA user_version = 4");
+    const holder = busy === "link" ? undefined : new DatabaseSync(live(busy));
+    try {
+      holder?.exec("BEGIN IMMEDIATE");
+      await assert.rejects(restoreHostState(saved, folder), busy === "link" ? /Not a release folder/u : new RegExp(`^StoreBusyError: ${busy} is still open|${busy} is still open in another program`, "u"));
+    } finally { holder?.close(); }
+    assert.deepEqual([readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar"), link.release], ["new config", "<Task>new</Task>", "cairn-new"], busy);
+  }
+}));
+
+cases.push(suite.test("the way back asks for a Herdr restart only when Herdr's own task changed", async (context) => {
+  const { live, tasks, lines, folder, host: saved } = host(context);
+  assert.equal(await saveHostState(saved, folder), 0);
+  tasks.set("cairn.herdr", "<Task>new</Task>");
+  writeFileSync(live("config"), "new config");
+  const renamer = { renameTemporaryDocument: () => Promise.reject(new Error("held")) };
+  await assert.rejects(restoreHostState({ ...saved, renamer }, folder), /held/u);
+  assert.equal(tasks.get("cairn.herdr"), "<Task>old</Task>", "the first run put the task back and then failed");
+  assert.equal(await restoreHostState(saved, folder), 0);
+  assert.equal(tasks.get("cairn.herdr"), "<Task>old</Task>");
+  assert.equal(lines.at(-1), HERDR_WENT_BACK);
+}));
+
+cases.push(suite.test("the way back refuses before it touches anything when a person's or an agent's words arrived after the save", async (context) => {
+  const cases: readonly (readonly [string, string, (live: (name: string) => string, statePath: string) => void])[] = [
+    ["fleet-registry", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, registry([], 2)); }],
+    ["fleet-registry in another form", "Restore blocked by changes in fleet-registry.", (_live, statePath) => { writeFileSync(statePath, JSON.stringify({ version: 3, machines: [] })); }],
+    ["credentials", "Restore blocked by changes in credentials.", (live) => { writeFileSync(join(dirname(live("credentials")), "new-machine.json"), "{}"); }],
+    ["operator-asks", "Restore blocked by changes in operator-asks.asks.", (live) => { run(live("operator-asks"), "INSERT INTO asks VALUES ('new', 1, '{}')"); }],
+    ["director-inbox", "Restore blocked by changes in director-inbox.entries.", (live) => { run(live("director-inbox"), "INSERT INTO entries (id, director, ask_key, record) VALUES ('new', 'director', 'key', '{}')"); }],
+    ["lane-attempts", "Restore blocked by changes in lane-attempts.lane_attempts.", (live) => { run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('new', '${lane("new", "done")}')`); }],
+  ];
+  for (const [name, refusal, change] of cases) {
+    const { paths, live, tasks, link, lines, folder, host: saved } = host(context);
+    assert.equal(await saveHostState(saved, folder), 0);
+    change(live, paths.fleetStatePath);
+    writeFileSync(live("config"), "new config");
+    tasks.set("cairn.sidecar", "<Task>new</Task>");
+    link.release = "cairn-new";
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder), 2, name);
+    assert.deepEqual(lines, [refusal]);
+    assert.deepEqual([readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar"), link.release], ["new config", "<Task>new</Task>", "cairn-new"], name);
+  }
+}));
+
+cases.push(suite.test("what a start writes by itself does not block the way back", async (context) => {
+  const { paths, live, lines, folder, host: saved } = host(context);
+  run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('running', '${lane("running", "start")}')`);
+  rmSync(live("director-inbox"));
+  assert.equal(await saveHostState(saved, folder), 0);
+  // The first read creates the inbox.
+  openInbox(live("director-inbox")).close();
+  run(live("lane-attempts"), `UPDATE lane_attempts SET state = '${lane("running", "done")}';
+    INSERT INTO launches (id, node_id, generation, name, kind, launch, management, held, phase) VALUES ('check', 'host-a', 1, 'check', 'claude', '{}', 0, 0, 'ended')`);
+  run(live("director-inbox"), "INSERT INTO aliases VALUES ('director', 'alias')");
+  writeFileSync(paths.fleetStatePath, registry(["host-a"], 9, "a typed name"));
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(live("lane-attempts"), "SELECT state FROM lane_attempts"), [{ state: lane("running", "start") }]);
+  assert.equal(readFileSync(paths.fleetStatePath, "utf8"), registry(["host-a"], 9, "a typed name"), "a machine's typed name stays");
+}));
+
+cases.push(suite.test("an inbox entry that was only read or reminded of does not block the way back, an acknowledged one does", async (context) => {
+  for (const [field, exitCode] of [["readAt", 0], ["wakeProblem", 0], ["acknowledgedAt", 2]] as const) {
+    const { live, lines, folder, host: saved } = host(context);
+    run(live("director-inbox"), "INSERT INTO entries (id, director, ask_key, record) VALUES ('entry', 'director', 'key', '{\"words\":\"please look\"}')");
+    assert.equal(await saveHostState(saved, folder), 0);
+    run(live("director-inbox"), `UPDATE entries SET record = json_set(record, '$.${field}', 'after the save')`);
+    assert.equal(await restoreHostState(saved, folder), exitCode, `${field}: ${lines.join("\n")}`);
+  }
+}));
+
+cases.push(suite.test("the review places go back into the same file, and only when the update changed their schema", async (context) => {
+  for (const migrated of [true, false]) {
+    const { live, folder, host: saved } = host(context);
+    assert.equal(await saveHostState(saved, folder), 0);
+    const file = statSync(live("review-places"), { bigint: true });
+    run(live("review-places"), `UPDATE kept SET words = 'new'${migrated ? "; PRAGMA user_version = 4" : ""}`);
+    assert.equal(await restoreHostState(saved, folder), 0);
+    assert.deepEqual(query(live("review-places"), "SELECT words FROM kept"), [{ words: migrated ? "old" : "new" }]);
+    const after = statSync(live("review-places"), { bigint: true });
+    assert.deepEqual([after.dev, after.ino], [file.dev, file.ino]);
+    rmSync(live("review-places"));
+    assert.equal(await restoreHostState(saved, folder), 0);
+    assert.deepEqual(query(live("review-places"), "SELECT words FROM kept"), [{ words: "old" }], "a missing one is written new");
   }
 }));
 
@@ -140,6 +394,8 @@ cases.push(suite.test("the review history is saved only when this build changes 
     run(live("review-history"), "CREATE TABLE store_meta (key TEXT, value TEXT); INSERT INTO store_meta VALUES ('schema_revision', '5')");
     assert.equal(await saveHostState({ ...saved, historyChangedFrom }, folder), 0);
     assert.equal(existsSync(join(folder, "review-history")), historyChangedFrom.includes("5"));
+    assert.equal(await restoreHostState(saved, folder), 0);
+    assert.equal(existsSync(live("review-history")), true, "a history that was not saved stays");
   }
 }));
 
@@ -153,10 +409,99 @@ cases.push(suite.test("a save refuses a store that another program still holds, 
   assert.equal(existsSync(folder), false);
 }));
 
-cases.push(suite.test("a key folder's lock is not saved", async (context) => {
+cases.push(suite.test("a restore that cannot swap one file puts every move back and succeeds when it runs again", async (context) => {
+  const { live, link, folder, host: saved } = host(context);
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  reshape(live("terminals"));
+  const { nodeRevocationStateFilesystem } = await import("@cairn/sidecar");
+  writeFileSync(live("command"), "new command");
+  let refuse = true;
+  const moved: string[] = [];
+  const renamer = { renameTemporaryDocument: (from: string, to: string) => {
+    moved.push(to);
+    if (refuse && to === live("config")) { refuse = false; return Promise.reject(new Error("held")); }
+    return nodeRevocationStateFilesystem.renameTemporaryDocument(from, to);
+  } };
+  await assert.rejects(restoreHostState({ ...saved, renamer }, folder), /held/u);
+  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("terminals"), "SELECT words FROM kept")], ["new config", [{ words: "new" }]]);
+  link.release = "cairn-new";
+  const system = { ...saved.system, switchRelease: (release: string) => { moved.push("link"); return saved.system.switchRelease(release); } };
+  assert.equal(await restoreHostState({ ...saved, system, renamer }, folder), 0);
+  assert.equal(moved.lastIndexOf("link") < moved.indexOf(live("command")), true, "the command goes back last, after the link");
+  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("terminals"), "SELECT words FROM kept")], ["old config.json", [{ words: "old" }]]);
+}));
+
+cases.push(suite.test("a restore killed between its renames goes on when it runs again", async (context) => {
+  const { root, live, folder, host: saved } = host(context);
+  assert.equal(await saveHostState(saved, folder), 0);
+  writeFileSync(live("config"), "new config");
+  writeFileSync(live("publisher-config"), "new publisher config");
+  const added = join(dirname(live("service-launchers")), "added.ps1");
+  writeFileSync(added, "");
+  reshape(live("terminals"));
+  const { nodeRevocationStateFilesystem } = await import("@cairn/sidecar");
+  for (const lastMove of [live("config"), live("publisher-config")]) {
+    let dead = false;
+    const killed = { renameTemporaryDocument: (from: string, to: string) => {
+      dead ||= to === lastMove;
+      return dead ? Promise.reject(new Error("killed")) : nodeRevocationStateFilesystem.renameTemporaryDocument(from, to);
+    } };
+    await assert.rejects(restoreHostState({ ...saved, renamer: killed }, folder), /killed|move each file back by hand/u);
+    assert.equal(existsSync(lastMove), false, "the kill leaves this file under its aside name");
+  }
+  const main = live("corpus-operations"), wal = `${main}-wal`;
+  renameSync(main, `${main}.original`);
+  writeFileSync(`${wal}.original`, "rows");
+  const stopped = { renameTemporaryDocument: (from: string, to: string) => to === wal ? Promise.reject(new Error("killed")) : nodeRevocationStateFilesystem.renameTemporaryDocument(from, to) };
+  await assert.rejects(settleStoppedSwap(main, stopped), /killed/u);
+  await settleStoppedSwap(main, nodeRevocationStateFilesystem);
+  assert.equal(readFileSync(wal, "utf8"), "rows", "a second kill loses no rows");
+  // A file that the update added has no saved one to find it by.
+  renameSync(added, `${added}.original`);
+  assert.equal(await restoreHostState(saved, folder), 0);
+  assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("terminals"), "SELECT words FROM kept"), existsSync(added)], ["old config.json", [{ words: "old" }], false]);
+  assert.deepEqual(leftovers(root), []);
+}));
+
+cases.push(suite.test("the way back needs only the saved set, also when the failed update left an unreadable config", async (context) => {
+  const { root, paths, live, lines, folder, host: saved } = host(context);
+  const written = { ...paths, fleetStatePath: paths.fleetStatePath.replaceAll("\\", "/") };
+  assert.equal(await saveHostState({ ...saved, paths: written, machine: { nodeId: "host-a", computer: hostname() } }, folder), 0, lines.join("\n"));
+  writeFileSync(live("config"), "{ half a config");
+  const environment = { HOME: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root }, repositoryRoot = root;
+  assert.equal(await runHostStateCommand(["restore", folder], { ...saved.output, environment, repositoryRoot, platform: "linux" }), 0, lines.join("\n"));
+  assert.equal(readFileSync(live("config"), "utf8"), "old config.json");
+}));
+
+cases.push(suite.test("a key that changed after the save stays, and a missing one comes back", async (context) => {
+  const kept = ["github-access", "linear-connections", "linear-webhooks", "connector-gateway-keys"];
+  for (const missing of [false, true]) {
+    const { live, lines, folder, host: saved } = host(context);
+    assert.equal(await saveHostState(saved, folder), 0);
+    const added = kept.map((name) => join(dirname(live(name)), "added"));
+    for (const name of kept) {
+      if (missing) rmSync(live(name));
+      else writeFileSync(live(name), "renewed");
+    }
+    if (!missing) for (const path of added) writeFileSync(path, "first set up after the save");
+    assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+    assert.deepEqual(kept.map((name) => readFileSync(live(name), "utf8")), kept.map(() => missing ? "old file" : "renewed"));
+    assert.deepEqual(added.map((path) => existsSync(path)), kept.map(() => !missing));
+  }
+}));
+
+cases.push(suite.test("a key file comes back byte for byte, and a key folder's lock is not saved", async (context) => {
   const { live, lines, folder, host: saved } = host(context);
-  writeFileSync(join(dirname(dirname(live("linear-webhooks"))), "write.sqlite"), "a lock");
+  const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0xff, 0x00, 0x80, 0x0d, 0x0a]);
+  writeFileSync(live("publisher-config"), bytes);
+  const lock = join(dirname(dirname(live("linear-webhooks"))), "write.sqlite");
+  writeFileSync(lock, "a lock");
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  writeFileSync(live("publisher-config"), "new");
+  writeFileSync(lock, "a newer lock");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual([readFileSync(live("publisher-config")), readFileSync(lock, "utf8")], [bytes, "a newer lock"]);
   assert.deepEqual(readdirSync(folder, { recursive: true }).filter((name) => String(name).endsWith("write.sqlite")), []);
 }));
 
@@ -173,6 +518,13 @@ cases.push(suite.test("a path on neither list is named, and one that stays alone
   assert.deepEqual(unlisted.map(({ path }) => path).sort(), expected);
   assert.ok(unlisted.every(({ bytes, modifiedAt }) => bytes === 5 && modifiedAt > 0));
   assert.equal(lines[1], `Not on Cairn's list, not saved: ${unlisted.map(({ path }) => path).join(", ")}`);
+  writeFileSync(join(root, unknown[0]!), "123456");
+  rmSync(join(root, unknown[2]!));
+  writeFileSync(join(root, "state", "later"), "");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  const said = lines.find((line) => line.includes("not put back"))!.replaceAll(`${root.replaceAll("\\", "/")}/`, "");
+  assert.deepEqual(said.replace("Not on Cairn's list, not put back: ", "").split(", ").sort(),
+    ["connector/new-folder (changed)", "launcher/tools/newtool (unchanged)", "state/fleet-revocation.json.new-store (unchanged)", "state/later (new)", "state/new-store.sqlite (changed)"]);
 }));
 
 cases.push(suite.test("no file has two answers", () => {

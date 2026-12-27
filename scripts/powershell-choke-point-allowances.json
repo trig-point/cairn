@@ -2700,6 +2700,14 @@
       ],
       "arguments": "data",
       "reason": "staleStartAllowances: hands out a PowerShell value"
+    },
+    "packages/host-service/src/windows-powershell.ts#putTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "registers and removes named scheduled tasks through a PowerShell script"
     }
   },
   "internal": {
@@ -2914,7 +2922,8 @@
     "packages/host-service/src/index.ts#withPowerShellScript": "packages/host-service/src/windows-powershell.ts#withPowerShellScript",
     "packages/host-service/src/index.ts#withSharedPowerShell": "packages/host-service/src/windows-powershell.ts#withSharedPowerShell",
     "packages/model-relay/src/index.ts#RegistryFollower": "packages/model-relay/src/follower.ts#RegistryFollower",
-    "packages/sidecar/src/index.ts#composeSidecar": "packages/sidecar/src/compose.ts#composeSidecar"
+    "packages/sidecar/src/index.ts#composeSidecar": "packages/sidecar/src/compose.ts#composeSidecar",
+    "packages/host-service/src/index.ts#putTaskXml": "packages/host-service/src/windows-powershell.ts#putTaskXml"
   },
   "files": {
     "packages/cli/src/admission-files.ts": {

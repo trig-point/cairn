@@ -113,7 +113,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   }),
   ...leftAlone("Setup's own progress.", { state: ["setup-lock.db*", "setup-parts.json", "setup-known-hosts.json"], config: ["final-check", "macos-screen-recording"] }),
   ...leftAlone("Only setup writes it: the tunnel's key, and the WSL holder with its task.", { state: ["setup-cloudflare"], launcher: ["setup"] }),
-  ...leftAlone("The next install registers its own release there.", { home: [".claude.json", ".codex/config.toml"] }),
+  ...leftAlone("The next install points Cairn's entry there at its own release. A restore names an entry that is gone, because no install adds it again.", { home: [".claude.json", ".codex/config.toml"] }),
   ...leftAlone("It names what other programs hold.", { state: ["mcp-registration.json"], launcher: ["git-credential-helpers.json", "bootstrap-installs.json", "install-receipt.jsonl"] }),
   ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
