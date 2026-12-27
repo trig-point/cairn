@@ -27,7 +27,7 @@ type Pull = Extract<PullReading, { read: true }>;
 // The changed files with their modes, and the merge base's tree when it could be read.
 async function readTrees(request: GitHubRequest, repository: string, pull: Pull, failed: Failed) {
   const baseRead = await attempt(async () => {
-    if (pull.mergeBaseSha === undefined) throw new Error("The merge base is not known");
+    if (pull.mergeBaseSha === undefined) throw new Error(pull.inBase ? "The commit is already in the base" : "The merge base is not known");
     return readTree(request, repository, pull.mergeBaseSha);
   });
   let files: readonly ReviewedFile[] = pull.files;

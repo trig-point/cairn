@@ -43,6 +43,9 @@ const DOT_FOLDER = /(^|\/)\.[^/]*\//;
 const HARMLESS = /\.mdx?$|(^|\/)(docs|plans|openspec)\/.*\.txt$|(^|\/)(README|CHANGELOG|LICENSE|LICENCE|NOTICE|CONTRIBUTING|AUTHORS)(\.txt)?$/i;
 const CHANGE_MARKER = /^openspec\/changes\/(.*\/)?\.openspec\.yaml$/;
 
+// A helper or fixture in a test folder can be what CI runs, so only a test's own file name makes it one.
+const TEST_FILE = /(^|\/)[^/.][^/]*\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs|rb)$/i;
+
 const pathsOf = (file: ReviewedFile) => [file.filename, ...(file.previousFilename === undefined ? [] : [file.previousFilename])];
 
 function harmlessPath(path: string, entries: readonly RiskMapEntry[]): boolean {
@@ -92,6 +95,9 @@ export function decideReview(input: DecideInput): ReviewDecision {
   const dangerous = has("data", "concurrency", "money");
   const veryLow = score !== undefined && score < RISK_RULES.noneBelow;
 
+  // The map is read from the base, and without it the earlier names of the history are missing.
+  const mapKnown = !unread.some((input) => input === "unread-base" || input.startsWith("map-"));
+
   const holds = (rows: readonly (readonly [boolean, ReviewReason])[]) => rows.flatMap(([held, reason]) => held ? [reason] : []);
   const signIn = holds([[has("auth"), "auth-place"], [has("permission"), "permission-place"]]);
   const full = holds([
@@ -106,9 +112,9 @@ export function decideReview(input: DecideInput): ReviewDecision {
     [link, "link"],
     [modeChange, "mode-change"],
     [paths.some((path) => NEVER_HARMLESS.test(path)), "instruction-file"],
-    [code && map === undefined && !unread.some((input) => input.startsWith("map-")), "no-map"],
-    [code && input.recentRound !== true && !unread.includes("unread-store"), "no-recent-round"],
-    [paths.some((path) => !harmlessPaths.has(path) && !TEST.test(path)), "production-file"],
+    [code && map === undefined && mapKnown, "no-map"],
+    [code && input.recentRound !== true && mapKnown && !unread.includes("unread-store"), "no-recent-round"],
+    [paths.some((path) => !harmlessPaths.has(path) && !TEST_FILE.test(path)), "production-file"],
   ]);
   const low = holds([
     [veryLow && workflow === "found", "very-low-score"],

@@ -21,6 +21,7 @@ export type PullReading =
     read: true; headSha: string; pr: number | undefined; files: readonly ChangedFile[];
     /** Unknown for a commit that is already in the base. */
     mergeBaseSha: string | undefined;
+    inBase?: true;
   }>
   | Readonly<{ read: false; missing: PullMissing; cause?: unknown }>;
 
@@ -145,7 +146,7 @@ async function readChange(target: PullTarget, request: GitHubRequest, headSha: s
   const comparison = await compare(request, repository, base, headSha);
   if (comparison.inBase) {
     need(route !== undefined && (await readPull(request, route)).head === headSha, "in-base");
-    return { pr, mergeBaseSha: undefined, files: await readList(request, route, headSha, base) };
+    return { pr, mergeBaseSha: undefined, inBase: true as const, files: await readList(request, route, headSha, base) };
   }
   const { mergeBaseSha } = comparison;
   if (comparison.files.length < COMPARE_FILES_CAP) return { pr, mergeBaseSha, files: comparison.files };
@@ -159,9 +160,9 @@ export async function readPullFiles(target: PullTarget, request: GitHubRequest):
   if (!/^[\w-]+\/(?!\.\.?$)[\w.-]+$/.test(target.repository) || !/^[0-9a-f]{40}$/.test(headSha) || target.base === "" ||
       (target.pr !== undefined && (!Number.isSafeInteger(target.pr) || target.pr < 1))) return { read: false, missing: "target" };
   try {
-    const { pr, mergeBaseSha, files } = await readChange(target, request, headSha);
-    need(files.length > 0, "empty");
-    return { read: true, headSha, pr, mergeBaseSha, files };
+    const change = await readChange(target, request, headSha);
+    need(change.files.length > 0, "empty");
+    return { read: true, headSha, ...change };
   } catch (error) {
     if (error instanceof Unread) {
       return { read: false, missing: error.missing, ...(error.cause === undefined ? {} : { cause: error.cause }) };

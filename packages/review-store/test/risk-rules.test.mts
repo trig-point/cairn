@@ -5,6 +5,7 @@ import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { openReviewHistory, openReviewRoundWriter } from "../src/index.ts";
 import {
   assessReview, decideReview, generalRiskEntries, parseRiskMap, RISK_RULES, riskScore, type DecideInput, type ReviewedFile,
@@ -155,27 +156,27 @@ const workflow = { ".github/workflows/ci.yml": onPulls[0]! };
 const mapText = (extra: object = {}) => JSON.stringify({ ...map, ...extra });
 
 void test("each way a map cannot be read has its own name", async (context) => {
-  const store = history(context);
+  const store = history(context, "owner/rounds-archive");
   const reasonsFor = async (request: (endpoint: string) => Promise<unknown>) => {
     const { level, reasons } = await assessReview(target, request, store);
     assert.equal(level, "could-not-decide");
-    return reasons.filter((reason) => reason.startsWith("map-") || reason.startsWith("unread-"));
+    return reasons.join(" ");
   };
   const dropped = JSON.stringify({ version: 1, hardFlags: generalRiskEntries.slice(1) });
   const unexplained = JSON.stringify({ version: 1, hardFlags: [...generalRiskEntries, { kind: "data", match: "name", pattern: "x", addedOn: "2026-12-27" }] });
   const answering = github({ ".cairn/risk-map.json": mapText() });
   const without = (part: string) => (endpoint: string) => endpoint.includes(part) ? Promise.reject(new Error("404")) : answering(endpoint);
 
-  assert.deepEqual(await reasonsFor(github({ ".cairn/risk-map.json": dropped })), ["map-lacks-general-entry"]);
-  assert.deepEqual(await reasonsFor(github({ ".cairn/risk-map.json": unexplained })), ["map-invalid"]);
-  assert.deepEqual(await reasonsFor(github({ ".cairn/risk-map.json": mapText({ earlierNames: ["not a name"] }) })), ["map-invalid"]);
-  assert.deepEqual(await reasonsFor(github({ ".cairn/risk-map.json": "{" })), ["map-not-json"]);
-  assert.deepEqual(await reasonsFor(without("/git/blobs/")), ["map-unreadable"]);
-  assert.deepEqual(await reasonsFor(without(`/git/trees/${mergeBase}`)), ["unread-base", "unread-workflows"]);
-  assert.deepEqual(await reasonsFor((endpoint) => endpoint.includes(`/git/trees/${mergeBase}`)
-    ? Promise.resolve({ truncated: true, tree: [] }) : answering(endpoint)), ["unread-base", "unread-workflows"]);
-  assert.deepEqual(await reasonsFor(without(`/git/trees/${headSha}`)), ["unread-change"]);
-  assert.deepEqual(await reasonsFor(without("/compare/")), ["unread-change"]);
+  assert.equal(await reasonsFor(github({ ".cairn/risk-map.json": dropped })), "map-lacks-general-entry production-file");
+  assert.equal(await reasonsFor(github({ ".cairn/risk-map.json": unexplained })), "map-invalid production-file");
+  assert.equal(await reasonsFor(github({ ".cairn/risk-map.json": mapText({ earlierNames: ["not a name"] }) })), "map-invalid production-file");
+  assert.equal(await reasonsFor(github({ ".cairn/risk-map.json": "{" })), "map-not-json production-file");
+  assert.equal(await reasonsFor(without("/git/blobs/")), "map-unreadable production-file");
+  assert.equal(await reasonsFor(without(`/git/trees/${mergeBase}`)), "unread-base unread-workflows production-file");
+  assert.equal(await reasonsFor((endpoint) => endpoint.includes(`/git/trees/${mergeBase}`)
+    ? Promise.resolve({ truncated: true, tree: [] }) : answering(endpoint)), "unread-base unread-workflows production-file");
+  assert.equal(await reasonsFor(without(`/git/trees/${headSha}`)), "unread-change no-recent-round production-file");
+  assert.equal(await reasonsFor(without("/compare/")), "unread-change");
 });
 
 void test("an unread workflow or store leaves the level undecided", async (context) => {
@@ -229,6 +230,24 @@ void test("a submodule is known by its mode in the trees", async (context) => {
   assert.ok(answer.reasons.includes("no-line-counts"), answer.reasons.join(" "));
 });
 
+void test("a submodule that is there only before or only after is known", async (context) => {
+  const store = history(context);
+  const reasons = async (before: Contents, after: string) => (await assessReview(target,
+    github({ ".cairn/risk-map.json": mapText(), ...workflow, ...before }, [file("vendor/lib")], { "vendor/lib": after }), store)).reasons;
+  assert.ok((await reasons({ "vendor/lib": { mode: "160000", text: "" } }, "100644")).includes("no-line-counts"));
+  assert.ok((await reasons({}, "160000")).includes("no-line-counts"));
+});
+
+void test("a commit that is already in the base says so", async (context) => {
+  const listed = { ...file("src/a.ts"), contents_url: `${GITHUB_API_ORIGIN}/a?ref=${headSha}` };
+  const answer = await assessReview(target, (endpoint) => Promise.resolve(
+    endpoint.includes("/compare/") ? { status: "behind", merge_base_commit: { sha: headSha } }
+      : endpoint.includes("/files") ? [listed]
+        : { head: { sha: headSha }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 },
+  ), history(context));
+  assert.deepEqual([answer.level, String(answer.causes[0])], ["could-not-decide", "Error: The commit is already in the base"]);
+});
+
 void test("a round of the change's own pull request is not a recent round", async (context) => {
   const store = history(context);
   const reasons = async (pr: number) =>
@@ -275,6 +294,16 @@ void test("Cairn's sensitive paths are at least quick at a very low score", () =
     "scripts/deploy-release.mts": "quick",
     "packages/corpus-core/src/inbox-publisher.ts": "quick",
     "scripts/lane-allowlist.json": "quick",
+    "packages/host-service/src/cliproxy-management.ts": "full",
+    "packages/connector/src/github-git-relay.ts": "full",
+    "packages/connector/src/transcript/mask.ts": "full",
+    "packages/sidecar/src/connector-uplink/registry.ts": "full",
+    "packages/sidecar/src/connector-uplink/join-server.ts": "full",
+    "packages/connector/src/windows-private-pipe.ts": "full",
+    "packages/connector/src/local-socket.ts": "full",
+    "packages/sidecar/src/linear-webhook.ts": "full",
+    "packages/connector/src/yo-adapter/request-policy.ts": "full",
+    "docs/install-with-an-agent.md": "quick",
     "packages/connector/src/bin.ts": "quick",
     "packages/connector/src/agent-readings.ts": "quick",
     "packages/connector/src/claude-session-launch.ts": "quick",
@@ -284,6 +313,29 @@ void test("Cairn's sensitive paths are at least quick at a very low score", () =
   assert.deepEqual(Object.keys(expected).filter((path) => !existsSync(join(root, path))), []);
   const actual = Object.fromEntries(Object.keys(expected).map((path) => [path, decide(path, 0.01, { map: parsed.map }).split(":")[0]]));
   assert.deepEqual(actual, expected);
+  // At a very low score every code file is quick, so these show that the map names a dangerous place.
+  for (const path of ["packages/contract/src/config-writer.ts", "install.sh", "packages/cli/src/install.ts"]) {
+    assert.match(decide(path, 0.3, { map: parsed.map }), /^full: dangerous-place/u, path);
+  }
+  assert.equal(decide("docs/wiki/install/start.md", 0.3, { map: parsed.map }), "none: harmless-text");
+});
+
+void test("only a test's own file name keeps a change without a review", () => {
+  const levels = (paths: readonly string[]) => paths.map((path) => `${path} ${decide(path, 0.01).split(":")[0]}`);
+  const helpers = ["apps/web/test/support/raw-color-scan.mts", "packages/mcp/test/support.mts", "test/fixtures/a.json", [".env", "test", "local"].join(".")];
+  const tests = ["a.test.mts", "a.spec.tsx", "test_a.py", "a_test.go"];
+  assert.deepEqual(levels(helpers), helpers.map((path) => `${path} quick`));
+  assert.deepEqual(levels(tests), tests.map((path) => `${path} none`));
+});
+
+void test("a rename out of code, a requirements list and an instruction folder are reviewed", () => {
+  const renamed = (filename: string) => [change(filename, { status: "renamed", previousFilename: "src/a.ts" })];
+  assert.equal(decide(renamed("test/a.test.ts"), 0.01), "quick: production-file very-low-score");
+  assert.equal(decide(renamed("docs/a.md"), 0.01), "quick: production-file very-low-score");
+  assert.equal(decide("docs/requirements.txt", 0.01), "quick: build-file production-file very-low-score");
+  for (const path of ["claude/skills/_shared/x.md", "claude/hooks/x.md"]) {
+    assert.equal(decide(path, 0.01), "quick: instruction-file production-file very-low-score", path);
+  }
 });
 
 // Lines, files, areas, entropy, test, doc, deleted and new-file shares, ci, prs30, hot60, level.
