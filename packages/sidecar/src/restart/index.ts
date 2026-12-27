@@ -10,7 +10,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, GeminiConversationRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
+import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, AgentSettingsReadActionPayload, AgentSettingsReadResult, AgentStartActionPayload, AgentStartActionResult, AgentSwitch, GeminiConversationRoute, PromptSubmission, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 import { parentPlacement, placementField, rolePlacement, rowIdentity, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 
 import {
@@ -29,6 +29,7 @@ import type {
 } from "../feed/index.ts";
 import type { InputOrigin } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
+import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import { differentProcess, sameProcess, type RestartPhase, type RestartAdmission, type RestartEffect, type RestartProcess } from "./holds.ts";
 
 /** The prompt a working agent gets before it is stopped. */
@@ -43,10 +44,6 @@ type ObservedRestartProcess = RestartProcess & Readonly<{
 const EXIT_COMMAND = "/exit";
 const GEMINI_GATEWAY_REFUSAL = "Gemini gateway cannot switch permissions";
 const RELAUNCH_ATTEMPTS = 3;
-const PAID_RECORD_REFUSALS = {
-  unreadable: "Paid record unreadable.",
-  unmatched: "This conversation is recorded on a paid key.",
-} as const;
 /** A relaunch is repeated only while this much of the start wait is left to resume in. */
 export const RELAUNCH_REPEAT_MIN_MS = 20_000;
 export const RESTART_OPERATOR_REQUIRED = "operator-session-required";
@@ -55,7 +52,7 @@ export type RestartCaller = AuthorityCaller & Readonly<{ operatorCurrent?: () =>
 
 /** What one machine write did: done, refused with the machine's code, or sent with no answer. */
 export type RestartStep =
-  | Readonly<{ kind: "done"; replacement?: AgentStartActionResult }>
+  | Readonly<{ kind: "done"; replacement?: AgentStartActionResult; switch?: AgentSwitch; submission?: PromptSubmission }>
   | Readonly<{ kind: "refused"; code: string }>
   | Readonly<{ kind: "unknown" }>;
 

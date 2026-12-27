@@ -459,11 +459,11 @@ void test("a gateway host records the fleet choice, writes the relay, and routes
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");
   const config = await json<CairnConfigInput>(host.configPath);
-  assert.deepEqual(config.modelRelay, { bindHost: "127.0.0.1", port: MODEL_RELAY_PORT, gatewayNodeId: "gateway-node", balancers: ["claude", "codex"] });
+  assert.deepEqual(config.modelRelay, { bindHost: "127.0.0.1", port: MODEL_RELAY_PORT, gatewayNodeId: "gateway-node", balancers: ["claude", "codex", "gemini"] });
   assert.equal(config.tunnel.relayHostname, RELAY_HOSTNAME);
   assert.deepEqual(config.connector?.modelGateway, {
     mode: "client", relayUrl: RELAY_URL, clientKeyPath: join(host.cairnState, "model-gateway", "client-key"),
-    claude: { port: 13456, caCertPath: fleetGatewayCaPath(host.cairnState) }, codex: { port: 12455 },
+    claude: { port: 13456, caCertPath: fleetGatewayCaPath(host.cairnState) }, codex: { port: 12455 }, gemini: { port: 18317 },
   });
   configSchema.parse(config);
   assert.deepEqual(host.docker.calls, [], "a host that is not the gateway machine probed Docker");
@@ -852,10 +852,13 @@ void test("a conversion interrupted after the choice was recorded but before the
   await writeFile(host.recordPath, JSON.stringify({ ...record, fleetModelGateway: "gateway" }));
   const plain = await runInstall(hostRequest(), host.context);
   assert.equal(plain.status, "refused");
-  assert.match(plain.status === "refused" ? plain.reason : "", /rerun with --model-gateway-machine, --relay-hostname and --overwrite/u);
+  assert.match(plain.status === "refused" ? plain.reason : "", /rerun `cairn install --role host` with --model-gateway-machine, --relay-hostname, --model-gateway-kinds and --overwrite/u);
   const noOverwrite = await runInstall(hostRequest(gatewayFlags), host.context);
   assert.equal(noOverwrite.status, "refused");
-  const finished = await runInstall(hostRequest({ ...gatewayFlags, overwrite: true }), host.context);
+  // A first install takes all three kinds, so a fleet that chose two has to name them again.
+  const noKinds = await runInstall(hostRequest({ ...gatewayFlags, overwrite: true }), host.context);
+  assert.match(noKinds.status === "refused" ? noKinds.reason : "written", /--model-gateway-kinds/u);
+  const finished = await runInstall(hostRequest({ ...gatewayFlags, modelGatewayKinds: ["claude", "codex"], overwrite: true }), host.context);
   assert.equal(finished.status, "written", finished.status === "refused" ? finished.reason : "");
   assert.equal((await json<CairnConfigInput>(host.configPath)).modelRelay?.gatewayNodeId, "gateway-node");
   assert.equal((await json<{ fleetModelGateway?: string }>(host.recordPath)).fleetModelGateway, "gateway");

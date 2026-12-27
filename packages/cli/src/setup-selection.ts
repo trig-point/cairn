@@ -249,7 +249,7 @@ async function askGatewaySelection(ask: (question: string, fallback: string) => 
   nodeId: string, saved?: SetupSelection, installed?: InstalledGateways): Promise<Pick<SetupSelection, "gatewayKinds" | "modelGatewayMachine">> {
   const savedGateway = saved?.modelGatewayMachine ?? installed?.machine;
   const fallback = savedGateway === undefined || savedGateway === saved?.nodeId ? nodeId : savedGateway;
-  const offered = saved?.gatewayKinds ?? installed?.kinds ?? (saved?.modelGatewayMachine === null ? [] : ["claude", "codex"]);
+  const offered = saved?.gatewayKinds ?? installed?.kinds ?? (saved?.modelGatewayMachine === null ? [] : Object.keys(GATEWAY_KINDS).filter(isGatewayKind));
   const gatewayKinds = await askGatewayKinds(ask, offered, installed === undefined);
   const modelGatewayMachine = gatewayKinds.length === 0 ? null : await ask("Gateway machine's node ID?", fallback);
   return { gatewayKinds, modelGatewayMachine };

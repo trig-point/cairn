@@ -143,6 +143,14 @@ void test("connector.corpus.write.reply carries a written settlement and an erro
   assert.deepEqual(parseSidecarFrame(serializeFrame(refused)), refused);
 });
 
+void test("a topic published live carries its warnings across in the written facts", () => {
+  const written = { ...WRITTEN, kind: "topic-proposal", stagedRelativePath: "_topics/macro.md", promotesTo: "_topics/macro.md",
+    writeResult: { topicWarning: "Left out, not found: a.md." } } as const;
+  const frame: ConnectorCorpusWriteReplyFrame = { type: "connector.corpus.write.reply", requestId: "relay-1", operationId: OPERATION_ID,
+    result: { outcome: "written", written } };
+  assert.deepEqual(parseSidecarFrame(serializeFrame(frame)), frame);
+});
+
 const READ: ConnectorCorpusReadFrame = {
   type: "connector.corpus.read",
   requestId: "read-1",

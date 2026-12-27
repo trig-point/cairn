@@ -88,3 +88,4 @@
 - 2026-12-26 | 4.62 | added | operator | Moving the gateways to another machine needs a stop that stays stopped and can be undone.
 - 2026-12-26 | 4.63 | added | split | The checks and images of a gateway move are a pull request of their own.
 - 2026-12-26 | 4.64 | added | split | The role change of the gateway move (CAI-7285) is one pull request of its own.
+- 2026-12-26 | 4.65 | added | operator | He wants Gemini treated like Claude and Codex and on by default; the setup default follows from that.
