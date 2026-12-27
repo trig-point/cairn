@@ -5,18 +5,10 @@ import {
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
+import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { createRepositoryLookUp, readRepository, refusedBy, type Fields, type LookUpOptions, type Read } from "./github-lookup.ts";
 import { createOperatorLookupHandler } from "./operator-lookup.ts";
 import { record } from "./tracked-work-github.ts";
-
-/** Every check run and commit status value GitHub has, and the rollup's own states among them. */
-export const CHECK_VERDICTS = {
-  SUCCESS: "passed",
-  FAILURE: "failed", ERROR: "failed", TIMED_OUT: "failed", CANCELLED: "failed", ACTION_REQUIRED: "failed", STARTUP_FAILURE: "failed", STALE: "failed",
-  NEUTRAL: "skipped", SKIPPED: "skipped",
-  PENDING: "running", EXPECTED: "running", QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", COMPLETED: "running",
-} as const;
-type Verdict = (typeof CHECK_VERDICTS)[keyof typeof CHECK_VERDICTS];
 
 const REVIEW_DECISIONS = new Map<unknown, GitHubPullRequest["reviewDecision"]>([
   [null, "none"], ["APPROVED", "approved"], ["CHANGES_REQUESTED", "changes-requested"], ["REVIEW_REQUIRED", "review-required"],
@@ -27,7 +19,7 @@ const QUERY = `query PullRequestLookup($owner: String!, $name: String!, $number:
   repository(owner: $owner, name: $name) {
     nameWithOwner
     pullRequest(number: $number) { number title state isDraft reviewDecision headRefOid
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } } }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } } }
   }
 }`;
 
@@ -67,31 +59,11 @@ function interpretPullRequest(entry: unknown, errors: readonly Fields[], reposit
   return parsed.success ? { kind: "read", facts: parsed.data } : fail("malformed-response");
 }
 
-const verdictOf = (state: unknown): Verdict | undefined =>
-  typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
-
-/** The head commit's rollup. Counts appear only when they add up to every check and status in it. */
+/** The head commit's checks, as long as the reply is about the pull request's own head. */
 function headChecks(pull: Fields): unknown {
   const nodes = record(pull.commits)?.nodes;
   const commit = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
-  if (commit === undefined || commit.oid !== pull.headRefOid) return { state: "unknown" };
-  if (commit.statusCheckRollup === null) return { state: "none" };
-  const rollup = record(commit.statusCheckRollup);
-  const state = verdictOf(rollup?.state);
-  if (state === undefined) return { state: "unknown" };
-  const contexts = record(rollup?.contexts);
-  const lists = [contexts?.checkRunCountsByState, contexts?.statusContextCountsByState];
-  const counts = { passed: 0, failed: 0, skipped: 0, running: 0 };
-  let total = 0;
-  for (const item of lists.flatMap((list): unknown[] => (Array.isArray(list) ? list : []))) {
-    const { state: value, count } = record(item) ?? {};
-    const verdict = verdictOf(value);
-    if (verdict === undefined) return { state: "unknown" };
-    if (typeof count !== "number") return { state };
-    counts[verdict] += count;
-    total += count;
-  }
-  return lists.every(Array.isArray) && total === contexts?.totalCount ? { state, counts } : { state };
+  return commit === undefined || commit.oid !== pull.headRefOid ? { state: "unknown" } : headChecksOf(commit.statusCheckRollup);
 }
 
 export type PullRequestRoute = Readonly<{ lookUp: LookUpPullRequest; diagnostics: (message: unknown) => void }>;

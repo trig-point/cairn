@@ -77,15 +77,20 @@ const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>,
 
 void test("the PR status query separates rollup errors and unusable heads from malformed pulls", async () => {
   const oid = "a".repeat(40);
+  // Test contract corrected because: CAI-7366 reads the checks themselves, so a rollup carries them.
+  const rollupOf = (...states: string[]) => ({ state: "FAILURE", contexts: { totalCount: states.length, nodes: states.map((state) => ({ __typename: "StatusContext", context: state, state })) } });
   const cases: readonly [unknown, string | null, unknown, unknown, unknown, string][] = [
-    [{ state: "PENDING" }, null, oid, "OPEN", false, "pending"],
-    [{ state: "EXPECTED" }, null, oid, "OPEN", false, "pending"],
-    [{ state: "FAILURE" }, null, oid, "OPEN", false, "failed"],
-    [{ state: "ERROR" }, null, oid, "OPEN", false, "failed"],
-    [{ state: "SUCCESS" }, null, oid, "OPEN", false, "passed"],
+    [rollupOf("PENDING"), null, oid, "OPEN", false, "pending"],
+    [rollupOf("EXPECTED", "SUCCESS"), null, oid, "OPEN", false, "pending"],
+    [rollupOf("FAILURE", "PENDING"), null, oid, "OPEN", false, "failed"],
+    [rollupOf("ERROR"), null, oid, "OPEN", false, "failed"],
+    [rollupOf("SUCCESS"), null, oid, "OPEN", false, "passed"],
+    [rollupOf(), null, oid, "OPEN", false, "none"],
+    [{ state: "SUCCESS", contexts: { totalCount: 101, nodes: [] } }, null, oid, "OPEN", false, "unknown"],
+    [{ state: "SUCCESS" }, null, oid, "OPEN", false, "unknown"],
     [null, null, oid, "OPEN", true, "none"],
     [null, "statusCheckRollup", oid, "OPEN", false, "unknown"],
-    [{ state: "NEW_VALUE" }, null, oid, "OPEN", false, "unknown"],
+    [rollupOf("NEW_VALUE"), null, oid, "OPEN", false, "unknown"],
     [{ state: "SUCCESS" }, null, "b".repeat(40), "OPEN", false, "unknown"],
     [null, null, null, "OPEN", false, "malformed-response"],
     [null, null, oid, "DRAFT", false, "malformed-response"],
@@ -297,6 +302,18 @@ void test("the points share of each reply's own limit bounds the sends by measur
   rolled.clock.now = Date.parse("2026-12-08T00:59:59Z");
   await rolled.read(refs);
   assert.equal(rolled.calls.length, 3);
+});
+
+void test("the board calls a pull request passed when its red check was repaired", async () => {
+  const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
+  const replaced = JSON.parse(readFileSync(new URL("./fixtures/github-checks-replaced-captured.json", import.meta.url), "utf8")) as Fields;
+  const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+    Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: replaced }] } });
+    return body;
+  })) });
+  const target = cairn(2710);
+  const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
+  assert.equal(result.outcome === "read" ? result.snapshot.checks : result.outcome, "passed");
 });
 
 void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {

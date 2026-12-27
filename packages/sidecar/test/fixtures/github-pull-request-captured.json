@@ -25,84 +25,491 @@
           "state": "SUCCESS",
           "contexts": {
            "totalCount": 27,
-           "checkRunCountsByState": [
+           "nodes": [
             {
-             "state": "ACTION_REQUIRED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "route",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "CANCELLED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "guardrails",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531810,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp9"
+               }
+              }
+             }
             },
             {
-             "state": "COMPLETED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "guardrails",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153539211,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp9"
+               }
+              }
+             }
             },
             {
-             "state": "FAILURE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "openspec-validate",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531302,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpqH"
+               }
+              }
+             }
             },
             {
-             "state": "IN_PROGRESS",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "powershell-choke-point",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531454,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpqK"
+               }
+              }
+             }
             },
             {
-             "state": "NEUTRAL",
-             "count": 1
+             "__typename": "CheckRun",
+             "name": "build-test-cli",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "PENDING",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "build-test-sidecar",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "QUEUED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "build-test-rest (test)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "SKIPPED",
-             "count": 4
+             "__typename": "CheckRun",
+             "name": "build-test-rest (typecheck)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "STALE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "web-tests (1)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "STARTUP_FAILURE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "web-tests (2)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "SUCCESS",
-             "count": 22
+             "__typename": "CheckRun",
+             "name": "storybook",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "TIMED_OUT",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "checks",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "WAITING",
-             "count": 0
-            }
-           ],
-           "statusContextCountsByState": [
-            {
-             "state": "EXPECTED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (1)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "ERROR",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (2)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "FAILURE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (3)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "PENDING",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (4)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "SUCCESS",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (5)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "windows (6)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "macos",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "coverage",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "ci-result",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "platform-result",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51153531414,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "CodeRabbit",
+             "status": "COMPLETED",
+             "conclusion": "NEUTRAL",
+             "checkSuite": {
+              "app": {
+               "slug": "coderabbitai"
+              },
+              "workflowRun": null
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "Proof",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "blacksmith-sh"
+              },
+              "workflowRun": null
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "Sourcery review",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "sourcery-ai"
+              },
+              "workflowRun": null
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "GitGuardian Security Checks",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "gitguardian"
+              },
+              "workflowRun": null
+             }
             }
            ]
           }
@@ -138,87 +545,475 @@
         "commit": {
          "oid": "00f50f2eff7bef1ba35b082492d47d8cb410d11e",
          "statusCheckRollup": {
-          "state": "PENDING",
+          "state": "SUCCESS",
           "contexts": {
-           "totalCount": 23,
-           "checkRunCountsByState": [
+           "totalCount": 26,
+           "nodes": [
             {
-             "state": "ACTION_REQUIRED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "route",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "CANCELLED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "guardrails",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060718,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp9"
+               }
+              }
+             }
             },
             {
-             "state": "COMPLETED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "guardrails",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160092899,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp9"
+               }
+              }
+             }
             },
             {
-             "state": "FAILURE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "powershell-choke-point",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160061135,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpqK"
+               }
+              }
+             }
             },
             {
-             "state": "IN_PROGRESS",
-             "count": 7
+             "__typename": "CheckRun",
+             "name": "build-test-cli",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "NEUTRAL",
-             "count": 1
+             "__typename": "CheckRun",
+             "name": "build-test-sidecar",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "PENDING",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "build-test-rest (test)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "QUEUED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "build-test-rest (typecheck)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "SKIPPED",
-             "count": 4
+             "__typename": "CheckRun",
+             "name": "web-tests (1)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "STALE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "web-tests (2)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "STARTUP_FAILURE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "storybook",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "SUCCESS",
-             "count": 11
+             "__typename": "CheckRun",
+             "name": "checks",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "TIMED_OUT",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (1)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "WAITING",
-             "count": 0
-            }
-           ],
-           "statusContextCountsByState": [
-            {
-             "state": "EXPECTED",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (2)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "ERROR",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (3)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "FAILURE",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (4)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "PENDING",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (5)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
             },
             {
-             "state": "SUCCESS",
-             "count": 0
+             "__typename": "CheckRun",
+             "name": "windows (6)",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "macos",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "coverage",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "ci-result",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "platform-result",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "github-actions"
+              },
+              "workflowRun": {
+               "databaseId": 51160060836,
+               "runAttempt": 1,
+               "event": "pull_request",
+               "workflow": {
+                "id": "W_kwDOWbKbz84bhpp7"
+               }
+              }
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "CodeRabbit",
+             "status": "COMPLETED",
+             "conclusion": "NEUTRAL",
+             "checkSuite": {
+              "app": {
+               "slug": "coderabbitai"
+              },
+              "workflowRun": null
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "Proof",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "blacksmith-sh"
+              },
+              "workflowRun": null
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "Sourcery review",
+             "status": "COMPLETED",
+             "conclusion": "SKIPPED",
+             "checkSuite": {
+              "app": {
+               "slug": "sourcery-ai"
+              },
+              "workflowRun": null
+             }
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "GitGuardian Security Checks",
+             "status": "COMPLETED",
+             "conclusion": "SUCCESS",
+             "checkSuite": {
+              "app": {
+               "slug": "gitguardian"
+              },
+              "workflowRun": null
+             }
             }
            ]
           }
