@@ -52,7 +52,7 @@ import {
   type FixtureScenario,
 } from "../../shared/fleet/fixtureSource.js";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
-import type { FleetHealthReader, OperatorAskClient, TrackedWorkReader } from "../../features/transport/index.ts";
+import type { FleetHealthReader, OperatorAskClient, TrackedWorkReader, UsageReader } from "../../features/transport/index.ts";
 import { OperatorAskProvider } from "../operator-asks.tsx";
 import { AuthProvider } from "../auth.js";
 import { AgentRestartsProvider, StuckStartsProvider } from "../../features/fleet/index.ts";
@@ -62,6 +62,7 @@ import type { StuckStartsClient } from "../../shared/fleet/stuck-starts.ts";
 export interface PageStoryOptions {
   readonly fleetSource?: FleetSource;
   readonly fleetHealth?: FleetHealthReader;
+  readonly usage?: UsageReader | undefined;
   readonly trackedWork?: TrackedWorkReader;
   readonly operatorAsks?: OperatorAskClient;
   readonly stuckStarts?: StuckStartsClient;
@@ -225,7 +226,7 @@ export function createPageStory(
                               <AgentRestartsProvider value={options.agentRestarts}>
                                 <RouterProvider
                                   router={storyRouter}
-                                  context={{ auth, fleetHealth: options.fleetHealth, trackedWork: options.trackedWork }}
+                                  context={{ auth, fleetHealth: options.fleetHealth, trackedWork: options.trackedWork, usage: options.usage }}
                                 />
                               </AgentRestartsProvider>
                               </StuckStartsProvider>

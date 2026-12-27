@@ -2,7 +2,7 @@ import { appendFile } from "node:fs/promises";
 import { win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { safeDiagnosticLine } from "./install-helper-diagnostic.mts";
-import { pointAgentsAtStandIn } from "./stand-in-model.mts";
+import { pointAgentsAtStandIn, type SaveCodexKey } from "./stand-in-model.mts";
 
 const INSTALL_CEILING_MS = 10 * 60_000;
 /** The command Claude Code's setup page recommends for Windows. It names no version, so a run meets the one a new person gets that day. */
@@ -37,7 +37,7 @@ async function installClaudeCode(home: string, pathFile: string, run: GuestComma
 }
 
 /** Gives a Windows guest the agents it chose. The stand-in comes last, because the installer may write Claude's own settings. */
-export async function prepareWindowsGuestAgents(guest: { home: string; agents: readonly string[]; pathFile: string }, run: GuestCommand, saveCodexKey: () => Promise<boolean>): Promise<void> {
+export async function prepareWindowsGuestAgents(guest: { home: string; agents: readonly string[]; pathFile: string }, run: GuestCommand, saveCodexKey: SaveCodexKey): Promise<void> {
   if (guest.agents.includes("claude")) await installClaudeCode(guest.home, guest.pathFile, run);
   await pointAgentsAtStandIn(guest.home, saveCodexKey);
 }
