@@ -122,7 +122,7 @@ void test("a build gets no proof while any run is missing, unfinished, not passe
     const job = setUp(runs, ciRuns && { ci: ciRuns });
     assert.equal(await job.prove(), undefined, name);
     assert.deepEqual(job.published(), [], name);
-    assert.match(job.lines.join("\n"), /^Nothing to prove: [^\n]+\.$/u, name);
+    assert.match(job.lines.join("\n"), /^Nothing to prove(?::|\. [0-9a-f]{9}:) [^\n]+\.$/u, name);
     await assert.rejects(job.prove(commit(2)), /^Error: Not proven: /u, name);
   }
 });
@@ -151,13 +151,21 @@ void test("a failed private read shows GitHub's status and none of its text", as
 void test("a build that does not state its number gets no proof, and the job says so", async () => {
   const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)], { commitCount: undefined });
   assert.equal(await job.prove(), undefined);
-  assert.deepEqual([job.lines, job.published()], [["Nothing to prove: the build does not say how new it is."], []]);
+  assert.deepEqual([job.lines, job.published()], [[`Nothing to prove. ${commit(2).slice(0, 9)}: the build does not say how new it is.`], []]);
 });
 
 void test("a rerun never counts, and the job says so", async () => {
   const job = setUp([privateRun(install, 71, 2, 3, { run_attempt: 2 }), privateRun(start, 81, 2, 4)]);
   assert.equal(await job.prove(), undefined);
-  assert.deepEqual(job.lines, ["Run 71 of install-runs.yml ignored: only a first attempt counts, not a rerun.", "Nothing to prove: no install run passed on both Windows and macOS."]);
+  assert.deepEqual(job.lines, ["Run 71 of install-runs.yml ignored: only a first attempt counts, not a rerun.", `Nothing to prove. ${commit(2).slice(0, 9)}: no install run of this build passed on both Windows and macOS.`]);
+});
+
+void test("each build that could not be proven is named with its own reason, newest first", async () => {
+  const ci = { id: 1001, run_attempt: 1, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: commit(1), status: "completed", conclusion: "success" };
+  const job = setUp([privateRun(install, 71, 2, 3), privateRun(start, 81, 1, 4), privateRun(start, 82, 2, 4)], { ci: [ci] });
+  assert.equal(await job.prove(), undefined);
+  assert.deepEqual(job.lines, [`Nothing to prove. ${commit(2).slice(0, 9)}: CI has not passed.`, `Nothing to prove. ${commit(1).slice(0, 9)}: no install run of this build passed on both Windows and macOS.`]);
+  await assert.rejects(job.prove(commit(1)), { message: `Not proven: ${commit(1)}: no install run of this build passed on both Windows and macOS` });
 });
 
 void test("the newest build that passed everything wins, and a person can name an older one", async () => {
