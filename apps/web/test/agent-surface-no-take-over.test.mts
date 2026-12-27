@@ -83,13 +83,17 @@ void test("lineage shows the name of the remote parent's machine", () => {
   assert.match(markup, /data-agent-lineage=""[^>]*>under parent-orch \(Parent host\)/u);
 });
 
-void test("lineage marks a director and an orchestrator with its symbol and word, a lane with neither", () => {
+void test("the agent page puts a role's symbol before the name, and a lane has none", () => {
   const props = surfaceStories.LeaseYours.args;
-  const lineage = (role: "director" | "orchestrator" | "lane") => /data-agent-lineage=""[^>]*>[\s\S]*?<\/p>/u
-    .exec(renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent: { ...props.agent, role, parentRef: undefined, parentId: null } })))![0];
-  assert.match(lineage("director"), /title="Director">[\s\S]*lucide-crown[\s\S]*<span class="sr-only">Director<\/span>/u);
-  assert.match(lineage("orchestrator"), /title="Orchestrator">[\s\S]*lucide-shield[\s\S]*<span class="sr-only">Orchestrator<\/span>/u);
-  assert.match(lineage("lane"), /title="no orchestrator">no orchestrator<\/p>/u);
+  const { parentRef: _parentRef, ...unparented } = props.agent;
+  const page = (role: "director" | "orchestrator" | "lane") =>
+    renderToStaticMarkup(createElement(surfaceModule.AgentSurface, { ...props, agent: { ...unparented, role, parentId: null } }));
+  const afterName = (word: string, icon: string) => new RegExp(`data-agent-heading=""[\\s\\S]*?</h1>[\\s\\S]*?<span class="order-first[^"]*"><span class="role-mark" title="${word}"><svg[^>]*lucide-${icon}[\\s\\S]*?<span class="sr-only">${word}</span>`, "u");
+  assert.match(page("director"), afterName("Director", "crown"));
+  assert.match(page("orchestrator"), afterName("Orchestrator", "shield"));
+  assert.doesNotMatch(page("director"), /data-agent-lineage/u);
+  assert.doesNotMatch(page("lane"), /role-mark/u);
+  assert.match(page("lane"), /data-agent-lineage=""[^>]*>no orchestrator<\/p>/u);
 });
 
 void test("the degraded feed tooltip shows the machine name", () => {

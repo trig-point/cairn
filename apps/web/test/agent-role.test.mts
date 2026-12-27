@@ -56,6 +56,34 @@ const markedRole = async (page: Page): Promise<string> => {
   return marked.replace("✓", "").trim();
 };
 
+/** Every role's word begins at the same place, whichever entry is checked; closes the menu. */
+const assertOneLabelColumn = async (page: Page): Promise<void> => {
+  await openRoles(page);
+  const starts = await Promise.all(["Director", "Orchestrator", "Lane", "Use name"].map((name) => page.getByRole("menuitem", { name, exact: true }).evaluate((item) => {
+    const range = document.createRange();
+    range.selectNodeContents([...item.childNodes].findLast((node) => node.nodeType === Node.TEXT_NODE)!);
+    return Math.round(range.getBoundingClientRect().left);
+  })));
+  assert.equal(new Set(starts).size, 1, `words begin at ${starts.join(", ")}`);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-rail-row-menu]").first().waitFor({ state: "detached" });
+};
+
+void test("the Fleet page's cards put a role's symbol before the name, and read it after", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const page = await openDashboardPage(browser, { width: 412, height: 915 });
+  try {
+    const head = page.locator("[data-dashboard-head]").first();
+    const [mark, name, dot] = await Promise.all([".role-symbol", ".fleet-dashboard__name", ".fleet-dashboard__dot"]
+      .map(async (selector) => (await head.locator(selector).first().boundingBox())!));
+    assert.ok(dot!.x + dot!.width <= mark!.x && mark!.x + mark!.width <= name!.x, "dot, symbol, name");
+    assert.ok(Math.abs((mark!.y + mark!.height / 2) - (name!.y + name!.height / 2)) < 2, "centred on the name's line");
+    assert.match(await head.textContent() ?? "", /claude-cairn-orch(?:Director|Orchestrator)/u);
+  } finally {
+    await closeDashboardPage(page);
+  }
+});
+
 void test("Set role stores the chosen role, keeps it on a refusal, and Use name clears every stored ref", async () => {
   const snapshot = storyFleet((rows) => rows.map((row) => row.name === NAME
     ? { ...row, cairnAgentId: "cairn-orch", cairnAgentIdStatus: "bound" } : row));
@@ -76,10 +104,12 @@ void test("Set role stores the chosen role, keeps it on a refusal, and Use name 
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await page.locator("[data-rail-row-menu]").first().waitFor({ state: "detached" });
+    await assertOneLabelColumn(page);
 
     await choose(page, "Director");
     assert.deepEqual(await sidecar(), { action: "set", ref: cairn, role: "director" });
     assert.equal(await markedRole(page), "Director");
+    await assertOneLabelColumn(page);
 
     await choose(page, "Orchestrator");
     await sidecar("internal");

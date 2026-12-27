@@ -87,8 +87,15 @@ export function RailRowMenu({ items, submenus = [], children }: RailRowMenuProps
         item.onSelect();
       }}
     >
-      {item.checked === true ? <span aria-hidden="true">✓ </span> : null}
-      {item.symbol === undefined ? null : <span className="rail-row-menu__symbol">{item.symbol}</span>}
+      {item.symbol === undefined
+        ? (item.checked === true ? <span aria-hidden="true">✓ </span> : null)
+        : (
+          // Both columns always stand, so every word begins at the same place.
+          <>
+            <span aria-hidden="true" className="rail-row-menu__symbol">{item.checked === true ? "✓" : null}</span>
+            <span className="rail-row-menu__symbol">{item.symbol}</span>
+          </>
+        )}
       {item.label}
     </ContextMenuItem>
   );

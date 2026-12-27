@@ -172,7 +172,7 @@ void test("a parented director leads a group without adding to lane counts", () 
     [group.orchestrator?.id, group.lanes.map(row => row.id)]), [["orch", []], ["director", ["lane"]]]);
   assert.equal(laneLineParts([director, lane])[0]?.text, "1 lane:");
   // Test contract corrected because: CAI-7182 shows a director's role as a symbol, so nothing is written for it.
-  assert.deepEqual(lineageLabel(director), { role: "director", text: "" });
+  assert.equal(lineageLabel(director), "");
 });
 
 void test("same-named parents on two machines produce independent groups", () => {
