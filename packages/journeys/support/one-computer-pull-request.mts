@@ -1,0 +1,135 @@
+import { randomInt } from "node:crypto";
+import { join } from "node:path";
+import { branchName, CHANGED_CONTENT, CHANGED_FILE, CHECKOUT, COMMIT_MESSAGE, COMMIT_STEP, PULL_REQUEST_BODY, PULL_REQUEST_STEP, PULL_REQUEST_TITLE, type Step } from "./stand-in-work.mts";
+
+/** Runs `git` or `gh` and answers its standard output, unchanged. A failed command throws. */
+export type Runner = (program: string, args: string[]) => Promise<string>;
+export type TestRepository = Readonly<{ name: string; id: number; visibility: "public" | "private" }>;
+
+export const COMMIT_AUTHOR = { name: "one-computer test", email: "one-computer@test.invalid" };
+const OUR_BRANCH = new RegExp(`^${branchName(0).slice(0, -1)}[1-9][0-9]*$`, "u");
+
+/** Which repository the run uses, named in this one place. */
+function oneComputerRepository(env: NodeJS.ProcessEnv = process.env): TestRepository {
+  const name = env.CAIRN_ONE_COMPUTER_REPOSITORY, id = Number(env.CAIRN_ONE_COMPUTER_REPOSITORY_ID);
+  if (!name || !/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/u.test(name) || !Number.isSafeInteger(id) || id <= 0) {
+    throw new Error("Set CAIRN_ONE_COMPUTER_REPOSITORY (owner/name) and CAIRN_ONE_COMPUTER_REPOSITORY_ID");
+  }
+  return { name, id, visibility: "public" };
+}
+
+type Run = Readonly<{ repository: TestRepository; run: Runner }>;
+const owner = (repository: TestRepository): string => repository.name.split("/")[0]!;
+const api = async ({ repository, run }: Run, path: string, ...args: string[]): Promise<unknown> => {
+  const answer = await run("gh", ["api", `repos/${repository.name}${path}`, ...args]);
+  return answer.trim() === "" ? undefined : JSON.parse(answer) as unknown;
+};
+
+async function requireTestRepository(context: Run): Promise<void> {
+  const { repository, run } = context;
+  const account = JSON.parse(await run("gh", ["api", "user"])) as { login?: unknown } | null;
+  if (account?.login !== owner(repository)) throw new Error("GitHub account differs from the test repository's owner");
+  const found = await api(context, "") as { id?: unknown; full_name?: unknown; private?: unknown } | undefined;
+  if (found?.id !== repository.id || found.full_name !== repository.name || found.private !== (repository.visibility === "private")) {
+    throw new Error("GitHub did not confirm the test repository");
+  }
+}
+
+async function ourBranches(context: Run): Promise<string[]> {
+  const refs = await api(context, `/git/matching-refs/heads/${branchName(0).slice(0, -1)}`) as { ref: string }[];
+  return refs.map(({ ref }) => ref.slice("refs/heads/".length)).filter(branch => OUR_BRANCH.test(branch));
+}
+
+/** Closes the branch's pull requests and deletes the branch, whichever of the two exist. */
+async function removeBranch(context: Run, branch: string): Promise<void> {
+  const open = await api(context, `/pulls?state=open&head=${owner(context.repository)}:${branch}`) as { number: number }[];
+  for (const { number } of open) await api(context, `/pulls/${number}`, "--method", "PATCH", "-f", "state=closed");
+  if ((await ourBranches(context)).includes(branch)) await api(context, `/git/refs/heads/${branch}`, "--method", "DELETE");
+}
+
+/** What a killed run left: a branch of the run's name whose newest commit the run's author made. */
+async function removeLeftovers(context: Run): Promise<void> {
+  for (const branch of await ourBranches(context)) {
+    const { commit } = await api(context, `/commits/${branch}`) as { commit?: { author?: { email?: unknown }; committer?: { email?: unknown }; message?: unknown } };
+    if (commit?.author?.email === COMMIT_AUTHOR.email && commit.committer?.email === COMMIT_AUTHOR.email && commit.message === COMMIT_MESSAGE) {
+      await removeBranch(context, branch);
+    }
+  }
+}
+
+/** The checkout the agent will work in, on its own branch, with a neutral author. Answers the commit it starts from. */
+async function prepareCheckout({ repository, run }: Run, folder: string, branch: string): Promise<string> {
+  const checkout = join(folder, CHECKOUT);
+  await run("gh", ["repo", "clone", repository.name, checkout]);
+  // Nothing of the machine's own git setup may add to the commit or to what is pushed.
+  for (const [key, value] of [["user.name", COMMIT_AUTHOR.name], ["user.email", COMMIT_AUTHOR.email], ["commit.gpgsign", "false"],
+    ["core.hooksPath", "/dev/null"], ["core.autocrlf", "false"], ["push.followTags", "false"]] as const) {
+    await run("git", ["-C", checkout, "config", key, value]);
+  }
+  await run("git", ["-C", checkout, "switch", "--create", branch]);
+  return (await run("git", ["-C", checkout, "rev-parse", "HEAD"])).trim();
+}
+
+/** Names what differs and never quotes it, because a difference can be a machine's name. */
+async function requireExpectedCommit({ run }: Run, folder: string, branch: string, base: string): Promise<string> {
+  const git = (...args: string[]) => run("git", ["-C", join(folder, CHECKOUT), ...args]);
+  const differs = (what: string): never => { throw new Error(`The commit differs from the expected one: ${what}`); };
+  if ((await git("branch", "--show-current")).trim() !== branch) differs("branch");
+  const commit = await git("cat-file", "commit", "HEAD");
+  const who = `${COMMIT_AUTHOR.name} <${COMMIT_AUTHOR.email}> [0-9]+ [+-][0-9]{4}`;
+  const shape = new RegExp(`^tree [0-9a-f]+\nparent ${base}\nauthor ${who}\ncommitter ${who}\n\n`, "u").exec(commit);
+  if (shape === null) differs("parent, author, committer or header");
+  if (commit.slice(shape![0].length) !== `${COMMIT_MESSAGE}\n`) differs("message");
+  const changes = (await git("diff-tree", "-r", "--no-renames", base, "HEAD")).trimEnd().split("\n");
+  if (changes.length !== 1 || !/^:(?:000000|100644) 100644 [0-9a-f]+ [0-9a-f]+ [AM]\t/u.test(changes[0]!) || changes[0]!.split("\t")[1] !== CHANGED_FILE) differs("files");
+  if (await git("cat-file", "blob", `HEAD:${CHANGED_FILE}`) !== CHANGED_CONTENT) differs("file content");
+  return (await git("rev-parse", "HEAD")).trim();
+}
+
+async function requireExpectedPullRequest(context: Run, branch: string, head: string): Promise<void> {
+  const listed = await api(context, `/pulls?state=all&head=${owner(context.repository)}:${branch}`) as { number: number }[];
+  if (listed.length !== 1) throw new Error(`Expected one pull request for the run's branch, found ${listed.length}`);
+  const found = await api(context, `/pulls/${listed[0]!.number}`) as Record<string, unknown> & { head?: { ref?: unknown; sha?: unknown }; base?: { repo?: { id?: unknown } } };
+  const wrong = Object.entries({
+    title: found.title === PULL_REQUEST_TITLE, text: found.body === PULL_REQUEST_BODY, branch: found.head?.ref === branch,
+    commit: found.head?.sha === head, repository: found.base?.repo?.id === context.repository.id, "commit count": found.commits === 1,
+  }).filter(([, same]) => !same).map(([name]) => name);
+  if (wrong.length > 0) throw new Error(`The pull request differs from the expected one: ${wrong.join(", ")}`);
+}
+
+/** Sends one step's prompt to the agent and answers the step's `done` or `failed` text. */
+export type Ask = (step: Step, prompt: string) => Promise<string>;
+
+/**
+ * One run's commit and pull request. The agent starts in `folder`. It is asked to push only after its commit
+ * is the expected one, and the pull request and branch are removed however the run ends. One run at a time.
+ */
+export async function runOneComputerPullRequest(options: Readonly<{
+  folder: string; repository?: TestRepository; run: Runner; startAgent: () => Promise<Ask>; number?: number;
+}>): Promise<void> {
+  const context: Run = { repository: options.repository ?? oneComputerRepository(), run: options.run };
+  const number = options.number ?? randomInt(1, 2 ** 31), branch = branchName(number);
+  await requireTestRepository(context);
+  await removeLeftovers(context);
+  const base = await prepareCheckout(context, options.folder, branch);
+  const failures: unknown[] = [];
+  try {
+    const ask = await options.startAgent();
+    const step = async (wanted: Step) => {
+      if (await ask(wanted, wanted.prompt(number)) !== wanted.done) throw new Error(wanted.failed);
+    };
+    await step(COMMIT_STEP);
+    const head = await requireExpectedCommit(context, options.folder, branch, base);
+    await step(PULL_REQUEST_STEP);
+    await requireExpectedPullRequest(context, branch, head);
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await removeBranch(context, branch);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "The run failed and its pull request could not be removed");
+}
