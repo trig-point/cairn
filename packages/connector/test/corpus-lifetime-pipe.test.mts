@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { securePrivateDirectory } from "@cairn/host-service/windows-powershell";
+import { securePrivateDirectory } from "@cairn/host-service";
 import { createPublisherSandbox, SANDBOX_PAYLOADS, shortHostname } from "../scripts/corpus-publisher-sandbox.mts";
 import { callPublisherTool } from "../src/corpus/mcp-stdio.ts";
 import { interpretPublisherReply, publisherToolCall } from "../src/corpus/publisher-reply.ts";
