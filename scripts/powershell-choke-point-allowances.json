@@ -212,6 +212,14 @@
       "arguments": "launch",
       "reason": "requirePrivateFile: a parameter reaches readWindowsKeyDescriptor"
     },
+    "packages/cli/src/corpus-in-place.ts#putCorpusInPlace": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "putCorpusInPlace: a parameter reaches recordCorpus"
+    },
     "packages/cli/src/corpus-init.ts#createCorpusWriteOperations": {
       "value": [
         ""
@@ -235,6 +243,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "runCorpusCommand: a parameter reaches createCorpusWriteOperations"
+    },
+    "packages/cli/src/corpus-init.ts#stagingFolder": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "stagingFolder: a parameter reaches securePrivateDirectory"
     },
     "packages/cli/src/corpus-pending.ts#readCorpusPending": {
       "value": [
@@ -292,6 +308,14 @@
       "arguments": "launch",
       "reason": "runRestartCorpus: a parameter reaches a PowerShell launch"
     },
+    "packages/cli/src/corpus-restore-command.ts#runCorpusRestoreCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
+    },
     "packages/cli/src/gateway-role-restart.ts#restartGatewayRoleServices": {
       "value": [
         ""
@@ -330,7 +354,15 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runHostStateCommand: a parameter reaches saveHostState"
+      "reason": "runHostStateCommand: a parameter reaches restoreHostState"
+    },
+    "packages/cli/src/host-state.ts#restoreHostState": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "restoreHostState: a parameter reaches putCommandsBack"
     },
     "packages/cli/src/host-state.ts#saveHostState": {
       "value": [
@@ -2100,6 +2132,14 @@
       "arguments": "launch",
       "reason": "prepares a file-backed PowerShell invocation and returns its owned cleanup"
     },
+    "packages/host-service/src/windows-powershell.ts#putTaskXml": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "registers and removes named scheduled tasks through a PowerShell script"
+    },
     "packages/host-service/src/windows-powershell.ts#readTaskXml": {
       "value": [
         ""
@@ -2913,6 +2953,7 @@
     "packages/host-service/src/index.ts#nativeUserPathsInvocation": "packages/host-service/src/native-file.ts#nativeUserPathsInvocation",
     "packages/host-service/src/index.ts#preparePowerShellScript": "packages/host-service/src/windows-powershell.ts#preparePowerShellScript",
     "packages/host-service/src/index.ts#protectPrivateDirectory": "packages/host-service/src/private-directory.ts#protectPrivateDirectory",
+    "packages/host-service/src/index.ts#putTaskXml": "packages/host-service/src/windows-powershell.ts#putTaskXml",
     "packages/host-service/src/index.ts#readConsoleMode": "packages/host-service/src/windows-console-mode.ts#readConsoleMode",
     "packages/host-service/src/index.ts#readNativeUserPaths": "packages/host-service/src/native-file.ts#readNativeUserPaths",
     "packages/host-service/src/index.ts#readTaskJobProcesses": "packages/host-service/src/windows-job.ts#readTaskJobProcesses",
@@ -3012,8 +3053,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 40,
-      "reason": "createCorpusWriteOperations in runCli; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpusCommand in runCli; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 42,
+      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runModelGatewayLoginCommand in runModelGatewayCli; runModelGatewayUpdateCommand in runModelGatewayCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -3022,6 +3063,10 @@
     "packages/cli/src/corpus-files.ts": {
       "count": 3,
       "reason": "moveWindowsCorpus in exclusiveCorpusMove; readWindowsKeyDescriptor in requirePrivateFile (2)"
+    },
+    "packages/cli/src/corpus-in-place.ts": {
+      "count": 10,
+      "reason": "exclusiveCorpusMove in move; move in swapIn (4); nativeDirectoryProtection in recordCorpus; recordCorpus in putCorpusInPlace (2); stagingFolder in putCorpusInPlace; swapIn in putCorpusInPlace"
     },
     "packages/cli/src/corpus-init.ts": {
       "count": 17,
@@ -3047,6 +3092,10 @@
       "count": 1,
       "reason": "readInstalledCorpus in runRestartCorpus"
     },
+    "packages/cli/src/corpus-restore-command.ts": {
+      "count": 1,
+      "reason": "putCorpusInPlace in runCorpusRestoreCommand"
+    },
     "packages/cli/src/gateway-role-files.ts": {
       "count": 2,
       "reason": "createWindowsConfigWriteOperations in applyGatewayRoleFiles; createWindowsConfigWriteOperations in undoGatewayRoleFiles"
@@ -3068,12 +3117,12 @@
       "reason": "captureLoggedToolProcess in runKeyTool"
     },
     "packages/cli/src/host-state-command.ts": {
-      "count": 5,
-      "reason": "readTaskXml in readTasks; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (2); windowsUserEnvironment in windowsSystem"
+      "count": 9,
+      "reason": "putTaskXml in putTasks; readTaskJobProcesses in running; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
     },
     "packages/cli/src/host-state.ts": {
-      "count": 1,
-      "reason": "securePrivateDirectory in saveHostState"
+      "count": 10,
+      "reason": "a PowerShell string in finish; a PowerShell string in startLines; createWindowsConfigWriteOperations in stage; finish in restore (2); putBack in restore; putCommandsBack in finish; securePrivateDirectory in saveHostState; stage in putBack; stage in putCommandsBack"
     },
     "packages/cli/src/install-host.ts": {
       "count": 113,
