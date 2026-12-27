@@ -10,11 +10,12 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
+import { recordFirstHost } from "@cairn/contract/host-record";
 
 const repository = resolve(import.meta.dirname, "../../..");
 const windows = process.platform === "win32";
@@ -31,7 +32,7 @@ const freePort = () => new Promise<number>((done) => {
 const installed = JSON.parse(await readFile(join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "cairn", "config.json"), "utf8")) as
   Readonly<{ daemon: { stateFeedUrl: string }; connector?: { daemon: object } }>;
 if (installed.connector === undefined) throw new Error("This machine's Cairn config has no connector section");
-const root = await mkdtemp(join(tmpdir(), "cairn-terminal-page-"));
+const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-terminal-page-")));
 const [port, uplinkPort, connectorPort] = [await freePort(), await freePort(), await freePort()];
 const origin = `http://127.0.0.1:${port}`;
 const passphrase = `live-${randomUUID()}`;
@@ -107,6 +108,7 @@ async function open(viewport: { width: number; height: number }) {
 
 try {
   const host = config("page-smoke-host", {});
+  await recordFirstHost("page-smoke-host", { HOME: join(root, "sidecar"), XDG_STATE_HOME: join(root, "sidecar", "state") });
   await start("sidecar", "sidecar/dist/bin.js", { ...host, sidecar: { ...host.sidecar,
     fleet: { machines: [{ nodeId: credential.nodeId, credentialPath }], statePath: join(root, "fleet.json"), uplink: { bindHost: "127.0.0.1", port: uplinkPort } } } });
   await start("connector", "connector/dist/bin.js", config(credential.nodeId, { connector: {
