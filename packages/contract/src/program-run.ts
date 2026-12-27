@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
@@ -57,6 +58,8 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
 export async function saveProgramRun(run: ProgramRun, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
   await writeConfigFileAtomically(resolveProgramRunPath(run.run, environment), `${JSON.stringify(runSchema.parse(run), null, 2)}\n`, { replaceExisting: true, flushFolder: true }, operations);
 }
+
+export const removeProgramRun = (run: string, environment: ConfigEnvironment = process.env): Promise<void> => rm(resolveProgramRunPath(run, environment), { force: true });
 
 /** Writes the journal of a new run with every step waiting. An open or unreadable run of the same kind refuses it. */
 export async function openProgramRun(request: Readonly<{ run: string; id: string; steps: readonly string[] }>, environment: ConfigEnvironment = process.env,
