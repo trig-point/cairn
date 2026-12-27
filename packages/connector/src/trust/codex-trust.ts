@@ -27,6 +27,7 @@ export type CodexTrustSeedOptions = Readonly<{
 
 const TRUSTED_AGENT_KIND = "codex";
 const TRUSTED_LEVEL = "trusted";
+export const CODEX_CONFIG_MAX_BYTES = 1024 * 1024;
 
 export async function seedCodexTrust(
   options: CodexTrustSeedOptions,
