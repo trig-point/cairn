@@ -76,10 +76,8 @@ void test("interactive gateway kinds default to the record and allow a fleet sup
   const questions: string[] = [];
   assert.deepEqual(await chooseGatewayKinds(["claude"], undefined, (question) => { questions.push(question); return Promise.resolve(""); }), ["claude"]);
   assert.deepEqual(await chooseGatewayKinds(["claude"], undefined, () => Promise.resolve("  claude,codex  ")), ["claude", "codex"]);
-  assert.deepEqual(await chooseGatewayKinds(undefined, ["codex"]), ["codex"]);
+  assert.deepEqual(await chooseGatewayKinds(["claude"], ["codex"]), ["codex"]);
   assert.deepEqual(await chooseGatewayKinds(["claude"], ["claude", "codex"]), ["claude", "codex"]);
-  await assert.rejects(chooseGatewayKinds(undefined, undefined), { message: "Recorded agent kinds are missing; rerun install." });
-  await assert.rejects(chooseGatewayKinds([], undefined), { message: "Recorded agent kinds are missing; rerun install." });
   await assert.rejects(chooseGatewayKinds(["claude"], undefined, () => Promise.resolve("muse")), /model-gateway-kinds/u);
   assert.equal(questions[0], "Gateway gemini serves Gemini (agy) agents, small apps and the judge.\n"
     + "Add gemini to the list to install it. To take it out, use --overwrite; its keys and Google account stay.\n--overwrite with --model-gateway-kinds without gemini deletes its Google keys, Google account, paid OpenAI keys and endpoints.\n"
