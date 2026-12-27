@@ -19,6 +19,7 @@ export function runDockerStream(program: string, argumentsList: readonly string[
   output.on("close", () => {
     if (child.exitCode === null) child.kill("SIGKILL");
     child.stdout!.destroy();
+    child.stderr!.destroy();
   });
   // A paused reader would otherwise keep the program's output full, and "close" would never come.
   const stop = () => output.destroy(new Error("Stopped."));

@@ -139,7 +139,7 @@ type Inspected = Readonly<{
   State: Readonly<{ Running: boolean; Restarting: boolean; Paused: boolean; Health?: Readonly<{ Status: string }> }>;
   NetworkSettings: Readonly<{ Networks: Readonly<Record<string, unknown>> | null }>;
   Config: Readonly<Record<string, unknown>> & Readonly<{ Image: string; Env: readonly string[] | null; Cmd: readonly string[] | null; Entrypoint: readonly string[] | null; Hostname: string; StopTimeout?: number }>;
-  HostConfig: Readonly<Record<string, unknown>> & Readonly<{ RestartPolicy: Readonly<{ Name: string }>; NetworkMode: string;
+  HostConfig: Readonly<Record<string, unknown>> & Readonly<{ RestartPolicy: Readonly<{ Name: string; MaximumRetryCount?: number }>; NetworkMode: string;
     PortBindings: Readonly<Record<string, readonly Readonly<{ HostIp: string; HostPort: string }>[] | null>> | null;
     LogConfig: Readonly<{ Type: string; Config: Readonly<Record<string, string>> | null }> }>;
   Mounts: readonly Readonly<{ Type: string; Name?: string; Destination: string; RW: boolean }>[];
@@ -232,7 +232,14 @@ function settingsThatStay(container: Inspected, image: InspectedImage, kind: Mod
   if (!same(host["Tmpfs"] ?? {}, plan.tmpfs === undefined ? {} : { [plan.tmpfs.path]: plan.tmpfs.options })) found.push("Tmpfs");
   found.push(...["User", "WorkingDir", "Healthcheck", "StopSignal"].filter((name) => !unset(config[name]) && !same(config[name], image.Config[name])));
   if (config.Hostname !== container.Id.slice(0, 12)) found.push("Hostname");
-  if (config.Entrypoint !== null && !same(config.Entrypoint, image.Config.Entrypoint) && config.Entrypoint.length !== 1) found.push("Entrypoint");
+  const imageEnvironment = new Set(image.Config.Env ?? []);
+  found.push(...Object.entries({
+    // One executable is all `docker create` takes, and it cannot clear the image's.
+    Entrypoint: !same(config.Entrypoint, image.Config.Entrypoint) && (config.Entrypoint?.length ?? 0) !== 1,
+    Env: (config.Env ?? []).some((entry) => !entry.includes("=") && !imageEnvironment.has(entry)),
+    IpcMode: !unset(host["IpcMode"]) && host["IpcMode"] !== "private" && host["IpcMode"] !== "shareable",
+    RestartPolicy: (host.RestartPolicy.MaximumRetryCount ?? 0) > 0,
+  }).filter(([, stays]) => stays).map(([name]) => name));
   if (!onlyVolume(mounts, plan)) found.push("Mounts");
   if (Object.keys(container.NetworkSettings.Networks ?? {}).some((network) => network !== "bridge")) found.push("Networks");
   if (!loopbackOnly(host.PortBindings, plan)) found.push("PortBindings");

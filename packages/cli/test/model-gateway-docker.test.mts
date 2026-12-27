@@ -295,13 +295,16 @@ void test("a Docker stream ends only after a clean exit", async (t) => {
 
 void test("a reader that gives up after the program ended still gets its result", { timeout: 60_000, skip: process.platform === "win32" }, async () => {
   // The program ends at once and leaves its output open, as one whose last bytes are not read yet does.
-  const stream = runDockerStream("sh", ["-c", "(while printf . 2>/dev/null; do sleep 0.02; done) & printf '%-20s' $$"], process.env);
-  await once(stream.output, "readable");
-  const pid = Number.parseInt(String(stream.output.read(20)), 10);
-  const alive = () => { try { return process.kill(pid, 0); } catch (error) { assert.equal((error as NodeJS.ErrnoException).code, "ESRCH"); return false; } };
-  while (alive()) await turn();
-  stream.output.destroy();
-  await stream.result;
+  // The heir holds stdout in one run and stderr alone in the other.
+  for (const heir of ["while printf . 2>/dev/null; do sleep 0.02; done", "exec >/dev/null; while printf . >&2; do sleep 0.02; done"]) {
+    const stream = runDockerStream("sh", ["-c", `printf '%-20s' $$; (${heir}) &`], process.env);
+    await once(stream.output, "readable");
+    const pid = Number.parseInt(String(stream.output.read(20)), 10);
+    const alive = () => { try { return process.kill(pid, 0); } catch (error) { assert.equal((error as NodeJS.ErrnoException).code, "ESRCH"); return false; } };
+    while (alive()) await turn();
+    stream.output.destroy();
+    await stream.result;
+  }
 });
 
 void test("a stop closes the output of a reader that has paused", { timeout: 60_000, skip: process.platform === "win32" }, async () => {

@@ -105,8 +105,10 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
   const before = await listed(adapter, signal);
   const loaded: string[] = [];
   let kept = false;
+  let sent: Readable | undefined;
   try {
-    const id = await importImage(adapter, await inputs.readImage(imageId, signal), signal, loaded);
+    sent = await inputs.readImage(imageId, signal);
+    const id = await importImage(adapter, sent, signal, loaded);
     progress(`Starting ${plan.name}'s image once`);
     const problem = await tryImage(inputs, container, id, refusals);
     if (problem === undefined) {
@@ -117,6 +119,8 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
     if (signal?.aborted) throw error;
     refusals.push(refusal("image-transfer", `${plan.name}'s image did not arrive: ${error instanceof Error ? error.message : String(error)}`));
   } finally {
+    // A source that nobody reads would keep the old machine sending.
+    sent?.destroy();
     // A cut load can leave the image under the ID it had on the old machine, without naming it.
     const brought = kept ? [] : [...new Set([...loaded, imageId])].filter((reference) => !before.has(reference));
     for (const reference of brought) await removeThrowaway(adapter, ["image", "rm", reference], `image ${reference}`, refusals);
@@ -137,7 +141,7 @@ async function tryImage({ adapter, signal, namePrefix = "cairn-move", clock = mo
   };
   try {
     await dockerText(adapter, ["volume", "create", "--label", CAIRN_CREATED_LABEL, name], "make a throwaway volume", signal);
-    const started = await adapter.run(["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--network", "none",
+    const started = await adapter.run(["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--network", "none", "--log-driver", "none",
       ...container.environment.entries().flatMap(([key, value]) => ["--env", `${key}=${value}`]),
       "--volume", `${name}:${plan.mountPath}`, ...(container.entrypoint === undefined ? [] : ["--entrypoint", container.entrypoint]),
       image, ...(container.command ?? [])], "capture", signal);
