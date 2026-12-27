@@ -6,7 +6,7 @@ import { writeConfigFileAtomically } from "./config-writer.ts";
 import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
 import { readHostFile, resolveHostRecordPaths } from "./host-record.ts";
 
-/** The move program keeps the plan here from its preparation on, and shows with `seenAt` that it still waits for the yes. */
+/** The move program keeps the plan here from preparation on, and uses `seenAt` to show it is still waiting for the yes. */
 export const HOST_MOVE_FILE_NAME = "host-move.json";
 /** The sidecar saves the operator's yes here, and the move program picks it up. Only that program writes the record. */
 export const HOST_MOVE_YES_FILE_NAME = "host-move-yes.json";
@@ -21,7 +21,7 @@ const hostMoveSchema = z.strictObject({
   /** The program's own last check failed after a yes. The next plan keeps it, so the screen can say why. */
   lastRefusal: z.string().min(1).optional(),
 });
-/** `digest` names the plan that was on the screen, `by` and `how` go into the record's entry. */
+/** `digest` names the plan that was on the screen; `by` and `how` go into the record's entry. */
 const moveYesSchema = z.strictObject({ version: z.literal(1), digest: digestSchema, by: z.string().min(1), how: z.enum(["button", "terminal"]), at: z.iso.datetime() });
 export type HostMove = Omit<z.infer<typeof hostMoveSchema>, "version">;
 export type MoveYes = Omit<z.infer<typeof moveYesSchema>, "version">;

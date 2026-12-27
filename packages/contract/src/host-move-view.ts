@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** The screen of one move, and what it reads and sends. Browser-safe: the plan's file is in host-move.ts. */
+/** The screen of one move: what it reads and sends. Browser-safe; the plan file is in host-move.ts. */
 export const MOVE_PATH = "/move";
 export const MOVE_VIEW_API_PATH = "/cairn/move";
 export const MOVE_YES_API_PATH = "/cairn/move/yes";
@@ -29,7 +29,7 @@ export const movePlanSchema = z.strictObject({
   /** What the move deletes before it starts. */
   leftovers: z.array(lineSchema),
   wayBack: lineSchema,
-  /** After a power cut the new machine goes on only once somebody signs in to Windows. */
+  /** After a power cut, the new machine goes on only once somebody signs in to Windows. */
   waitsForWindowsSignIn: z.boolean(),
   madeAt: z.iso.datetime(),
 }).refine(({ from, to }) => from.nodeId !== to.nodeId, "a move needs two machines");
