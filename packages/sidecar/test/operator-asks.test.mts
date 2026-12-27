@@ -321,8 +321,11 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal(set.state, "Live");
     assert.deepEqual(set.designation?.ref, directorRef);
     const [frame] = await push as [WebSocket.RawData];
+    // The offer goes only to a page that may change the list.
+    const { knownRepositories, ...shown } = set;
+    assert.ok(knownRepositories);
     assert.deepEqual(parseServerMessage(JSON.parse(decodeSocketText(frame))), {
-      type: "operator.ask.result", result: { ...set, canSet: false, candidates: [] },
+      type: "operator.ask.result", result: { ...shown, canSet: false, candidates: [] },
     });
     assert.deepEqual(await refusal(access, operation), ["validation-failed", "Director changed, reload"]);
     reopen();

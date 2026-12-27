@@ -30,6 +30,7 @@ import type { RouterHandlerContext } from "../src/router/router.ts";
 import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
+import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { HOST_START_MS } from "../src/tracked-work-status.ts";
@@ -1150,6 +1151,35 @@ void test("the page and each board turn query a role only once", async (context)
   membershipQueries.length = 0;
   await board.pass(() => null, new AbortController().signal);
   assert.deepEqual([membershipQueries, diagnostics], [[1, 1], []], "board");
+});
+
+void test("CAI-7389: the page and a board pass each read a connection's outside tickets once", async (context) => {
+  const database = new DatabaseSync(":memory:");
+  const host: { waits?: ReadyWaits } = {};
+  const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database, readyWaits: { answer: (...asked) => host.waits!.answer(...asked) } });
+  host.waits = new ReadyWaits({ store, now: () => Date.parse(at(0)) });
+  const prepare = database.prepare.bind(database);
+  let outsideReads = 0;
+  database.prepare = (sql) => {
+    if (sql.startsWith("SELECT entries FROM outside_tickets")) outsideReads++;
+    return prepare(sql);
+  };
+  const projects = ["project-1", "project-2"].map((externalId, index) => {
+    const reply = register(registration({ projectRef: { connectionId: "linear", externalId } }));
+    assert.ok(reply.type === "tracked-work.registered");
+    seed(store, [{ id: `CAI-${index + 1}`, title: "Ready", open: true, minute: 1 }], new Map(), new Map(), { projectId: externalId });
+    return reply.itemId;
+  });
+  outsideReads = 0;
+  assert.equal(code(call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: projects[0] }))), "tracked-work.page.snapshot");
+  assert.equal(outsideReads, 1, "page");
+  assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
+  const board = new BoardPasses({ store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
+    fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
+    diagnostics: (message) => diagnostics.push(message) });
+  outsideReads = 0;
+  await board.pass(() => null, new AbortController().signal);
+  assert.deepEqual([outsideReads, diagnostics], [1, []], "board");
 });
 
 void test("a damaged observation only fails a summary that asks for it", (context) => {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { AgentWinner, ServiceApplyOptions, ServiceDefinition, ServiceInspectionOptions, ServiceInspection, ServiceManager, ServiceResult, ServiceSpec } from "@cairn/host-service";
-import { enabledTaskDefinitions, LAUNCHD_SYSTEM_PATH, launchdPathStillServes, launchdPlistDifferences, launchdPriorAgents, launchdRecordedEnvironment, servicePathLead, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
+import { enabledTaskDefinitions, LAUNCHD_SYSTEM_PATH, launchdPathStillServes, launchdPlistDifferences, launchdPriorAgents, launchdRecordedEnvironment, launchdStartMissing, servicePathLead, recordedLaunchCommand, serviceName, systemdCommandWords, validAntigravityPaths, windowsTaskAssetHealthy } from "@cairn/host-service";
 import { writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS } from "@cairn/contract/config-values";
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS, MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
@@ -293,6 +293,7 @@ function recordedServiceChanges(name: string, saved: OwnershipRecord | undefined
   // launchd can keep running an executable the plist on disk no longer names, even one that matches the record.
   if (loadedProgram !== undefined && loadedProgram !== launched?.[0]) return undefined;
   if (savedServiceOwnsDefinitions(saved, live)) return [];
+  if (launchdStartMissing(name, saved.pending, live) || launchdStartMissing(name, saved.recorded, live)) return ["start program"];
   const sameInstall = RESERVED_SERVICE_NAME.test(name) && launched !== undefined
     && [saved.recorded, saved.pending].some(definitions => definitions !== null && recordedLaunchCommand(definitions, kind)?.join("\0") === launched.join("\0"));
   return sameInstall ? changedParts(saved.recorded ?? saved.pending!, live) : undefined;
@@ -380,14 +381,18 @@ function withRecordedHerdrPath(spec: ServiceSpec, record: InstallRecord): Servic
 async function keptHerdrPlan(manager: ServiceManager, spec: ServiceSpec, rendered: Extract<Awaited<ReturnType<ServiceManager["render"]>>, { status: "rendered" }>,
   inspection: ServiceInspection, changes: ServicePlan["changed"], record: InstallRecord, restartHerdr: boolean): Promise<Omit<ServicePlan, "adopted"> | undefined> {
   // An empty change list means the live definition is owned and is what the record holds.
-  if (spec.target.kind !== "launchd" || !isHerdrService(spec.target.label) || inspection.status !== "present" || changes?.length !== 0) return undefined;
+  if (spec.target.kind !== "launchd" || !isHerdrService(spec.target.label) || inspection.status !== "present") return undefined;
   const name = serviceName(spec.target);
-  const saved = record.services[name]!;
-  const definitions = saved.recorded;
+  const saved = record.services[name];
+  const definitions = saved?.recorded ?? null;
+  const missing = launchdStartMissing(name, definitions, inspection.definitions);
+  if (saved === undefined || (!missing && changes?.length !== 0)) return undefined;
   if (definitions?.length !== 1 || saved.appliedDigest === null || record.pendingRestarts.includes(name)
-    || !sameDefinitions(definitions, inspection.definitions)) return undefined;
+    || (!missing && !sameDefinitions(definitions, inspection.definitions))) return undefined;
   const environment = launchdRecordedEnvironment(definitions[0]!.text);
   if (environment === undefined) return undefined;
+  // A start puts the folder back and leaves a running Herdr, with its terminals, alone.
+  if (missing) return restartHerdr || (!inspection.running && environment.antigravityPaths !== undefined) ? undefined : { spec, definitions, digest: saved.appliedDigest, operation: "start" };
   const added = !sameDefinitions(definitions, rendered.definitions);
   if (added && (restartHerdr || !await onlyAdds(manager, spec, environment, rendered, definitions[0]!.text, record))) return undefined;
   const paths = environment.antigravityPaths;
@@ -628,7 +633,7 @@ export async function applyServicePlan(manager: ServiceManager, plan: ServicePla
   const expected = appliedOutcome(operation);
   await saveStartedRelease(saved, releaseStartedBy(result, expected, plan), record, path, operations);
   installPhase(progress, `inspecting ${shortName}`, result.outcome === expected ? "0" : "failed");
-  const inspection = await inspectAfterOperation(manager, plan);
+  const inspection = await (result.outcome === expected ? inspectApplied(manager, plan, progress) : inspectAfterOperation(manager, plan));
   if (result.outcome !== expected) {
     // A failed restoration can leave either definition loaded or on disk; inspect decides recovery.
     reconcileInspection(saved, inspection);
@@ -636,11 +641,7 @@ export async function applyServicePlan(manager: ServiceManager, plan: ServicePla
     throw unconfirmedServiceApplication(plan, operation, inspection, result);
   }
   warnGracefulStop(name, result);
-  if (inspection.status !== "present" || !loadedAsPlanned(inspection, plan)) {
-    if (isPosixReplacement(plan)) throw posixReplacementFailure(plan, inspection, "readiness", "lost", "not attempted");
-    if (plan.antigravity !== undefined) throw pairedApplicationFailure(plan, inspection, "rendered PATH unconfirmed");
-    throw serviceFailure(plan.spec.target, operation, inspection);
-  }
+  if (inspection.status !== "present" || !loadedAsPlanned(inspection, plan)) throw unconfirmedReadback(plan, operation, inspection);
   requirePairedReadiness(plan, inspection);
   if (confirmApplication !== undefined) installPhase(progress, `confirming ${shortName}`);
   if (confirmApplication !== undefined && !(await confirmApplication())) throw new HostServiceFailure(name, operation, inspectionName(inspection), "release application did not confirm a new owned running process");
@@ -672,7 +673,7 @@ async function startServicePlan(manager: ServiceManager, plan: ServicePlan, reco
   try { result = await manager.start(plan.spec.target, plan.definitions); }
   catch { throw serviceFailure(plan.spec.target, "start", await inspectAfterOperation(manager, plan), "supervisor operation threw; details redacted"); }
   installPhase(progress, `inspecting ${shortName}`, result.outcome === "started" ? "0" : "failed");
-  const inspection = await inspectAfterOperation(manager, plan);
+  const inspection = await (result.outcome === "started" ? inspectApplied(manager, plan, progress) : inspectAfterOperation(manager, plan));
   if (result.outcome !== "started") {
     const detail = result.outcome === "failed" ? ` at ${result.step}` : result.outcome === "refused" ? ` (${result.reason})` : "";
     throw serviceFailure(plan.spec.target, "start", inspection, `supervisor outcome ${result.outcome}${detail}`);
@@ -712,6 +713,13 @@ function settleServiceApplication(saved: RecordedService, plan: ServicePlan, ins
   else saved.antigravityInvocation = inspection.antigravityInvocation;
 }
 
+function unconfirmedReadback(plan: ServicePlan, operation: AppliedOperation, inspection: ServiceInspection): Error {
+  if (isPosixReplacement(plan)) return posixReplacementFailure(plan, inspection, "readiness", "lost", "not attempted",
+    inspection.status === "unreadable" ? "could not read the service after the change" : "");
+  if (plan.antigravity !== undefined) return pairedApplicationFailure(plan, inspection, "rendered PATH unconfirmed");
+  return serviceFailure(plan.spec.target, operation, inspection);
+}
+
 function unconfirmedServiceApplication(plan: ServicePlan, operation: AppliedOperation, inspection: ServiceInspection, result?: ServiceResult): Error {
   const target = plan.spec.target;
   if (isPosixReplacement(plan)) return unconfirmedPosixReplacement(plan, inspection, result);
@@ -734,7 +742,7 @@ function unconfirmedPosixReplacement(plan: ServicePlan, inspection: ServiceInspe
   const previousJob = result.previousJob ?? "untouched";
   const recovery = result.recovery ?? (previousJob === "lost" ? "failed" : previousJob === "restored" ? "restored" : "not attempted");
   const refusal = result.step === "rollback" && (result.message === ROLLBACK_INPUTS_UNVERIFIED || result.message === ROLLBACK_TARGET_INCOMPATIBLE)
-    ? result.message : "";
+    ? result.message : result.previousRelease;
   return posixReplacementFailure(plan, inspection, result.step, previousJob, recovery, refusal);
 }
 
@@ -812,6 +820,20 @@ async function inspectAfterOperation(manager: ServiceManager, plan: ServicePlan)
     const message = preserveReason && error instanceof Error ? error.message : "inspection failed";
     return { status: "unreadable", name: serviceName(plan.spec.target), message };
   }
+}
+
+/** One unreadable launchctl answer says nothing about a change that worked, so it is read again until the readiness limit. */
+async function inspectApplied(manager: ServiceManager, plan: ServicePlan, progress: ServiceProgress): Promise<ServiceInspection> {
+  const first = await inspectAfterOperation(manager, plan);
+  const settled = (reading: ServiceInspection) => reading.status !== "unreadable" || reading.definitionMismatch !== undefined;
+  if (plan.spec.target.kind !== "launchd" || settled(first)) return first;
+  const clock = progress.clock ?? admissionClock;
+  let latest = first;
+  await installWait({ ...progress, elapsed: true }, "reading the service again", clock, () => pollServiceStartup(clock, progress.installRole ?? "member", async () => {
+    latest = await inspectAfterOperation(manager, plan);
+    return latest;
+  }, settled), ({ ready }) => ready);
+  return latest;
 }
 
 function inspectionName(inspection: ServiceInspection): InspectionStatus {
