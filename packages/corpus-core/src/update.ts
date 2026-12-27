@@ -44,7 +44,7 @@ import {assertWriteAuthorized} from "./corpus-write-guard.ts";
 import {WriteError} from "./errors.ts";
 import {logbookDispositionErrors} from "./logbook-dispositions.ts";
 import {detectWipe} from "./inbox/inbox-actions.ts";
-import type {DirectPublishAdmission} from "./publish-policy.ts";
+import {approvalWaitLine, type DirectPublishAdmission} from "./publish-policy.ts";
 import {stampProvenance, type Provenance} from "./frontmatter.ts";
 import {findCaseAlias} from "./case-alias.ts";
 import {assertHandoffFloor, assertHandoffIsChainHead, stampLiveHandoff, withHandoffChainLock} from "./handoff.ts";
@@ -630,6 +630,7 @@ async function reviewedUpdate(req: UpdateRequest, now: Date): Promise<UpdateResu
 	const topicWarning = await topicWarningForStage(
 		req.aidbRoot === undefined ? {stage: result} : {stage: result, aidbRoot: req.aidbRoot},
 	);
-	if (topicWarning === null) return result;
-	return {...result, topicWarning: [result.topicWarning, topicWarning].filter(Boolean).join("\n")};
+	const approvalLine = req.approvalReason === undefined ? null : approvalWaitLine(req.approvalReason);
+	const warnings = [approvalLine, result.topicWarning, topicWarning].filter(Boolean).join("\n");
+	return warnings === "" ? result : {...result, topicWarning: warnings};
 }

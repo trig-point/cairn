@@ -1427,7 +1427,8 @@ const CORPUS_APPROVAL_OUTCOMES = ["invalid-policy", "unsupported", "wrong-root",
 export type CorpusApprovalResult =
   /** `unproved` says why the stored setting could not be trusted, so documents still wait. */
   | Readonly<{ outcome: "state"; approvalRequired: boolean; rootId: string; unproved?: string }>
-  | Readonly<{ outcome: (typeof CORPUS_APPROVAL_OUTCOMES)[number]; reason?: string }>;
+  | Readonly<{ outcome: "refused"; reason?: string }>
+  | Readonly<{ outcome: Exclude<(typeof CORPUS_APPROVAL_OUTCOMES)[number], "refused"> }>;
 
 type UplinkActionRequest =
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
@@ -3870,8 +3871,9 @@ export function parseCorpusApprovalResult(value: unknown): CorpusApprovalResult 
     return { outcome: "state", approvalRequired: requiredBoolean(result, "approvalRequired"), rootId: requiredString(result, "rootId"),
       ...(result.unproved === undefined ? {} : { unproved: requiredString(result, "unproved") }) };
   }
-  return { outcome: requiredMember(result, "outcome", CORPUS_APPROVAL_OUTCOMES, "Corpus approval result"),
-    ...(result.reason === undefined ? {} : { reason: requiredString(result, "reason") }) };
+  const outcome = requiredMember(result, "outcome", CORPUS_APPROVAL_OUTCOMES, "Corpus approval result");
+  if (outcome !== "refused") return { outcome };
+  return { outcome, ...(result.reason === undefined ? {} : { reason: requiredString(result, "reason") }) };
 }
 
 function parseActionRequest(record: Record<string, unknown>): ConnectorActionRequestFrame {

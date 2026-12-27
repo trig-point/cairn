@@ -1777,7 +1777,7 @@ void test("publish approval keeps why a setting could not be proved, and why a s
   answer({ outcome: "state", rootId, approvalRequired: false, unproved: "rights unproven" });
   assert.deepEqual(publishApproval.read(), { kind: "ready", rootId, approvalRequired: false, unproved: "rights unproven" });
   publishApproval.save(true);
-  assert.deepEqual(publishApproval.read(), { kind: "saving", rootId, approvalRequired: false });
+  assert.deepEqual(publishApproval.read(), { kind: "saving", rootId, approvalRequired: false, unproved: "rights unproven" });
   answer({ outcome: "refused", reason: "The policy directory is unsafe" });
   assert.deepEqual(publishApproval.read(), { kind: "failed", approvalRequired: true, reason: "The policy directory is unsafe" });
 });
@@ -1803,6 +1803,22 @@ void test("the empty inbox says where agent documents go only when the setting i
   assert.equal(emptyInboxText({ ...ready, approvalRequired: false }), "Nothing waits. Agent documents are published at once.");
   assert.equal(emptyInboxText({ ...ready, approvalRequired: false, unproved: "x" }), "Nothing waits. Agent documents land here for your approval.");
   assert.equal(emptyInboxText({ kind: "loading", approvalRequired: true }), "Nothing waits.");
+});
+
+void test("publish approval keeps why documents still wait while a save runs", (context) => {
+  const { harness, publishApproval, offer, requests } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  const { requestId, nodeId, controlEpoch } = requests()[0]!;
+  harness.bridge.callbacks.onMessage({ data: JSON.stringify({ type: "corpus.approval.result", requestId, nodeId, controlEpoch,
+    result: { outcome: "state", rootId: "a".repeat(64), approvalRequired: false, unproved: "rights unproven" } }) } as MessageEvent);
+
+  publishApproval.save(true);
+
+  const saving = publishApproval.read();
+  assert.equal(saving.kind, "saving");
+  assert.equal(emptyInboxText(saving), "Nothing waits. Agent documents land here for your approval.");
 });
 
 void test("publish approval waits for current state and disables across both disconnects", (context) => {

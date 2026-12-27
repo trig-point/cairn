@@ -286,9 +286,14 @@ describe("write tools and the host's forwarder", () => {
 	});
 
 	it.each([
-		["aidb_write", {relative_path: "waits.md", content: "# Waits\n"}],
-		["aidb_propose_topic", {slug: "waits", title: "Waits"}],
-	])("%s says in its staged answer why approval was not off", async (name, args) => {
+		["aidb_write", {relative_path: "waits.md", content: "# Waits\n"}, "Staged "],
+		["aidb_propose_topic", {slug: "waits", title: "Waits"}, "Staged "],
+		["aidb_update", {relative_path: "live.md", mode: "replace", content: "# Live\n\nsecond\n"}, "Staged update "],
+		["aidb_update", {relative_path: "_inbox/queued.md", mode: "replace", content: "# Queued\n\nsecond\n"}, "Edited staged doc "],
+	])("%s says in its staged answer why approval was not off", async (name, args, staged) => {
+		writeFileSync(join(aidbRoot, "live.md"), "# Live\n\nfirst\n");
+		mkdirSync(join(aidbRoot, "_inbox"), {recursive: true});
+		writeFileSync(join(aidbRoot, "_inbox", "queued.md"), "# Queued\n\nfirst\n");
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
 		await authorizeRoot(aidbRoot);
 		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
@@ -304,7 +309,7 @@ describe("write tools and the host's forwarder", () => {
 		const result = await host.callTool({name, arguments: args});
 
 		expect(getResponseText(result)).toContain("could not confirm that approval is off: rights unproven");
-		expect(getResponseText(result)).toContain("Staged ");
+		expect(getResponseText(result)).toContain(staged);
 		await host.close();
 	});
 

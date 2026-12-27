@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { linkSync, lstatSync, statSync, unlinkSync } from "node:fs";
+import { linkSync, lstatSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseCorpusApprovalResult, type CorpusApprovalReadPayload, type CorpusApprovalResult, type CorpusApprovalSavePayload,
@@ -306,17 +306,25 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
   async #commitWindows(binding: ApprovalBinding, destination: string, before: Replaceable, approvalRequired: boolean,
     check: () => void, operations: WindowsPrivateWriteOperations): Promise<CorpusApprovalResult> {
     const contents = JSON.stringify({ version: 1, authoringRoot: binding.root, approvalRequired });
+    let current = before;
     const assertCurrent = () => {
-      assertPolicyTarget(binding, before, destination);
+      assertPolicyTarget(binding, current, destination);
       check();
     };
     try {
       // Read before comparing the target, so a later change to the file fails the writer's baseline.
       const snapshot = before.kind === "missing" ? undefined
-        : await operations.readSnapshot?.(destination, (bytes) => bytes.toString("utf8"));
+        : await operations.readSnapshot?.(destination, (bytes) => bytes.toString("utf8")).catch((error: unknown) => {
+          if (!approvalRequired) throw error;
+          // The writer will not touch a file others can change. Removing it is safe: no policy means "approval required".
+          assertCurrent();
+          rmSync(destination);
+          current = { kind: "missing" };
+          return undefined;
+        });
       assertCurrent();
       await writeConfigFileAtomically(destination, contents,
-        { replaceExisting: before.kind !== "missing", baseline: snapshot?.baseline ?? null }, {
+        { replaceExisting: current.kind !== "missing", baseline: snapshot?.baseline ?? null }, {
           ...operations,
           commitWithoutReplacing(temporary, target, baseline) {
             assertCurrent();

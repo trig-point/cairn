@@ -90,7 +90,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     save(approvalRequired) {
       if (reading.kind !== "ready" || approvalRequired === reading.approvalRequired) return;
       const { rootId } = reading;
-      issue({ op: "save", rootId, approvalRequired, saveId: globalThis.crypto.randomUUID() }, { kind: "saving", rootId, approvalRequired: reading.approvalRequired });
+      issue({ op: "save", rootId, approvalRequired, saveId: globalThis.crypto.randomUUID() }, { ...reading, kind: "saving" });
     },
     refresh,
   };
