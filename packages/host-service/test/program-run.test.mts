@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { RetryClock } from "@cairn/contract/connect-retry";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { openProgramRun, readProgramRun, resolveProgramRunPath, type ProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, programRunSeenAt, readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramStep } from "../src/program-run.ts";
 
 const RUN = "role-move";
+/** Gives no second sign of life, and holds no timer for a program that a test cuts. */
+const quietClock: RetryClock = { now: () => 0, wait: (_, signal) => new Promise((resolve) => { if (signal.aborted) resolve(); else signal.addEventListener("abort", () => { resolve(); }, { once: true }); }) };
 /** A cut that no run reaches. */
 const NEVER = -1;
 const STEPS = ["let-old-start", "open", "stop-old", "copy", "started", "start-new"] as const;
@@ -94,7 +97,7 @@ const journal = async (environment: { HOME: string }): Promise<ProgramRun> => {
 /** Starts the program again after a cut or an "again", as its service does. */
 async function toTheEnd(fleet: Fleet, environment: { HOME: string }): Promise<string> {
   for (let start = 0; start < 5; start += 1) {
-    const program = continueProgramRun({ run: RUN, steps: fleet.steps(), environment, operations: fleet.operations() });
+    const program = continueProgramRun({ run: RUN, steps: fleet.steps(), environment, operations: fleet.operations(), clock: quietClock });
     const result = await Promise.race([program, fleet.reached.then(() => "cut")]);
     if (result === "cut") fleet.reached = new Promise(() => undefined);
     if (result === "completed" || result === "went-back") return result;
@@ -187,6 +190,37 @@ void test("before the point of no return, a step without effect or a failed ques
     assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "went-back");
     assert.deepEqual({ called, reason: (await journal(environment)).reason }, { called: { run: runs, undo: 1 }, reason });
   }
+});
+
+void test("a program shows that it is alive at its start and every 10 seconds, in a step and on the way back, and stops with its work", async (context) => {
+  const environment = await home(context);
+  const opened = await openProgramRun({ run: RUN, id: "host-2", steps: ["copy"] }, environment);
+  // Already begun, so the start itself writes no journal and only the sign can renew the time stamp.
+  await saveProgramRun({ ...opened, steps: [{ ...opened.steps[0]!, state: "begun", at: opened.startedAt }] }, environment);
+  const path = resolveProgramRunPath(RUN, environment);
+  const old = new Date("2020-01-01T00:00:00.000Z");
+  const waits: Array<Readonly<{ milliseconds: number; signal: AbortSignal; end: () => void }>> = [];
+  let waited: () => void = () => undefined;
+  const clock: RetryClock = { now: () => 0, wait: (milliseconds, signal) => new Promise((resolve) => {
+    waits.push({ milliseconds, signal, end: resolve });
+    signal.addEventListener("abort", () => { resolve(); }, { once: true });
+    waited();
+  }) };
+  const nextWait = async (count: number) => { while (waits.length < count) await new Promise<void>((resolve) => { waited = resolve; }); };
+  const signs: boolean[] = [];
+  /** The work goes on only after the program's next sign, which must have renewed an old time stamp. */
+  const work = async () => {
+    const count = waits.length;
+    await utimes(path, old, old);
+    waits.at(-1)!.end();
+    await nextWait(count + 1);
+    signs.push(await programRunSeenAt(RUN, environment) !== old.getTime());
+  };
+  await utimes(path, old, old);
+  const steps: ProgramStep[] = [{ name: "copy", isDone: async () => { await nextWait(1); signs.push(await programRunSeenAt(RUN, environment) !== old.getTime()); return false; }, run: async () => { await work(); throw new Error("disk full"); }, undo: work }];
+  assert.equal(await continueProgramRun({ run: RUN, steps, environment, clock }), "went-back");
+  assert.deepEqual(signs, [true, true, true]);
+  assert.ok(waits.every(({ milliseconds, signal }) => milliseconds === PROGRAM_RUN_SEEN_EVERY_MILLISECONDS && signal.aborted));
 });
 
 void test("no step runs on a journal that a power cut could take away, not even at the next start", async (context) => {

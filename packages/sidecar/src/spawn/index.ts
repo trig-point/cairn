@@ -138,6 +138,8 @@ export type StartAgentOptions = Readonly<{
 
 export type SpawnRequester = Readonly<{
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
+  /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
+  orchestrator?: true;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
   codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
@@ -1745,7 +1747,7 @@ export class SpawnHandler {
       ...(message.effort === undefined ? {} : { effort: message.effort }),
       permissionMode: message.permissionMode ?? "default",
       ...(parentResolution.kind === "grouped" ? { parentName: parentResolution.parentName, parentNode: parentResolution.parentNode } : {}),
-      ...this.startPlacement(message, parentResolution),
+      ...this.startPlacement(message, parentResolution, requester),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
       ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
@@ -2261,12 +2263,13 @@ export class SpawnHandler {
   }
 
   /** A resume's Cairn ID is unknown here, so its role lookup can only check the session ref. */
-  private startPlacement(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>):
-    Pick<StartAgentOptions, "agentRole" | "parentAgentId"> {
+  private startPlacement(message: AgentSpawnMessage, parent: Exclude<SpawnParentResolution, { kind: "refused" }>,
+    { orchestrator }: SpawnRequester): Pick<StartAgentOptions, "agentRole" | "parentAgentId"> {
     const resumed = message.resumeSessionId;
     const stored = resumed === undefined ? undefined : this.#storedRoleFor?.(message.nodeId, message.kind, resumed, {});
     return {
-      ...placementField("agentRole", rolePlacement({ newConversation: resumed === undefined, self: {}, stored })),
+      ...(orchestrator === true ? { agentRole: "orchestrator" as const }
+        : placementField("agentRole", rolePlacement({ newConversation: resumed === undefined, self: {}, stored }))),
       ...placementField("parentAgentId", parentPlacement({ source: "spawn", leader: parent.kind === "standalone" ? "standalone" : parent.parentIdentity ?? {} })),
     };
   }

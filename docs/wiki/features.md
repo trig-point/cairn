@@ -128,6 +128,22 @@ and reports **Not delivered**.
   in the same repository as a directed orchestrator's project. With no directed crew, the director
   gets neither. See [Fleet grouping](fleet-grouping.md).
 
+### The director gives an agent the role Orchestrator
+
+The director can make an agent an orchestrator without you, so a new crew's orchestrator reaches the
+director inbox at once. It can give only **Orchestrator**, never to itself.
+
+- On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
+  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
+  still succeeds and says `started, role not set`.
+- On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
+  it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
+  command to run instead. The agent's rights change at once, and its MCP tools only after a new start.
+
+Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
+**Use name** removes your choice, so the director may set the role again. A role the director set says
+so under the agent's row and in **Set role**, with the time, and you change it there.
+
 ### Running an ask's command
 
 An ask can carry one command. Its page shows a card with the **Machine**, the **Folder**, the whole
