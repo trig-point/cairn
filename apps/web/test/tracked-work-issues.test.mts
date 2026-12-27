@@ -562,7 +562,34 @@ void test("CAI-7359: a folded initiative stays folded after a reload, and its he
     await again.locator("[data-project=launch-core]").click();
     await again.locator(".tracked-work-initiative").waitFor({ state: "detached" });
     assert.deepEqual([...new URLSearchParams(await urlSearch(again))], [["project", "launch-core"]]);
+    await again.locator("[data-initiative-head=launch]").click();
+    await again.locator(".tracked-work-initiative").waitFor();
+    await again.evaluate(() => { window.dashboardHistory!.back(); });
+    await again.locator(".tracked-work-initiative").waitFor({ state: "detached" });
+    assert.deepEqual([...new URLSearchParams(await urlSearch(again))], [["project", "launch-core"]]);
+    // Folded over the project the address names, the head carries the selection's mark.
+    await again.getByRole("button", { name: "collapse Launch 1.0" }).click();
+    assert.equal(await again.locator("[data-initiative-head=launch]").getAttribute("aria-current"), null);
+    await again.evaluate(() => { window.heldReads = []; window.dashboardHistory!.push("/tracked-work?project=launch-web"); });
+    await again.locator("[data-initiative-head=launch][aria-current=true]").waitFor();
     await closeDashboardPage(again);
+  });
+});
+
+void test("CAI-7359: a selected initiative says once that a read is running, and then that it failed", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, wide, { trackedWork: true, route: "/tracked-work?project=tracker" });
+    await page.getByRole("textbox", { name: "Linear project or initiative URL" }).fill(`${LINEAR_WEB_ORIGIN}/cairn/initiative/launch-a1b2c3d4e5f6`);
+    await page.getByRole("button", { name: "Track", exact: true }).click();
+    await page.locator("[data-initiative-head=launch]").waitFor();
+    const said = () => page.evaluate(() => [...document.querySelectorAll("p.tracked-work__empty[role=status]")].map((line) => line.textContent));
+    await page.evaluate(() => { window.heldReads = []; });
+    await page.locator("[data-initiative-head=launch]").click();
+    await page.waitForFunction(() => window.heldReads!.length > 0);
+    assert.deepEqual(await said(), ["Loading tracked work"]);
+    await settle(page, null, "fail");
+    assert.deepEqual(await said(), ["Could not read tracked work"]);
+    await closeDashboardPage(page);
   });
 });
 

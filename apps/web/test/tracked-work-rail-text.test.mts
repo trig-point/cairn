@@ -201,7 +201,9 @@ void test("CAI-7359: an initiative's state is its projects' most urgent one, by 
   const rows: readonly [readonly Status[], string, string | null][] = [
     [[blocked, missing, running()], "Missing", null],
     [[running(2), blocked], "Blocked", null],
-    [[unread, running(1)], "In progress", "1 not read yet"],
+    [[unread, running(1)], "Needs you", "1 not read yet"],
+    [[{ word: "not-started", needYou: 1 }, running()], "Needs you", null],
+    [[unread, { word: "not-started", needYou: 1 }], "Needs you", "1 not read yet"],
     [[running(), unread, finished], "Not read yet", null],
     [[unstarted, running()], "In progress", null],
     [[finished, finished, unstarted], "In progress", null],
@@ -236,7 +238,7 @@ void test("CAI-7359: an initiative over two tiers stands once, in its first proj
 void test("CAI-7359: an initiative with no projects or no name yet has its head after the tiers, with nothing to fold", () => {
   const sample = trackedWorkSamplePage();
   const markup = rail({ ...sample, initiatives: [{ id: "empty", name: "Empty one" }, { id: "new", name: null }] });
-  assert.match(markup, /data-initiative="empty".*?Empty one.*?No projects yet.*?data-initiative="new".*?Not read yet/u);
+  assert.match(markup, /data-initiative="empty".*?Empty one.*?No projects on the board.*?data-initiative="new".*?Not read yet/u);
   assert.ok(markup.indexOf('data-initiative="empty"') > markup.lastIndexOf("data-project="));
   assert.doesNotMatch(markup, /aria-label="(?:collapse|expand) (?:Empty one|Initiative)"/u);
 });
@@ -251,7 +253,7 @@ void test("CAI-7359: the summary counts done projects and lists what is waiting,
     orchestrator: index === 3 ? null : { agentId: "boss", name: "boss", node: "node" },
     namedOrchestrator: entry.namedOrchestrator,
   }));
-  assert.equal(summary(page, "web"), "|Web V1|1 of 4 projects done · 1 not read yet|Needs attention|Project 1| CAI-2 waits for CAI-1|Ready with no lane|Project 1| 3 tickets|Project 2| not known|No orchestrator|Project 3|");
+  assert.equal(summary(page, "web"), "|Web V1|4 projects on the board · 1 done · 1 not read yet|Needs attention|Project 1| CAI-2 waits for CAI-1|Ready with no lane|Project 1| 3 tickets|Project 2| not known|No orchestrator|Project 3|");
 });
 
 void test("CAI-7359: the summary of an initiative that is not tracked says so", () => {
@@ -299,4 +301,12 @@ void test("CAI-7359: an initiative is removed from its summary, one without proj
 
 void test("CAI-7359: a done or abandoned project is not listed as ready with no lane", () => {
   assert.doesNotMatch(summary(initiativePage([finished, abandoned]), "web"), /Ready with no lane/u);
+});
+
+void test("CAI-7359: the summary says once that lanes are not set up, and names a machine that is not connected as the rail does", () => {
+  const page = initiativePage([running()], () => ({ readyWaits: { waiting: 1, cannotTell: 0, judged: "yes", longestSince: "2026-12-01T00:00:00.000Z", notConnected: ["m1"] } }));
+  assert.match(summary(page, "web"), /Ready with no lane\|Project 0\| 1 ticket · [^|]*m1/u);
+  const unset = summary({ ...page, notSetUp: ["lanes"] }, "web");
+  assert.match(unset, /\|Lanes not set up\|/u);
+  assert.doesNotMatch(unset, /Ready with no lane/u);
 });

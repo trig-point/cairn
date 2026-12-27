@@ -53,9 +53,9 @@ export function InitiativeSummary({ page, initiativeId, onSelect, onRemove }: In
       <h2 className="tracked-work-initiative__name">{initiativeName(initiative)}</h2>
       {projects.length === 0 ? <p className="tracked-work__empty">{reading.line}</p> : (
         <>
-          <p>{done} of {projects.length} projects done{unread === 0 ? "" : ` · ${unread} not read yet`}</p>
+          <p>{projects.length} {projects.length === 1 ? "project" : "projects"} on the board · {done} done{unread === 0 ? "" : ` · ${unread} not read yet`}</p>
           <ProjectLines title="Needs attention" lines={attention} onSelect={onSelect} />
-          <ProjectLines title="Ready with no lane" lines={waiting} onSelect={onSelect} />
+          {lanesSetUp ? <ProjectLines title="Ready with no lane" lines={waiting} onSelect={onSelect} /> : <p>Lanes not set up</p>}
           <ProjectLines title="No orchestrator" lines={unled} onSelect={onSelect} />
         </>
       )}

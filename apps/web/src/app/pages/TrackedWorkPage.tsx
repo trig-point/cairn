@@ -146,6 +146,8 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
       {onRegister === undefined ? null : <TrackProjectForm onRegister={onRegister} />}
     </>
   );
+  // A summary has no line of its own for a read, so a running or failed one is said above it.
+  const readLine = initiativeId === undefined ? (answers ? statusLine : null) : statusLine ?? (answers && !selecting ? null : <p role="status" className="tracked-work__empty">{LOADING}</p>);
   const view = initiativeId === undefined
     ? selectedProjectView({ page, summary, entry, answers, statusLine, detail, tooLarge, orchestrators, notSetUp, nextSteps: boardTab, readSlice, onRefresh, current, fleetAgents, projectProps })
     : <InitiativeSummary page={page} initiativeId={initiativeId} onSelect={onSelectProject} onRemove={onRemove} />;
@@ -160,7 +162,7 @@ export function TrackedWorkPageView({ page: read, status = null, onSelectProject
         </span>
       )}
       rail={rail}
-      center={<>{answers ? statusLine : null}{readBoard === undefined ? <NumberLines numbers={page.numbers} /> : <BoardNumberLines numbers={page.numbers} readBoard={readBoard} enabled={current} />}<NotReportingLines machines={page.notReporting} /><LinearPausedLines connections={page.linearUpdatesPaused} />{phone ? rail : null}{view}</>}
+      center={<>{readLine}{readBoard === undefined ? <NumberLines numbers={page.numbers} /> : <BoardNumberLines numbers={page.numbers} readBoard={readBoard} enabled={current} />}<NotReportingLines machines={page.notReporting} /><LinearPausedLines connections={page.linearUpdatesPaused} />{phone ? rail : null}{view}</>}
       bottomStrip={<SourceIndicators sources={page.sources} />}
     />
   );

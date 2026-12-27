@@ -1,6 +1,7 @@
 import { FLEET_RAIL_TOUCH_EXEMPT_REASON, TOUCH_EXEMPT_ATTRIBUTE } from "../../../shared/touchTargets.ts";
-import "./FleetRail.css";
+// The menu's sheet first: the fleet rail's rules override it.
 import "./RailRowMenu.css";
+import "./FleetRail.css";
 
 export interface GroupHeaderProps {
   /** The head's own row. */
