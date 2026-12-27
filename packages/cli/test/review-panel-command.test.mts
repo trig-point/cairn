@@ -1924,33 +1924,40 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   const envelope = JSON.parse(output[0]!) as PanelEnvelope;
   const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
   const stopped = stderr.join("").split("\n").filter(line => line.startsWith("Review round stopped: "));
-  return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped };
+  return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped, panelStatus: envelope.panelStatus };
 }
 
-void test("a hung Neon seat is left out at its own limit and the round passes", posix, async context => {
-  const limit = new AbortController();
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  context.mock.method(AbortSignal, "timeout", (ms: number) => ms === 300_000 ? limit.signal : timeout(ms));
-  let started = "";
-  const expire = () => {
-    if (existsSync(started)) return limit.abort(new DOMException("fixture", "TimeoutError"));
-    if (!context.signal.aborted) setImmediate(expire);
-  };
+void test("a Neon seat that ran and failed counts like any failed seat", posix, async context => {
+  const gemini = createHttpServer((_request, response) => response.end("{}"));
+  context.after(() => gemini.close());
+  gemini.listen(0, "127.0.0.1");
+  await once(gemini, "listening");
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+    heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
     prepare: (scratch, repo, bin) => {
-      started = join(scratch, "agy-started");
-      writeFileSync(join(bin, "agy"), `#!/bin/sh\n: > '${started}'\nexec sleep 1000\n`, { mode: 0o700 });
+      writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
       writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://${["github", "com"].join(".")}/trig-point/cairn.git\n`);
       mkdirSync(join(scratch, "cairn"), { recursive: true });
       const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
         environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
-      config.connector!.reviewNeonSignInFolder = scratch;
+      const clientKeyPath = join(scratch, "cairn", "client-key");
+      writeFileSync(clientKeyPath, "fixture-gateway-key\n", { mode: 0o600 });
+      config.connector!.modelGateway = { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath,
+        gemini: { port: (gemini.address() as { port: number }).port } };
       writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
-      expire();
     },
   });
-  assert.deepEqual(round.seats.get("neon-agy"), ["unavailable", "The Neon seat passed its time limit of 300 s"], round.stderr);
-  assert.equal(round.exitCode, 0, round.stderr);
+  assert.deepEqual(round.seats.get("neon-agy"), ["no_output", "agy exit 1 without an answer, 0 unreadable lines"], round.stderr);
+  assert.equal(round.panelStatus, "failed", round.stderr);
+});
+
+void test("a Neon seat this checkout can never run is named and raises no bar", posix, async context => {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+    heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
+  });
+  assert.equal(round.seats.get("neon-agy")?.[0], "unavailable", round.stderr);
+  assert.match(String(round.seats.get("neon-agy")?.[1]), /checkout has no readable remote|reviews only trig-point/u);
+  assert.equal(round.panelStatus, "passed", round.stderr);
 });
 
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
@@ -2383,13 +2390,13 @@ void test("a checkout made with CRLF line endings is clean until its content cha
   assert.equal(await review("crlf-untracked"), refused);
 });
 
-void test("the Neon seat runs only when named and does not vote", () => {
+void test("a default panel has the Neon seat with a vote, and --exclude takes it out", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
   const full = parseReviewPanelOptions(args);
-  const named = parseReviewPanelOptions([...args, "--include", "neon-agy"]);
-  if (full === "help" || named === "help") assert.fail("Expected review options");
-  assert.equal(full.seats.some(seat => seat.id === "neon-agy"), false);
-  assert.deepEqual(named.seats.map(seat => [seat.id, seat.voteWeight, seat.pool]), [["neon-agy", 0, null]]);
+  const without = parseReviewPanelOptions([...args, "--exclude", "neon-agy"]);
+  if (full === "help" || without === "help") assert.fail("Expected review options");
+  assert.deepEqual(full.seats.filter(seat => seat.id === "neon-agy").map(seat => [seat.voteWeight, seat.pool]), [[undefined, null]]);
+  assert.equal(without.seats.some(seat => seat.id === "neon-agy"), false);
 });
 
 void test("a transport's words reach the seat's reason and the round's", () => {

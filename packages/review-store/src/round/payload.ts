@@ -56,6 +56,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
     changedFiles: sortedStrings(round.changedFiles),
     ...(round.selectedSeatIds === undefined ? {} : { selectedSeatIds: sortedStrings(round.selectedSeatIds) }),
     ...(round.expectedSeats === undefined ? {} : { expectedSeats: round.expectedSeats }),
+    ...(round.neonVotes === undefined ? {} : { neonVotes: round.neonVotes }),
     ...(round.verdictsBySeat === undefined
       ? {}
       : {

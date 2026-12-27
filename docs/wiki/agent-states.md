@@ -17,7 +17,10 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `background` | A Claude Code agent finished its turn, but a shell it started in the background is still running. | Nothing, unless that shell should have stopped. |
 | `idle` | The agent is waiting for input. Cairn saw an empty prompt, or herdr reported that a resting agent was ready for input. A fresh Codex agent can also be ready before its first turn. | Give it something to do, or leave it. |
 | `In review #N` | A lane is at rest and its ticket has an open pull request, drafts included. Only tickets that Tracked work reads pull requests for: started or ready ones. | Nothing until the review ends. |
-| `waiting on run` | The agent is idle while a run it started in the background is still going. The wide rail shows `waiting on run · <label>, <age>`, where the label names the run and the age counts from its start. | Nothing, unless the run should have finished. |
+| `in PR` | The rail's word for `In review #N`; hover it for the number. | Nothing until the review ends. |
+| `paid` | The rail's mark for a paid key, or a paid conversation that isn't on its key. Hover it for which. | Check that the key is the one you meant. |
+| `shared` | The rail's mark for a row that shares a conversation with another. Hover it for which. | Close one of them. |
+| `waiting on run` | The agent is idle while a run it started in the background is still going. A row or card without lanes shows `waiting on run · <label>, <age>` where there's room: the label names the run and the age counts from its start. | Nothing, unless the run should have finished. |
 | `question` | Cairn read a question off the agent's screen. | Open the agent and answer it. |
 | `blocked` | herdr says the agent is blocked, and Cairn hasn't read its screen yet. | Open the agent and look. |
 | `starting` | The agent has no session yet and isn't ready for a prompt. A spawn you just made reads `starting` too, until its machine reports it. | Wait. |
@@ -146,7 +149,7 @@ unavailable feed says why: the machine never connected, is offline, was revoked,
 protocol version the host doesn't. When a machine is unreachable, its agents leave the board, apart
 from spawns still pending and the stand-ins for their parents, and the app names the machine and
 says since when. A pending row on that machine shows `as of <time>` where its age would
-be, and `stale` in the narrow rail.
+be, and `stale` as its word in the rail.
 
 An open agent page says `<machine> is not connected` and keeps the last terminal picture and
 your draft. Typing and agent actions are disabled. A page opened during the outage shows the
