@@ -142,6 +142,7 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
+    launchRoutes?: object;
     resolvesFolders?: true;
     holdFence?: (legId: string, fence: number) => boolean;
     holdReply?: (request: ConnectorActionRequestFrame) => boolean;
@@ -300,6 +301,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
+      ...(report?.launchRoutes === undefined ? {} : { launchRoutes: report.launchRoutes, geminiKind: true }),
       ...(report?.reviewCheckpoint ? { reviewRoundCheckpoint: 1, reviewRoundReceiptLookup: 1, reviewRoundWrite: true } : {}),
     }));
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
@@ -2494,4 +2496,82 @@ void test("a composed host reads the move from its state folder: the lane's ques
       headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", "cf-access-jwt-assertion": assertion }, body: JSON.stringify(body) });
     assert.deepEqual(await reply.json(), { status: "unavailable", reason: "moving" }, path);
   }
+});
+
+function moveSnapshot(name: string, agent: string, status: RawAgentSnapshot["agent_status"], extra: Partial<RawAgentSnapshot> = {}): RawAgentSnapshot {
+  return { terminal_id: `${name}-terminal`, pane_id: `${name}-pane`, workspace_id: "move-workspace", name, agent, agent_status: status,
+    agent_session: { source: `herdr:${agent}`, agent, kind: "id", value: `${name}-session` }, ...extra };
+}
+
+function moveList(agents: readonly RawAgentSnapshot[]): string {
+  return serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents } });
+}
+
+/** Sends a list and resolves once the host has applied it, which the lane's feed shows by the last agent's row. */
+async function listOnLaneMachine(world: World, lane: Awaited<ReturnType<typeof openLane>>, agents: readonly RawAgentSnapshot[]): Promise<void> {
+  const last = agents.at(-1)!.name!;
+  world.control.send(moveList(agents));
+  await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.name === last), `the host lists ${last}`);
+}
+
+async function askMove(lane: Awaited<ReturnType<typeof openLane>>, requestId: string, busy?: Extract<ClientMessage, { type: "gateway.move.agents.request" }>["busy"]) {
+  const reply = await exchange(lane, { type: "gateway.move.agents.request", requestId, ...(busy === undefined ? {} : { busy }) });
+  if (reply?.type !== "gateway.move.agents.result") throw new Error(`the host answered ${String(reply?.type)}`);
+  return reply.result;
+}
+
+void test("CAI-7412: before a gateway move the host lists the busy agents, and afterwards those a person has to look at", async (context) => {
+  const world = await startWorld(context, undefined, { launchRoutes: { claude: { route: "configured", label: "model gateway" }, codex: { route: "none" } } });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "move-feed" }));
+  const paid = { paid_key: "work" };
+  const claude = moveSnapshot("claude-busy", "claude", "working");
+  const codex = moveSnapshot("codex-busy", "codex", "working", paid);
+  const agy = moveSnapshot("agy-busy", "agy", "blocked", { gemini_route: "gateway" });
+  await listOnLaneMachine(world, lane, [claude, codex, agy, moveSnapshot("codex-gone", "codex", "blocked", paid),
+    moveSnapshot("codex-resumed", "codex", "working", paid), moveSnapshot("claude-unread", "claude", "unknown"),
+    moveSnapshot("claude-idle", "claude", "idle"), moveSnapshot("codex-own", "codex", "working")]);
+
+  const before = await askMove(lane, "before");
+  assert.ok(before.kind === "busy");
+  const told = (rows: typeof before.busy) => rows.map(row => [row.machine, row.name, row.kind, row.state, row.route]);
+  assert.deepEqual(told(before.busy), [
+    [LANE_NODE_ID, "claude-busy", "claude", "working", "not-known"],
+    [LANE_NODE_ID, "codex-busy", "codex", "working", "gateway"],
+    [LANE_NODE_ID, "agy-busy", "gemini", "blocked", "gateway"],
+    [LANE_NODE_ID, "codex-gone", "codex", "blocked", "gateway"],
+    [LANE_NODE_ID, "codex-resumed", "codex", "working", "gateway"],
+  ]);
+  assert.deepEqual(told(before.notKnown), [[LANE_NODE_ID, "claude-unread", "claude", "unknown", "not-known"]]);
+  assert.deepEqual(before.machines, [OTHER_NODE_ID]);
+
+  const elsewhere = { machine: OTHER_NODE_ID, agentId: "far-terminal", name: "far", kind: "codex" };
+  const earlier = [...before.busy, ...before.notKnown, elsewhere];
+  await listOnLaneMachine(world, lane, [claude, { ...codex, name: "codex-renamed", agent_status: "idle" }, agy,
+    moveSnapshot("codex-resumed", "codex", "idle", { agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "another-session" } }),
+    moveSnapshot("claude-unread", "claude", "idle"), moveSnapshot("after-marker", "claude", "idle")]);
+  const after = await askMove(lane, "after", earlier);
+  assert.ok(after.kind === "stopped");
+  assert.deepEqual(after.agents.map(row => [row.name, row.reason]), [
+    ["claude-busy", "turn-cut"], ["agy-busy", "not-tried"], ["codex-gone", "gone"], ["codex-resumed", "restarted"],
+    ["claude-unread", "turn-cut"], ["far", "machine-not-known"],
+  ]);
+
+  world.control.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable" }));
+  await waitFor(() => lane.messages.some(message => message.type === "agent.feed.status" && message.nodeId === LANE_NODE_ID
+    && message.status === "feed-unavailable"), "the host drops the lane machine's feed");
+  const lost = await askMove(lane, "lost", earlier);
+  assert.ok(lost.kind === "stopped");
+  assert.deepEqual(lost.agents.map(row => row.reason), earlier.map(() => "machine-not-known"));
+  assert.deepEqual(lost.machines.toSorted(), [LANE_NODE_ID, OTHER_NODE_ID].toSorted());
+});
+
+void test("CAI-7412: an agent of a machine that hasn't reported its routes is listed as not known, never left out", async (context) => {
+  const world = await startWorld(context);
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "unreported-feed" }));
+  await listOnLaneMachine(world, lane, [moveSnapshot("silent", "codex", "working")]);
+  const reply = await askMove(lane, "unreported");
+  assert.ok(reply.kind === "busy");
+  assert.deepEqual(reply.busy.map(row => [row.name, row.route]), [["silent", "not-known"]]);
 });

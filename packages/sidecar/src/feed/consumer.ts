@@ -826,6 +826,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return roster;
   }
 
+  /** A machine's agents as its connector last listed them, screen read or not; undefined unless the list is whole. */
+  public listedAgents(nodeId: string): readonly RawAgentSnapshot[] | undefined {
+    const machine = this.machines.get(nodeId);
+    if (machine?.available !== true || !machine.rosterComplete || machine.replacement !== undefined) return undefined;
+    return Array.from(machine.agents.values(), ({ snapshot }) => snapshot);
+  }
+
   /** Startup asks read the screen-only rows of a complete roster. */
   public agentsOn(nodeId: string): ReadonlyMap<string, AgentStateMessage | undefined> {
     const machine = this.machines.get(nodeId);
