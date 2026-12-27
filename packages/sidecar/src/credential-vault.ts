@@ -7,6 +7,7 @@ import {
   createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity,
   protectInstallLock, tryTakeRunLock, windowsUserData, type NativeFileReading, type RunLock,
 } from "@cairn/host-service";
+import { GITHUB_APPS_VAULT_DIRECTORY } from "@cairn/contract";
 import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 
 /** Rows stored as one JSON string, in the macOS Keychain or a Windows DPAPI file; other platforms have no vault. */
@@ -39,6 +40,13 @@ const LINEAR_CONNECTIONS_VAULT: CredentialVaultSpec = {
 /** A change that needs both Linear vaults takes the connections' write lock first, then this one's. */
 const LINEAR_WEBHOOKS_VAULT: CredentialVaultSpec = {
   directory: "linear-webhooks", fileName: "webhooks.dpapi", keychainName: "cairn-linear-webhooks", label: "Linear webhook",
+};
+const GITHUB_APPS_VAULT: CredentialVaultSpec = {
+  directory: GITHUB_APPS_VAULT_DIRECTORY, fileName: "apps.dpapi", keychainName: "cairn-github-apps", label: "GitHub app",
+};
+/** Holds only a throwaway value, so trying the store never touches the saved keys. */
+const GITHUB_APPS_PROBE_VAULT: CredentialVaultSpec = {
+  directory: GITHUB_APPS_VAULT_DIRECTORY, fileName: "probe.dpapi", keychainName: "cairn-github-apps-probe", label: "GitHub app",
 };
 /** The most bytes the Keychain answer may hold; Windows reads cap the file at `WINDOWS_VAULT_MAX_BYTES`. */
 export const KEYCHAIN_MAX_BUFFER = 128 * 1024;
@@ -76,7 +84,7 @@ function keychainCall(request: string, operation: "get" | "store" | "erase", val
   });
 }
 
-const nativeOperations: CredentialVaultOperations = {
+export const nativeVaultOperations: CredentialVaultOperations = {
   platform: process.platform,
   keychain: keychainCall,
   userData: windowsUserData,
@@ -108,7 +116,7 @@ export async function takeVaultWriteLock(directory: string, label: string, platf
 }
 
 /** The vault for this platform, or undefined where there is none. */
-function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeOperations): CredentialVault | undefined {
+function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, operations: CredentialVaultOperations = nativeVaultOperations): CredentialVault | undefined {
   const { label } = spec;
   const directory = join(stateDirectory, spec.directory);
   if (operations.platform === "darwin") {
@@ -182,6 +190,11 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
 export const githubAccessVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_ACCESS_VAULT, operations);
 export const linearConnectionsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_CONNECTIONS_VAULT, operations);
 export const linearWebhooksVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, LINEAR_WEBHOOKS_VAULT, operations);
+
+export const githubAppsVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_VAULT, operations);
+export const githubAppsProbeVault = (stateDirectory: string, operations?: CredentialVaultOperations) => credentialVault(stateDirectory, GITHUB_APPS_PROBE_VAULT, operations);
+/** The vaults whose Keychain entry uninstall erases; their files go with their folder. */
+export const UNINSTALL_ERASED_VAULTS = [githubAppsVault, githubAppsProbeVault] as const;
 
 /** The part of a zod schema the reader uses. */
 export type VaultRowsSchema<Rows> = Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: Rows }> | Readonly<{ success: false }> }>;

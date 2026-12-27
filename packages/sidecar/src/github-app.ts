@@ -1,0 +1,321 @@
+import { createPrivateKey, randomBytes, randomInt } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema,
+  githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
+  type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow,
+} from "@cairn/contract";
+import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
+import { ConfigPublicationError } from "@cairn/contract/config-writer";
+import { SignJWT } from "jose";
+import type { AccessAssertionVerifier } from "./access/index.ts";
+import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
+import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
+
+export const GITHUB_APP_REQUEST_LIMIT_MS = 7000;
+/** How long GitHub accepts the code, so also how long a started app is remembered. */
+export const GITHUB_APP_MARK_LIFETIME_MS = 60 * 60 * 1000;
+export const GITHUB_APP_EXCHANGE_ATTEMPTS = 3;
+const SAVE_ATTEMPTS = 3;
+const NAME_MAX = 34;
+const PROJECT_PAGE = "https://github.com/trig-point/cairn";
+/** The owner approves any later addition on GitHub, so every right is asked for now. */
+const APP_PERMISSIONS = {
+  checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read",
+} as const;
+const INSTALLATION_PAGES = 10;
+
+export type GitHubAppDependencies = Readonly<{
+  fetch: typeof fetch;
+  now: () => number;
+  deadline: (milliseconds: number) => AbortSignal;
+  diagnostics: (message: string) => void;
+}>;
+
+const nativeDependencies: GitHubAppDependencies = {
+  fetch: (input, init) => fetch(input, init),
+  now: Date.now,
+  deadline: (milliseconds) => AbortSignal.timeout(milliseconds),
+  diagnostics: (message) => process.stderr.write(`${message}\n`),
+};
+
+type Pending = {
+  owner: string;
+  accountId: number;
+  origin: string;
+  expiresAt: number;
+  attempts: number;
+  /** Set once GitHub has handed over the key, so a failed save needs no second exchange. */
+  row?: GitHubAppVaultRow;
+};
+
+type Reply = Readonly<{ code: number; body: object }>;
+const refusal = (code: number, error: string): Reply => ({ code, body: { error } });
+const SIGN_IN = refusal(403, "Operator sign-in required");
+const START_AGAIN = refusal(409, "Start the GitHub app again");
+const ALREADY_SAVED = refusal(409, "An app for this account is already saved");
+
+const publicApp = ({ appId, name, owner }: GitHubAppVaultRow): GitHubApp => ({ appId, name, owner });
+
+function appName(owner: string): string {
+  const suffix = randomInt(36 ** 4).toString(36).padStart(4, "0");
+  const fixed = `Tidewaiter  ${suffix}`;
+  return `Tidewaiter ${owner.slice(0, NAME_MAX - fixed.length).replace(/-+$/u, "")} ${suffix}`;
+}
+
+function githubHeaders(authorization?: string): Record<string, string> {
+  return {
+    accept: "application/vnd.github+json", "user-agent": "cairn",
+    ...(authorization === undefined ? {} : { authorization: `Bearer ${authorization}` }),
+  };
+}
+
+async function appSignature(row: GitHubAppVaultRow, now: number): Promise<string> {
+  const seconds = Math.floor(now / 1000);
+  return new SignJWT({}).setProtectedHeader({ alg: "RS256" }).setIssuer(row.clientId)
+    .setIssuedAt(seconds - 60).setExpirationTime(seconds + 540).sign(createPrivateKey(row.privateKey));
+}
+
+/** The vault's rows, an empty list when there is no entry. A vault that cannot be read throws its fixed string. */
+async function savedApps(vault: CredentialVault): Promise<GitHubAppVaultRow[]> {
+  const reading = await readCredentialVault(vault, githubAppVaultSchema);
+  if (reading.kind === "rows") return reading.rows;
+  if (reading.kind === "missing") return [];
+  throw new Error(reading.reason);
+}
+
+export type RepositoryToken =
+  | Readonly<{ kind: "token"; token: string; expiresAt: string }>
+  | Readonly<{ kind: "no-app" | "not-installed" | "unverified" }>;
+
+/** A short-lived key for one repository with exactly these rights. Nothing is kept. */
+export async function createRepositoryToken(
+  vault: CredentialVault, repository: string, permissions: Readonly<Record<string, "read" | "write">>,
+  dependencies: GitHubAppDependencies = nativeDependencies,
+): Promise<RepositoryToken> {
+  const [owner = "", name = "", extra] = repository.split("/");
+  if (name === "" || extra !== undefined) return { kind: "no-app" };
+  const row = (await savedApps(vault)).find(candidate => candidate.owner === owner.toLowerCase());
+  if (row === undefined) return { kind: "no-app" };
+  const signal = dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
+  try {
+    const headers = githubHeaders(await appSignature(row, dependencies.now()));
+    const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/installation`;
+    const found = await dependencies.fetch(new URL(path, GITHUB_API_ORIGIN), { headers, signal, redirect: "error" });
+    if (found.status === 404) return { kind: "not-installed" };
+    if (!found.ok) return { kind: "unverified" };
+    const { id } = githubRepositoryInstallationSchema.parse(await found.json());
+    const created = await dependencies.fetch(new URL(`/app/installations/${id}/access_tokens`, GITHUB_API_ORIGIN), {
+      method: "POST", headers, signal, redirect: "error", body: JSON.stringify({ repositories: [name], permissions }),
+    });
+    if (!created.ok) return { kind: "unverified" };
+    const { token, expires_at } = githubRepositoryTokenSchema.parse(await created.json());
+    return { kind: "token", token, expiresAt: expires_at };
+  } catch (error) {
+    // The name only: a fetch or parse message can quote what it was given.
+    dependencies.diagnostics(`GitHub app repository key failed: ${error instanceof Error ? error.name : "unknown"}`);
+    return { kind: "unverified" };
+  }
+}
+
+export class GitHubAppRoutes {
+  readonly #state = { saving: false };
+  readonly #pending = new Map<string, Pending>();
+  readonly #config: CairnConfig["sidecar"];
+  readonly #vault: CredentialVault;
+  readonly #probe: CredentialVault;
+  readonly #dependencies: GitHubAppDependencies;
+
+  constructor(config: CairnConfig["sidecar"], vault: CredentialVault, probe: CredentialVault, dependencies: Partial<GitHubAppDependencies> = {}) {
+    this.#config = config;
+    this.#vault = vault;
+    this.#probe = probe;
+    this.#dependencies = { ...nativeDependencies, ...dependencies };
+  }
+
+  handleHttp(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): boolean {
+    const statuses = request.url === GITHUB_APP_STATUS_PATH;
+    if (!statuses && request.url !== GITHUB_APPS_PATH) return false;
+    serveSettingsRoute<GitHubAppChange>(request, response, verifier, {
+      label: "GitHub app", config: this.#config, vault: this.#vault, state: this.#state,
+      invalidChange: "Invalid GitHub app request",
+      parse: (body) => {
+        const change = githubAppChangeSchema.safeParse(body);
+        return statuses || !change.success ? undefined : change.data;
+      },
+      list: async (reply, live) => {
+        const rows = await savedApps(this.#vault);
+        const body = statuses ? { statuses: await this.#statuses(rows) } : { apps: rows.map(publicApp) };
+        return live() ? replySettings(reply, 200, body) : replySettings(reply, SIGN_IN.code, SIGN_IN.body);
+      },
+      change: async (change, context) => {
+        const { code, body } = await this.#change(change, context);
+        replySettings(context.response, code, body);
+      },
+    });
+    return true;
+  }
+
+  async #change(change: GitHubAppChange, context: SettingsChangeContext): Promise<Reply> {
+    context.signal.throwIfAborted();
+    if (!context.live()) return SIGN_IN;
+    if (change.operation === "begin") return this.#begin(change.owner, context);
+    if (change.operation === "finish") return this.#finish(change.state, change.code, context.request.headers.origin ?? "");
+    const rows = await savedApps(this.#vault);
+    const next = rows.filter(row => row.appId !== change.appId);
+    if (next.length === rows.length) return refusal(409, "Reload GitHub apps");
+    return await this.#save(next) ? { code: 200, body: { apps: next.map(publicApp) } } : refusal(503, "GitHub app not removed");
+  }
+
+  async #begin(owner: string, { request, live, signal }: SettingsChangeContext): Promise<Reply> {
+    const rows = await savedApps(this.#vault);
+    const lookup = await this.#dependencies.fetch(new URL(`/users/${owner}`, GITHUB_API_ORIGIN), {
+      headers: githubHeaders(), redirect: "error",
+      signal: AbortSignal.any([signal, this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)]),
+    });
+    if (lookup.status === 404) return refusal(409, "No GitHub account has this name");
+    if (!lookup.ok) return refusal(503, "GitHub did not answer. Try again");
+    const account = githubAccountSchema.parse(await lookup.json());
+    if (rows.some(row => row.accountId === account.id)) return ALREADY_SAVED;
+    if (rows.length >= GITHUB_APPS_MAX) return refusal(409, "GitHub app limit reached");
+    if (!await this.#storeTakes(rows)) return refusal(503, "This computer could not store a GitHub app key");
+    signal.throwIfAborted();
+    if (!live()) return SIGN_IN;
+
+    const origin = request.headers.origin ?? "";
+    const now = this.#dependencies.now();
+    for (const [mark, pending] of this.#pending) if (pending.expiresAt <= now) this.#pending.delete(mark);
+    const state = randomBytes(24).toString("base64url");
+    this.#pending.set(state, { owner, accountId: account.id, origin, expiresAt: now + GITHUB_APP_MARK_LIFETIME_MS, attempts: 0 });
+    const page = account.type === "Organization" ? `/organizations/${owner}/settings/apps/new` : "/settings/apps/new";
+    const action = new URL(page, "https://github.com");
+    action.searchParams.set("state", state);
+    return {
+      code: 200,
+      body: {
+        action: action.href,
+        manifest: {
+          name: appName(owner), url: PROJECT_PAGE, public: false, redirect_url: `${origin}/settings`,
+          default_permissions: APP_PERMISSIONS, default_events: [],
+        },
+      },
+    };
+  }
+
+  /** Stores, reads back and erases a value as long as the saved rows plus one, under the probe's own name. */
+  async #storeTakes(rows: readonly GitHubAppVaultRow[]): Promise<boolean> {
+    const oneMore = rows.length === 0 ? 2400 : Math.ceil(JSON.stringify(rows).length / rows.length);
+    const value = "x".repeat(JSON.stringify(rows).length + oneMore);
+    try {
+      try {
+        await this.#probe.write(value);
+        return await this.#probe.read() === value;
+      } finally {
+        await this.#probe.write("[]");
+      }
+    } catch (error) {
+      this.#dependencies.diagnostics(`GitHub app store check failed: ${error instanceof Error ? error.name : "unknown"}`);
+      return false;
+    }
+  }
+
+  async #finish(state: string, code: string, origin: string): Promise<Reply> {
+    const pending = this.#pending.get(state);
+    if (pending === undefined || pending.origin !== origin || pending.expiresAt <= this.#dependencies.now()) return START_AGAIN;
+    if (pending.row === undefined) {
+      const failed = await this.#exchange(state, pending, code);
+      if (failed !== undefined) return failed;
+    }
+    const row = pending.row!;
+    const rows = await savedApps(this.#vault);
+    if (rows.some(saved => saved.accountId === row.accountId)) {
+      this.#pending.delete(state);
+      return ALREADY_SAVED;
+    }
+    const next = [...rows, row].sort((first, second) => first.owner.localeCompare(second.owner));
+    for (let attempt = 1; attempt <= SAVE_ATTEMPTS; attempt++) {
+      if (await this.#save(next)) {
+        this.#pending.delete(state);
+        return { code: 200, body: { app: publicApp(row) } };
+      }
+    }
+    return refusal(503, "GitHub app not saved. Try again");
+  }
+
+  /** Keeps the key on `pending`, or returns why not. Neither the browser nor the sign-in can stop it. */
+  async #exchange(state: string, pending: Pending, code: string): Promise<Reply | undefined> {
+    pending.attempts++;
+    const usedUp = () => { this.#pending.delete(state); };
+    const retry = () => {
+      if (pending.attempts >= GITHUB_APP_EXCHANGE_ATTEMPTS) usedUp();
+      return refusal(503, "GitHub did not answer. Try again");
+    };
+    let converted: unknown;
+    try {
+      const response = await this.#dependencies.fetch(new URL(`/app-manifests/${code}/conversions`, GITHUB_API_ORIGIN), {
+        method: "POST", headers: githubHeaders(), redirect: "error",
+        signal: this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS),
+      });
+      if (response.status >= 400 && response.status < 500) {
+        usedUp();
+        return refusal(409, "GitHub refused the code. Start again");
+      }
+      if (!response.ok) return retry();
+      converted = await response.json();
+    } catch (error) {
+      this.#dependencies.diagnostics(`GitHub app exchange failed: ${error instanceof Error ? error.name : "unknown"}`);
+      return retry();
+    }
+    const app = githubAppConversionSchema.safeParse(converted);
+    if (!app.success) {
+      usedUp();
+      return refusal(503, "GitHub's answer could not be read. Start again");
+    }
+    if (app.data.owner.id !== pending.accountId) {
+      usedUp();
+      return refusal(409, "GitHub made this app for another account");
+    }
+    pending.row = {
+      appId: app.data.id, name: app.data.name, owner: pending.owner, accountId: pending.accountId,
+      clientId: app.data.client_id, privateKey: app.data.pem,
+    };
+    return undefined;
+  }
+
+  async #save(rows: readonly GitHubAppVaultRow[]): Promise<boolean> {
+    try {
+      await this.#vault.write(JSON.stringify(rows));
+      return true;
+    } catch (error) {
+      const outcome = error instanceof ConfigPublicationError ? error.outcome : error instanceof Error ? error.name : "unknown";
+      this.#dependencies.diagnostics(`GitHub app save failed: ${outcome}`);
+      return false;
+    }
+  }
+
+  #statuses(rows: readonly GitHubAppVaultRow[]): Promise<GitHubAppStatus[]> {
+    return Promise.all(rows.map(async row => ({ appId: row.appId, status: await this.#status(row) })));
+  }
+
+  /** "not-installed" only once every page of GitHub's list was read and none is the account's. */
+  async #status(row: GitHubAppVaultRow): Promise<GitHubAppStatus["status"]> {
+    const signal = this.#dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
+    try {
+      const headers = githubHeaders(await appSignature(row, this.#dependencies.now()));
+      for (let page = 1; page <= INSTALLATION_PAGES; page++) {
+        const url = new URL("/app/installations", GITHUB_API_ORIGIN);
+        url.searchParams.set("per_page", "100");
+        url.searchParams.set("page", String(page));
+        const response = await this.#dependencies.fetch(url, { headers, signal, redirect: "error" });
+        if (!response.ok) return "unverified";
+        const installations = githubInstallationsSchema.parse(await response.json());
+        const own = installations.find(installation => installation.account?.id === row.accountId);
+        if (own !== undefined) return own.suspended_at === null ? own.repository_selection : "suspended";
+        if (!response.headers.get("link")?.includes('rel="next"')) return "not-installed";
+      }
+    } catch (error) {
+      this.#dependencies.diagnostics(`GitHub app status failed: ${error instanceof Error ? error.name : "unknown"}`);
+    }
+    return "unverified";
+  }
+}

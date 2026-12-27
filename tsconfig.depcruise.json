@@ -68,7 +68,8 @@
       "@cairn/knowledge-model": ["packages/knowledge-model/src/index.ts"],
       "@cairn/model-relay": ["packages/model-relay/src/index.ts"],
       "@cairn/sidecar": ["packages/sidecar/src/index.ts"],
-      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"]
+      "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"],
+      "@cairn/sidecar/credential-vault": ["packages/sidecar/src/credential-vault.ts"]
     }
   }
 }

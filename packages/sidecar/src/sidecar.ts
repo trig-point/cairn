@@ -1,4 +1,5 @@
 import type { GitHubAccessRoutes } from "./github-access.ts";
+import type { GitHubAppRoutes } from "./github-app.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
@@ -138,6 +139,7 @@ export type StartSidecarOptions = Readonly<{
   agentProfile?: AgentProfileRoutes;
   hostMove?: HostMoveRoute | undefined;
   githubAccess?: GitHubAccessRoutes | undefined;
+  githubApps?: GitHubAppRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
@@ -261,6 +263,7 @@ export async function startSidecar(
       return;
     }
     if (options.githubAccess?.handleHttp(request, response, accessVerifier) === true) return;
+    if (options.githubApps?.handleHttp(request, response, accessVerifier) === true) return;
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
     if (providerAccounts?.(request, response) === true) return;
     if (providerEndpoints?.(request, response) === true || providerKeys(request, response)) return;

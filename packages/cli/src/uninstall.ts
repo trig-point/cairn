@@ -22,6 +22,7 @@ import { clearTunnelStrays, recordedTunnelLaunchers } from "./tunnel-strays.ts";
 import { installedMember, printMemberRevoke, requestMemberRevoke } from "./member-revoke.ts";
 import { codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
+import { eraseVaults, previewVaults } from "./uninstall-vaults.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
 import { LAUNCHER_IMAGE, afterExitScript, launcherParent } from "./uninstall-after-exit.ts";
 import { HELPER_RECORD, applyBootstrap, previewBootstrap } from "./uninstall-bootstrap.ts";
@@ -154,6 +155,7 @@ async function printPreview(plan: UninstallPlan, context: UninstallContext, repl
   (await previewHerdrSockets(plan.herdrSockets ?? [])).forEach(print);
   previewMcp(plan.mcp).forEach(print);
   previewHerdrSigning(plan.herdrSigning).forEach(print);
+  (await previewVaults(plan.state, plan.paths.cairnState, context.platform)).forEach(print);
   for (const { gateway, docker, named } of gatewaysOf(plan, context)) (await previewGateway(gateway, docker)).map(named).forEach(print);
   previewBootstrap(plan.bootstrap).forEach(print);
   previewKnownHosts(plan.knownHosts).forEach(print);
@@ -389,6 +391,7 @@ async function applyNamedState(plan: UninstallPlan, context: UninstallContext): 
   if (root !== undefined && (plan.bootstrap?.unresolvedHelpers.length ?? 0) > 0) state.remove.splice(0, state.remove.length, ...state.remove.filter((path) => path !== join(root, HELPER_RECORD)));
   const released = await releaseStoppedRunIndexLock(resolveCorpusSyncPaths(context.environment), plan.retained);
   if (released !== undefined) context.print(released);
+  await eraseVaults(state, plan.paths.cairnState, context.platform, context.vaultOperations, context.print);
   await applyState(splitAtLock(state, plan.paths.lockPath)[0], plan.protectedRoots, context.print, state.folders, plan.retained);
 }
 
