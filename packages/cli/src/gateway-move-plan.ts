@@ -19,7 +19,8 @@ export async function gatewayMoveOwnership(adapter: ModelGatewayDockerAdapter, k
     return /\bno such (?:container|volume|object)\b/iu.test(result.stderr ?? "") ? "not-ours" : "unread";
   } catch (error) {
     // A call that failed told nothing. Its words can name files, so none are passed on.
-    return error instanceof Error ? "unread" : Promise.reject(error);
+    if (!(error instanceof Error)) throw error;
+    return "unread";
   }
 }
 

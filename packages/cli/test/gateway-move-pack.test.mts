@@ -24,6 +24,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
   const asked: string[] = [];
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
   const adapter: ModelGatewayDockerAdapter = {
+    // eslint-disable-next-line @typescript-eslint/require-await -- the fake answers at once, as the real call does later
     run: async (args) => {
       const line = args.join(" "), last = args.at(-1)!;
       asked.push(line);
@@ -53,6 +54,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       if (line.includes("get_heads")) return answer(state.image);
       return answer();
     },
+    // eslint-disable-next-line @typescript-eslint/require-await -- as above
     stream: async (args, input) => {
       const output = new PassThrough();
       const volume = volumes.get(volumeOf(args))!;
@@ -388,7 +390,7 @@ void test("a stop during the last write is not answered as done", async (t) => {
   const stopped = new AbortController();
   // The end mark is asked for only after the last file is written.
   const input = { destroy: () => {}, async *[Symbol.asyncIterator]() {
-    yield whole.subarray(0, whole.length - 69);
+    yield await Promise.resolve(whole.subarray(0, whole.length - 69));
     stopped.abort();
     yield whole.subarray(whole.length - 69);
   } } as unknown as Readable;

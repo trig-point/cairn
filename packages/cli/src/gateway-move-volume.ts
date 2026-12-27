@@ -99,7 +99,7 @@ export async function checkStores(adapter: ModelGatewayDockerAdapter, kind: Mode
   const stores = GATEWAY_STORES[kind];
   if (stores.length === 0) return;
   const [entrypoint, ...script] = kind === "claude" ? ["node", "-e", NODE_STORES] : ["python3", "-c", PYTHON_STORES];
-  await helperOutput(adapter, [...helperArguments(image, volume, entrypoint!, true), ...script, ...stores], `A store in volume ${volume} is damaged.`, signal, stays);
+  await helperOutput(adapter, [...helperArguments(image, volume, entrypoint, true), ...script, ...stores], `A store in volume ${volume} is damaged.`, signal, stays);
 }
 
 export type CodexStore = Readonly<{ version: string; revisions: readonly string[] }>;

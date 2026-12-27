@@ -54,7 +54,7 @@ function targets({ source, images }: UnpackGatewayInputs): readonly Target[] {
 async function fileSum(path: string): Promise<string | undefined> {
   try { return sha256(await readFile(path)); }
   catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
+    const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return undefined;
     throw new PackProblem(`${path} cannot be read.`, { cause: code });
   }
@@ -94,19 +94,19 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
 /** Removes what an unpack made: a volume only with this move's label, a file only while it holds what was written. Answers with what stays. */
 export async function removeUnpacked(adapter: ModelGatewayDockerAdapter, made: UnpackedGateway): Promise<readonly GatewayMoveRefusal[]> {
   const refusals: GatewayMoveRefusal[] = [];
-  const stays = (message: string) => { refusals.push({ code: "cleanup-failed", message }); };
+  const refuse = (message: string) => { refusals.push({ code: "cleanup-failed", message }); };
   for (const { name, containerId } of made.volumes) {
     const owner = await gatewayMoveOwnership(adapter, "volume", name, containerId);
     // An unread volume may well be ours, so it is named as one that stays.
-    if (owner === "unread") stays(`Could not read volume ${name}.`);
+    if (owner === "unread") refuse(`Could not read volume ${name}.`);
     else if (owner === "ours") await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
   }
   for (const { path, sha256: written } of made.files) {
     try {
       const sum = await fileSum(path);
       if (sum === written) await rm(path);
-      else if (sum !== undefined) stays(`Not removed, changed since: ${path}.`);
-    } catch (error) { stays(`Could not remove ${path} (${(error as NodeJS.ErrnoException).code ?? "unread"}).`); }
+      else if (sum !== undefined) refuse(`Not removed, changed since: ${path}.`);
+    } catch (error) { refuse(`Could not remove ${path} (${(error as NodeJS.ErrnoException).code ?? "unread"}).`); }
   }
   return refusals;
 }

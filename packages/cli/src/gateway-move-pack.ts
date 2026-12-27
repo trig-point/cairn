@@ -49,7 +49,7 @@ async function readFiles(inputs: PackGatewayInputs): Promise<readonly Readonly<{
   for (const { name, path, required } of gatewayMoveSourceFiles(inputs, inputs.connector)) {
     try { found.push({ name, bytes: await readFile(path) }); }
     catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
+      const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") throw new PackProblem(`${path} cannot be read.`, { cause: code });
       if (required) throw new PackProblem(`Your config names ${path}, which is not there.`);
     }
