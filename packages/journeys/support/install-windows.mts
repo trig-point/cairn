@@ -305,7 +305,7 @@ async function prepareWindowsInstallAnswers(state: State): Promise<void> {
       throw new Error("Disposable corpus paths are not clean");
     }
     if (previousReleaseMode()) {
-      state.previous = await choosePreviousInstall(publishedBuild(), command);
+      state.previous = await choosePreviousInstall(publishedBuild());
       await persist(state);
       await savePreviousReceipt(runDirectory(), state.previous);
     }
