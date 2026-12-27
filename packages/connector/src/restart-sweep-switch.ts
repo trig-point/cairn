@@ -58,7 +58,7 @@ const REFUSALS_BEFORE_STOPPING = 5;
 const FIRST_PAUSE_MS = 2_000;
 const BUSY = "Pane busy";
 const UNPROVED = "Prompt not proved";
-/** A reading that failed: asked again like busy, and shown as unproved once the time is out. */
+/** A reading that failed: asked again like busy, on a tap too, and shown as unproved once the time is out. */
 const UNREAD = "Prompt not read";
 
 type Progress = { busy?: true; until?: number; busySince?: number; failures?: number; lookingSince?: number };
@@ -145,7 +145,7 @@ export class SwitchStarts {
       await this.stop(saved, "start-refused", UNPROVED);
       return false;
     }
-    if (prompt === "busy" || (prompt === "unread" && !tapped)) {
+    if (prompt === "busy" || prompt === "unread") {
       // A startup file may still run.
       await this.outlast(saved, progress, "start-refused", prompt === "busy" ? BUSY : UNPROVED);
       return false;
@@ -228,7 +228,7 @@ export class SwitchStarts {
         readyLine: async () => {
           held = await this.notFree(record, saved, pane);
           if (held === undefined) return "ready";
-          if ((held === UNPROVED || held === UNREAD) && this.tapped(saved)) {
+          if (held === UNPROVED && this.tapped(saved)) {
             // The line goes out now, so a lost reply is looked for and never typed again.
             held = undefined;
             return "unproved";

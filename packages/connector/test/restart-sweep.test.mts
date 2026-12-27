@@ -1965,7 +1965,7 @@ void test("an agent named without a session right before a line counts as a busy
 void test("a person's Start types once where the prompt can't be told, without clearing, and Cairn's own start types nothing", async (context) => {
   // The first reading decides whether a start is tried, the later ones whether the line is typed.
   for (const [byPerson, prompt, asked, later = prompt, platform = "win32"] of [[true, "unknown", "unproved"], [true, "busy", undefined],
-    [true, "prompt", "busy", "busy"], [undefined, "unknown", undefined], [true, "unread", "unproved"], [undefined, "prompt", "busy", "unread"],
+    [true, "prompt", "busy", "busy"], [undefined, "unknown", undefined], [true, "unread", undefined], [true, "prompt", "busy", "unread"], [undefined, "prompt", "busy", "unread"],
     [true, "unknown", undefined, "unknown", "linux"]] as const) {
     let answer: string | undefined;
     const made = await switchRig(context, goneSwitch(byPerson === undefined ? {} : { byPerson }),
@@ -2021,4 +2021,17 @@ void test("a line a person's Start typed is looked for and never typed again whe
   made.state.prompt = () => Promise.resolve("unknown");
   await made.list([shellPane()]);
   assert.equal((await made.stored()).switch?.state, "starting");
+});
+
+void test("a person's Start types nothing after a reading that failed and then says busy", async (context) => {
+  let asked: string | undefined;
+  const made = await switchRig(context, goneSwitch({ byPerson: true }), { platform: "win32",
+    resume: async (target) => { asked = await target.readyLine!(); } });
+  let prompt: PromptState = "unread";
+  made.state.prompt = () => Promise.resolve(prompt);
+  await made.list([shellPane()]);
+  assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
+  prompt = "busy";
+  await made.list([shellPane()]);
+  assert.deepEqual([asked, (await made.stored()).switch?.state], [undefined, "waiting"]);
 });

@@ -215,7 +215,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   extraRows?: readonly ProcessTableRow[]; leaves?: boolean; typed?: string; lostKeys?: boolean;
   /** What the look after the keys meets, and a Claude that dies of the first key. */
-  after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; alive?: () => boolean;
+  after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
@@ -255,6 +255,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       if (method === "pane.get") return Promise.resolve({ pane: listed });
       if (method === "pane.read") {
         clock.advance(2_000);
+        if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
         return switchScreen(keys.length, options);
       }
       if (method === "pane.send_keys") {
@@ -284,7 +285,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   });
   context.after(() => executor.stop());
   // Each wait is stepped, so the exit's time runs out without a clock.
-  if (options.alive === undefined) context.mock.method(executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
+  if (options.alive === undefined || options.stepped === true) context.mock.method(executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
     clock.advance(1_000);
     return Promise.resolve();
   });
@@ -342,6 +343,26 @@ void test("a Windows end presses no second key once Claude died of the first", a
   const { end, calls, keys } = await switchEndFixture(context, { diesAtFirstKey: true });
   assert.equal((await end()).outcome, "ok");
   assert.deepEqual([keys.length, calls], [1, [[12]]]);
+});
+
+void test("a Windows end kills nothing when its look after the keys took longer than the screen may be old", async (context) => {
+  const { end, calls } = await switchEndFixture(context, { lookTakesMs: 6_000 });
+  const refused = await end();
+  assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
+  assert.deepEqual(calls, []);
+});
+
+void test("a Windows end counts a Claude that left during the hard end as ended, and refuses one still alive", async (context) => {
+  for (const [ended, leaves, outcome, calls] of [[[], true, "ok", [[11, 12], [12]]], [[12], true, "ok", [[11, 12]]],
+    [[], false, "refused", [[11, 12]]], [[12], false, "refused", [[11, 12]]]] as const) {
+    let gone = false;
+    const made = await switchEndFixture(context, { stepped: true, alive: () => !gone, answer: (targets) => {
+      if (targets.some((target) => target.pid === 11)) gone = leaves;
+      return Promise.resolve({ ended: [...ended], failures: [] });
+    } });
+    const reply = await made.end();
+    assert.deepEqual([reply.outcome === "ok" ? "ok" : "refused", made.calls], [outcome, calls], `${ended.join()} ${leaves}`);
+  }
 });
 
 void test("a Windows end still ends Claude hard when its keys do not arrive", async (context) => {
@@ -413,7 +434,7 @@ void test("a Windows end that starts after the screen deadline releases Cancel",
     return Promise.resolve({ ended: [], failures: [], late: true as const });
   } });
   const refused = await end();
-  assert.deepEqual([deadline, reads.slice(-2)], [41_000, ["agent.get", "pane.read"]]);
+  assert.deepEqual([deadline, reads.slice(-2)], [39_000, ["agent.get", "pane.read"]]);
   assert.deepEqual(refused.outcome === "refused" && refused.reason, { code: "launch-precondition-failed", cause: "End took too long" });
   assert.equal((await cancel()).outcome, "ok");
 });

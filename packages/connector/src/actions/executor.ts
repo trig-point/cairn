@@ -4271,20 +4271,18 @@ export class ActionExecutor {
       return "endLate";
     }
     await this.askSwitchClaudeToLeave(entry, saved);
-    const idle = this.processAlive(target.pid) && await this.switchClaudeStillIdle(entry, saved);
-    if (!this.processAlive(target.pid)) {
-      const left = targets.filter(({ pid }) => pid !== target.pid);
-      if (left.length > 0 && await this.withinCloseReserve(entry, () => this.endCapturedProcesses(left)) === undefined) {
-        this.onDiagnostic("What Claude left running was not ended in time");
-      }
-      return true;
-    }
-    if (!idle) {
+    const lookedAtMs = this.processAlive(target.pid) ? await this.switchClaudeStillIdle(entry, saved) : undefined;
+    if (!this.processAlive(target.pid)) return this.endLeftBySwitchClaude(entry, targets, target.pid);
+    const hardDeadlineAtMs = Math.min((lookedAtMs ?? 0) + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs);
+    if (lookedAtMs === undefined || this.wallClock().getTime() >= hardDeadlineAtMs) {
       entry.sent = false;
-      return false;
+      return lookedAtMs === undefined ? false : "endLate";
     }
-    const outcome = await this.endCapturedProcesses(targets,
-      { deadlineAtMs: Math.min(this.wallClock().getTime() + SWITCH_END_MAX_SCREEN_AGE_MS, saved.deadlineAtMs), connectorPid: process.pid });
+    const outcome = await this.endCapturedProcesses(targets, { deadlineAtMs: hardDeadlineAtMs, connectorPid: process.pid });
+    // It may have left by itself meanwhile.
+    if (!outcome.ended.includes(target.pid) && !this.processAlive(target.pid)) {
+      return this.endLeftBySwitchClaude(entry, targets.filter(({ pid }) => !outcome.ended.includes(pid)), target.pid);
+    }
     if (outcome.ended.length === 0) {
       entry.sent = false;
       return outcome.late === true ? "endLate" : false;
@@ -4292,6 +4290,15 @@ export class ActionExecutor {
     if (!outcome.ended.includes(target.pid)) throw switchRefusal("endUnconfirmed");
     const unconfirmed = targets.filter(({ pid }) => !outcome.ended.includes(pid)).map(({ pid }) => pid);
     if (unconfirmed.length > 0) this.onDiagnostic(`Claude end left descendants unconfirmed: ${unconfirmed.join(", ")}`);
+    return true;
+  }
+
+  /** Claude is gone: what it left running is ended, within what the action has left. */
+  private async endLeftBySwitchClaude(entry: PendingAction, targets: readonly WindowsProcessIdentity[], gone: number): Promise<true> {
+    const left = targets.filter(({ pid }) => pid !== gone);
+    if (left.length > 0 && await this.withinCloseReserve(entry, () => this.endCapturedProcesses(left)) === undefined) {
+      this.onDiagnostic("What Claude left running was not ended in time");
+    }
     return true;
   }
 
@@ -4329,14 +4336,16 @@ export class ActionExecutor {
     }
   }
 
-  /** True only where a look worked and showed this Claude idle and empty, as a leaving one also reads. */
-  private async switchClaudeStillIdle(entry: PendingAction, saved: SavedSwitch): Promise<boolean> {
+  /** When a look that showed this Claude idle and empty was begun, as a leaving one also reads; else undefined. */
+  private async switchClaudeStillIdle(entry: PendingAction, saved: SavedSwitch): Promise<number | undefined> {
     try {
+      // The screen is as old as the request for it, however late the answer comes.
+      const lookedAtMs = this.wallClock().getTime();
       await this.requireSwitchIdleAndEmpty(entry, saved);
-      return this.admit(entry).kind === "ok";
+      return this.admit(entry).kind === "ok" ? lookedAtMs : undefined;
     } catch (error: unknown) {
       this.onDiagnostic("Claude did not leave", error instanceof ActionRefusalError ? error.message : safeErrorName(error));
-      return false;
+      return undefined;
     }
   }
 
