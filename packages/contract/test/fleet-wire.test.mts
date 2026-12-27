@@ -836,7 +836,7 @@ const corpusWriteResultArbitrary = fc.oneof(
       fc.record({
         ...corpusWrittenFactsBase,
         kind: fc.constant("topic-proposal" as const),
-        writeResult: fc.constant(null),
+        writeResult: fc.option(fc.record({ topicWarning: nonEmptyTextArbitrary }, { requiredKeys: [] })),
         updateResult: fc.constant(null),
         handoffResult: fc.constant(null),
       }),
