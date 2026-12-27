@@ -423,7 +423,7 @@ void test("the facts of a project read each stored row once", (context) => {
   const item = run.store.listItems()[0]!;
   reads.clear();
   const began = performance.now();
-  const { inputs } = loadBoardFacts(item, { store: run.store, evidenceOf: (tracked) => loadItemEvidence(run.store, tracked), fleet: run.fleet, sessions: run.sessions, starts: run.pool,
+  const { inputs } = loadBoardFacts(item, { hasTeam: () => true, store: run.store, evidenceOf: (tracked) => loadItemEvidence(run.store, tracked), fleet: run.fleet, sessions: run.sessions, starts: run.pool,
     questions: [], staleAfterMs: () => 60 * MINUTE, now: run.now, startedAt: START - 60 * MINUTE });
   const loaded = performance.now();
   const answers = inputs.map((input) => boardStep(input, SETTINGS));

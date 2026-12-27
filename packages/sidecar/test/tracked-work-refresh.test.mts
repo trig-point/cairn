@@ -665,7 +665,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -3788,7 +3788,7 @@ void test("a ready outside ticket's links are read on the ready schedule, and th
   const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE, status: statusGithub().status, fleet: () => stamping });
   planOf(run, OUTSIDE_PLAN.slice(0, 1));
   run.outside.tickets.set("PER-1", "unstarted");
-  const waits = new ReadyWaits({ store: run.store, fleet: () => stamping, now: () => NOW.getTime() });
+  const waits = new ReadyWaits({ hasTeam: () => true, store: run.store, fleet: () => stamping, now: () => NOW.getTime() });
   const answer = () => {
     const { waits: waiting, cannotTell } = waits.answer(run.store.item(run.itemId)!, null);
     return [...waiting.map(({ issueRef }) => issueRef.externalId), ...cannotTell.map(({ reason }) => reason)];

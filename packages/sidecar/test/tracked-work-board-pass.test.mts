@@ -23,7 +23,7 @@ function board(context: TestContext, members: Members = { "CAI-1": "started" }, 
   const itemOf = (ref = PROJECT) => run.store.listItems().find(({ projectRef }) => projectRef.externalId === ref.externalId)!.itemId;
   const list = (...refs: readonly (typeof PROJECT)[]) => assert.equal(run.store.changeBoardSetting({ projects: refs.map(itemOf), limit: 9 }, DIRECTOR).kind, "saved");
   const fleet = () => run.fleet ?? assert.fail("no lanes");
-  const restart = () => { state.passes = new BoardPasses({ store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
+  const restart = () => { state.passes = new BoardPasses({ hasTeam: () => true, store: state.store, sessions: run.sessions, starts: state.starts, fleet: () => fleet(), questions: () => state.questions, now: () => run.now, diagnostics: (message) => state.reported.push(String(message)) }); };
   const pass = async (count = 1, minutes = 1) => {
     for (let index = 0; index < count; index++) {
       run.now += minutes * MINUTE;
@@ -463,7 +463,7 @@ void test("an entry that ended while the project's passes did not go on says so,
 /** A board whose ready tickets are kept as the host keeps them, with the page's next step for the same facts. */
 function readyBoard(context: TestContext) {
   const it = board(context, { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-3": "unstarted" });
-  const waits = new ReadyWaits({ store: it.run.store, fleet: () => it.run.fleet!, now: () => it.run.now });
+  const waits = new ReadyWaits({ hasTeam: () => true, store: it.run.store, fleet: () => it.run.fleet!, now: () => it.run.now });
   const plan = { tasks: ["CAI-1", "CAI-2", "CAI-3"], after: () => {} };
   it.reads = () => {
     it.run.poll(PROJECT, undefined, plan.tasks);

@@ -1145,7 +1145,7 @@ void test("the page and each board turn query a role only once", async (context)
   assert.equal(code(page), "tracked-work.page.snapshot");
   assert.deepEqual(membershipQueries, [1], "page");
   assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
-  const board = new BoardPasses({ store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
+  const board = new BoardPasses({ hasTeam: () => true, store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
     fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
     diagnostics: (message) => diagnostics.push(message) });
   membershipQueries.length = 0;
@@ -1157,7 +1157,7 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
   const database = new DatabaseSync(":memory:");
   const host: { waits?: ReadyWaits } = {};
   const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database, readyWaits: { answer: (...asked) => host.waits!.answer(...asked) } });
-  host.waits = new ReadyWaits({ store, now: () => Date.parse(at(0)) });
+  host.waits = new ReadyWaits({ hasTeam: () => true, store, now: () => Date.parse(at(0)) });
   const prepare = database.prepare.bind(database);
   let outsideReads = 0;
   database.prepare = (sql) => {
@@ -1174,7 +1174,7 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
   assert.equal(code(call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: projects[0] }))), "tracked-work.page.snapshot");
   assert.equal(outsideReads, 1, "page");
   assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
-  const board = new BoardPasses({ store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
+  const board = new BoardPasses({ hasTeam: () => true, store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
     fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
     diagnostics: (message) => diagnostics.push(message) });
   outsideReads = 0;

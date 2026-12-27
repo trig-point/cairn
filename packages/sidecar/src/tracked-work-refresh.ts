@@ -1585,8 +1585,9 @@ function keelNoticesFor(store: TrackedWorkStore | undefined, readers: KeelNotice
     ...ready === undefined || waits === undefined ? {} : { ready: { ...ready, answer: (item, staleAfterMs) => waits.answer(item, staleAfterMs) } } });
 }
 
-const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassReaders | undefined, diagnostics: (message: unknown) => void): BoardPasses | undefined =>
-  store === undefined || readers === undefined ? undefined : new BoardPasses({ ...readers, store, diagnostics });
+const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassReaders | undefined, teamKeys: LinearTeamKeys, diagnostics: (message: unknown) => void): BoardPasses | undefined =>
+  store === undefined || readers === undefined ? undefined
+    : new BoardPasses({ ...readers, store, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
 
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
 const VAULT_STOP_WAIT_MS = 5_000;
@@ -1690,9 +1691,10 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel?.();
     retryCancel = undefined;
   };
-  const waits = store === undefined || options.keelNotices === undefined ? undefined : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics });
-  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const teamKeys = new LinearTeamKeys(diagnostics);
+  const waits = store === undefined || options.keelNotices === undefined ? undefined
+    : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
+  const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
   const lookups = new AbortController();
@@ -1701,7 +1703,7 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, diagnostics) });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();
   discover();

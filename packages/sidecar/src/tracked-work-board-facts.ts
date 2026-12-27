@@ -11,8 +11,8 @@ import type { FleetReading } from "./tracked-work-owners.ts";
 import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
-import { countedFor, newestReads, planNaming } from "./tracked-work-plan-reading.ts";
-import { boardOf, laneDoubt, lanesOn, machinesOff, pullRequestsOf, readinessOf, ticketNames } from "./tracked-work-ready-waits.ts";
+import { countedFor, newestReads, planNaming, ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
+import { boardOf, laneDoubt, lanesOn, laneNames, machinesOff, pullRequestsOf, readinessOf } from "./tracked-work-ready-waits.ts";
 import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -23,6 +23,7 @@ const REVIEWS_MAX_AGE_MS = 3 * REVIEWS_INTERVAL_MS;
 
 export type BoardSources = Readonly<{
   store: TrackedWorkStore;
+  hasTeam: HasTeam;
   /** A caller that loads several projects passes one reader, so each connection is read once. */
   outsideTickets?: (connectionId: string) => OutsideEntries;
   /** Asked once for each tracked project, so a caller that loads several projects can keep the answers. */
@@ -44,7 +45,7 @@ type Found = Readonly<{ member: Member; entry: Entry }>;
 /** `keys` are the key Linear has now and the one the plan uses, in upper case. */
 type Ticket = Readonly<{ issueRef: ExternalRef; ref: string; key: string; planKey: string; keys: readonly string[]; found: Found | undefined }>;
 /** `named` holds the keys of the plan's last accepted read, also when that read no longer counts; null when there may be a plan and none was ever read. */
-type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; keys: readonly string[]; names: ((ref: string, keys: readonly string[]) => boolean) | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[]; outside: NonNullable<ReturnType<typeof readinessOf>["outside"]> }>;
+type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; issues: readonly (string | null)[]; names: ((issueRef: ExternalRef) => boolean) | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[] }>;
 /** `mergedMs` is the latest known merge among an open ticket's pull requests. */
 type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs: number }>;
 
@@ -75,13 +76,14 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const outsideOf = sources.outsideTickets ?? ((id: string) => store.outsideTickets(id));
   const outside = outsideOf(connectionId);
   const categories = outsideCategories(outside, now, staleAfterMs);
-  const naming = planNaming(item, entries, board.issueOf, outside);
+  const ticketsNamed = ticketNaming(entries, connectionId, outside, { now, staleAfterMs, hasTeam: sources.hasTeam });
+  const naming = planNaming(item, entries, ticketsNamed);
   const plan = planOf(own);
   const otherPlans = others.filter((entry) => entry.item.abandonment === null && entry.item.projectRef.connectionId === connectionId).map(planOf);
   const projectMembers = new Map(entries.map((entry) => [entry, new Map(membersOf(entry.evidence).map((member) => [refKey(member.issueRef), member]))]));
   const newest = newestReads(railOrder(entries), item.itemId);
   const members = new Map([...newest].map(([key, read]): [string, Found] => [key, { member: read.member, entry: entries.find((entry) => entry.item.itemId === read.itemId)! }]));
-  const names = ticketNames(board, [...otherPlans, plan].flatMap((read) => read.outside));
+  const names = laneNames(ticketsNamed);
   const waits = new Map(store.readyWaits(item.itemId).map((row) => [refKey(row.issueRef), row]));
   const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
   const blockerState = blockerStateReader(countedFor(entries, item.itemId), outsideOf);
@@ -108,11 +110,11 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const isInDoubt = (ticket: Ticket) => "doubt" in work.get(ticket.ref)!.delivery;
   const finishedInDoubt = finished.filter(isInDoubt);
   const willBeRead = ({ found }: Ticket) => found!.member.category === "completed";
-  const known = new Set(tickets.flatMap(({ keys }) => keys));
+  const knownRefs = new Set(tickets.map(({ ref }) => ref));
   return {
     inputs: tickets.map(inputOf),
     incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? (sessionsByKey === undefined ? "sessions-not-read"
-      : [...plan.keys].some((key) => !known.has(key)) ? "plan-ticket-not-read" : null),
+      : plan.issues.some((ref) => ref === null || !knownRefs.has(ref)) ? "plan-ticket-not-read" : null),
     finishedNotRead: finishedInDoubt.filter(willBeRead).map(({ key }) => key),
     finishedNoLongerRead: finishedInDoubt.filter((ticket) => !willBeRead(ticket)).map(({ key }) => key),
     finished: new Map(finished.map((ticket) => [ticket.ref, stateOf(ticket)])),
@@ -137,8 +139,9 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   function ticketNamed(issueRef: ExternalRef, planKey: string): Ticket {
     const ref = refKey(issueRef);
     const found = members.get(ref);
-    const key = found?.member.identifier ?? plan.outside.find((member) => refKey(member.issueRef) === ref)?.identifier ?? planKey;
-    return { issueRef, ref, key, planKey, keys: [...new Set([key.toUpperCase(), planKey.toUpperCase()])], found };
+    const keys = ticketsNamed.namesOf(issueRef, [planKey]);
+    const key = found?.member.identifier ?? keys.flatMap((name) => outside.get(name)?.answer?.ticket?.key ?? [])[0] ?? planKey;
+    return { issueRef, ref, key, planKey, keys, found };
   }
 
   function inputOf(ticket: Ticket): BoardInput {
@@ -150,7 +153,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       now, issue: ref, key, ticket: ticketOf(ticket, mergedMs), plan: plansOf(ticket), unconfirmed: startsOf(ticket),
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
         doubt, lastSeenOn: machines(true), silent: machines(false) },
-      questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => keys.includes(question.ticket.toUpperCase())).map(({ id }) => id), readAt: null },
+      questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => ticketsNamed.isNameOf(issueRef, question.ticket)).map(({ id }) => id), readAt: null },
       pullRequests, delivery, approach: approachOf(key), requirements: requirements.get(issueRef.externalId) ?? "not-recorded",
     };
   }
@@ -173,7 +176,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   function planOf({ item: tracked, evidence }: Entry): PlanRead {
     const keel = keelObservation(tracked, evidence);
-    const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, holderIsCurrent: (holder) => current.has(holder.itemId) });
+    const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, hasTeam: sources.hasTeam, holderIsCurrent: (holder) => current.has(holder.itemId) });
     const [project] = evidence.project;
     const lastProject = newestConfirmed(evidence.project);
     const names = naming.plans.find(({ itemId }) => itemId === tracked.itemId)!;
@@ -188,21 +191,26 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     return {
       doubt: linkFailed ? "project-failed" : reads === undefined ? isWithoutPlan ? null : "keel-link-not-read" : reads.kind === "current" || isMissing ? null : `${reads.notes[0]!.read}-${reads.notes[0]!.reason}`,
       none: keel === undefined || isMissing, readAt: accepted?.readAt ?? null,
-      keys: (names.snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]),
+      issues: (names.snapshot?.tasks ?? []).flatMap(({ ticket }) => {
+        const named = ticket === null ? undefined : ticketsNamed.named(ticket);
+        return named === undefined || named.kind === "no-ticket" ? [] : [named.kind === "issue" ? refKey(named.issueRef) : null];
+      }),
       names: names.unread !== null ? null : names.names,
       tasks: new Map(read.readiness.flatMap(({ issueRef, inPlan }) => inPlan === undefined ? [] : [[refKey(issueRef), {
         task: inPlan.task.task, ticketClass: inPlan.task.complexity, noPr: inPlan.task.noPr !== null, hold: inPlan.hold }] as const])),
-      tickets: read.readiness.filter(({ unplanned }) => unplanned !== true), outside: read.outside ?? [],
+      tickets: read.readiness.filter(({ unplanned }) => unplanned !== true),
     };
   }
 
   /** A merge often moves its ticket, so an open ticket last read before it is unknown. */
-  function ticketOf({ planKey, found }: Ticket, mergedMs: number): BoardInput["ticket"] {
+  function ticketOf({ keys, found }: Ticket, mergedMs: number): BoardInput["ticket"] {
     const beforeMerge = (category: WorkflowCategory, readAt: string) => isOpen(category) && Date.parse(readAt) <= mergedMs;
     if (found === undefined) {
-      if ((outside.get(planKey)?.failure ?? null) !== null) return { doubt: "failed" };
-      const category = categories.get(planKey);
-      const answer = outside.get(planKey)?.answer;
+      // Whichever of the issue's names Linear was asked by.
+      const asked = keys.find((name) => outside.has(name)) ?? keys[0]!;
+      if ((outside.get(asked)?.failure ?? null) !== null) return { doubt: "failed" };
+      const category = categories.get(asked);
+      const answer = outside.get(asked)?.answer;
       const outsideTicket = answer?.ticket ?? null;
       if (category === undefined || answer == null || outsideTicket === null) return { doubt: "not-read" };
       if (beforeMerge(category, answer.readAt)) return { doubt: "older-than-merge" };
@@ -221,12 +229,12 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     return { value: { category, classLabels, blockedBy: open, descriptionWait: descriptionWaitOf(descriptionWait) }, readAt };
   }
 
-  function plansOf({ ref, keys }: Ticket): BoardInput["plan"] {
+  function plansOf({ ref, issueRef }: Ticket): BoardInput["plan"] {
     // A plan's failed read puts only the tickets it names, or may name, in doubt.
-    if (plan.doubt !== null && (plan.names === null || plan.names(ref, keys))) return { doubt: plan.doubt };
+    if (plan.doubt !== null && (plan.names === null || plan.names(issueRef))) return { doubt: plan.doubt };
     const holding = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
     // An unread plan hides a hold when it named the ticket before; one that was never read may name a ticket without a plan.
-    const hidden = otherPlans.find(({ doubt, names }) => doubt !== null && (names === null ? holding.length === 0 : names(ref, keys)));
+    const hidden = otherPlans.find(({ doubt, names }) => doubt !== null && (names === null ? holding.length === 0 : names(issueRef)));
     if (hidden !== undefined) return { doubt: hidden.doubt! };
     const [readAt = plan.readAt] = holding.map((read) => read.readAt).sort();
     return { value: holding.length === 0 && plan.none ? null : holding.map(({ tasks }) => tasks.get(ref)!), readAt };

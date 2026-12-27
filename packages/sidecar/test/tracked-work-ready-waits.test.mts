@@ -45,7 +45,7 @@ function host(context: TestContext) {
     assert.ok(opened.kind === "opened");
     return opened.store;
   };
-  const start = () => new ReadyWaits({ store: run.store, now: () => state.now, diagnostics: (message) => diagnostics.push(String(message)),
+  const start = () => new ReadyWaits({ hasTeam: () => true, store: run.store, now: () => state.now, diagnostics: (message) => diagnostics.push(String(message)),
     fleet: () => { if (state.fleet instanceof Error) throw state.fleet; return state.fleet; } });
   const run = { state, diagnostics, store: open(), waits: undefined as unknown as ReadyWaits };
   run.waits = start();
@@ -63,8 +63,16 @@ function host(context: TestContext) {
     commit(project(name), { role: "project" }, { outcome: "read", snapshot: { name, url: `${LINEAR}/cai/project/${name}` } });
     commit(project(name), { role: "membership" }, { outcome: "read", snapshot: { members: membersOf(members, renamed, extra) } });
   };
+  // Linear keeps the keys a moved ticket had.
+  const had = new Map<string, Set<string>>();
+  const earlierKeys = (key: string, now: string) => {
+    const keys = had.get(key) ?? had.set(key, new Set([key])).get(key)!;
+    keys.add(now);
+    const before = [...keys].filter((earlier) => earlier !== now);
+    return before.length === 0 ? {} : { previousIdentifiers: before };
+  };
   const membersOf = (members: Members, renamed: Readonly<Record<string, string>> = {}, extra: Readonly<Record<string, object>> = {}) => Object.entries(members).map(([key, category]) => ({
-    issueRef: issue(key), presence: "present", identifier: renamed[key] ?? key, title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category,
+    issueRef: issue(key), presence: "present", identifier: renamed[key] ?? key, ...earlierKeys(key, renamed[key] ?? key), title: key, url: `${LINEAR}/cai/issue/${key}`, teamId: "team", workflowStateId: category, workflowStateName: category,
     category, priorityRank: null, transitions: [], blockedBy: [], descriptionWait: null, sourceChangedAt: at(NOW), completedAt: category === "completed" ? at(NOW) : null, ...extra[key] }));
   const keel = (name: string, tasks: readonly Task[]) => commit(project(name), { role: "keel", ...KEEL_SOURCE }, { outcome: "read", snapshot: { sections: [{ section: 1, title: "Build" }],
     tasks: tasks.map(({ task, ticket, dependsOn = [], ...rest }, index) => ({ task: task ?? `1.${index + 1}`, section: 1, title: ticket, text: ticket, checked: false, ticket, noPr: null, dependsOn, complexity: "standard", ...rest })) } });
@@ -145,7 +153,7 @@ void test("a ticket that moves to another team keeps its time until the plan nam
     run.later(5);
     moved(run);
     run.pass();
-    assert.deepEqual(run.answer(run.itemId).cannotTell, [["id-CAI-1", "readiness-not-confirmed"]]);
+    assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW, "the plan's old key is the ticket's earlier one");
     run.keel("board", [{ ticket: "WEB-4" }]);
     run.pass();
     assert.deepEqual(run.answer(run.itemId), WAITS_SINCE_NOW);
@@ -172,12 +180,18 @@ void test("a ticket that moves to another team keeps its time until the plan nam
     moved(run);
     run.keel("board", [{ ticket: "CAI-404" }]);
     run.pass();
+    assert.deepEqual(run.answer(run.itemId).waits, [], "nobody knows what CAI-404 is, so it may be this ticket");
+    run.store.saveOutsideTickets("linear", new Map([["CAI-404", { failure: null, answer: { readAt: at(run.state.now), ticket: null } }]]));
+    run.pass();
     assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 5 * MINUTE)]], "without a row it waits anew");
   });
   await context.test("the ticket leaves the project and the plan while another of its tickets is unknown", (inner) => {
     const run = waiting(inner);
     run.membership("board", {});
     run.keel("board", [{ ticket: "CAI-404" }]);
+    run.pass();
+    assert.equal(run.store.readyWaits(run.itemId).length, 1, "an unknown plan name may still be it");
+    run.store.saveOutsideTickets("linear", new Map([["CAI-404", { failure: null, answer: { readAt: at(run.state.now), ticket: null } }]]));
     run.pass();
     assert.deepEqual(run.store.readyWaits(run.itemId), []);
   });
@@ -714,7 +728,7 @@ void test("a ticket name is an issue by a present key, then an earlier one, then
 void test("the answer from reads a page has loaded equals the answer from the store, also when a Linear read came between two pages", (context) => {
   const run = host(context);
   // Each keeps its own index, so neither can lend the other a fresh one.
-  const fromStore = new ReadyWaits({ store: run.store, now: () => run.state.now, fleet: () => run.state.fleet as FleetReading });
+  const fromStore = new ReadyWaits({ hasTeam: () => true, store: run.store, now: () => run.state.now, fleet: () => run.state.fleet as FleetReading });
   const itemId = run.register("board");
   run.membership("board", { "CAI-1": "unstarted", "CAI-2": "unstarted" });
   run.keel("board", [{ ticket: "CAI-1" }, { ticket: "CAI-2" }]);
