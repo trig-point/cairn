@@ -23,7 +23,7 @@ export type OverrideEntry = {
   id: string;
   kind: RulingKind;
   rule: string;
-  // words is what the operator typed; option is the text of an option they clicked. One of the two is present.
+  // words is what the operator typed; option is the text of an option they clicked. At least one is present.
   raw: { words?: string | undefined; option?: string | undefined; at: string; session: string | null };
   until?: string | undefined;
   work?: string[] | undefined;
@@ -115,8 +115,11 @@ function rulingTextProblem(entry: Record<string, unknown>, legacy: boolean): str
   const raw = (entry.raw ?? {}) as Record<string, unknown>;
   const session = legacy && raw.session === null ? "legacy" : raw.session;
   const answers = [raw.words, raw.option].filter((answer) => answer !== undefined);
-  const badAnswer = (answer: unknown) => isBlank(answer) || !(answer as string).isWellFormed() || (!legacy && LINE_BREAK_PATTERN.test(answer as string));
-  if (answers.length === 0 || answers.some(badAnswer) || !isTimestamp(raw.at) || isBlank(session)) return "has invalid raw words";
+  const badAnswer = (answer: unknown) => isBlank(answer) || !(answer as string).isWellFormed();
+  // Legacy words predate the one-line rule; no legacy record predates it for an option.
+  const oneLine = legacy ? [raw.option] : answers;
+  const brokenLine = oneLine.some((answer) => answer !== undefined && LINE_BREAK_PATTERN.test(answer as string));
+  if (answers.length === 0 || answers.some(badAnswer) || brokenLine || !isTimestamp(raw.at) || isBlank(session)) return "has invalid raw words";
   if (!legacy && CONTROL_CHARACTER_PATTERN.test(raw.session as string)) return "has invalid raw words";
   return undefined;
 }

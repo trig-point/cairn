@@ -50,7 +50,10 @@ void test("a ruling answer needs typed words or a clicked option, and neither ma
   for (const valid of [both, optionOnly]) assert.equal(v2EntryProblem(valid), undefined);
   for (const raw of [
     { at, session: "session-2" }, { ...optionOnly.raw, words: "" }, { ...both.raw, option: " " }, { ...both.raw, option: "two\nlines" },
+    { ...both.raw, words: "two\nlines" },
   ]) assert.equal(v2EntryProblem({ ...both, raw }), "has invalid raw words");
+  assert.equal(v2EntryProblem({ ...migrated, raw: { ...migrated.raw, words: "two\nlines" } }), undefined);
+  assert.equal(v2EntryProblem({ ...migrated, raw: { ...migrated.raw, option: "two\nlines" } }), "has invalid raw words");
   assert.equal(v2EntryProblem({ ...optionOnly, raw: { ...optionOnly.raw, option: "Drop it" } }), "has a card that does not match its fields");
 });
 
