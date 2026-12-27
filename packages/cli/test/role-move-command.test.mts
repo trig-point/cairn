@@ -46,7 +46,7 @@ void test("role-move status names the step, what comes next and the reason, and 
   const [prepare, wait] = run.steps;
   await saveProgramRun({ ...run, steps: [{ ...prepare!, state: "begun", at: at(30), reason: "disk full" }, wait!] }, environment);
   assert.equal(await command("status"), 0);
-  assert.match(lines.join("\n"), /^gateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full$/u);
+  assert.match(lines.join("\n"), /^gateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full\nTo end it: cairn role-move end$/u);
   lines.length = 0;
   await saveProgramRun({ ...run, direction: "back", reason: "New has not reported.", end: "went-back" }, environment);
   assert.equal(await command("status"), 0);
@@ -142,7 +142,7 @@ void test("role-move end refuses while a move still goes back or finishes, names
     { name: "went back on the host, old is away", does: "goes back", outcomes: ["went-back"], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: LEFT_BACK },
     { name: "still open, a record can't be read", does: "goes back", outcomes: [], direction: "back", steps: [step("start-old-again", "finished"), step("open", "undoing", waits)], after: "went-back", says: LEFT_BACK },
     { name: "stuck before started, a record can't be read", does: "waits", outcomes: [], direction: "forward", steps: [step("open", "finished"), step("copy", "begun", waits), step("started", "waiting")], after: "went-back", says: LEFT_BACK },
-    { name: "done on the host, old is away", does: "finishes", outcomes: ["started", "done"], direction: "forward", steps: [step("started", "finished"), step("done", "begun", waits)], after: "done", says: LEFT_DONE },
+    { name: "done on the host, old is away", does: "finishes", outcomes: ["started", "done"], direction: "forward", steps: [step("open", "finished"), step("started", "finished"), step("done", "begun", waits)], after: "done", says: LEFT_DONE },
   ] as const) {
     const { environment, run, lines, warnings, command, left, programSeen } = await machine(context);
     await recordOpenMove(MOVE, environment);
@@ -230,7 +230,7 @@ void test("a move that stopped because the new machine is ahead is neither ended
   const wayOut = ["old says new runs the gateways.", "To correct the record: https://github.com/trig-point/cairn/blob/main/docs/wiki/install/troubleshooting.md#no-move-can-start"];
   for (const args of [["end"], ["end", "--give-up", "gateways-7"]]) {
     assert.equal(await command(...args), 1);
-    assert.equal(warnings.at(-4), "Can't end it: a machine is ahead.");
+    assert.equal(warnings.at(-5), "Can't end it: a machine is ahead.");
     assert.deepEqual(warnings.slice(-3), ["Reason: Waiting for old: its record says gateways 7 to new is done, which doesn't fit the host's.", ...wayOut]);
   }
   assert.equal(await command("status"), 0);
