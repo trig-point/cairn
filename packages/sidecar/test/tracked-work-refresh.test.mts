@@ -2697,9 +2697,8 @@ void test("CAI-7389: a slow plan read after a signal does not hold up the next o
   run.link("active", [cairnPr(1)], X, "started");
   await run.poll(0);
   const planReads = run.keel.asked.length;
-  let answer = (_reply: Response): void => assert.fail("no plan read is waiting");
-  const held = new Promise<Response>((resolve) => { answer = resolve; });
-  run.keel.reply = () => held as unknown as Response;
+  const held = Promise.withResolvers<Response>();
+  run.keel.reply = () => held.promise as unknown as Response;
   /** True once the signal is settled; the held plan read keeps the refresher from ever being idle. */
   const served = async (minute: number) => {
     signal("project-1", ["active"]);
@@ -2714,7 +2713,7 @@ void test("CAI-7389: a slow plan read after a signal does not hold up the next o
   };
   assert.equal(await served(16), true, "the first signal");
   assert.equal(await served(20), true, "the next signal, while the plan is still being read");
-  answer(Response.json(keelReply(blob())));
+  held.resolve(Response.json(keelReply(blob())));
   run.keel.reply = () => Response.json(keelReply(blob()));
   await run.refresher.idle();
   assert.equal(run.keel.asked.length - planReads, 1, "one plan read at a time");
