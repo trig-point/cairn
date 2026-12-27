@@ -344,7 +344,19 @@ restored from an old copy. The host refuses to move the gateways until you tell 
    cairn install --role host --node-id <host node> --model-gateway-machine <machine from step 1> --relay-hostname <relay hostname> --overwrite
    ```
 
-6. Restart Cairn on the host, for example by restarting the computer.
+   The host node and the relay hostname are `daemon.nodeId` and `tunnel.relayHostname` in the host's Cairn config. The
+   install keeps the other settings.
+6. Restart the computer.
+
+To check, wait until the machine from step 1 is connected. Then run this in the `logs` folder of the host's state folder:
+
+```text
+grep "model gateway:" sidecar.log connector.log
+```
+
+The last line from `connector.log` says `now using mini (number 6)`. Old `no move can start` lines stay in
+`sidecar.log`. If moves were still refused, a new one would say `this host's record has mini (number 6)`. On Windows,
+look for the same lines in the two files.
 
 If the machine that knows the newer number has left the fleet for good, [revoke it](day-two.md#revoke-a-member)
 instead. `cairn revoke` refuses the host and the machine that the host's settings name for the gateways.
