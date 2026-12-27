@@ -99,9 +99,8 @@ type Progress = {
   sent: boolean;
   /** A working Claude takes the message before it rests; a resting one has to show that it did. */
   taken: boolean;
+  /** Resting lists in a row, counted as they arrive. */
   restingLists: number;
-  /** A record said the agent was not resting since this was last lowered. */
-  stirred: boolean;
   /** The question on screen has had its Escape. */
   asked: boolean;
 };
@@ -130,7 +129,13 @@ async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, 
 
 type Wake = Readonly<{ list: AuthoritativeList }> | "change" | "expired";
 
-function listen(deps: SavedSwitchDependencies, { nodeId, agentId }: SavedSwitchRequest, progress: Progress) {
+function rowOf({ agentId, occurrenceId }: SavedSwitchRequest, target: Target, list: AuthoritativeList): ListedRow | undefined {
+  return list.turns.find((turn) => turn.terminalId === agentId && turn.lane.occurrenceId === occurrenceId
+    && turn.lane.sessionId === target.sessionId);
+}
+
+function listen(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, progress: Progress) {
+  const { nodeId, agentId } = request;
   const queue: Wake[] = [];
   let wake: (() => void) | undefined;
   const push = (event: Wake) => {
@@ -138,17 +143,28 @@ function listen(deps: SavedSwitchDependencies, { nodeId, agentId }: SavedSwitchR
     wake?.();
     wake = undefined;
   };
+  // Lists still waiting were said before whatever ends the run of resting lists, so they go with it.
+  const startOver = () => {
+    progress.restingLists = 0;
+    for (let index = queue.length - 1; index >= 0; index -= 1) if (typeof queue[index] === "object") queue.splice(index, 1);
+  };
+  // Without a message only "idle" counts: any other reading may hide a background command.
+  const fits = (list: AuthoritativeList) => {
+    const row = rowOf(request, target, list);
+    return row !== undefined && list.openSwitches?.has(request.switchId) === true && restingStatus(row.status)
+      && (progress.sent || row.sessionStatus === "idle");
+  };
   const lists = deps.feed.onAuthoritativeList((list) => {
-    if (list.nodeId === nodeId && list.complete) push({ list });
+    if (list.nodeId !== nodeId || !list.complete) return;
+    if (fits(list)) progress.restingLists += 1;
+    else startOver();
+    push({ list });
   });
   // A record is only part of a reading, so it may take something back and never makes the agent ready.
   const changes = deps.feed.observeRawRecords(nodeId, ({ record }) => {
     if (record.terminal_id !== agentId) return;
     if (progress.sent && record.agent_status === "working") progress.taken = true;
-    if (!restingStatus(record.agent_status)) {
-      progress.restingLists = 0;
-      progress.stirred = true;
-    }
+    if (!restingStatus(record.agent_status)) startOver();
     if (record.agent_status !== "blocked") progress.asked = false;
     push("change");
   });
@@ -158,8 +174,12 @@ function listen(deps: SavedSwitchDependencies, { nodeId, agentId }: SavedSwitchR
       while (queue.length === 0) await new Promise<void>((resolve) => { wake = resolve; });
       return queue.shift()!;
     },
+    startOver,
+    /** Two resting lists in a row, and nothing newer waiting to be read. */
+    settled: () => progress.restingLists >= 2 && !queue.some((event) => typeof event === "object"),
     /** What was said before a write says nothing about what followed it. */
     forget: () => {
+      progress.restingLists = 0;
       const expired = queue.includes("expired");
       queue.length = 0;
       if (expired) queue.push("expired");
@@ -227,7 +247,6 @@ async function sendWrapUp(run: Run): Promise<Stopped | undefined> {
   if (sent === "changed") return undefined;
   if (sent.kind === "stopped") return sent;
   progress.sent = true;
-  progress.restingLists = 0;
   progress.taken ||= working || sent.submission === "confirmed";
   return undefined;
 }
@@ -247,7 +266,7 @@ async function declineQuestion(run: Run): Promise<Stopped | undefined> {
 
 /** Asked again while the old agent still runs: a key removed meanwhile would leave nothing to start it again with. */
 async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
-  const { deps, request, target } = run;
+  const { deps, request, target, events } = run;
   const { nodeId, caller, switchId } = request;
   const before = sameAgent(deps, request, target.sessionId);
   if (before === undefined) return stopped("gone");
@@ -257,7 +276,8 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   if (halted !== undefined) return halted;
   const latest = sameAgent(deps, request, target.sessionId);
   if (latest === undefined) return stopped("gone");
-  if (!restingStatus(latest.agent_status)) return undefined;
+  // Asked last, with nothing to wait for before the end goes out.
+  if (!restingStatus(latest.agent_status) || !events.settled()) return undefined;
   const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId }, run.link);
   if (ended.kind === "unknown") return stopped("end-unconfirmed");
   // The machine refuses only an end that touched nothing; anything else it answers as unknown.
@@ -265,35 +285,27 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   return ended.switch.state === "waiting" ? { kind: "end-requested", switch: ended.switch } : stopped("switch-closed");
 }
 
-/** A resting list counts only over an empty box, and only if no turn came while the box was read. */
-async function countResting(run: Run): Promise<Stopped | "ready" | undefined> {
-  const { progress } = run;
-  progress.stirred = false;
+/** A resting list after the message counts only over an empty box. */
+async function checkBox(run: Run): Promise<Stopped | "ready" | undefined> {
   const empty = await emptyBox(run);
   if (typeof empty !== "boolean") return empty;
-  progress.restingLists = empty && !progress.stirred ? progress.restingLists + 1 : 0;
-  return progress.taken && progress.restingLists >= 2 ? "ready" : undefined;
+  if (!empty) run.events.startOver();
+  return run.progress.taken && run.events.settled() ? "ready" : undefined;
 }
 
 /** What a complete list decides: end the agent, stop, write, or wait for the next one. */
 async function decide(run: Run, row: ListedRow): Promise<Stopped | "ready" | undefined> {
-  const { progress } = run;
+  const { progress, events } = run;
   if (row.status === "blocked") return progress.asked ? undefined : await declineQuestion(run);
   const resting = restingStatus(row.status);
-  if (!resting) progress.restingLists = 0;
-  if (progress.sent) return resting ? await countResting(run) : undefined;
-  // Only "idle", twice in a row, proves there is nothing to say: any other reading may hide a background command.
-  if (resting && row.sessionStatus === "idle") {
-    progress.restingLists += 1;
-    return progress.restingLists >= 2 ? "ready" : undefined;
-  }
+  if (progress.sent) return resting ? await checkBox(run) : undefined;
+  if (resting && row.sessionStatus === "idle") return events.settled() ? "ready" : undefined;
   return resting || row.status === "working" ? await sendWrapUp(run) : undefined;
 }
 
 async function onList(run: Run, list: AuthoritativeList): Promise<SavedSwitchOutcome | undefined> {
   const { request, target, progress } = run;
-  const row = list.turns.find((turn) => turn.terminalId === request.agentId && turn.lane.occurrenceId === request.occurrenceId
-    && turn.lane.sessionId === target.sessionId);
+  const row = rowOf(request, target, list);
   if (row === undefined) return stopped("gone");
   if (list.openSwitches?.has(request.switchId) !== true) return progress.named ? stopped("switch-closed") : undefined;
   progress.named = true;
@@ -345,10 +357,10 @@ export async function runSavedSwitch(request: SavedSwitchRequest, deps: SavedSwi
   const target: Target = { sessionId, paneId: record.paneId, terminalId: request.agentId, paidKey: snapshot.paid_key };
   const unpaid = await paidKeyStop(deps, request.nodeId, snapshot, target.paidKey);
   if (unpaid !== undefined) return unpaid;
-  const progress: Progress = { saved: false, named: false, sent: false, taken: false, restingLists: 0, stirred: false, asked: false };
+  const progress: Progress = { saved: false, named: false, sent: false, taken: false, restingLists: 0, asked: false };
   let outcome: SavedSwitchOutcome | undefined = await save(deps, request, target, link, progress);
   if (outcome === undefined) {
-    const events = listen(deps, request, progress);
+    const events = listen(deps, request, target, progress);
     try {
       outcome = await carryOut({ deps, request, target, link, progress, events });
     } finally {

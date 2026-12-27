@@ -326,4 +326,8 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   assert.deepEqual(await rig.port.switchStep(NODE_ID, CALLER, { step: "cancel", switchId: "switch" }, {}),
     { kind: "refused", code: "stale-daemon-generation" });
   assert.equal(rig.sentFrames.length, 3);
+  for (const write of [rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", {}), rig.port.escapeQuestion(NODE_ID, CALLER, at, {})]) {
+    assert.deepEqual(await write, { kind: "refused", code: "stale-daemon-generation" });
+  }
+  assert.equal(rig.sentFrames.length, 3);
 });

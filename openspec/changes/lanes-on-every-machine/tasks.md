@@ -560,7 +560,7 @@ The older tickets that came into the project on Dec 22 were checked against the 
   - The installer skips every file named herdr-*, so the fix of 12.82 reaches no machine.
 - [x] 12.85 CAI-7049 A lane start on a busy Mac waits until the shell has run Cairn's launch line, instead of giving up at the first look (depends on: 12.83)
 - [ ] 12.86 CAI-7050 An agent comes back after a restart when Herdr gave it the pane ID of an older agent that is gone (depends on: 12.66)
-- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94, 12.96)
+- [ ] 12.87 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 12.89, 12.91, 12.93, 12.94, 12.95, 12.96, 12.98)
 - [ ] 12.88 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 12.66, 12.79)
 - [x] 12.89 CAI-7063 A permission switch ends exactly the checked Claude process, on Mac, Linux and Windows, and never types /exit (depends on: 12.90) (merged: #1049)
 - [x] 12.90 CAI-7066 A permission switch is saved on the agent's own machine before anything is closed (depends on: 12.73) (merged: #974)

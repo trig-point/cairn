@@ -523,6 +523,10 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   hadRecord: boolean): SaveSwitchOutcome | readonly [string, StoredRecord] {
   const same = [...records.values()].find((record) => record.switch?.id === candidate.switch.id);
   if (same?.switch !== undefined) return { kind: "saved", switch: same.switch };
+  // The start after the end would be refused over another switch's pane, so this one is not saved.
+  const { herdrSession, switch: { home } } = candidate;
+  if ([...records.values()].some((record) => record.herdrSession === herdrSession && record.switch !== undefined
+    && switchOpen(record.switch) && record.switch.home.paneId === home.paneId)) return { kind: "another-open" };
   const owners = [...records].filter(([, record]) => sameProviderTuple(record.tuple, candidate.tuple));
   if (owners.length > 1) return { kind: "session-held-twice" };
   const [owner] = owners;

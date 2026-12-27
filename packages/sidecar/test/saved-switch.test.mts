@@ -37,6 +37,8 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     refuse: undefined as Refusal | undefined,
     /** What happens while the screen is being read. */
     duringRead: () => {},
+    /** What happens while the paid key is being asked about. */
+    duringKey: () => {},
     diagnostics: [] as string[],
   };
   const answer = (id: string): SwitchStep => ({ kind: "done", switch: { id, permissionMode: "bypass", state: seen.state! } });
@@ -100,7 +102,10 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
         return () => { listed = undefined; };
       },
     },
-    paidKeyRefusalFor: () => Promise.resolve(seen.keyRefusal),
+    paidKeyRefusalFor: () => {
+      seen.duringKey();
+      return Promise.resolve(seen.keyRefusal);
+    },
     onDiagnostic: (message) => { seen.diagnostics.push(message); },
     inAgentOrder: async (_node, _session, _occurrence, operation) => await operation(),
     schedule: (callback) => {
@@ -221,6 +226,52 @@ void test("a turn that ended before the message was written does not count as th
   await next(rig);
   rig.expire();
   assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("wrap-up-timeout"), ["prompt", "cancel"]]);
+});
+
+void test("a reading with something running between two idle lists starts the count again, also over a refused message", async () => {
+  const rig = await started(world(QUIET));
+  await next(rig);
+  rig.become({ claude_session_status: "shell" });
+  rig.seen.refuse = { kind: "refused", code: "prompt-menu-open" };
+  await next(rig);
+  rig.become({ claude_session_status: "idle" });
+  await next(rig);
+  assert.deepEqual(rig.seen.writes, []);
+});
+
+void test("a list that was waiting when a turn began is not counted after it", async () => {
+  const rig = await prompted();
+  await rest(rig, 1);
+  rig.seen.duringRead = () => {
+    rig.seen.duringRead = () => {};
+    rig.list();
+    rig.become({ agent_status: "working" });
+    rig.become({ agent_status: "idle" });
+  };
+  await next(rig);
+  await next(rig);
+  assert.deepEqual(rig.seen.writes, ["prompt"]);
+  await next(rig);
+  assert.equal((await rig.outcome).kind, "end-requested");
+});
+
+void test("a turn while the paid key is asked about stops the end, with and without a message", async () => {
+  for (const initial of [{ ...QUIET, paid_key: "key-a" }, { agent_status: "working", paid_key: "key-a" }] as const) {
+    const rig = await started(world(initial));
+    await next(rig);
+    rig.become({ agent_status: "idle" });
+    if (initial.agent_status === "working") await next(rig);
+    rig.seen.duringKey = () => {
+      rig.seen.duringKey = () => {};
+      rig.become({ agent_status: "working" });
+      rig.become({ agent_status: "idle" });
+    };
+    await next(rig);
+    assert.ok(!rig.seen.writes.includes("end"), initial.agent_status);
+    await next(rig);
+    await next(rig);
+    assert.equal((await rig.outcome).kind, "end-requested");
+  }
 });
 
 void test("a cancel the machine refuses is logged and changes nothing, and a finished run listens to nothing", async () => {

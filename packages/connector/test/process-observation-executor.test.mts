@@ -31,7 +31,7 @@ import { SWITCH_STOP_DEADLINE_MS } from "../src/agent-switch-action.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "../src/actions/unrouted-gemini.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
-import { readAgentIdentities } from "../src/agent-identities.ts";
+import { readAgentIdentities, saveAgentSwitch, updateAgentSwitch } from "../src/agent-identities.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { takeGeminiArguments } from "../src/gemini-launch-claim.ts";
@@ -228,6 +228,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** What the look after the keys meets, and a Claude that dies of the first key. */
   after?: "read fails" | "fence up" | "menu open" | "other conversation"; diesAtFirstKey?: boolean; lookTakesMs?: number; alive?: () => boolean; stepped?: boolean;
   answer?: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["endProcesses"]>;
+  /** A stopped switch of another conversation holds the pane, already at the save or only afterwards. */
+  held?: "before the save" | "after the save";
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -311,14 +313,27 @@ async function switchEndFixture(context: test.TestContext, options: {
     executor.receive(request("agent.switch", payload, 60_000), link);
     return reply.promise;
   };
-  assert.equal((await ask(wish)).outcome, "ok");
+  const hold = async () => {
+    const other = "0f7f3b54-5a52-4d4e-9d0e-3a1f6f0f2b11";
+    const path = join(folder, "identities.json");
+    const outcome = await saveAgentSwitch(path, { cairnAgentId: "9b0c3c3e-6c1f-4f43-9a0e-2d8a1d2f7a10", herdrSession: "default", agentKind: "claude",
+      tuple: { agent: "claude", source: "herdr:claude", kind: "id", value: other },
+      switch: { id: "switch-a", permissionMode: "default", state: "stopped", reason: "start-refused", sessionId: other, goneAtMs: 1,
+        process: { pid: 99, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w9:p9", terminalId: "term-9", cwd: folder } } });
+    assert.equal(outcome.kind, "saved");
+    await updateAgentSwitch(path, "switch-a", (saved) => ({ ...saved, home: { ...saved.home, paneId: wish.paneId, terminalId: wish.terminalId } }));
+  };
+  if (options.held === "before the save") await hold();
+  const first = await ask(wish);
+  if (options.held !== "before the save") assert.equal(first.outcome, "ok");
+  if (options.held === "after the save") await hold();
   if (options.replaced === true) claudePid = 14;
   const saved = async () => {
     const stored = await readAgentIdentities(join(folder, "identities.json"));
     assert.ok(stored.kind === "ok");
     return stored.records.find((record) => record.switch !== undefined)?.switch;
   };
-  return { executor, saved, end: () => ask({ step: "end", switchId: wish.switchId }),
+  return { executor, saved, first, end: () => ask({ step: "end", switchId: wish.switchId }),
     cancel: () => ask({ step: "cancel", switchId: wish.switchId }), saveAgain: () => ask({ ...wish, switchId: "switch-two" }),
     calls, diagnostics, reads, keys, clock };
 }
@@ -361,6 +376,17 @@ void test("a Mac end whose SIGTERM went out as the action's time ran out is unco
   assert.equal((await made.end()).outcome, "unknown");
   assert.equal(signal.mock.calls.length, 1);
   assert.equal(typeof (await made.saved())?.endSentAtMs, "number");
+});
+
+void test("a switch is neither saved nor ended where another open switch holds the pane", async (context) => {
+  const words = { code: "launch-precondition-failed", cause: "A switch is already open" };
+  const before = await switchEndFixture(context, { held: "before the save" });
+  assert.deepEqual(before.first.outcome === "refused" && before.first.reason, { code: "busy", cause: "A switch is already open" });
+  assert.equal((await before.end()).outcome, "refused");
+  const after = await switchEndFixture(context, { held: "after the save" });
+  const refused = await after.end();
+  assert.deepEqual(refused.outcome === "refused" && refused.reason, { ...words, code: "source-held" });
+  assert.deepEqual([before.keys, before.calls, after.keys, after.calls], [[], [], [], []]);
 });
 
 void test("an end refused before any key is cancelled at once, and the next save is taken", async (context) => {

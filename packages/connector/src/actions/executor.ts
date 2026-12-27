@@ -3722,6 +3722,7 @@ export class ActionExecutor {
     const attempts = this.requireStartAttempts(entry);
     // Answered, not thrown: the host drops its claim only on a definite answer.
     const open = await this.openSwitches();
+    this.assertRunnable(entry);
     if (open === undefined) throw new ActionRefusalError("busy", SWITCH_WORDS.unreadable, SWITCH_WORDS.unreadable);
     if (open.length > 0) return { operationId, inventory: { kind: "unknown", reason: "switch-open" } };
     if (!attempts.holdSource(operationId)) throw new ActionRefusalError("busy", "Source already held");
@@ -4271,6 +4272,7 @@ export class ActionExecutor {
 
   private async checkSwitchResume(entry: PendingAction, owner: AgentIdentityRecord, saved: SavedSwitch): Promise<void> {
     const { home, sessionId, permissionMode } = saved;
+    await this.refuseOverSwitch(home.paneId, sessionId, saved.id);
     const cwd = home.agentFolder ?? home.cwd;
     const { lastName: name } = owner;
     if (name === undefined || !isValidAgentName(name)) throw switchRefusal("unnamed");

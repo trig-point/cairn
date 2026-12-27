@@ -2273,6 +2273,22 @@ void test("an open switch refuses every other start in its pane or of its conver
   assert.equal(harness.daemon.starts.length, 1, harness.diagnostics.join("\n"));
 });
 
+void test("a move whose time ran out while the switches were read holds nothing", async (context) => {
+  const harness = await world(context, { admitted: true, startAttempts: true });
+  const executor = harness.executor as unknown as { openSwitches(): Promise<unknown> };
+  const read = executor.openSwitches.bind(executor);
+  context.mock.method(executor, "openSwitches", async () => {
+    const open = await read();
+    harness.passDeadline();
+    return open;
+  });
+  harness.receive({ operationId: "move-1" }, "move-1", "bulk-move.hold");
+  await harness.replied(1);
+  // The reply goes out at the deadline; what follows the read runs on before the next turn of the loop.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(harness.attempts?.sourceHold(), null);
+});
+
 void test("an open switch answers a move as refused and holds nothing, and an unreadable record lets no move through", async (context) => {
   const machine = { admitted: true, startAttempts: true } as const;
   const harness = await world(context, machine);
