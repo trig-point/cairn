@@ -906,8 +906,14 @@ function useSubmissionSlots({ notice, successNotice, submittedAt, phone, outcome
 
 function composerStatusNotice(
   unavailableReason: string | undefined,
-  submissionNotice: string | null,
+  rowNotice: string | null,
+  photoLost: boolean,
 ): React.JSX.Element | null {
+  // A queued question's line is not left to hide that a photo was lost.
+  if (photoLost && unavailableReason !== undefined) {
+    return <>{composerStatusNotice(unavailableReason, null, false)}{composerStatusNotice(undefined, PHOTO_NOT_ADDED, false)}</>;
+  }
+  const submissionNotice = rowNotice ?? (photoLost ? PHOTO_NOT_ADDED : null);
   if (unavailableReason !== undefined) {
     return <span className="text-step--1 text-caution" data-composer-status="" role="status" title={unavailableReason}>{unavailableReason}</span>;
   }
@@ -1074,10 +1080,7 @@ function PromptInput({
 
   const { sentInBox, rowNotice } = useSubmissionSlots({ notice: submissionNotice, successNotice, submittedAt, phone, outcomeShown });
   const showSent = sentToPane || (sentInBox && unavailableReason === undefined);
-  // A queued question's line is not left to hide that a photo was lost.
-  const statusNotice = draft.photoLost && unavailableReason !== undefined
-    ? <>{composerStatusNotice(unavailableReason, null)}{composerStatusNotice(undefined, PHOTO_NOT_ADDED)}</>
-    : composerStatusNotice(unavailableReason, rowNotice ?? (draft.photoLost ? PHOTO_NOT_ADDED : null));
+  const statusNotice = composerStatusNotice(unavailableReason, rowNotice, draft.photoLost);
   const slashPicker = showSlashPicker && agentKind !== undefined ? (
     <div className="absolute inset-x-0 bottom-[calc(100%+var(--spacing-2))] z-20">
       <SlashCommandPicker
