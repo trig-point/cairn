@@ -32,7 +32,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 5. GitHub
 
-- [ ] 5.1 The operator creates and connects Cairn's own GitHub app from Settings, and the host keeps its key
+- [ ] 5.1 CAI-7503: the operator creates and connects Cairn's own GitHub app from Settings, and the host keeps its key
 - [ ] 5.2 The app sets the answer as one check on the exact commit, for every open pull request of a covered branch, with or without a ticket; while the ledger only watches, the check has another name and says what it would have stopped. It reads through the app's own GitHub limit and names how often
 - [ ] 5.3 The readers of checks use the app in private repositories
 - [ ] 5.4 OPS (no PR): once agent-config's merge script calls the command from 4.4, the operator makes the ledger's check required on GitHub, one repository at a time, a private one only after 5.3. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
@@ -52,8 +52,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 - [ ] 8.1 CAI-7472: Claude Opus reviews pull requests where no other company's reviewer is set up. Built and reviewed now, merged only after the operator's yes (review-service-orch)
 - [ ] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
-- [ ] 8.3 CAI-7459: setup leaves the computer ready to review: active, with a place for the answers, and with one Claude Code version for setup and reviews (install-ops-orch)
+- [ ] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
 - [ ] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review, record its findings and ask the ledger (review-service-orch)
+- [ ] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
 
 ## Keel
 
@@ -79,7 +80,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "4.2", "ticket": null, "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
     { "task": "4.3", "ticket": null, "noPr": null, "dependsOn": ["4.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": null, "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-7503", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["4.1", "5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3", "ticket": null, "noPr": null, "dependsOn": ["2.2", "5.1"], "complexity": "standard", "gate": "none" },
     { "task": "5.4", "ticket": null, "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.4", "5.2", "7.1", "7.2"], "complexity": "judgment", "gate": "none", "waitsFor": "the operator has said when the ledger starts to stop work, and no lane machine holds an admin login (CAI-4804)" },
@@ -91,7 +92,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "8.1", "ticket": "CAI-7472", "noPr": null, "dependsOn": ["8.2"], "complexity": "standard", "gate": "none" },
     { "task": "8.2", "ticket": "CAI-7471", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "CAI-7459", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "8.4", "ticket": "CAI-7473", "noPr": null, "dependsOn": ["1.2", "8.3"], "complexity": "judgment", "gate": "none" }
+    { "task": "8.4", "ticket": "CAI-7473", "noPr": null, "dependsOn": ["1.2", "8.3", "8.5"], "complexity": "judgment", "gate": "none" },
+    { "task": "8.5", "ticket": "CAI-7502", "noPr": null, "dependsOn": ["8.3"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
