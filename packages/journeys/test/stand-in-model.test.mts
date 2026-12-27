@@ -13,7 +13,7 @@ import { publish } from "../support/install-macos-host-guest.mts";
 import { journeySignInEvidence, signInSecrets } from "../support/journey-sign-in-evidence.mts";
 import { deployedSignInOutcome, journeySignIn, readSignInEvidenceHistory } from "../support/journey-sign-in.mts";
 import { captureSignInCommand, journeySignInStatus, SIGN_IN_PROBE_TIMEOUT_MS, type SignInOutput } from "../support/journey-sign-in-status.mts";
-import { claudeSettings, claudeState, codexConfig, pointAgentsAtStandIn, requestCounts, STAND_IN_PORT, STAND_IN_TOKEN, standInAnswer, standInFailures, standInReply } from "../support/stand-in-model.mts";
+import { claudeSettings, claudeState, codexConfig, pointAgentsAtStandIn, requestCounts, STAND_IN_PORT, STAND_IN_TOKEN, standInAnswer, standInFailures, standInReply, standInServer } from "../support/stand-in-model.mts";
 import { branchName, CHANGED_CONTENT, CHANGED_FILE, CHECKOUT, COMMIT_MESSAGE, COMMIT_STEP, PULL_REQUEST_BODY, PULL_REQUEST_STEP, PULL_REQUEST_TITLE } from "../support/stand-in-work.mts";
 
 void test("the agent config keeps the provisioned Codex line and Claude's other settings, and refuses a Codex config that already names a model", () => {
@@ -93,35 +93,62 @@ void test("CAI-3918 a setup stage that called the model, or whose counts are unr
 void test("the stand-in answers a Reply with exactly ask with its token, whatever the token is", () => assert.equal(standInReply([{ role: "user", content: [{ type: "text", text: "Reply with exactly CAIRN_CHECK_0b6c. Do not use tools." }] }]), "CAIRN_CHECK_0b6c"));
 
 const bash = [{ function: { name: "Read" } }, { function: { name: "Bash" } }];
-const user = (content: string) => ({ role: "user", content }), called = { role: "assistant", content: null }, output = (content: string) => ({ role: "tool", content });
-const ordered = (command: string, description: string) => ({ toolCalls: [{ name: "Bash", arguments: JSON.stringify({ command, description }) }] });
+const user = (content: string) => ({ role: "user", content }), said = (content: string) => ({ role: "assistant", content });
+const called = (id: string) => ({ role: "assistant", content: null, tool_calls: [{ id }] }), output = (id: string, content: string) => ({ role: "tool", tool_call_id: id, content });
+const ordered = ({ command }: { command: string }, description: string) => ({ toolCalls: [{ name: "Bash", arguments: JSON.stringify({ command, description }) }] });
+const commitPrompt = "One-computer test, step 1: commit on branch one-computer-4711.", pullPrompt = "One-computer test, step 2: push branch one-computer-4711 and open the pull request.";
+const reminder = "<system-reminder>\nToday\n</system-reminder>\n", interrupted = "[Request interrupted by user for tool use]\n";
+const commitOrder = ordered(COMMIT_STEP, "One-computer test, step 1:"), pullOrder = ordered(PULL_REQUEST_STEP, "One-computer test, step 2:");
 
-void test("each of the two work prompts gets its own command, also when Claude puts text around it", () => {
-  const commit = COMMIT_STEP.prompt(4711), pull = PULL_REQUEST_STEP.prompt(4711);
-  assert.equal(commit, "One-computer test, step 1: commit on branch one-computer-4711.");
-  assert.equal(pull, "One-computer test, step 2: push branch one-computer-4711 and open the pull request.");
-  assert.deepEqual(standInAnswer([user(`<system-reminder>\nToday\n</system-reminder>\n${commit}`)], bash), ordered(COMMIT_STEP.command, "One-computer test, step 1:"));
-  assert.deepEqual(standInAnswer([user(commit), called, output("one-computer-step-1-done"), { role: "assistant", content: "Step 1 done." }, user(pull)], bash), ordered(PULL_REQUEST_STEP.command, "One-computer test, step 2:"));
+void test("the latest work prompt without an answer gets its own command", () => {
+  assert.deepEqual([COMMIT_STEP.prompt(4711), PULL_REQUEST_STEP.prompt(4711)], [commitPrompt, pullPrompt]);
+  for (const [messages, expected] of [
+    [[user(`${reminder}${commitPrompt}`)], commitOrder],
+    [[user(commitPrompt), called("one"), output("one", COMMIT_STEP.mark), said("Step 1 done."), user(pullPrompt)], pullOrder],
+    [[user(commitPrompt), user(pullPrompt)], pullOrder],
+    // The library puts a message's text before its tool results.
+    [[user(commitPrompt), called("one"), user(`${interrupted}${pullPrompt}`), output("one", "The tool use was rejected")], pullOrder],
+    [[user(commitPrompt), called("one"), output("one", "The tool use was rejected"), user(pullPrompt)], pullOrder],
+  ] as const) assert.deepEqual(standInAnswer([...messages], bash), expected);
 });
 
-void test("a work step ends as done only when its command printed its last line", () => {
+void test("a work step ends as done only when its own command printed its last line", () => {
   const refused = `This Bash command contains multiple operations. The following parts require approval: git -C repository add one-computer.txt, echo ${COMMIT_STEP.mark}`;
-  for (const [step, result, expected] of [
-    [COMMIT_STEP, "[one-computer-4711 1a2b3c4] One-computer test change\r\none-computer-step-1-done", "Step 1 done."],
-    [PULL_REQUEST_STEP, "one-computer-step-2-done\nTo ../remote.git", "Step 2 done."],
-    [COMMIT_STEP, refused, "Step 1 failed."],
-    [PULL_REQUEST_STEP, "Exit code 128\nfatal: Could not read from remote repository.", "Step 2 failed."],
-    [PULL_REQUEST_STEP, "one-computer-step-1-done", "Step 2 failed."],
-  ] as const) assert.deepEqual(standInAnswer([user("Earlier"), { role: "assistant", content: "READY" }, user(step.prompt(4711)), called, user("<system-reminder>Later</system-reminder>"), output(result)], bash), { content: expected });
+  for (const [prompt, result, expected] of [
+    [commitPrompt, "[one-computer-4711 1a2b3c4] One-computer test change\r\none-computer-step-1-done", "Step 1 done."],
+    [pullPrompt, "one-computer-step-2-done\nTo ../remote.git", "Step 2 done."],
+    [commitPrompt, refused, "Step 1 failed."],
+    [pullPrompt, "Exit code 128\nfatal: Could not read from remote repository.", "Step 2 failed."],
+    [pullPrompt, "one-computer-step-1-done", "Step 2 failed."],
+  ] as const) assert.deepEqual(standInAnswer([user("Earlier"), said("READY"), user(prompt), called("two"), user(reminder), output("two", result)], bash), { content: expected });
+  assert.deepEqual(standInAnswer([user(commitPrompt), called("two"), output("one", COMMIT_STEP.mark)], bash), commitOrder);
 });
 
-void test("every prompt but the two work prompts keeps the plain reply", () => {
-  const worked = [user(COMMIT_STEP.prompt(4711)), called, output("one-computer-step-1-done"), { role: "assistant", content: "Step 1 done." }];
-  assert.deepEqual(standInAnswer([...worked, user("Hello")], bash), { content: "READY" });
+void test("every prompt but the two exact work prompts keeps the plain reply", () => {
+  const worked = [user(commitPrompt), called("one"), output("one", COMMIT_STEP.mark), said("Step 1 done.")];
+  for (const prompt of ["Hello", reminder, `What does "${commitPrompt}" do?`, `${commitPrompt} Then stop.`, commitPrompt.replace("4711", "04711"), commitPrompt.replace("-4711", "")]) {
+    assert.deepEqual(standInAnswer([...worked, user(prompt)], bash), { content: "READY" }, prompt);
+  }
+  assert.deepEqual(standInAnswer([user(commitPrompt), called("one"), user(`${interrupted}Hello`), output("one", "The tool use was rejected")], bash), { content: "READY" });
   assert.deepEqual(standInAnswer([...worked, user("Reply with exactly TOKEN_1. Do not use tools.")], bash), { content: "TOKEN_1" });
-  assert.deepEqual(standInAnswer([user("Reply with exactly TOKEN_1."), called, output("one-computer-step-1-done")], bash), { content: "TOKEN_1" });
   // Codex names its shell tool differently, and Claude's own request for a session title offers no tools.
-  for (const tools of [[{ function: { name: "shell" } }], [], undefined]) assert.deepEqual(standInAnswer([user(COMMIT_STEP.prompt(4711))], tools), { content: "READY" });
+  for (const tools of [[{ function: { name: "shell" } }], [], undefined]) assert.deepEqual(standInAnswer([user(commitPrompt)], tools), { content: "READY" });
+});
+
+void test("the running stand-in orders the command and reads Claude's own form of the result", async context => {
+  const server = await standInServer(0, 0);
+  await server.start();
+  context.after(() => server.stop());
+  const ask = async (messages: object[]) => {
+    const response = await fetch(`${server.url}/v1/messages`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet", max_tokens: 100, tools: [{ name: "Bash", description: "Runs a command", input_schema: { type: "object" } }], messages }) });
+    return (await response.json() as { content: { type: string; id?: string; name?: string; input?: { command: string }; text?: string }[] }).content;
+  };
+  const prompt = { role: "user", content: [{ type: "text", text: reminder }, { type: "text", text: commitPrompt }] };
+  const [call] = await ask([prompt]);
+  assert.deepEqual([call?.type, call?.name, call?.input?.command], ["tool_use", "Bash", COMMIT_STEP.command]);
+  const result = { role: "user", content: [{ type: "tool_result", tool_use_id: call!.id, content: [{ type: "text", text: `committed\n${COMMIT_STEP.mark}` }] }] };
+  assert.deepEqual((await ask([prompt, { role: "assistant", content: [call!] }, result])).map(({ text }) => text), ["Step 1 done."]);
 });
 
 void test("the two commands commit only their own file, push the prepared branch and open the pull request", { skip: process.platform === "win32" }, async context => {
@@ -135,11 +162,9 @@ void test("the two commands commit only their own file, push the prepared branch
   const prepared = shell(`git init -q --bare remote.git && cd ${CHECKOUT} && git init -q -b main && git config user.name Test && git config user.email test@example.invalid && echo one > README && git add README && git commit -qm first`
     + ` && git remote add origin "${remote}" && git switch -qc ${branchName(4711)} && echo other > other.txt && git add other.txt`);
   assert.equal(prepared.status, 0, prepared.stderr);
-  for (const { command, mark } of [COMMIT_STEP, PULL_REQUEST_STEP]) {
-    const { status, stdout, stderr } = shell(command);
-    assert.equal(status, 0, stderr);
-    assert.equal(stdout.trimEnd().split("\n").at(-1), mark);
-  }
+  // One shell for both, as in Claude, whose shell keeps its folder between commands.
+  const worked = shell(`${COMMIT_STEP.command}\n${PULL_REQUEST_STEP.command}\npwd`);
+  assert.deepEqual(worked.stdout.split("\n").filter(line => [COMMIT_STEP.mark, PULL_REQUEST_STEP.mark, folder, checkout].includes(line)), [COMMIT_STEP.mark, PULL_REQUEST_STEP.mark, folder], worked.stderr);
   assert.equal(shell(`git --git-dir=remote.git show --format=%B --name-only ${branchName(4711)}`).stdout, `${COMMIT_MESSAGE}\n\n\n${CHANGED_FILE}\n`);
   assert.equal(shell(`git --git-dir=remote.git show ${branchName(4711)}:${CHANGED_FILE}`).stdout, CHANGED_CONTENT);
   assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [checkout, "pr", "create", "--title", PULL_REQUEST_TITLE, "--body", PULL_REQUEST_BODY]);
