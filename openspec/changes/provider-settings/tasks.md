@@ -288,6 +288,10 @@ Paid API keys for Claude and OpenAI get a place in Settings (operator, Dec 24, 2
 
 - [ ] 4.60 OPS (no PR): jetragon's WSL keeps opening new sessions under load (CAI-7147)
 
+- [x] 4.62 For a move, the gateways stop together, stay blocked, and can be released again (CAI-7295)
+
+  Before anything changes, the caller saves what each container was. Every gateway container then loses its restart policy and its name, and all stop as one group. Nothing starts by itself. Release puts name and policy back and starts what ran; removal keeps the volumes.
+
 ## 5. Muse lanes
 
 - [x] 4.61 The Gemini balancer's own page works on the gateway machine, on by default (CAI-7184)
@@ -721,6 +725,7 @@ Their numbers are not used again.
     { "task": "4.59", "ticket": "CAI-7122", "noPr": null, "dependsOn": [], "waitsFor": "Web V1 is finished.", "complexity": "judgment", "gate": "none" },
     { "task": "4.60", "ticket": "CAI-7147", "noPr": "OPS", "dependsOn": [], "waitsFor": "The repair of jetragon's WSL is done.", "complexity": "judgment", "gate": "none" },
     { "task": "4.61", "ticket": "CAI-7184", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.62", "ticket": "CAI-7295", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.63", "ticket": "CAI-7296", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.64", "ticket": "CAI-7297", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
