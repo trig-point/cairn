@@ -72,7 +72,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -1321,6 +1321,7 @@ async function composeStartedSidecar(
     fleetSettingsFor: (nodeId: string) => uplink?.fleetSettingsFor(nodeId),
     harnessFor: harnessStatus.harnessFor,
     updateFor,
+    updateBlockedFor: nodeId => machineUpdates.current?.updateBlocked(nodeId),
     hostUpdateFor: (nodeId) => {
       const proof = nodeId === config.daemon.nodeId ? provenBuilds?.newest() : undefined;
       return proof && hostUpdate(proof, { hostNodeId: config.daemon.nodeId, build: options.releaseBuild }, machineRegistry.admittedGenerations().keys(), (member) => machineReports.read(member), (member) => machineNameFor(member) ?? member);
@@ -1836,6 +1837,10 @@ async function composeStartedSidecar(
     openDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds, fenceTimer: options.fenceReadinessTimer,
     inputDeadlineMs: (nodeId) => inputCallDeadlineMs(config.input.daemonCallDeadlineMilliseconds,
       uplink?.actionDispatcher.transitAllowanceFor(nodeId)),
+    // The runner's own close does not pass here.
+    closeRefusal: id => machineUpdates.current?.isGoing(id) === true
+      ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
+    stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, timer: options.fenceReadinessTimer });
   let acceptingUsage = true;
@@ -1864,6 +1869,7 @@ async function composeStartedSidecar(
   const askRuns = createAskRuns(runOptions);
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
+    onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true });
   paneProtection.useRunHolds({

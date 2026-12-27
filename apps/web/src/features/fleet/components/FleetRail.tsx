@@ -13,6 +13,7 @@ import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../sha
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
 import { driftedMachines, type DriftBadge } from "../../../shared/fleet/harness.ts";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
+import { useShownUpdates } from "../../../shared/fleet/machine-updates.ts";
 import { fleetGroupExpansionId, groupAgents } from "../rollup.js";
 import {
   isStartingAgentStuck,
@@ -735,14 +736,15 @@ function getFeedDescription(machineFeed: MachineFeed): string {
   return "unreachable";
 }
 
-function renderFeedFoot(
-  machineFeeds: readonly MachineFeed[],
-  band: RailWidthBand,
-  drifted: ReadonlyMap<string, DriftBadge>,
-): React.JSX.Element | null {
+function FeedFoot({ machineFeeds, band, drifted }: Readonly<{
+  machineFeeds: readonly MachineFeed[];
+  band: RailWidthBand;
+  drifted: ReadonlyMap<string, DriftBadge>;
+}>): React.JSX.Element | null {
+  const updates = useShownUpdates(machineFeeds);
   // The bottom strip already shows healthy machines, including idle ones.
   const feedsToShow = machineFeeds.filter((machineFeed) => (
-    machineFeed.feed !== "live" || drifted.has(machineFeed.machine)
+    machineFeed.feed !== "live" || drifted.has(machineFeed.machine) || updates.has(machineFeed.machine)
   ));
   if (feedsToShow.length === 0) {
     return null;
@@ -754,9 +756,11 @@ function renderFeedFoot(
         const remedy = machineRemedyInstruction(machineFeed);
         const badge = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
         return (
-          <p className="fleet-rail__foot-line" key={machineFeed.machine}>
+          <div className="fleet-rail__foot-line" key={machineFeed.machine}>
             <span title={badge?.summary ?? machineFeed.reason}>
-              {machineFeed.machineName ?? machineFeed.machine}: {badge?.headline ?? getFeedDescription(machineFeed)}
+              {machineFeed.machineName ?? machineFeed.machine}{badge !== undefined
+                ? `: ${badge.headline}`
+                : machineFeed.feed === "live" ? "" : `: ${getFeedDescription(machineFeed)}`}
               {machineFeed.feed !== "live"
                   && machineFeed.unavailable !== "never-connected"
                   && band !== "narrow"
@@ -765,7 +769,7 @@ function renderFeedFoot(
               {remedy === null ? "" : ` · ${remedy}`}
             </span>
             <UpdateCairn machine={machineFeed} />
-          </p>
+          </div>
         );
       })}
     </footer>
@@ -926,7 +930,7 @@ export function FleetRail({
         renderGroup(group, resolvedExpandedGroupIds, handleGroupToggle, context),
       )}
       {terminals}
-      {renderFeedFoot(machineFeeds, band, drifted)}
+      <FeedFoot machineFeeds={machineFeeds} band={band} drifted={drifted} />
     </aside>
   );
 }
