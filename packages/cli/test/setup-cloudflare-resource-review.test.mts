@@ -43,7 +43,7 @@ await test("Access creates ours alongside unrelated application shapes", timeout
 await test("Access refuses exact hostname matches and same-name applications", timeout, async (context) => {
   const address = `https://UPLINK.${fixture.zone.name.toUpperCase()}:443/path`;
   for (const change of [{ domain: address }, { self_hosted_domains: [address] }, { destinations: [{ type: "public", uri: address }] },
-    { name: `Cairn (${fixture.dns.name})` }]) {
+    { name: `Cairn (${fixture.dns.name})` }, { name: `Tidewaiter (${fixture.dns.name})` }]) {
     await context.test(JSON.stringify(change), async () => {
       const api = harness([success([fixture.zone]), success([{ ...fixture.app, name: "Other", domain: `other.${fixture.zone.name}`,
         self_hosted_domains: [], destinations: [], ...change }])]);
@@ -51,6 +51,59 @@ await test("Access refuses exact hostname matches and same-name applications", t
       finally { api.client.dispose(); }
     });
   }
+});
+const bothNames = [`Cairn (${fixture.dns.name})`, `Tidewaiter (${fixture.dns.name})`];
+const otherId = "33333333-4444-4555-8666-777777777777";
+await test("Access takes over our application under either name without writing", timeout, async (context) => {
+  for (const name of bothNames) {
+    await context.test(name, async () => {
+      const app = { ...fixture.app, name };
+      const api = harness([success([fixture.zone]), success([app]), success(app), success([fixture.policy]), success(fixture.organization)]);
+      try {
+        assert.equal((await createCloudflareAccess(api.values)).state, "done-and-ours");
+        assert.ok(api.calls.every((call) => call.method === "GET"));
+        assert.equal(api.replies.length, 0);
+      } finally { api.client.dispose(); }
+    });
+  }
+});
+await test("Access runs its settings and policy checks under either name", timeout, async (context) => {
+  const otherEmail = { ...fixture.policy, include: [{ email: { email: "other@example.test" } }] };
+  for (const name of bothNames) {
+    for (const [change, policy, reason] of [
+      [{ allowed_idps: ["f".repeat(32)] }, fixture.policy, "The Access application settings differ."],
+      [{}, otherEmail, `The Access policy does not allow ${fixture.policy.include[0]!.email.email}.`],
+    ] as const) {
+      await context.test(`${name}: ${reason}`, async () => {
+        const app = { ...fixture.app, name, ...change };
+        const api = harness([success([fixture.zone]), success([app]), success(app), success([policy])]);
+        try {
+          assert.deepEqual(await createCloudflareAccess(api.values), { state: "conflicting", reason });
+          assert.ok(api.calls.every((call) => call.method === "GET"));
+        } finally { api.client.dispose(); }
+      });
+    }
+  }
+});
+await test("Access refuses when both names exist for one address and names both", timeout, async () => {
+  const [ours, second] = bothNames;
+  const api = harness([success([fixture.zone]), success([fixture.app, { ...fixture.app, id: otherId, name: second }])]);
+  try {
+    assert.deepEqual(await createCloudflareAccess(api.values),
+      { state: "conflicting", reason: `Choose another hostname for Access: both "${ours}" and "${second}" exist.` });
+    assert.ok(api.calls.every((call) => call.method === "GET"));
+  } finally { api.client.dispose(); }
+});
+await test("Access leaves another address's applications alone under either name and creates under the first", timeout, async () => {
+  const address = `other.${fixture.zone.name}`;
+  const others = ["Cairn", "Tidewaiter"].map((product) => ({ ...fixture.app, id: otherId, name: `${product} (${address})`,
+    domain: address, self_hosted_domains: [address], destinations: [{ type: "public", uri: address }] }));
+  const api = harness([success([fixture.zone]), success(others), success(fixture.app), ...readAccess([...others, fixture.app])]);
+  try {
+    assert.equal((await createCloudflareAccess(api.values)).state, "done-and-ours");
+    const writes = api.calls.filter((call) => call.method !== "GET");
+    assert.deepEqual(writes.map((call) => [call.method, (call.body as { name: string }).name]), [["POST", bothNames[0]]]);
+  } finally { api.client.dispose(); }
 });
 await test("Access policy email matching is case insensitive", timeout, async () => {
   const api = harness(readAccess([fixture.app], { ...fixture.policy, include: [{ email: { email: fixture.policy.include[0]!.email.email.toUpperCase() } }] }));
