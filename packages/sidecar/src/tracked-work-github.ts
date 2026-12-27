@@ -1,7 +1,7 @@
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
-import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
@@ -680,7 +680,7 @@ function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fiel
   if (file === undefined || !("isTruncated" in file)) {
     // A file counts as missing only when GitHub answered without an error for a ref that exists.
     if (errors.length > 0) return fail(errors.some(isForbidden) ? "forbidden" : "read-error");
-    return fail(record(repository.revision) === undefined ? "keel-ref-not-found" : KEEL_NOT_FOUND);
+    return fail(record(repository.revision) === undefined ? KEEL_REF_NOT_FOUND : KEEL_NOT_FOUND);
   }
   if (file.isTruncated !== false || typeof file.text !== "string") return fail("keel-truncated");
   const read = parseKeel(file.text, null);

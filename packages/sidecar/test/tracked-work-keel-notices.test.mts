@@ -1273,6 +1273,15 @@ void test("CAI-5281: ready tickets and those outside the plan share one message,
     assert.deepEqual(board.run.waits.answer(board.store.item(board.itemId)!, null).waits.length, 1);
     assert.deepEqual(board.run.sent.map(({ target, text }) => [target === DIRECTOR, text.includes("is outside its keel: WEB-4"), text.includes("ready ticket")]), [[false, false, true], [false, false, true], [true, false, true]]);
   });
+  await context.test("a ticket moved after it was told under the plan's key is not told again", (inner) => {
+    const board = readyBoard(inner);
+    board.hour(6);
+    board.restart("send");
+    const waits = () => board.run.waits.answer(board.store.item(board.itemId)!, null).waits.map(({ since }) => since);
+    const before = waits();
+    for (const hours of [7, 8]) board.hour(hours, { members: [{ ...member("CAI-2"), identifier: "WEB-4", previousIdentifiers: ["CAI-2"] }], keel: ["CAI-2"] });
+    assert.deepEqual([board.heard(), before.length, waits()], [[], 1, before]);
+  });
   await context.test("the hour after a ready ticket, across a restart", (inner) => {
     const board = readyBoard(inner);
     board.hour(0.5, { members: [member("CAI-2"), member("CAI-4")], keel: ["CAI-2", "CAI-4"] });
@@ -1591,6 +1600,7 @@ void test("CAI-6921: which plans count, since when and with which reason", async
     { name: "the project read failed", reads: { members, keel: ["CAI-2"], linked: true }, reason: "Project not read: source-error",
       change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "project" }, { outcome: "failed", failure: "source-error" }, NOW + 1) },
     { name: "a plan that is not merged", reads: { members }, change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-not-found" }, NOW) },
+    { name: "a plan ref that is not found", reads: { members }, neverRead: true, change: (store) => commit(store, { connectionId: "linear", externalId: "project-1" }, { role: "keel", ...KEEL_SOURCE }, { outcome: "failed", failure: "keel-ref-not-found" }, NOW) },
     { name: "abandoned", reads: { members, keelFails: true }, change: (store, itemId) => assert.equal(store.updateInputs(itemId, store.item(itemId)!.version, { abandoned: true }).kind, "updated") },
   ];
   for (const { name, reads, reason, plan, neverRead, asleep, change } of cases) await context.test(name, (inner) => {

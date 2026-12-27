@@ -42,7 +42,7 @@ export type BoardSources = Readonly<{
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type Entry = Readonly<{ item: TrackedItem; evidence: ItemEvidence }>;
 type Found = Readonly<{ member: Member; entry: Entry }>;
-/** `keys` are the key Linear has now and the one the plan uses, in upper case. */
+/** `keys` are every name the ticket is known by, in upper case. */
 type Ticket = Readonly<{ issueRef: ExternalRef; ref: string; key: string; planKey: string; keys: readonly string[]; found: Found | undefined }>;
 /** `named` holds the keys of the plan's last accepted read, also when that read no longer counts; null when there may be a plan and none was ever read. */
 type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; issues: readonly (string | null)[]; names: ((issueRef: ExternalRef) => boolean) | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[] }>;

@@ -225,6 +225,14 @@ void test("a moved ticket that a failed plan names by its old key is not offered
   assert.equal(nameOf(run.facts("WEB-4")), "start-build");
 });
 
+void test("a ticket two projects list from reads started together is offered to start by its own project's read", (context) => {
+  const run = host(context);
+  assert.ok(run.store.register({ projectRef: OTHER, words: "other", tier: "now", doneCheck: { kind: "merged-prs" } }).kind === "registered");
+  run.poll(OTHER, { "CAI-1": "started" }, []);
+  run.links("CAI-1");
+  assert.equal(nameOf(run.facts()), "start-build");
+});
+
 void test("a finished ticket outside the plan stays listed while a session of it may still be open", (context) => {
   const run = host(context, { "CAI-1": "unstarted", "CAI-4": "completed" });
   run.merged("CAI-4", 4, "merged");

@@ -1,4 +1,4 @@
-import { KEEL_CHANGES_PATH, KEEL_NOT_FOUND, scopeKey, type ExternalRef, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
+import { KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, scopeKey, type ExternalRef, type KeelSource, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { TicketAskState } from "./operator-asks.ts";
 import { keelFilePath } from "./tracked-work-github.ts";
 import type { NoticeReceipts, NoticeTarget, ReportOutcome, ReportPrompts } from "./router/report-prompts.ts";
@@ -167,7 +167,7 @@ function unreadablePlan(item: TrackedItem, evidence: ItemEvidence): readonly Unr
   const linkUnreadable = item.keelSource == null && good?.keelLinkUnreadable === true;
   if (source === null && good !== undefined && !linkUnreadable) return [];
   const keel = source === null ? undefined : evidence.keel?.find((row) => scopeKey(row.scope) === scopeKey({ role: "keel", ...source }));
-  if (keel !== undefined && "latest" in keel && keel.latest.failure === KEEL_NOT_FOUND && keel.lastGood === null) return [];
+  if (keel !== undefined && "latest" in keel && (keel.latest.failure === KEEL_NOT_FOUND || keel.latest.failure === KEEL_REF_NOT_FOUND) && keel.lastGood === null) return [];
   const anyPlanRead = (evidence.keel ?? []).flatMap((row) => "lastGood" in row && row.lastGood !== null ? [row.lastGood.readAt] : []).sort().at(-1);
   const projectName = good?.name ?? item.words;
   const plan = source === null ? null : `${source.repository} ${keelFilePath(source)}${source.ref === undefined ? "" : ` on ${source.ref}`}`;

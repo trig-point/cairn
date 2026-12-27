@@ -686,6 +686,28 @@ void test("what could not be judged keeps the stored row, and what a current rea
     run.pass();
     assert.deepEqual(stored(run, run.itemId), [["CAI-1", at(NOW)]]);
   });
+  await context.test("Linear saying there is no such ticket ends a row nothing else judges", (inner) => {
+    const run = waiting(inner);
+    run.membership("board", {});
+    run.keel("board", [{ ticket: "CAI-1" }]);
+    run.commit(run.project("board"), { role: "membership" }, failed);
+    run.store.saveOutsideTickets("linear", new Map([["CAI-1", { failure: null, answer: { readAt: at(run.state.now), ticket: null } }]]));
+    run.pass();
+    assert.deepEqual(stored(run, run.itemId), []);
+  });
+  await context.test("an own plan that was read and dropped a ticket another project lists ends its row", (inner) => {
+    const run = waiting(inner);
+    run.register("other", false);
+    // While another plan is unread, a ticket that only left the project keeps its row.
+    run.register("planned");
+    run.commit(run.project("planned"), { role: "keel", ...KEEL_SOURCE }, failed);
+    run.later(5);
+    run.membership("board", {});
+    run.membership("other", { "CAI-1": "unstarted" });
+    run.keel("board", []);
+    run.pass();
+    assert.deepEqual(stored(run, run.itemId), []);
+  });
   await context.test("started, whatever an unread plan says", (inner) => {
     const run = waiting(inner);
     run.register("planned");
@@ -695,6 +717,18 @@ void test("what could not be judged keeps the stored row, and what a current rea
     run.pass();
     assert.deepEqual(stored(run, run.itemId), []);
   });
+});
+
+void test("two projects that list a ticket from reads started together each judge it by their own", (context) => {
+  const run = host(context);
+  run.register("other", false);
+  const itemId = run.register("board");
+  run.membership("other", { "CAI-1": "started" });
+  run.membership("board", { "CAI-1": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }]);
+  run.links("CAI-1");
+  run.pass();
+  assert.deepEqual([readyIds(run, itemId), pageDetail(run, itemId).keel?.tasks.map(({ state }) => state)], [["id-CAI-1"], ["ready"]]);
 });
 
 void test("a plan file read before and now confirmed missing names nothing, for the waits and the page alike", (context) => {

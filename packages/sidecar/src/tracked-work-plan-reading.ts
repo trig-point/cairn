@@ -6,7 +6,7 @@ export type { ResolvedPlan, ResolvedTask, ResolvePlan };
 
 /*
  * The one place for what the plans and the ticket reads of several projects say together. The page, the waits, the
- * refresher, the board and may-start ask here, so they cannot judge one ticket by different things.
+ * board and the notices ask here, so they cannot judge one ticket by different things.
  */
 
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;

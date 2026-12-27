@@ -140,7 +140,7 @@ function nextRow({ issueRef, planKey, ready, row, cover, doubt, unplanned }: Ass
   }
   // What could not be judged changes nothing stored: the wait and the key stay as the last confirmed answer left them.
   const unknown = ready === null ? row : undefined;
-  if (unknown !== undefined && cover === null) return unknown;
+  if (unknown !== undefined) return unknown;
   // A ticket that entered or left the plan starts a new wait, so its notices start over too.
   const before = row !== undefined && (row.planKey === unplannedKey(row.planKey)) === (unplanned === true) ? row.since : null;
   const starts = ready === true && doubt === null && before === null;
@@ -163,21 +163,22 @@ export function laneNames({ named, isNameOf }: TicketNaming): Pick<ReadyWaitsInp
 
 /**
  * Whether each ticket in the project's plan, and each stored one, is still ready. False needs a confirmed reason: started,
- * finished, waiting for an event or an open task, or no longer in the plan.
+ * finished, waiting for an event or an open task, or a positive answer that ends a stored row.
  */
 export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonly ReadyWaitRow[], board: Board, outside: OutsideEntries,
   { now, staleAfterMs, hasTeam, holderIsCurrent }: Readonly<{ now: number; staleAfterMs: number | null; hasTeam: HasTeam; holderIsCurrent: (item: TrackedItem) => boolean }>): PlanReadiness {
   const project = newestConfirmed(evidence.project);
   const keel = keelObservation(item, evidence);
-  const entries = countedFor([{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId)], item.itemId);
+  const every = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId)];
+  const entries = countedFor(every, item.itemId);
   const blockerState = blockerStateReader(entries, (connectionId) => connectionId === item.projectRef.connectionId ? outside : new Map());
   // In the page's order, so both name the same holder.
   const newest = newestReads(railOrder(entries), item.itemId);
   const present = asNewestRead((newestConfirmed(evidence.membership)?.snapshot?.members ?? []).filter((member) => member.presence === "present"), newest);
   const listedElsewhere = (ref: string): boolean => newest.has(ref) && newest.get(ref)!.itemId !== item.itemId;
   const ticketsOfOwn = isCurrentRead(evidence.membership[0], now, staleAfterMs);
-  const tickets = ticketNaming([{ item, evidence }, ...board.items], item.projectRef.connectionId, outside, { now, staleAfterMs, hasTeam });
-  const naming = planNaming(item, [{ item, evidence }, ...board.items], tickets);
+  const tickets = ticketNaming(every, item.projectRef.connectionId, outside, { now, staleAfterMs, hasTeam });
+  const naming = planNaming(item, every, tickets);
   const own = naming.plans.find(({ itemId }) => itemId === item.itemId)!;
   const answered = outsideCategories(outside, now, staleAfterMs);
   const listed = new Set(present.map(({ issueRef }) => refKey(issueRef)));
