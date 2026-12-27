@@ -6,7 +6,7 @@ export const GITHUB_APP_STATUS_PATH = "/settings/github-apps/status";
 /** The vault's folder under the host's state folder. */
 export const GITHUB_APPS_VAULT_DIRECTORY = "github-apps";
 
-export const githubAppManifestCodeSchema = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/u);
+const githubAppManifestCodeSchema = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/u);
 
 /** Which of Cairn's apps this is. */
 const githubAppKindSchema = z.literal("checks");
@@ -19,7 +19,7 @@ export const githubAppChangeSchema = z.discriminatedUnion("operation", [
 export type GitHubAppChange = z.infer<typeof githubAppChangeSchema>;
 
 /** What a saved app shows. It holds no key and no client id. */
-export const githubAppSchema = z.object({
+const githubAppSchema = z.object({
   kind: githubAppKindSchema,
   appId: z.number().int().positive(),
   name: z.string().min(1).max(100),
@@ -27,7 +27,7 @@ export const githubAppSchema = z.object({
 }).strict();
 export type GitHubApp = z.infer<typeof githubAppSchema>;
 
-export const githubAppVaultRowSchema = githubAppSchema.extend({
+const githubAppVaultRowSchema = githubAppSchema.extend({
   accountId: z.number().int().positive(),
   clientId: z.string().min(1).max(100),
   privateKey: z.string().min(1).max(8000),
@@ -42,7 +42,7 @@ export const githubAppBeginSchema = z.object({
   manifest: z.record(z.string(), z.unknown()),
 }).strict();
 export const githubAppSavedSchema = z.object({ app: githubAppSchema }).strict();
-export const githubAppStatusSchema = z.object({
+const githubAppStatusSchema = z.object({
   appId: z.number().int().positive(),
   status: z.enum(["not-installed", "all", "selected", "suspended", "unverified"]),
 }).strict();

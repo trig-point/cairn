@@ -12,7 +12,7 @@ import type { AccessAssertionVerifier } from "./access/index.ts";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
 
-export const GITHUB_APP_REQUEST_LIMIT_MS = 7000;
+const GITHUB_APP_REQUEST_LIMIT_MS = 7000;
 /** How long GitHub accepts the code, so also how long a started app is remembered. */
 export const GITHUB_APP_MARK_LIFETIME_MS = 60 * 60 * 1000;
 export const GITHUB_APP_EXCHANGE_ATTEMPTS = 3;
