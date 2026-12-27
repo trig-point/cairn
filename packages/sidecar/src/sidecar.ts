@@ -262,8 +262,7 @@ export async function startSidecar(
       serveLoopbackReading(request, response, options.readFleetOccupancy);
       return;
     }
-    if (options.githubAccess?.handleHttp(request, response, accessVerifier) === true) return;
-    if (options.githubApps?.handleHttp(request, response, accessVerifier) === true) return;
+    if ([options.githubAccess, options.githubApps].some(routes => routes?.handleHttp(request, response, accessVerifier) === true)) return;
     if (options.linearConnections?.handleHttp(request, response, accessVerifier) === true) return;
     if (providerAccounts?.(request, response) === true) return;
     if (providerEndpoints?.(request, response) === true || providerKeys(request, response)) return;

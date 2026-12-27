@@ -25,17 +25,20 @@ const ACCOUNT = 4242;
 
 const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: "Iv1.client", pem, owner: { id: owner }, webhook_secret: null, client_secret: "not-stored" });
 
+/** The fields of an answer that these tests read. */
+type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; apps?: { kind?: string }[]; statuses?: { status: string }[] };
+
 /** GitHub as these routes see it; each test changes what a call answers. */
 function fakeGitHub() {
   const calls: { method: string; path: string; authorization: string | null; body: string }[] = [];
   const answers = {
     account: () => Response.json({ id: ACCOUNT, type: "Organization" }),
-    conversion: (_signal: AbortSignal): Response | Promise<Response> => Response.json(conversion(), { status: 201 }),
-    installations: (_page: string): Response => Response.json([]),
+    conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
+    installations: ((): Response => Response.json([])) as (page: string) => Response,
   };
   const request: typeof fetch = async (input, options) => {
     const url = input as URL;
-    calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), body: String(options?.body ?? "") });
+    calls.push({ method: options?.method ?? "GET", path: url.pathname, authorization: new Headers(options?.headers).get("authorization"), body: typeof options?.body === "string" ? options.body : "" });
     if (url.pathname.startsWith("/users/")) return answers.account();
     if (url.pathname.startsWith("/app-manifests/")) return answers.conversion(options!.signal!);
     if (url.pathname === "/app/installations") return answers.installations(url.searchParams.get("page")!);
@@ -92,7 +95,7 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
     });
     const text = await response.text();
     answers.push(text);
-    return { status: response.status, body: (text === "" ? {} : JSON.parse(text)) as Record<string, any> };
+    return { status: response.status, body: (text === "" ? {} : JSON.parse(text)) as Body };
   };
   const begin = async (owner = "Trig-Point") => {
     const answer = await send({ operation: "begin", kind: "checks", owner });
@@ -273,9 +276,9 @@ void test("GitHub app list names saved apps without asking GitHub, and status re
   const before = github.calls.length;
   assert.deepEqual(githubAppListSchema.parse((await send(undefined)).body).apps.map(app => app.appId), [77]);
   assert.equal(github.calls.length, before);
-  assert.equal((await send(undefined)).body.apps[0].kind, "checks");
+  assert.equal((await send(undefined)).body.apps![0]!.kind, "checks");
 
-  const status = async () => (await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses[0].status as string;
+  const status = async () => (await send(undefined, { path: GITHUB_APP_STATUS_PATH })).body.statuses![0]!.status;
   const installation = (changes: object) => () => Response.json([{ account: { id: ACCOUNT }, repository_selection: "all", suspended_at: null, ...changes }]);
   const more = { headers: { link: '<https://api.github.com/app/installations?page=2>; rel="next"' } };
   for (const [answer, expected] of [
