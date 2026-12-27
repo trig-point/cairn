@@ -1024,3 +1024,14 @@ void test("a poll with nothing new in the file reads no history again and still 
     assert.deepEqual([newest.waiting, poll.waiting, older.waiting], [[SENT], [SENT], undefined]);
   });
 });
+
+void test("a queue line still being written makes the queue unreadable rather than shorter", async () => {
+  await withSession({}, async ({ reader, sessionPath, write }) => {
+    await write([...chain([await prompt("first")]), { type: "queue-operation", operation: "enqueue", timestamp: "2026-12-27T09:55:00.000Z", sessionId: SESSION_ID, content: `${sentLine(SENT)}\nwait` }]);
+    assert.equal((await reader.readQueue(SESSION_ID))?.waiting.length, 1);
+    await appendFile(sessionPath, '{"type":"queue-operation","operation":"enqueue","content":"typed in the termi');
+    assert.equal(await reader.readQueue(SESSION_ID), undefined);
+    await appendFile(sessionPath, 'nal"}\n');
+    assert.equal((await reader.readQueue(SESSION_ID))?.waiting.length, 2);
+  });
+});

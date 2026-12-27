@@ -4,7 +4,8 @@ import { MAX_WAITING_SENDS, parsePromptSenderHeaders } from "@cairn/contract";
 type WaitingEntry = Readonly<{ content: string; sendId: string | undefined; unreadable?: unknown }>;
 /** One entry a `popAll` took back, and when the record says so. */
 type PoppedEntry = Readonly<{ sendId: string | undefined; at: number }>;
-export type ClaudeQueue = Readonly<{ waiting: readonly WaitingEntry[]; popped: readonly PoppedEntry[] }>;
+/** `taken` holds the send IDs the agent itself took from its queue. */
+export type ClaudeQueue = Readonly<{ waiting: readonly WaitingEntry[]; popped: readonly PoppedEntry[]; taken: readonly string[] }>;
 
 const PASTED_CONTENT_PATTERN = /<pasted_content id="([^"\r\n]+)">([\s\S]*?)<\/pasted_content(?: id="\1")?>/gu;
 
@@ -31,9 +32,9 @@ function parseEntry(line: string): QueueLine | Readonly<{ unreadable: unknown }>
 }
 
 /** A dequeue names nothing and takes the oldest; the others name what they took. */
-function takeOut(waiting: WaitingEntry[], content: string | undefined): void {
+function takeOut(waiting: WaitingEntry[], content: string | undefined): WaitingEntry | undefined {
   const index = content === undefined ? 0 : waiting.findIndex((candidate) => candidate.content === content);
-  if (index >= 0) waiting.splice(index, 1);
+  return index >= 0 ? waiting.splice(index, 1)[0] : undefined;
 }
 
 /** A Cancel reads only what was just taken back. */
@@ -47,6 +48,7 @@ const KEPT_POPPED = MAX_WAITING_SENDS;
 export class ClaudeQueueTracker {
   private readonly waiting: WaitingEntry[] = [];
   private readonly popped: PoppedEntry[] = [];
+  private readonly taken: string[] = [];
 
   public apply(line: string): void {
     if (!line.includes('"queue-operation"')) return;
@@ -60,15 +62,19 @@ export class ClaudeQueueTracker {
     if (entry.operation === "enqueue") {
       this.waiting.push({ content: content ?? "", sendId: content === undefined ? undefined : operatorSendId(content) });
     } else if (entry.operation === "dequeue" || entry.operation === "remove" || entry.operation === "popAll") {
-      takeOut(this.waiting, content);
-      if (entry.operation !== "popAll") return;
+      const left = takeOut(this.waiting, content);
+      if (entry.operation !== "popAll") {
+        if (left?.sendId !== undefined) this.taken.push(left.sendId);
+        this.taken.splice(0, this.taken.length - MAX_WAITING_SENDS);
+        return;
+      }
       this.popped.push({ sendId: operatorSendId(content ?? ""), at: Date.parse(String(entry.timestamp)) });
       this.popped.splice(0, this.popped.length - KEPT_POPPED);
     }
   }
 
   public snapshot(): ClaudeQueue {
-    return { waiting: this.waiting.filter((entry) => !entry.content.startsWith("<task-notification>")), popped: [...this.popped] };
+    return { waiting: this.waiting.filter((entry) => !entry.content.startsWith("<task-notification>")), popped: [...this.popped], taken: [...this.taken] };
   }
 }
 

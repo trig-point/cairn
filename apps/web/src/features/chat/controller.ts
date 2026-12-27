@@ -237,6 +237,7 @@ export function createChatSessionController(options: ChatSessionOptions): ChatSe
       loadingOlder: false,
       failure: null,
       newestRecordedAt: null,
+      waiting: undefined,
     });
   }
 

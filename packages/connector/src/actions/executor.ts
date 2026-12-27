@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome } from "@cairn/contract";
+import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
@@ -744,6 +744,14 @@ class CancelHeld extends Error {
   }
 }
 
+class NothingToLeave extends Error {
+  public readonly line: InputLineRows;
+  public constructor(line: InputLineRows) {
+    super("No typed history on screen");
+    this.line = line;
+  }
+}
+
 class InputLineStands extends Error {
   public readonly rows: readonly string[];
   public constructor(rows: readonly string[]) {
@@ -769,15 +777,26 @@ function waitingSends(waiting: readonly (string | undefined)[] | undefined): str
   return ids.length === 0 || ids.length > MAX_WAITING_SENDS || !ids.every((id) => id !== undefined) ? undefined : [...ids];
 }
 
-function cancelAnswer(cancel: CancelOutcome, rows?: readonly string[]): AcceptedActionResult {
-  return { accepted: true, cancel, ...(rows === undefined || rows.length === 0 ? {} : { inputLine: inputLineRows(rows) }) };
+function cancelAnswer(cancel: CancelOutcome, line?: InputLineRows): AcceptedActionResult {
+  return { accepted: true, cancel, ...(line === undefined || line.rows?.length === 0 ? {} : { inputLine: line }) };
 }
 
-/** Why no key may be pressed: the record cannot be read, something else waits, or one already left. */
+/** What a reading says stands in the line; a screen without one is said to be unread, never empty. */
+function lineOf(reading: InputLineReading | undefined): InputLineRows {
+  if (reading?.state === "text") return inputLineRows(reading.rows);
+  return reading?.state === "empty" ? { rows: [] } : { unread: true };
+}
+
+/**
+ * Why no key may be pressed. "already-received" only when the record shows the agent took one, and
+ * "canceled" again for sends an earlier press already took back.
+ */
 function heldFromCancel(queue: ClaudeQueue | undefined, sendIds: readonly string[]): CancelOutcome | undefined {
   if (queue === undefined) return "unknown";
   if (queue.waiting.some(({ sendId }) => sendId === undefined || !sendIds.includes(sendId))) return "refused";
-  return sendIds.every((id) => queue.waiting.some(({ sendId }) => sendId === id)) ? undefined : "already-received";
+  if (sendIds.every((id) => queue.waiting.some(({ sendId }) => sendId === id))) return undefined;
+  if (sendIds.every((id) => queue.popped.some(({ sendId }) => sendId === id))) return "canceled";
+  return sendIds.some((id) => queue.taken.includes(id)) ? "already-received" : "unknown";
 }
 
 class ActionRefusalError extends Error {
@@ -2408,7 +2427,7 @@ export class ActionExecutor {
         },
       });
     } catch (error: unknown) {
-      if (error instanceof InputLineStands) return cancelAnswer("refused", error.rows);
+      if (error instanceof InputLineStands) return cancelAnswer("refused", inputLineRows(error.rows));
       if (error instanceof CancelHeld) return cancelAnswer(error.outcome);
       throw error;
     }
@@ -2422,23 +2441,40 @@ export class ActionExecutor {
     readQueue: () => Promise<ClaudeQueue | undefined>,
   ): Promise<AcceptedActionResult> {
     let popped: ClaudeQueue["popped"] = [];
-    let gone = false;
+    let taken = false;
     do {
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       const queue = await readQueue();
       popped = queue?.popped.filter(({ at }) => at >= pressedAt) ?? [];
-      gone = queue !== undefined && !queue.waiting.some(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
+      taken = queue !== undefined && sendIds.some((id) => queue.taken.includes(id));
       // Claude writes one popAll line per message, so the first one is not the whole answer.
-    } while (popped.length < sendIds.length && !gone && this.hasTimeToClear(entry));
+    } while (popped.length < sendIds.length && !(taken && popped.length === 0) && this.hasTimeToClear(entry));
     if (popped.length === 0) {
-      const line = await this.inputLineOf(entry, paneId);
-      if (!gone) return cancelAnswer("unknown", line.state === "text" ? line.rows : []);
+      if (!taken) return cancelAnswer("unknown", lineOf(await this.inputLineOf(entry, paneId)));
       // Up with nothing waiting opens the typed history, which Down leaves again.
-      if (line.state !== "empty") await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["down"] }, "ok");
-      return cancelAnswer("already-received");
+      return cancelAnswer("already-received", await this.leaveHistory(entry, { paneId, sessionId, terminalId }));
     }
     const exact = popped.length === sendIds.length && popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
     return await this.clearTakenBack(entry, { paneId, sessionId, terminalId }, exact ? "canceled" : "partly");
+  }
+
+  /** Down needs what Up needed: the same agent and terminal, and a line read as text. Otherwise nothing is pressed. */
+  private async leaveHistory(entry: PendingAction, target: ClaudeOccupant & Readonly<{ paneId: string; terminalId: string }>): Promise<InputLineRows | undefined> {
+    try {
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: target.paneId, keys: ["down"] }, "ok", undefined, {
+        writeWithConnect: true,
+        beforeWrite: async () => {
+          await this.requireClearTarget(entry, target);
+          const line = await this.inputLineOf(entry, target.paneId);
+          if (line.state !== "text") throw new NothingToLeave(lineOf(line));
+        },
+      });
+      return undefined;
+    } catch (error: unknown) {
+      if (error instanceof NothingToLeave) return error.line;
+      this.onDiagnostic("The typed history could not be left after Cancel", error);
+      return { unread: true };
+    }
   }
 
   /** The line is cleared only when exactly what was asked came back; from here every failure still answers for it. */
@@ -2449,27 +2485,29 @@ export class ActionExecutor {
   ): Promise<AcceptedActionResult> {
     let rows: readonly string[] = [];
     try {
-      rows = await this.rowsTakenBack(entry, paneId);
-      if (outcome === "partly" || rows.length === 0) return cancelAnswer(outcome, rows);
+      const reading = await this.readingAfterTakeBack(entry, paneId);
+      if (reading.state !== "text") return cancelAnswer(outcome, lineOf(reading));
+      rows = reading.rows;
+      if (outcome === "partly") return cancelAnswer(outcome, inputLineRows(rows));
       const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } });
-      return cancelAnswer(outcome, cleared.inputLine !== undefined && "rows" in cleared.inputLine ? cleared.inputLine.rows : undefined);
+      return cancelAnswer(outcome, cleared.inputLine);
     } catch (error: unknown) {
       // The agent no longer holds these, so the page must still put them back.
       this.onDiagnostic("Cancel took the messages back but could not finish clearing the line", error);
-      const line = await this.inputLineOf(entry, paneId).catch((unread: unknown) => {
+      const reading = await this.inputLineOf(entry, paneId).catch((unread: unknown) => {
         this.onDiagnostic("The input line could not be read after Cancel", unread);
         return undefined;
       });
-      return cancelAnswer(outcome, line === undefined ? rows : line.state === "text" ? line.rows : line.state === "empty" ? [] : rows);
+      const line = lineOf(reading);
+      return cancelAnswer(outcome, line.unread === true && rows.length > 0 ? inputLineRows(rows) : line);
     }
   }
 
-  /** Claude records the take-back before its box shows the text, so an empty box is read again while time lasts. */
-  private async rowsTakenBack(entry: PendingAction, paneId: string): Promise<readonly string[]> {
+  /** Claude records the take-back before its box shows the text, so a box without it is read again while time lasts. */
+  private async readingAfterTakeBack(entry: PendingAction, paneId: string): Promise<InputLineReading> {
     for (let reads = 1; ; reads += 1) {
       const line = await this.inputLineOf(entry, paneId);
-      if (line.state === "text") return line.rows;
-      if (reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry)) return [];
+      if (line.state === "text" || reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry)) return line;
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
   }

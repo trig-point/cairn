@@ -802,3 +802,41 @@ void test("pictures over the box's limit are counted in the notice, and the text
     assert.equal(await page.getByRole("img", { name: /canceled-/ }).count(), 4);
   });
 });
+
+/** A real send with a Cancel out for it, which the fixture answers by hand. */
+async function cancelSent(page: Page, box: Composer): Promise<void> {
+  await box.send("still out");
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await box.press("Cancel A's sends");
+}
+
+void test("a second press while a Cancel is out asks the machine nothing", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Cancel A's sends");
+    await box.press("Answer the Cancel");
+    await box.holds("still out");
+    assert.equal(await page.locator("[data-story-cancel-requests]").textContent(), "1");
+  });
+});
+
+void test("a Cancel that was definitely not sent puts nothing back later", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Answer the Cancel not sent");
+    await page.getByText("Not sent", { exact: true }).first().waitFor();
+    await box.press("The record shows A's sends taken back");
+    assert.equal(await box.input.inputValue(), "");
+  });
+});
+
+void test("a Cancel notice for an agent that is not open waits with its draft", async () => {
+  await withComposer(async (page, box) => {
+    await cancelSent(page, box);
+    await box.press("Open draft-agent-b");
+    await box.press("Answer the Cancel partly");
+    await box.press("Open draft-agent-a");
+    await page.getByText("Taken back into the input line").first().waitFor();
+    assert.equal(await box.input.inputValue(), "");
+  });
+});

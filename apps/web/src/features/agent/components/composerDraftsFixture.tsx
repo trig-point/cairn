@@ -207,6 +207,7 @@ function ComposerDraftsPage(): React.JSX.Element {
   const sentFromA = useRef<string[]>([]);
   const answerCancel = useRef<(reply: CancelReply) => void>(() => undefined);
   const [cancelAsked, setCancelAsked] = useState(false);
+  const [cancelRequests, setCancelRequests] = useState(0);
   const [takenBack] = useState(() => () => sendStore.receivePage({ nodeId: agentA.machine, sessionId: agentA.sessionId ?? "",
     items: [{ kind: "you", itemId: "taken-back", revision: 1, recordedAt: "2026-12-27T10:00:00.000Z", text: "taken back", clip: { clipped: false }, abandoned: false, canceled: true, sends: sentFromA.current }] }));
   const source = useFixtureSource(snapshot);
@@ -244,6 +245,8 @@ function ComposerDraftsPage(): React.JSX.Element {
             <>
               <button onClick={() => answerCancel.current({ cancel: "canceled" })} type="button">Answer the Cancel</button>
               <button onClick={() => answerCancel.current({ failed: "Cancel unconfirmed" })} type="button">Lose the Cancel answer</button>
+              <button onClick={() => answerCancel.current({ failed: "Not sent" })} type="button">Answer the Cancel not sent</button>
+              <output data-story-cancel-requests>{cancelRequests}</output>
               <button onClick={() => answerCancel.current({ cancel: "refused", inputLine: { rows: ["half a draft"] } })} type="button">Refuse the Cancel over line text</button>
               <button onClick={() => answerCancel.current({ cancel: "partly", inputLine: { rows: ["more than asked"] } })} type="button">Answer the Cancel partly</button>
               <button onClick={takenBack} type="button">The record shows A&apos;s sends taken back</button>
@@ -278,6 +281,7 @@ function ComposerDraftsPage(): React.JSX.Element {
               // A real send is answered by hand; the made-up ones at once.
               if (sendIds[0]?.startsWith("fixture-") === true) {
                 setCancelAsked(true);
+                setCancelRequests((count) => count + 1);
                 return new Promise((resolve) => { answerCancel.current = resolve; });
               }
               return Promise.resolve(sendIds.length > 1 ? { cancel: "canceled" } : { cancel: "refused" });

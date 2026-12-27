@@ -3329,6 +3329,7 @@ function parseCancelWaiting(value: unknown): NonNullable<KeysInputActionPayload[
 
 function parseInputLine(value: unknown): InputLineRows {
   const record = asRecord(value, "Uplink pane.keys inputLine");
+  if (record.unread === true) return { unread: true };
   return record.tooLong === true ? { tooLong: true } : { rows: parseInputLineRows(record.rows) };
 }
 

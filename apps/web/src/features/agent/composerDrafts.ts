@@ -39,6 +39,8 @@ export interface ComposerDraft {
   held: readonly HeldDraft[];
   /** The text that held a send back, until it is cleared or the next send. */
   inputLine?: InputLineRows | undefined;
+  /** What to say about this draft the next time a box shows it. */
+  notice?: string | undefined;
   /** The box that shows this draft, while one does; a change from outside it goes through here. */
   box?: Readonly<{ write(change: (current: string) => string): void; notice(text: string | null): void; inputLine(rows: InputLineRows): void }> | undefined;
 }

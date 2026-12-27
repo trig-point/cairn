@@ -462,6 +462,8 @@ type SessionState = {
   device: string;
   inode: string;
   followCursor: FollowCursor;
+  /** Bytes of a last record still being written, which nothing has read yet. */
+  heldBytes: number;
   toolResults: ClaudeToolResults;
   lastReadAt: number;
 };
@@ -559,7 +561,12 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   /** What the session's queue holds now, following the file from where it was last read; undefined when it cannot be. */
   public async readQueue(sessionId: string): Promise<ClaudeQueue | undefined> {
     try {
-      return await this.withSessionLock(sessionId, async () => (await this.refresh(sessionId, this.options.openMask()))?.index.queue.snapshot());
+      return await this.withSessionLock(sessionId, async () => {
+        let state = await this.refresh(sessionId, this.options.openMask());
+        if (state !== undefined && state.heldBytes > 0) state = await this.refresh(sessionId, this.options.openMask());
+        // The unfinished record may be the very queue line that decides the answer.
+        return state === undefined || state.heldBytes > 0 ? undefined : state.index.queue.snapshot();
+      });
     } catch (error: unknown) {
       this.options.onDiagnostic(`claude transcript ${sessionId}: its queue could not be read (${error instanceof Error ? error.message : String(error)})`);
       return undefined;
@@ -674,6 +681,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     const permissionOnly = mask === undefined;
     const parsed: ParsedRecord[] = [];
     let followCursor: FollowCursor | undefined;
+    let heldBytes = 0;
     let beforeCursor: Awaited<ReturnType<typeof readClaudeSessionBackwards>>["beforeCursor"] | undefined;
     for (;;) {
       let page;
@@ -691,6 +699,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
         }
         throw error;
       }
+      if (followCursor === undefined) heldBytes = page.heldBytes;
       followCursor ??= page.followCursor;
       parsed.push(...indexRecords(page.records, this.options.inlineClipBytes, mask));
       if (page.reachedStart || (permissionOnly && parsed.some((record) => record.permissionMode !== undefined))) {
@@ -706,6 +715,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
       device: followCursor.device,
       inode: followCursor.inode,
       followCursor,
+      heldBytes,
       toolResults: new ClaudeToolResults({
         claudeHome: this.options.claudeHome,
         sessionId,
@@ -738,6 +748,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
     const parsed = result.records.map((record) => parseClaudeRecord(record, this.options.inlineClipBytes, mask));
     applyAll(state.index, parsed, result.cursor.offset);
     state.followCursor = result.cursor;
+    state.heldBytes = result.heldBytes;
     if (mask !== undefined) await this.resolveStoredOutputs(sessionId, state, mask);
     const newKinds = new Map([...state.index.drops].filter(([kind]) => !kindsBefore.has(kind)));
     if (newKinds.size > 0) {

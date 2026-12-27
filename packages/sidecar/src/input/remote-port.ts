@@ -1,5 +1,6 @@
 import { posix, win32 } from "node:path";
 import {
+  CANCEL_CALL_DEADLINE_MILLISECONDS,
   ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS,
   type EncodedPromptAttachment,
   type InputLineRows,
@@ -102,6 +103,16 @@ class RemoteInputPortError extends Error {
     this.nothingTyped = nothingTyped;
     this.composerBusy = composerBusy;
   }
+}
+
+/** A Cancel presses once per row, so it has a longer limit of its own. */
+const ownDeadlineMs = (admission: InputAdmissionValidator, callDeadlineMs: number): number =>
+  admission.cancelSendIds === undefined ? callDeadlineMs : CANCEL_CALL_DEADLINE_MILLISECONDS;
+
+/** The page shows these words, never the transport's. */
+function cancelFailure(outcome: "refused" | "unknown" | "unsupported", reasonText: string, admission: InputAdmissionValidator): RemoteInputPortError {
+  if (outcome === "unknown") return new RemoteInputPortError("Cancel unconfirmed", "delivery-unconfirmed");
+  return new RemoteInputPortError("Not sent", routerCodeForRefusal(reasonText), admissionVerdictForRefusal(admission, reasonText), true);
 }
 
 /** How long one input write may take: the call deadline, and the leg's allowance that the dispatcher takes out again. */
@@ -287,7 +298,7 @@ export class RemoteInputPort implements DaemonInputPort {
   ): Promise<unknown> {
     // The dispatcher takes the leg's allowance out of the budget, so adding it here leaves the
     // connector the whole call deadline to confirm delivery however far the allowance has grown.
-    const deadlineMs = inputCallDeadlineMs(attachmentCall?.deadlineMs ?? this.#callDeadlineMs, this.#transitAllowanceFor(nodeId));
+    const deadlineMs = inputCallDeadlineMs(attachmentCall?.deadlineMs ?? ownDeadlineMs(admission, this.#callDeadlineMs), this.#transitAllowanceFor(nodeId));
     const deadline = Deadline.after(deadlineMs, this.#clock);
     const startedAt = this.#clock();
     let outcome: AuthorityOutcome<TAction>;
@@ -501,7 +512,7 @@ export class RemoteInputPort implements DaemonInputPort {
     diagnostic?: string,
   ): RemoteInputPortError {
     return new RemoteInputPortError(
-      `Remote ${action} was refused for machine ${nodeId}: ${reason}${diagnostic === undefined ? "" : `: ${diagnostic}`}`,
+      admission.cancelSendIds !== undefined ? "Not sent" : `Remote ${action} was refused for machine ${nodeId}: ${reason}${diagnostic === undefined ? "" : `: ${diagnostic}`}`,
       routerCodeForRefusal(reason),
       admissionVerdictForRefusal(admission, reason),
       true,
@@ -522,6 +533,7 @@ export class RemoteInputPort implements DaemonInputPort {
       const notice = STOP_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";
       return new RemoteInputPortError(notice, "validation-failed", undefined, true);
     }
+    if (admission.cancelSendIds !== undefined) return cancelFailure(outcome, reasonText, admission);
     if (admission.clearLineRows !== undefined) {
       if (outcome === "unknown") return new RemoteInputPortError("Clear unconfirmed", "delivery-unconfirmed");
       const notice = CLEAR_LINE_REFUSAL_NOTICES.get(reasonText) ?? "Not sent";

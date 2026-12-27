@@ -240,3 +240,23 @@ void test("a canceled record ends the echo of its own send only, and a later rec
   store.receivePage(receipt(requestId));
   assert.equal(store.get(requestId)?.status, "seen");
 });
+
+void test("a send the machine names as waiting outlives the receipt limit and keeps its pictures", () => {
+  const timers: { run: () => void; live: boolean }[] = [];
+  const store = new SendStateStore({ now: () => "2026-09-27T22:00:00.000Z", schedule: (run) => {
+    const timer = { run, live: true };
+    timers.push(timer);
+    return () => { timer.live = false; };
+  } });
+  const pass = () => { for (const timer of timers.splice(0)) if (timer.live) timer.run(); };
+  const named = (...waiting: string[]) => store.receivePage({ nodeId: "machine-a", sessionId, items: [], waiting });
+  store.begin({ requestId, kind: "prompt", nodeId: "machine-a", sessionId, text: "wait", attachments: [{ data: "aGk=" }] as never });
+  named(requestId);
+  pass();
+  assert.equal(store.get(requestId)?.status, "sent");
+  named();
+  pass();
+  assert.equal(store.get(requestId)?.status, "not-received");
+  named(requestId);
+  assert.deepEqual([store.get(requestId)?.status, store.attachmentsFor(requestId)?.length], ["sent", 1]);
+});

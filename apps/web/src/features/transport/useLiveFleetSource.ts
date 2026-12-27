@@ -39,6 +39,7 @@ import type {
   TranscriptReadMessage,
 } from "@cairn/contract";
 import {
+  CANCEL_CALL_DEADLINE_MILLISECONDS,
   PROMPT_ATTACHMENTS_CAPABILITY,
   JOIN_ANSWER_ROLE_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
@@ -163,6 +164,8 @@ const UNCONFIRMED_CANCEL: CancelReply = { failed: "Cancel unconfirmed" };
 type SessionCommandReply = Readonly<{ outcome: "delivered" }> |
   Readonly<{ outcome: "refused" | "unknown" | "menu-open"; reason: string; inputLine?: InputLineRows }>;
 const SESSION_COMMAND_REPLY_WAIT_MS = 30_000;
+/** Longer than the host's own limit, so its answer is not given up on first. */
+const CANCEL_REPLY_WAIT_MS = CANCEL_CALL_DEADLINE_MILLISECONDS + 5_000;
 const UNKNOWN_SESSION_COMMAND: SessionCommandReply = { outcome: "unknown", reason: "Command delivery unknown" };
 
 export interface UseLiveFleetSourceResult {
@@ -1112,7 +1115,7 @@ export function createLiveFleetSocketBridge(
         pendingCancels.delete(requestId);
         resolve(reply);
       };
-      const timer = setTimeout(() => settle(UNCONFIRMED_CANCEL), SESSION_COMMAND_REPLY_WAIT_MS);
+      const timer = setTimeout(() => settle(UNCONFIRMED_CANCEL), CANCEL_REPLY_WAIT_MS);
       pendingCancels.set(requestId, settle);
       try {
         if (refs.sendRef.current(frame)) return;

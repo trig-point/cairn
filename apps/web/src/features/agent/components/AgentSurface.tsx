@@ -988,7 +988,10 @@ function PromptInput({
   onCancelWaiting,
   phone,
 }: PromptInputProps): React.JSX.Element {
-  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(draft.notice ?? null);
+  useEffect(() => {
+    draft.notice = undefined;
+  }, [draft]);
   const [submittedAt, setSubmittedAt] = useState<string>();
   const [prompt, setPrompt] = useState(draft.text);
   const composerFormRef = useRef<HTMLFormElement>(null);
@@ -1042,9 +1045,9 @@ function PromptInput({
   }, [draft, setInputLine]);
   useEffect(() => {
     if (cancelRef === null || onCancelWaiting === undefined) return undefined;
-    cancelRef.current = (sends) => { cancelSends({ draft, sends, store: sendStore, request: onCancelWaiting }); };
+    cancelRef.current = (sends) => { cancelSends({ draft, sends, route: sendRoute, store: sendStore, request: onCancelWaiting }); };
     return () => { cancelRef.current = undefined; };
-  }, [cancelRef, draft, onCancelWaiting, sendStore]);
+  }, [cancelRef, draft, onCancelWaiting, sendRoute, sendStore]);
   const activeSlashCommandId = activeSlashCommandOptionId(
     showSlashPicker,
     filteredSlashCommands,

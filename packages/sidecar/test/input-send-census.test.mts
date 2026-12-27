@@ -106,7 +106,7 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
   // Test contract corrected because: CAI-7274 adds Cancel, which takes the operator's own waiting messages back into the input line.
   "packages/connector/src/actions/executor.ts :: executeCancelWaiting :: this.requestDaemon :: pane.send_keys":
     "operator's Cancel under the session lease, one Up into an empty input line while only his own messages wait",
-  "packages/connector/src/actions/executor.ts :: settleCancel :: this.requestDaemon :: pane.send_keys":
+  "packages/connector/src/actions/executor.ts :: leaveHistory :: this.requestDaemon :: pane.send_keys":
     "one Down that leaves the typed history Up opens when nothing was waiting any more",
   "packages/connector/src/actions/executor.ts :: pasteClaudeImages :: this.requestDaemon :: pane.send_text":
     "connector to daemon write",

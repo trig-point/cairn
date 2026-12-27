@@ -26,7 +26,7 @@ void test("what Claude took out of its queue no longer waits", () => {
   ];
   assert.deepEqual(claudeQueue(record.join("\n")).waiting.map((entry) => entry.sendId), [FIRST]);
   const taken = claudeQueue([...record, queued("popAll", own(FIRST))].join("\n"));
-  assert.deepEqual(taken, { waiting: [], popped: [{ sendId: FIRST, at: Date.parse("2026-12-27T09:55:00.000Z") }] });
+  assert.deepEqual(taken, { waiting: [], popped: [{ sendId: FIRST, at: Date.parse("2026-12-27T09:55:00.000Z") }], taken: [SECOND] });
 });
 
 void test("a send Claude recorded as a paste with a picture is still the operator's", () => {

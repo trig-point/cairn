@@ -6762,42 +6762,62 @@ const SEND = "a".repeat(32);
 const mine = { content: "", sendId: SEND };
 const foreign = { content: "", sendId: undefined };
 const taken = (sendId: string | undefined) => ({ sendId, at: Number.MAX_SAFE_INTEGER });
-const stillWaiting = { waiting: [mine], popped: [] };
+const stillWaiting = { waiting: [mine], popped: [], taken: [] };
+const THIRTY = Array.from({ length: 30 }, (_, index) => `row ${String(index)}`);
+const LONG = Array.from({ length: 201 }, (_, index) => `row ${String(index)}`);
 const cancelCases: readonly Readonly<{
   title: string; queues: readonly ClaudeQueue[];
   /** What the read just before the key finds, when it differs from the first. */
   beforeKey?: ClaudeQueue; screens: readonly (readonly string[] | "no box")[]; keys: readonly string[]; result: unknown;
 }>[] = [
   { title: "Cancel clears the line only after popAll names the send", keys: ["up", "ctrl+u"],
-    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
     screens: [[""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled" } },
-  { title: "Cancel presses nothing while something foreign waits", keys: [], queues: [{ waiting: [mine, foreign], popped: [] }],
+  { title: "Cancel presses nothing while something foreign waits", keys: [], queues: [{ waiting: [mine, foreign], popped: [], taken: [] }],
     screens: [], result: { accepted: true, cancel: "refused" } },
-  { title: "Cancel presses nothing once the agent has the message", keys: [], queues: [{ waiting: [], popped: [] }],
+  { title: "Cancel says already received when the record shows the agent took it", keys: [], queues: [{ waiting: [], popped: [], taken: [SEND] }],
     screens: [], result: { accepted: true, cancel: "already-received" } },
+  { title: "Cancel says canceled again for a send an earlier press took back", keys: [], queues: [{ waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [], result: { accepted: true, cancel: "canceled" } },
+  { title: "Cancel says unknown when the record shows neither", keys: [], queues: [{ waiting: [], popped: [], taken: [] }],
+    screens: [], result: { accepted: true, cancel: "unknown" } },
   { title: "Cancel leaves text in the input line alone", keys: [], queues: [stillWaiting], screens: [["half a draft"]],
     result: { accepted: true, cancel: "refused", inputLine: { rows: ["half a draft"] } } },
   { title: "Cancel leaves the line when more came back than was asked", keys: ["up"],
-    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)] }],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
     screens: [[""], ["take me", "typed elsewhere"]],
     result: { accepted: true, cancel: "partly", inputLine: { rows: ["take me", "typed elsewhere"] } } },
   { title: "Cancel closes the typed history when the agent was quicker", keys: ["up", "down"],
-    queues: [stillWaiting, { waiting: [], popped: [] }], screens: [[""], "no box"],
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [SEND] }], screens: [[""], ["an older prompt"]],
     result: { accepted: true, cancel: "already-received" } },
+  { title: "Cancel presses no Down on a screen it cannot read", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [], taken: [SEND] }], screens: [[""], "no box"],
+    result: { accepted: true, cancel: "already-received", inputLine: { unread: true } } },
+  { title: "Cancel says the line is unread when no screen after popAll shows it", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], ...Array.from({ length: 12 }, () => "no box" as const)],
+    result: { accepted: true, cancel: "canceled", inputLine: { unread: true } } },
+  { title: "Cancel passes on that the rows left standing are too long to send", keys: ["up"],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND), taken(undefined)], taken: [] }],
+    screens: [[""], LONG], result: { accepted: true, cancel: "partly", inputLine: { tooLong: true } } },
+  { title: "Cancel clears a thirty row take-back to the end", keys: ["up", ...THIRTY.map(() => "ctrl+u")],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
+    screens: [[""], THIRTY, ...THIRTY.flatMap((_, index) => [THIRTY.slice(0, THIRTY.length - index), index === THIRTY.length - 1 ? [""] : THIRTY.slice(0, THIRTY.length - index - 1)])],
+    result: { accepted: true, cancel: "canceled" } },
   { title: "Cancel still answers canceled when the line cannot be cleared after popAll", keys: ["up", "ctrl+u"],
-    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
     screens: [[""], ["take me"], ["take me"]], result: { accepted: true, cancel: "canceled", inputLine: { rows: ["take me"] } } },
   { title: "Cancel reads again when popAll is recorded before the box shows the text", keys: ["up", "ctrl+u"],
-    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)] }],
+    queues: [stillWaiting, { waiting: [], popped: [taken(SEND)], taken: [] }],
     screens: [[""], [""], ["take me"], ["take me"], [""]], result: { accepted: true, cancel: "canceled" } },
   { title: "Cancel presses nothing when something foreign joins between the reading and the key", keys: [], queues: [stillWaiting],
-    beforeKey: { waiting: [mine, foreign], popped: [] }, screens: [[""]], result: { accepted: true, cancel: "refused" } },
+    beforeKey: { waiting: [mine, foreign], popped: [], taken: [] }, screens: [[""]], result: { accepted: true, cancel: "refused" } },
 ];
 
 for (const scenario of cancelCases) {
   void test(scenario.title, async () => {
     const client = new FakeDaemonClient();
-    for (let index = 0; index < 4; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
+    for (let index = 0; index < 80; index += 1) client.enqueue("agent.get", claudeHolder("session-a"));
     for (const rows of scenario.screens) client.enqueue("pane.read", rows === "no box" ? { result: { read: { text: "no box here" } } } : screenRead(rows));
     // One spare: the fake asks for a script before the check that may stop the key.
     for (let index = 0; index <= scenario.keys.length; index += 1) client.enqueue("pane.send_keys", { result: { type: "ok" } });
@@ -6814,7 +6834,7 @@ for (const scenario of cancelCases) {
       } });
     world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["up"], expectedTerminalId: "term-a",
       cancelWaiting: { sessionId: "session-a", sendIds: [SEND] } }, "cancel"), world.link);
-    await flushActionWork(400);
+    await flushActionWork(4_000);
     assert.deepEqual(successfulResult(world.link), scenario.result);
     const keys = client.calls.filter((call) => call.method === "pane.send_keys" && call.written);
     assert.deepEqual(keys.map((call) => (call.params as { keys: string[] }).keys[0]), scenario.keys);
