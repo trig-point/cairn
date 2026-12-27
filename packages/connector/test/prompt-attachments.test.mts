@@ -507,3 +507,23 @@ void test("the hello advertises images only when the connector has somewhere to 
     }
   }
 });
+
+void test("a marked image prompt is refused over an image left in the input line, with its row", async () => {
+  const { root, daemon, link, executor } = await world();
+  const typing: string[] = [];
+  const base = daemon.request.bind(daemon);
+  daemon.request = async (...call: Parameters<typeof base>) => {
+    const method = call[1];
+    if (method === "agent.get") return { type: "agent_info", agent: { agent: "claude", pane_id: PANE_ID, terminal_id: "term", agent_session: { agent: "claude", value: "session" } } };
+    if (method === "pane.read") return { type: "pane_read", read: { text: `${"─".repeat(60)}\n❯\u00a0[Image #1]\n${"─".repeat(60)}`, truncated: false } };
+    typing.push(method);
+    return await base(...call);
+  };
+  const request = promptRequest({ text: "look again", attachments: [encoded(pngBytes(9))] });
+  executor.receive({ ...request, payload: { ...request.payload, inputLineCheck: true } } as ConnectorActionRequestFrame, link);
+  const reply = await link.nextReply();
+  assert.deepEqual(reply.outcome === "refused" ? reply.reason : reply.outcome, { code: "prompt-draft-present", inputLine: { rows: ["[Image #1]"] } });
+  assert.deepEqual(typing, []);
+  assert.deepEqual(await filesUnder(root), []);
+  await rm(join(root, ".."), { recursive: true, force: true });
+});

@@ -27,6 +27,7 @@ const windowsEnvironment = {
   LOCALAPPDATA: "Local application settings",
   TEMP: "System temporary files",
   TMP: "Tool temporary files",
+  PSModuleAnalysisCachePath: "Prepared module cache",
   ProgramData: "Machine application settings",
   ProgramFiles: "Installed programs",
   ComSpec: "System command interpreter location",
