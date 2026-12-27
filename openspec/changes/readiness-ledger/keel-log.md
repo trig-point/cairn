@@ -19,3 +19,11 @@
 - 2026-12-27 | 6.2 | dependency | split | It needs the button of 4.6, which was part of 4.3.
 - 2026-12-27 | 5.5 | added | split | The app from Settings is about 1,400 lines; the host's half stays in 5.1, the page is its own task.
 - 2026-12-27 | 5.2 | dependency | split | It needs a real app, which the page of 5.5 creates.
+- 2026-12-27 | 5.6 | added | split | Only the operator may sign in to GitHub's pages, so making the real app left 5.5 and is his part.
+- 2026-12-27 | 5.2 | dependency | split | It needs the real app, which 5.6 creates and no longer 5.5.
+- 2026-12-27 | 8.7 | added | split | How instructions reach an agent doesn't depend on reviews, and three other texts wait for it.
+- 2026-12-27 | 8.4 | dependency | split | It adds its text to what 8.7 delivers.
+- 2026-12-27 | 8.8 | added | operator | One login has to be enough, also when it is Codex; the rule asks for two models and only one Codex model has a vote.
+- 2026-12-27 | 8.9 | added | operator | The same for Gemini.
+- 2026-12-27 | 8.10 | added | operator | With Gemini alone on Windows there would be no reviewer at all.
+- 2026-12-27 | 9.1 | added | other | The parent ticket had no row, so the board counted it as outside the plan.
