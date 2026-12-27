@@ -180,9 +180,8 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   const own = new Map(reads.present.map((member) => [member.identifier.toUpperCase(), member]));
   const ownByRef = new Map(reads.present.map((member) => [refKey(member.issueRef), member]));
   const ownReadAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
-  const currentItems = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId && holderIsCurrent(tracked))];
-  const currentOutside = new Map([...outside].filter(([, { failure }]) => failure === null));
-  const blockerState = blockerStateReader(currentItems, (connectionId) => connectionId === item.projectRef.connectionId ? currentOutside : new Map());
+  const blockerItems = [{ item, evidence }, ...board.items.filter(({ item: tracked }) => tracked.itemId !== item.itemId)];
+  const blockerState = blockerStateReader(blockerItems, (connectionId) => connectionId === item.projectRef.connectionId ? outside : new Map());
   const tasks = new Map(reads.keel.tasks.map((task) => [task.task, task]));
   const isCurrent = ({ ticket }: KeelTask): boolean => {
     if (ticket === null) return true;
@@ -235,6 +234,10 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     const answer = outside.get(key)?.answer;
     const outsideTicket = answer?.ticket ?? null;
     if (answer == null || outsideTicket === null) return { descriptionWait: undefined, blockers: undefined };
+    const movedOwn = ownByRef.get(refKey({ connectionId: item.projectRef.connectionId, externalId: outsideTicket.issueId }));
+    if (movedOwn !== undefined) {
+      return { descriptionWait: descriptionWaitOf(movedOwn.descriptionWait), blockers: openBlockers(movedOwn.blockedBy, ownByRef, blockerState, ownReadAt) };
+    }
     const blockers = outsideTicket.blockedBy === undefined ? undefined
       : openBlockers(outsideBlockerSnapshots(item.projectRef.connectionId, outsideTicket.blockedBy), null, blockerState, Date.parse(answer.readAt));
     return { descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait), blockers };
@@ -246,7 +249,7 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
     const verdict = judgeReadiness({
       planTasks: planTasksOf(task),
       planEvents: planEventsOf(task),
-      earlierTaskUnread: earlierUnreadOf(task) || !isCurrent(task),
+      earlierTaskUnread: earlierUnreadOf(task) || !isCurrent(task) || planned.get(task.task)!.state === "unknown",
       descriptionWait,
       blockers,
     });

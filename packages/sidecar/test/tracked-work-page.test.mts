@@ -1385,3 +1385,25 @@ void test("a blocker reopened in a newer read by issue ID blocks the project und
   assert.deepEqual(roundTripped, legacy);
   assert.deepEqual(dueOutsideKeys(new Set(["PER-1", "PER-2"]), roundTripped, () => false), ["PER-1"], "legacy entry without blockers and descriptionWait is due at once");
 });
+
+void test("a newer ticket read's blockedBy updates a blocker's state, and the page Blocked by list and count follow blockerStateReader", () => {
+  const closedInOldRead = member("CAI-1", "todo", [{ issueRef: ref("CAI-50"), identifier: "CAI-50", category: "completed", stateName: "Done" }]);
+  const openInOldRead = member("CAI-2", "todo", [{ issueRef: ref("CAI-51"), identifier: "CAI-51", category: "started", stateName: "In Progress" }]);
+  const openUnblocked = member("CAI-3", "doing");
+  const newerPeer = (() => {
+    const peer = projectHolding("peer", [member("CAI-60", "todo", [
+      { issueRef: ref("CAI-50"), identifier: "OPS-50", category: "started", stateName: "In Progress" },
+      { issueRef: ref("CAI-51"), identifier: "CAI-51", category: "completed", stateName: "Done" },
+    ])], "later");
+    const [read] = peer.evidence.membership;
+    return { ...peer, evidence: { ...peer.evidence, membership: [{ ...read!, confirmed: { ...read!.confirmed!, readAt: iso(1) } }] } };
+  })();
+  const built = buildTrackedWorkPage({
+    request: ALL, evaluatedAt: T0, items: [{ item: item("a"), evidence: evidence([closedInOldRead, openInOldRead, openUnblocked]) }, newerPeer],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleet: ON,
+  });
+  const body = detail(built);
+  assert.deepEqual(body.members?.find(({ identifier }) => identifier === "CAI-1")?.blockedBy.map(({ identifier, category }) => [identifier, category]), [["OPS-50", "started"]]);
+  assert.deepEqual(body.members?.find(({ identifier }) => identifier === "CAI-2")?.blockedBy, []);
+  assert.deepEqual(built.rail[0]?.status, { word: "in-progress", blocked: 1, needYou: 0 });
+});

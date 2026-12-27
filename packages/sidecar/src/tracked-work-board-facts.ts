@@ -81,10 +81,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const names = ticketNames(board, [...otherPlans, plan].flatMap((read) => read.outside));
   const waits = new Map(store.readyWaits(item.itemId).map((row) => [refKey(row.issueRef), row]));
   const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
-  const blockerState = blockerStateReader(
-    entries.filter((entry) => current.has(entry.item.itemId)),
-    (id) => new Map([...(id === connectionId ? outside : store.outsideTickets(id))].filter(([, { failure }]) => failure === null)),
-  );
+  const blockerState = blockerStateReader(entries, (id) => id === connectionId ? outside : store.outsideTickets(id));
   const statuses = new Map<string, Observation<"pr-status">>();
   const deliveries = new Map<Entry, ReturnType<typeof deliveryOf>>();
   const off = machinesOff(fleet);

@@ -160,7 +160,11 @@ export function fakeLinear(source: Source) {
       if (name === "IssueLinks") return [alias, { attachments: page(attachments, null, Number(variables.first)) }];
       if (name === "IssueCommentPages") return [alias, { comments: page(commentsOf(id), null, nested) }];
       if (name === "IssuePlacements") return [alias, source.placements?.[String(id)] ?? { trashed: false, project: { id: "8e1f0a3c-2b5d-4c7e-9f60-1a2b3c4d5e6f" } }];
-      return [alias, { description, history: page(history, null, nested), inverseRelations: page(relations, null, nested) }];
+      return [alias, {
+        ...(query.includes("description") ? { description } : {}),
+        ...(query.includes("history(") ? { history: page(history, null, nested) } : {}),
+        ...(query.includes("inverseRelations(") ? { inverseRelations: page(relations, null, nested) } : {}),
+      }];
     })) };
   };
   const fetchRequest = (url: string, init: RequestInit): Promise<Response> => {

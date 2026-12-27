@@ -377,8 +377,8 @@ const lanesAreNot = (...states: readonly AgentStateMessage["state"][]): Question
 const isNotHeld: Question = (input) => isNotBegun(input) && tasksOf(input)?.every(({ hold }) => hold === null) === true;
 /** A blocker can get a new key, so none may be left. Absent blockers were not read and clear nothing. */
 const isNotBlocked: Question = (input) => "value" in input.ticket && input.ticket.value.blockedBy !== undefined && input.ticket.value.blockedBy.length === 0;
-/** Null means the description was read with no leading wait; undefined means not read and clears nothing. */
-const isNoDescriptionWait: Question = (input) => "value" in input.ticket && input.ticket.value.descriptionWait === null;
+/** Null means the description was read with no leading wait; starting the ticket also ends the wait. */
+const isNoDescriptionWait: Question = (input) => "value" in input.ticket && (!isNotBegun(input) || input.ticket.value.descriptionWait === null);
 
 /** The ticket was read with a class, and neither its labels nor its plan say judgment, so no approach check is asked for. */
 const needsNoApproach: Question = (input) => {

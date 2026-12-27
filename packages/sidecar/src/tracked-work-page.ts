@@ -303,7 +303,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const derived = input.items.map(({ item, evidence }): Derived => {
     const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
     const base = { item, evidence, evaluatedAt, policy: derive };
-    const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims });
+    const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims, blockerState });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
     const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems), blockerState);
@@ -689,7 +689,7 @@ type Selection = Readonly<{
   resolvedTickets: ReadonlyMap<string, TicketHolder>;
   keelLink: Pick<ProjectDetail, "keelLinkUnreadable">;
 }>;
-type Selected = Selection & Readonly<{ derived: Derived; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<string> }>;
+type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerState; readAt: number; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<string> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, tickets?: KeelTickets,
@@ -735,7 +735,8 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   const selection = selectProject(derived.item, derived.evidence, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
-  return { ...selection, derived, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
+  const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
+  return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
     keelCheck: keelCheck(derived, input, { blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
@@ -1010,7 +1011,7 @@ function projectDetail(selected: Selected): ProjectDetail {
 function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"]): PageMember {
   const pullRequests = selected.startedPrRows.get(refKey(member.issueRef));
   const earlier = selected.derived.planned.get(refKey(member.issueRef))?.map(({ task, ticket }) => ({ task, ...(ticket === null ? {} : { ticket }) }));
-  const row = { ...pageMember(member, stage, selected.byRef), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
+  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
   return selected.keel !== null && isOpen(member.category) && selected.namedElsewhere.has(member.identifier.toUpperCase())
     ? { ...row, inAnotherKeel: true }
     : row;
@@ -1037,7 +1038,7 @@ function summaryDetail(selected: Selected): SummaryDetail {
       const key = refKey(member.issueRef);
       if (member.category !== "completed" || named.has(key)) return [selectedMember(selected, member, delivery[index]!.stage)];
       if (!retained.has(key)) return [];
-      const link = pageMember(member, delivery[index]!.stage, selected.byRef);
+      const link = pageMember(member, delivery[index]!.stage, selected.byRef, selected.blockerState, selected.readAt);
       delete link.classChanges;
       return [link];
     }),
@@ -1161,7 +1162,7 @@ function resume(cursor: string, now: number, rows: number, binding: (index: numb
   return binding(index) === bound ? index + 1 : null;
 }
 
-function pageMember(member: PresentMember, stage: PageMember["stage"], byRef: ReadonlyMap<string, PresentMember>): PageMember {
+function pageMember(member: PresentMember, stage: PageMember["stage"], byRef: ReadonlyMap<string, PresentMember>, blockerState?: BlockerState, readAt = -Infinity): PageMember {
   return {
     issueRef: member.issueRef,
     identifier: member.identifier,
@@ -1172,11 +1173,11 @@ function pageMember(member: PresentMember, stage: PageMember["stage"], byRef: Re
     priorityRank: member.priorityRank,
     stage,
     completedAt: member.completedAt,
-    blockedBy: member.blockedBy.filter((blocker) => isOpen(blocker.category))
-      .map(({ issueRef, identifier, category }) => {
-        const known = byRef.get(refKey(issueRef));
-        return { issueRef, identifier, category, title: known?.title ?? null, projectName: null, url: known?.url ?? null };
-      }),
+    blockedBy: member.blockedBy.flatMap((blocker) => {
+      const known = byRef.get(refKey(blocker.issueRef));
+      const state = blockerState?.(known ?? blocker, readAt) ?? { open: isOpen(blocker.category), identifier: blocker.identifier, category: blocker.category };
+      return state.open ? [{ issueRef: blocker.issueRef, identifier: state.identifier, category: state.category, title: known?.title ?? null, projectName: null, url: known?.url ?? null }] : [];
+    }),
     ...classChangesOf(member),
   };
 }

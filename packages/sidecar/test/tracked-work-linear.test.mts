@@ -1065,6 +1065,11 @@ void test("detail, blocker and outside batches parse leading Waits for and Trigg
   const parsed: readonly (readonly [string | null, string | null])[] = [
     ["Waits for: PR #12", "PR #12"],
     ["**Waits for:** PR #12", "PR #12"],
+    ["- Waits for: PR #12", "PR #12"],
+    ["1. Waits for: PR #12", "PR #12"],
+    ["## Waits for: PR #12", "PR #12"],
+    ["> Waits for: PR #12", "PR #12"],
+    ["> **Trigger:**\n> - Web V1 ships", "Web V1 ships"],
     ["**Trigger**:\n- Web V1 ships", "Web V1 ships"],
     ["\n**Waits for:**\n   ", DESCRIPTION_WAIT_EMPTY],
     [`Waits for: ${longText}`, "x".repeat(200)],
@@ -1086,7 +1091,10 @@ void test("detail, blocker and outside batches parse leading Waits for and Trigg
     details: { "uuid-PER-1": { relations: [rel("b1", "CAI-1"), rel("b2", "CAI-2")] } },
     nestedPage: 1,
     respond: (call) => call.name !== "IssueTickets" ? undefined : {
-      data: { issue0: planTicket("PER-1", "unstarted", { description: "**Trigger:**\nAfter deploy", inverseRelations: { nodes: [rel("b1", "CAI-1")], pageInfo: { hasNextPage: true, endCursor: "1" } } }) },
+      data: { issue0: planTicket("PER-1", "unstarted", {
+        ...(call.query.includes("description") ? { description: "**Trigger:**\nAfter deploy" } : {}),
+        ...(call.query.includes("inverseRelations(") ? { inverseRelations: { nodes: [rel("b1", "CAI-1")], pageInfo: { hasNextPage: true, endCursor: "1" } } } : {}),
+      }) },
     },
   });
   const outsideRead = await outsideDriver.tickets(["PER-1"]);

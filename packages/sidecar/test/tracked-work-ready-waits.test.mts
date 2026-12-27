@@ -9,6 +9,7 @@ import type { ExternalRef, RefreshScope, WorkflowCategory } from "@cairn/contrac
 import { decodeTrackedWorkPage, decodeTrackedWorkSummary, type NotReportingReason } from "@cairn/contract/tracked-work-page";
 import type { AttributedAgentStateMessage } from "../src/feed/types.ts";
 import { TrackerDriverRegistry, type TrackerDriver } from "../src/tracked-work-drivers.ts";
+import type { OutsideEntry } from "../src/tracked-work-outside-tickets.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
 import { parseDescriptionWait } from "../src/tracked-work-readiness.ts";
@@ -627,4 +628,71 @@ void test("a ticket whose description begins with Waits for or Trigger is not re
   run.store.saveOutsideTickets("linear", new Map([["PER-9", { failure: null, answer: { readAt: at(run.state.now), ticket: { issueId: "uuid-9", key: "PER-9", url: `${LINEAR}/cai/issue/PER-9`, statusName: "Todo", category: "unstarted" } } }]]));
   run.pass();
   assert.equal(run.waits.answer(run.store.item(run.itemId)!, STALE_MS).judged, "readiness-not-confirmed", "outside entry without blockers and descriptionWait is unread");
+});
+
+void test("an outside ticket with an open blocker is held, a failed blocker refresh keeps its last answer, and a moved ticket in the project uses its own read first", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  const movedBlocker = [{ issueRef: issue("CAI-91"), identifier: "CAI-91", category: "started" as const, stateName: "In Progress" }];
+  run.membership("board", { "CAI-2": "unstarted" }, {}, { "CAI-2": { blockedBy: movedBlocker } });
+  run.keel("board", [{ ticket: "PER-1" }, { ticket: "PER-2" }]);
+  const outRef = (id: string): ExternalRef => ({ connectionId: "linear", externalId: id });
+  run.commit(outRef("uuid-PER-1"), { role: "open-links" }, { outcome: "read", snapshot: { links: [] } });
+  run.links("CAI-2");
+  const saveOutside = (entries: ReadonlyArray<readonly [string, OutsideEntry]>) => run.store.saveOutsideTickets("linear", new Map(entries));
+  const per2Entry = (readAt: string): OutsideEntry => ({ failure: null, answer: { readAt, ticket: { issueId: "id-CAI-2", key: "CAI-2", url: `${LINEAR}/cai/issue/CAI-2`, statusName: "Todo", category: "unstarted", blockedBy: [], descriptionWait: null } } });
+  saveOutside([
+    ["PER-1", { failure: null, answer: { readAt: at(NOW), ticket: { issueId: "uuid-PER-1", key: "PER-1", url: `${LINEAR}/cai/issue/PER-1`, statusName: "Todo", category: "unstarted", blockedBy: [{ issueId: "id-CAI-90", identifier: "CAI-90", category: "started" }], descriptionWait: null } } }],
+    ["PER-2", per2Entry(at(NOW))],
+  ]);
+  run.pass();
+  assert.deepEqual(run.answer(itemId).waits, [], "outside open blocker holds PER-1 and ownByRef holds moved PER-2");
+  run.later(5);
+  saveOutside([
+    ["PER-1", { failure: null, answer: { readAt: at(run.state.now), ticket: { issueId: "uuid-PER-1", key: "PER-1", url: `${LINEAR}/cai/issue/PER-1`, statusName: "Todo", category: "unstarted", blockedBy: [{ issueId: "id-CAI-90", identifier: "CAI-90", category: "completed" }], descriptionWait: null } } }],
+    ["PER-2", per2Entry(at(run.state.now))],
+  ]);
+  run.pass();
+  assert.deepEqual(run.answer(itemId).waits, [["uuid-PER-1", at(run.state.now)]], "closing PER-1's blocker starts its wait while moved PER-2 stays held by ownByRef");
+  run.later(5);
+  saveOutside([
+    ["PER-1", { failure: null, answer: { readAt: at(NOW + 5 * MINUTE), ticket: { issueId: "uuid-PER-1", key: "PER-1", url: `${LINEAR}/cai/issue/PER-1`, statusName: "Todo", category: "unstarted", blockedBy: [{ issueId: "id-CAI-90", identifier: "CAI-90", category: "completed" }], descriptionWait: null } } }],
+    ["CAI-90", { failure: { at: at(run.state.now + MINUTE), reason: "linear-502" }, answer: { readAt: at(run.state.now), ticket: { issueId: "id-CAI-90", key: "OPS-90", url: `${LINEAR}/cai/issue/OPS-90`, statusName: "In Progress", category: "started", blockedBy: [], descriptionWait: null } } }],
+    ["PER-2", per2Entry(at(run.state.now))],
+  ]);
+  run.pass();
+  assert.deepEqual(run.answer(itemId).waits, [], "a blocker's last reopened answer still holds PER-1 after a later failed refresh");
+});
+
+void test("a blocker on a ticket another project holds blocks readiness, an unknown plan task is not read, and unrelated projects are not re-read per check", (context) => {
+  const run = host(context);
+  const itemId = run.register("board");
+  run.register("other", false);
+  run.register("third", false);
+  const blocker = [{ issueRef: issue("CAI-90"), identifier: "CAI-90", category: "started" as const, stateName: "In Progress" }];
+  run.membership("board", {});
+  run.membership("other", { "CAI-1": "unstarted" }, {}, { "CAI-1": { blockedBy: blocker } });
+  run.membership("third", { "CAI-3": "unstarted" });
+  run.keel("board", [{ ticket: "CAI-1" }]);
+  run.links("CAI-1");
+  run.pass();
+  assert.deepEqual(run.answer(itemId).waits, [], "open blocker on another project's ticket holds readiness");
+  let thirdReads = 0;
+  const origRead = run.store.readObservation.bind(run.store);
+  const thirdRef = run.project("third").externalId;
+  run.store.readObservation = (subject, scope) => { if (subject.externalId === thirdRef) thirdReads++; return origRead(subject, scope); };
+  run.waits.evaluate(run.store.item(itemId)!, STALE_MS);
+  assert.equal(thirdReads, 0, "unrelated project membership is not re-read from store on each check");
+  run.store.readObservation = origRead;
+  run.later(5);
+  run.membership("other", { "CAI-1": "unstarted" }, {}, { "CAI-1": { blockedBy: [{ ...blocker[0]!, category: "completed" }] } });
+  run.pass();
+  assert.deepEqual(run.answer(itemId).waits, [["id-CAI-1", at(run.state.now)]], "closing the blocker on another project's ticket makes it ready");
+  run.later(5);
+  run.membership("other", { "CAI-1": "unstarted" }, { "CAI-1": "PER-7" });
+  run.membership("third", { "CAI-3": "unstarted" }, { "CAI-3": "PER-7" });
+  run.keel("board", [{ ticket: "PER-7" }]);
+  run.store.saveOutsideTickets("linear", new Map([["PER-7", { failure: null, answer: { readAt: at(run.state.now), ticket: { issueId: "uuid-PER-7", key: "PER-7", url: `${LINEAR}/cai/issue/PER-7`, statusName: "Todo", category: "unstarted", blockedBy: [], descriptionWait: null } } }]]));
+  run.pass();
+  assert.deepEqual([run.answer(itemId).waits, run.waits.answer(run.store.item(itemId)!, STALE_MS).judged], [[], "readiness-not-confirmed"], "ambiguous task whose plan state is unknown is not read");
 });

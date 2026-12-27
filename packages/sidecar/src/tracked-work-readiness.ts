@@ -5,8 +5,8 @@ import { unmarked } from "./tracked-work-ticket-requirements.ts";
 
 /** One read of a blocking issue, keyed by Linear's issue ID so renames still match. */
 export type BlockerSnapshot = Readonly<{ issueRef: ExternalRef; identifier: string; category: WorkflowCategory }>;
-/** Whether the newest read that knows a blocker (by issue ID) shows it open, and the key that read saw. */
-export type BlockerState = (blocker: BlockerSnapshot, since: number) => Readonly<{ open: boolean; identifier: string }>;
+/** Whether the newest read that knows a blocker (by issue ID) shows it open, its category, and the key that read saw. */
+export type BlockerState = (blocker: BlockerSnapshot, since: number) => Readonly<{ open: boolean; identifier: string; category: WorkflowCategory }>;
 
 /** Fixed words stored when a ticket description starts with "Waits for:" or "Trigger:" and gives no text after it. */
 export const DESCRIPTION_WAIT_EMPTY = "no reason given";
@@ -35,7 +35,9 @@ export type ReadinessVerdict =
   | Readonly<{ kind: "ready" }>;
 
 const WAIT_PREFIX = /^(?:waits for|trigger):(.*)$/iu;
-const LIST_MARKER = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/u;
+const LEAD_MARKS = /^(?:(?:[>#]+|[-*+]|\d{1,9}[.)])[ \t]+)+/u;
+
+const stripLine = (line: string): string => unmarked(line.trim().replace(LEAD_MARKS, "")).replace(LEAD_MARKS, "").trim();
 
 function boundWords(raw: string): string {
   const singleLine = raw.replace(/\s+/gu, " ").trim().slice(0, KEEL_WAITS_FOR_MAX).replace(/[\uD800-\uDBFF]$/u, "").trim();
@@ -51,12 +53,12 @@ export function parseDescriptionWait(description: string | null): string | null 
   const lines = description.split(/\r?\n/u);
   const firstIndex = lines.findIndex((line) => line.trim() !== "");
   if (firstIndex === -1) return null;
-  const match = WAIT_PREFIX.exec(unmarked(lines[firstIndex]!).trim());
+  const match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
   if (match === null) return null;
   const sameLine = match[1]!.trim();
   if (sameLine !== "") return boundWords(sameLine);
   for (const later of lines.slice(firstIndex + 1)) {
-    const cleaned = unmarked(later).trim().replace(LIST_MARKER, "").trim();
+    const cleaned = stripLine(later);
     if (cleaned !== "") return boundWords(cleaned);
   }
   return DESCRIPTION_WAIT_EMPTY;

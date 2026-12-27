@@ -265,12 +265,15 @@ export function blockerStateReader(
   const outsideByConnection = new Map<string, Map<string, Known>>();
   const readTracked = () => {
     const newest = new Map<string, Known>();
+    const record = (key: string, candidate: Known) => {
+      if (candidate.readAt > (newest.get(key)?.readAt ?? -Infinity)) newest.set(key, candidate);
+    };
     for (const { evidence } of items) {
       const members = confirmedMembers(evidence) ?? [];
       const readAt = Date.parse(newestConfirmed(evidence.membership)?.readAt ?? "");
+      for (const member of members) record(refKey(member.issueRef), { readAt, category: member.category, identifier: member.identifier });
       for (const member of members) {
-        const key = refKey(member.issueRef);
-        if (readAt > (newest.get(key)?.readAt ?? -Infinity)) newest.set(key, { readAt, category: member.category, identifier: member.identifier });
+        for (const blocker of member.blockedBy) record(refKey(blocker.issueRef), { readAt, category: blocker.category, identifier: blocker.identifier });
       }
     }
     return newest;
@@ -279,13 +282,20 @@ export function blockerStateReader(
     const cached = outsideByConnection.get(connectionId);
     if (cached !== undefined) return cached;
     const newest = new Map<string, Known>();
+    const record = (issueId: string, candidate: Known) => {
+      if (candidate.readAt > (newest.get(issueId)?.readAt ?? -Infinity)) newest.set(issueId, candidate);
+    };
     const entries = outsideTickets?.(connectionId);
     if (entries !== undefined) {
       for (const { answer } of entries.values()) {
         if (answer === null || answer.ticket === null) continue;
-        const readAt = Date.parse(answer.readAt);
         const { issueId, category, key: identifier } = answer.ticket;
-        if (readAt > (newest.get(issueId)?.readAt ?? -Infinity)) newest.set(issueId, { readAt, category, identifier });
+        record(issueId, { readAt: Date.parse(answer.readAt), category, identifier });
+      }
+      for (const { answer } of entries.values()) {
+        if (answer === null || answer.ticket === null) continue;
+        const readAt = Date.parse(answer.readAt);
+        for (const blocker of answer.ticket.blockedBy ?? []) record(blocker.issueId, { readAt, category: blocker.category, identifier: blocker.identifier });
       }
     }
     outsideByConnection.set(connectionId, newest);
@@ -298,6 +308,6 @@ export function blockerStateReader(
     if (held !== undefined && held.readAt > best.readAt) best = held;
     const external = readOutside(blocker.issueRef.connectionId).get(blocker.issueRef.externalId);
     if (external !== undefined && external.readAt > best.readAt) best = external;
-    return { open: isOpen(best.category), identifier: best.identifier };
+    return { open: isOpen(best.category), identifier: best.identifier, category: best.category };
   };
 }

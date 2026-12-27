@@ -335,7 +335,7 @@ const ENDINGS: Readonly<Record<string, Ending>> = {
   "open-after-finish": [delivery(["o/r#7", "o/r#8"], null), DONE_ALONE, "finished finished-open started triage"],
   "finished-without-merge": [{ ...delivery([], null), ...IDLE }, delivery([], "o/r#7"), "finished"],
   "not-covered": [ticket({ category: "triage" }), DONE_ALONE, "finished"],
-  "waits-for-description": [ticket({ descriptionWait: { words: "a release" } }), ticket(), "finished"],
+  "waits-for-description": [ticket({ descriptionWait: { words: "a release" } }), ticket(), "finished merge-unread finished-open started"],
 };
 const SETTINGS_KEPT: BoardSettings = { ...SETTINGS, operatorSteps: new Set(["clear-to-merge"]) };
 function stopFrom(given: Partial<BoardInput>) {
@@ -416,11 +416,16 @@ void test("readiness follows plan task, plan event, description wait, blocker, u
     ["unread blockers beats ready", "tickets-not-read", ticket({ descriptionWait: null, blockedBy: undefined })],
   ];
   assert.deepEqual(outcomes(orderRows), expected(orderRows));
+  const unreadDesc = answer(ticket({ descriptionWait: undefined, blockedBy: [] }));
+  const unreadBlockers = answer(ticket({ descriptionWait: null, blockedBy: undefined }));
+  assert.ok(unreadDesc.kind === "stop" && unreadBlockers.kind === "stop");
+  assert.deepEqual([unreadDesc.facts, unreadBlockers.facts], [{ doubt: "description-not-read" }, { doubt: "blockers-not-read" }]);
   const waitText = answer(ticket({ descriptionWait: { words: "not-read" } }));
   assert.ok(waitText.kind === "stop");
   assert.deepEqual([waitText.type, waitText.action, waitText.facts], ["waits-for-description", "take-wait-out-of-ticket", { wait: "not-read" }]);
   assert.equal(goneAfter(ticket({ blockedBy: ["CAI-9"] }), ticket({ classLabels: null, blockedBy: [], descriptionWait: null })), true, "read outside ticket with no blockers clears waits-for-blocker");
   assert.equal(goneAfter(ticket({ descriptionWait: { words: "later" } }), ticket({ descriptionWait: undefined })), false, "unread description never clears waits-for-description");
+  assert.equal(goneAfter(ticket({ descriptionWait: { words: "later" } }), ticket({ category: "started", descriptionWait: { words: "later" } })), true, "starting the ticket clears waits-for-description even if text stays");
   assert.equal(goneAfter(ticket({ descriptionWait: undefined }), ticket({ descriptionWait: undefined })), false, "unread description keeps tickets-not-read uncleared");
   assert.equal(goneAfter(ticket({ descriptionWait: undefined }), ticket({ descriptionWait: null, blockedBy: [] })), true, "reading both clears tickets-not-read");
 });
