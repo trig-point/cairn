@@ -2349,6 +2349,11 @@ export type AgentFeedStatusMessage = {
     };
   } | undefined;
   updateCommand?: string | undefined;
+  hostUpdate?: {
+    build: string;
+    updateFirst?: Array<string> | undefined;
+    unchecked?: Array<string> | undefined;
+  } | undefined;
   fleetDefaultsSource?: {
     state: "ready" | "missing" | "unreadable" | "malformed";
     version: string | null;

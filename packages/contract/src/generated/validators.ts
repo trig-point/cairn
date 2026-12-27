@@ -2402,6 +2402,11 @@ export const agentFeedStatusSchema = zod.object({
     }).strip(),
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
+  "hostUpdate": zod.object({
+    "build": zod.string().min(1),
+    "updateFirst": zod.array(zod.string().min(1)).optional(),
+    "unchecked": zod.array(zod.string().min(1)).optional(),
+  }).strip().optional(),
   "fleetDefaultsSource": zod.object({
     "state": zod.enum(["ready", "missing", "unreadable", "malformed"]),
     "version": zod.string().min(1).nullable(),
