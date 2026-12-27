@@ -54,7 +54,7 @@ export function resolveHostRecordPaths(environment: ConfigEnvironment = process.
   return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME), reportedPath: join(folder, HOST_FAULT_REPORTED_FILE_NAME) };
 }
 
-class UnreadableHostFile extends Error {
+export class UnreadableHostFile extends Error {
   public readonly path: string;
   public readonly reason: string;
   public constructor(path: string, cause: unknown) {

@@ -335,14 +335,13 @@ export function TrackedWorkRoute(): React.JSX.Element {
     return outcome;
   };
   const remove = trackedWork === undefined ? undefined : async (itemId: string) => {
-    const owned = new Set(page?.rail.filter((entry) => entry.initiative?.id === itemId).map((entry) => entry.itemId));
-    const removed = await trackedWork.remove(itemId);
+    const deleted = await trackedWork.remove(itemId);
     // Read the route as it is when the reply lands: if the page was left or another project selected since, it stays as it is.
     const { pathname, search: live } = router.state.location;
-    if (removed && pathname === "/tracked-work" && live.project !== undefined && (live.project === itemId || owned.has(live.project))) {
+    if (deleted !== null && pathname === "/tracked-work" && live.project !== undefined && (live.project === itemId || deleted.includes(live.project))) {
       void navigate({ replace: true, search: (previous) => withoutKeys(previous, "project", "ticket") });
     }
-    return removed;
+    return deleted !== null;
   };
   const agents = fleet.data?.agents ?? [];
   const orchestrators = trackedWork === undefined ? undefined : { names: orchestratorNames(listOrchestrators(agents), agents), onSet: trackedWork.setOrchestrator };
