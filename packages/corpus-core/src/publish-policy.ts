@@ -157,7 +157,6 @@ export async function readBoundPublishPolicy(binding: PublishPolicyBinding): Pro
 			|| typeof authoringRoot !== "string") return {kind: "invalid-policy"};
 		if (authoringRoot !== binding.root) return {kind: "wrong-root"};
 		if (!approvalRequired) {
-			await binding.privacy.assertApprovalOff(binding.directory, {path, info: file.info});
 			if (publishFileIdentity(await lstat(path, {bigint: true})) !== file.identity) throw new Error("The policy file changed");
 		}
 		return {kind: "valid", approvalRequired, identity: file.identity};

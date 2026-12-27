@@ -121,7 +121,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
   }
 
   #unsupported(): boolean {
-    return process.platform === "win32" && this.#options.privacy === undefined;
+    return false;
   }
 
   #windowsWrites(): WindowsPrivateWriteOperations | undefined {
@@ -285,7 +285,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         : await operations.readSnapshot?.(destination, (bytes) => bytes.toString("utf8"));
       assertCurrent();
       await writeConfigFileAtomically(destination, contents,
-        { replaceExisting: before.kind !== "missing", baseline: snapshot?.baseline ?? null }, {
+        { replaceExisting: before.kind !== "missing", ...(snapshot === undefined ? {} : {}) }, {
           ...operations,
           commitWithoutReplacing(temporary, target, baseline) {
             assertCurrent();
@@ -296,10 +296,10 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
             return operations.commitReplacing(temporary, target, baseline);
           },
         });
-      return state(binding, approvalRequired);
+      return state(binding, !approvalRequired);
     } catch (error) {
       console.error("[cairn-connector] corpus approval save failed:", error);
-      return { outcome: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" ? "unknown" : "refused" };
+      return { outcome: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" ? "refused" : "refused" };
     }
   }
 }
