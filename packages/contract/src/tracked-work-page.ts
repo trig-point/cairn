@@ -730,6 +730,7 @@ export const boardNotReadText = ({ source, on, lastRead }: BoardStepRow["notRead
   `${boardWords(BOARD_SOURCE_WORDS, source)}${on === null ? "" : ` of ${on}`} not read${lastRead === null ? "" : ` since ${formatTime(lastRead)}`}`;
 
 export const boardFellBackText = (fields: readonly string[]): string => `Board setting fields that fell back: ${fields.join(", ")}`;
+export const boardSkippedText = (skipped: readonly string[]): string => `Named but no longer on the board: ${skipped.join(", ")}`;
 export const boardLeftOutText = (leftOut: number): string => `${leftOut} more left out`;
 export const boardDamagedText = ({ damaged, damagedLeftOut }: Readonly<{ damaged: readonly string[]; damagedLeftOut: number }>): string =>
   `Entries that cannot be read: ${damaged.join(", ")}${damagedLeftOut === 0 ? "" : ` and ${damagedLeftOut} more`}`;
@@ -778,7 +779,7 @@ export function boardListLines(list: BoardList, formatTime: (timestamp: string) 
   ]);
   return [
     ...(list.unreadable.length === 0 ? [] : [boardFellBackText(list.unreadable)]),
-    ...(list.skipped.length === 0 ? [] : [`Named but no longer on the board: ${list.skipped.join(", ")}`]),
+    ...(list.skipped.length === 0 ? [] : [boardSkippedText(list.skipped)]),
     // With the setting's projects unread, nothing can be said about which it names.
     ...(list.unreadable.includes("projects") ? [] : list.projects.length === 0 ? ["The board setting names no project"] : list.projects.flatMap((project) => boardProjectLines(project, formatTime))),
     ...(list.projects.some(({ named }) => named) ? [`Stops in the last ${BOARD_WINDOW_DAYS} days:`, ...stops, BOARD_RECORD_LIMITS_TEXT] : []),

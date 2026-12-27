@@ -1,4 +1,4 @@
-import { BOARD_RECORD_LIMITS_TEXT, BOARD_WINDOW_DAYS, boardNumberLines, NUMBERS_WINDOW_DAYS, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { BOARD_RECORD_LIMITS_TEXT, boardNumberLines, NUMBERS_WINDOW_DAYS, type TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import type { ReactNode } from "react";
 import { formatEastern } from "../../shared/easternTime.ts";
 import type { BoardReader } from "../transport/index.ts";
@@ -49,11 +49,12 @@ export function BoardNumberLines({ numbers, readBoard, enabled }: { readonly num
   const query = useBoardList(readBoard, undefined, enabled);
   const retry = <RetryButton busy={query.isFetching} onRetry={() => { void query.refetch({ cancelRefetch: false }); }} />;
   const reading = query.data;
-  const text = reading?.list ? boardStopsText(reading.list) : null;
-  const notRead = { line: `Stops, ${BOARD_WINDOW_DAYS} days: not read`, detail: null, action: retry };
-  const stops = reading?.failed ? notRead
-    : text === null ? null : reading?.list?.unreadable.includes("projects") ? notRead
-    : { line: text.line, detail: <>{text.detail.map((line) => <div key={line}>{line}</div>)}<div>{BOARD_RECORD_LIMITS_TEXT}</div></> };
+  const text = reading === undefined ? null : boardStopsText(reading.list, reading.failed);
+  const stops = text === null ? null : {
+    line: text.line,
+    detail: text.detail === null ? null : <>{text.detail.map((line) => <div key={line}>{line}</div>)}<div>{BOARD_RECORD_LIMITS_TEXT}</div></>,
+    ...(reading?.failed || text.detail === null ? { action: retry } : {}),
+  };
   return <NumberLines numbers={numbers} stops={stops} />;
 }
 

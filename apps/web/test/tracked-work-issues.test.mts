@@ -582,48 +582,78 @@ void test("CAI-6971: the Next steps tab says why it has no rows, and lists each 
       after: { leftOut, damaged: 0, damagedCommits: 0, note: "Note.", steps: found ? [step] : [] }, ...change };
     const shown = boardTabView(input, "muse", String, failed);
     assert.ok(shown.after !== null && shown.after !== "not-read");
-    return [boardStopsText(input)!.line, shown.empty, shown.after.summary ?? shown.after.leftOut[0] ?? null];
+    return [boardStopsText(input, failed)!.line, shown.empty, shown.after.summary ?? shown.after.leftOut[0] ?? null];
   };
   assert.deepEqual(sentences(false, 60_000, 0), ["Stops, 7 days: none seen (under 1% recorded)", "No open step or stop recorded (under 1% recorded)", "No step recorded (under 1% recorded)"],
     "one minute recorded of seven days, nothing found");
-  // For each: what the stops line, the tab's empty sentence and the steps' sentence stand on.
-  const rows: readonly (readonly [string, Parameters<typeof sentences> extends [boolean, ...infer Rest] ? Rest : never, string, string, string])[] = [
-    ["never recorded", [0, 0], "nothing recorded yet", "nothing recorded yet", "nothing recorded yet"],
-    ["1%", [1, 1], "1% recorded", "1% recorded", "1% recorded"],
-    ["100%", [1, 100], "100% recorded", "100% recorded", "100% recorded"],
-    ["damaged", [1, 100, { damaged: ["CAI-9"], damagedLeftOut: 1 }], "100% recorded, 2 cannot be read", "100% recorded, 2 cannot be read", "100% recorded, 2 cannot be read"],
-    ["left out", [1, 100, {}, 3], "100% recorded", "100% recorded, 3 left out", "100% recorded, 3 left out"],
-    ["failed read", [1, 100, {}, 0, true], "100% recorded", "100% recorded, last read failed", "100% recorded, last read failed"],
-    ["a field fell back", [1, 100, { unreadable: ["limit"] }], "100% recorded, setting fell back", "100% recorded, setting fell back", "100% recorded, setting fell back"],
+  const one = { ...list, unreadable: [], damaged: [], damagedLeftOut: 0, stops: [], projects: [{ ...muse, recordedMs: 1, recordedPercent: 100, leftOut: 0, entries: [] }],
+    after: { leftOut: 0, damaged: 0, damagedCommits: 0, note: "Note.", steps: [] } };
+  const tab = (change: Partial<BoardList>, failed: boolean) => {
+    const shown = boardTabView({ ...one, ...change }, "muse", String, failed);
+    assert.ok(shown.after !== null && shown.after !== "not-read");
+    return { ...shown, after: shown.after };
+  };
+  const waits = [{ group: "waits", types: [{ type: "waits-for-task", count: 99 }] }];
+  const many = [{ group: "broken", types: ["a", "b", "c", "d"].map((type, index) => ({ type, count: 5 - index })) }];
+  assert.deepEqual({
+    "waits only": boardStopsText({ ...one, stops: waits }, false)?.line,
+    "a fourth type": boardStopsText({ ...one, stops: many }, false)?.line,
+    "a failed refresh": boardStopsText({ ...one, stops: waits }, true)?.line,
+    "a project left the board": boardStopsText({ ...one, skipped: ["gone"] }, false)?.line,
+    "only projects over the limit": boardStopsText({ ...one, projects: [{ itemId: "late", name: "Late", named: false, overLimit: true }] }, false)?.line,
+    "nothing seen, read failed": tab({ after: { ...one.after, steps: [{ ...step, seen: [] }] } }, true).after.steps[0]!.seen[0],
+    "damaged entries under the steps": tab({ damaged: ["CAI-9"], damagedLeftOut: 1 }, false).after.summary,
+    "no rows but some left out": tab({ projects: [{ ...one.projects[0]!, leftOut: 3 }] }, false).empty,
+    "one of two with nothing recorded": boardStopsText({ ...one, projects: [...one.projects, { ...muse, itemId: "nova", name: "Nova", recordedMs: 0, recordedPercent: 0, leftOut: 0, entries: [] }] }, false)?.line,
+    "nothing seen, commits unreadable": tab({ after: { ...one.after, damagedCommits: 2, steps: [{ ...step, seen: [] }] } }, false).after.steps[0]!.seen[0],
+  }, {
+    "waits only": "Stops, 7 days: 99 waits (100% recorded)",
+    "a fourth type": "Stops, 7 days: a 5, b 4, c 3, 2 other (100% recorded)",
+    "a failed refresh": "Stops, 7 days: 99 waits (100% recorded, last read failed)",
+    "a project left the board": "Stops, 7 days: none seen (100% recorded, 1 no longer on the board)",
+    "only projects over the limit": "Stops, 7 days: none seen (nothing recorded yet, 1 over the limit)",
+    "nothing seen, read failed": "Nothing new seen (in what Cairn stored, last read failed)",
+    "damaged entries under the steps": "No step recorded (100% recorded, 2 cannot be read)",
+    "no rows but some left out": "No open step or stop shown (100% recorded, 3 left out)",
+    "one of two with nothing recorded": "Stops, 7 days: none seen (under 1% recorded, 1 with nothing recorded yet)",
+    "nothing seen, commits unreadable": "Nothing new seen (in what Cairn stored, 2 cannot be read)",
+  });
+  // For each: what the tab's empty sentence and the steps' sentence stand on.
+  const rows: readonly (readonly [string, Parameters<typeof sentences> extends [boolean, ...infer Rest] ? Rest : never, string, string])[] = [
+    ["never recorded", [0, 0], "nothing recorded yet", "nothing recorded yet"],
+    ["1%", [1, 1], "1% recorded", "1% recorded"],
+    ["100%", [1, 100], "100% recorded", "100% recorded"],
+    ["damaged", [1, 100, { damaged: ["CAI-9"], damagedLeftOut: 1 }], "100% recorded, 2 cannot be read", "100% recorded, 2 cannot be read"],
+    ["failed read", [1, 100, {}, 0, true], "100% recorded, last read failed", "100% recorded, last read failed"],
+    ["a field fell back", [1, 100, { unreadable: ["limit"] }], "100% recorded, setting fell back", "100% recorded, setting fell back"],
   ];
-  for (const [name, basis, stops, tab, after] of rows) {
+  for (const [name, basis, empty, after] of rows) {
     const failed = basis[4] === true;
-    const empty = sentences(false, ...basis);
-    const nothing = basis[3] ? `No step shown (${after})` : failed ? null : `No step recorded (${after})`;
-    assert.deepEqual(empty, [`Stops, 7 days: none seen (${stops})`, failed ? null : `No open step or stop recorded (${tab})`, nothing], `${name}, nothing found`);
-    const some = sentences(true, ...basis);
-    assert.deepEqual([some[0], some[2]], [`Stops, 7 days: Lane is blocked 4 (${stops})`, `1 step shown (${after})`], `${name}, something found`);
-    for (const line of [...empty, ...some]) if (line !== null) assert.doesNotMatch(line, /(?:^|: )(?:none|0)[^(]*$/u, name);
+    const nothing = sentences(false, ...basis).slice(1);
+    assert.deepEqual(nothing, [failed ? null : `No open step or stop recorded (${empty})`, failed ? null : `No step recorded (${after})`], `${name}, nothing found`);
+    const some = sentences(true, ...basis)[2];
+    assert.equal(some, `1 step shown (${after})`, `${name}, something found`);
+    for (const line of [...nothing, some]) if (line !== null) assert.doesNotMatch(line, /(?:^|: )(?:none|0)[^(]*$/u, name);
   }
   const fellBack = "Board setting fields that fell back: limit";
-  const view = boardTabView(list, "muse", (time) => time);
+  const view = boardTabView(list, "muse", (time) => time, false);
   assert.deepEqual(view.notes, [fellBack, "Recorded 1 h of the last 7 days (0%)", "2 more left out", "Entries that cannot be read: CAI-9 and 1 more"]);
   assert.deepEqual(view.rows?.map(({ ticket, what, clear, since }) => [ticket, what, clear, since]), [
     [null, "Stop: Plan not read", "To clear: Get the plan read again", "since T1"],
     ["CAI-1", "Step: Start the build", null, "since T2"],
   ]);
   assert.ok(view.after !== null && view.after !== "not-read");
-  assert.deepEqual([view.after.summary, view.after.note, view.after.leftOut], ["2 steps shown (under 1% recorded, 5 cannot be read, 3 left out, setting fell back)", "Note.", ["3 more steps left out", "Recorded steps that cannot be read: 1", "Commits that cannot be read: 2"]]);
+  assert.deepEqual([view.after.summary, view.after.note, view.after.leftOut], ["2 steps shown (under 1% recorded, 5 cannot be read, 3 left out, 1 over the limit, setting fell back)", "Note.", ["3 more steps left out", "Recorded steps that cannot be read: 1", "Commits that cannot be read: 2"]]);
   assert.deepEqual(view.after.steps.map(({ ticket, what, seen, notRead }) => [ticket, what, seen, notRead]), [
-    ["CAI-1", "Start the build, first seen T2, until now", ["Nothing new seen (1 source not read)"], ["Lanes of m2 not read since T3"]],
+    ["CAI-1", "Start the build, first seen T2, until now", ["Nothing new seen (1 source not read, 5 cannot be read)"], ["Lanes of m2 not read since T3"]],
     ["CAI-2", "Clean up after the merge (head abc), first seen T4, until T5 at the latest", ["T6  Merged: abc"], []],
   ]);
-  assert.equal(boardTabView({ ...list, unreadable: ["projects"] }, "muse", String).retry, true);
-  assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String).after, "not-read");
-  assert.equal(boardTabView({ ...list, after: undefined }, "muse", String).after, null);
+  assert.equal(boardTabView({ ...list, unreadable: ["projects"] }, "muse", String, false).retry, true);
+  assert.equal(boardTabView({ ...list, after: "not-read" }, "muse", String, false).after, "not-read");
+  assert.equal(boardTabView({ ...list, after: undefined }, "muse", String, false).after, null);
   for (const [itemId, change, line] of [["nova", {}, "The board setting does not name this project"], ["late", {}, "Over the limit"],
     ["gone", {}, "Project not in the board's answer"], ["muse", { unreadable: ["projects"] as string[] }, "Named projects not read"]] as const) {
-    const none = boardTabView({ ...list, ...change }, itemId, String);
+    const none = boardTabView({ ...list, ...change }, itemId, String, false);
     assert.deepEqual([none.notes.at(-1), none.rows, none.after], [line, null, null], line);
   }
 });
