@@ -91,3 +91,4 @@
 - 2026-12-27 | 12.87 | dependency | split | It switches on the host's part, which is now 12.98.
 - 2026-12-27 | 12.99 | added | split | An agent away for its switch must keep its lane, which 12.98 left out, ahead of 12.87.
 - 2026-12-27 | 12.87 | dependency | split | It switches on only once the lane survives the switch, which is 12.99.
+- 2026-12-27 | 12.100 | added | discovered | A Gemini agent on Windows was never started after a restart; reading agy's lock there (12.88) is not needed to start it safely in the ordinary case.
