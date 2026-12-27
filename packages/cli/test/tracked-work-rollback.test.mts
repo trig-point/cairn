@@ -52,9 +52,9 @@ async function fixture(context: TestContext) {
   return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
 }
 
-void test("the restore exclusion list contains only the eleven approved refresh entries", () => {
+void test("the restore exclusion list contains only the thirteen approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_items.canonical_project_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);
 });
 
@@ -68,13 +68,25 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /16 !== 1/u);
+  assert.throws(previousReleaseOpens, /17 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 16 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 17 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
   assert.deepEqual(live(), hashes);
+});
+
+void test("CAI-7358: between two version 16 stores a cleared group blocks an unchanged-only restore", async (context) => {
+  const { run, storePath, folder } = await fixture(context);
+  const migrated = TrackedWorkStore.open(storePath);
+  if (migrated.kind === "opened") migrated.store.close();
+  // The version before: no column for being tracked on its own.
+  withDatabase(storePath, (database) => database.exec(`ALTER TABLE tracked_items DROP COLUMN on_own; ALTER TABLE tracked_initiatives DROP COLUMN added_by;
+    UPDATE tracked_items SET initiative_id = 'initiative-1'; PRAGMA user_version = 16`));
+  assert.equal((await run("backup", folder)).code, 0);
+  withDatabase(storePath, (database) => database.exec("UPDATE tracked_items SET initiative_id = NULL"));
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), { code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."] });
 });
 
 void test("a restore on a machine that is not the host leaves its stores alone", async (context) => {

@@ -9,6 +9,12 @@ export function linearUuid(value: unknown): string | undefined {
 
 const ROLE_ORDER: readonly EvidenceRole[] = ["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"];
 
+/** Whether two sets of one connection's project IDs (slug ID, Linear UUID, stored canonical ID) name the same project. */
+export function sameLinearProject(left: readonly (string | null)[], right: readonly (string | null)[]): boolean {
+  const keys = new Set(right.flatMap((id) => (id === null ? [] : [linearUuid(id) ?? id])));
+  return left.some((id) => id !== null && keys.has(linearUuid(id) ?? id));
+}
+
 export function refKey(ref: ExternalRef): string {
   return JSON.stringify([ref.connectionId, ref.externalId]);
 }
