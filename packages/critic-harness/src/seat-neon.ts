@@ -159,8 +159,9 @@ export async function neonHostRefusal(repo: string, signal: AbortSignal): Promis
     const env = snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) });
     const refusal = await repositoryRefusal(real, args => checkoutGit(real, Date.now() + 30_000, args, env, git, reviewPreparation(undefined, signal)));
     return refusal?.never ? refusal.reason : undefined;
-  } catch {
+  } catch (error) {
     // The seat meets the same failure and names it.
+    process.emitWarning(`Could not ask whether the Neon seat can run here (${(error as Error).name})`);
     return undefined;
   }
 }
