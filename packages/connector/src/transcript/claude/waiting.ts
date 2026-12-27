@@ -1,7 +1,7 @@
 import { parsePromptSenderHeaders } from "@cairn/contract";
 
 /** One message still in Claude's queue: the id of an operator's own send, or undefined for anything else. */
-export type WaitingEntry = Readonly<{ content: string; sendId: string | undefined }>;
+export type WaitingEntry = Readonly<{ content: string; sendId: string | undefined; unreadable?: unknown }>;
 /** One entry a `popAll` took back, and when the record says so. */
 export type PoppedEntry = Readonly<{ sendId: string | undefined; at: number }>;
 export type ClaudeQueue = Readonly<{ waiting: readonly WaitingEntry[]; popped: readonly PoppedEntry[] }>;
@@ -11,6 +11,16 @@ function operatorSendId(content: string): string | undefined {
   const headers = parsePromptSenderHeaders(content);
   // Two sender lines in one entry are two sends, which no single row of the page stands for.
   return headers === undefined || headers.later.length > 0 ? undefined : headers.leading.deliveryId;
+}
+
+type QueueLine = Readonly<{ type?: unknown; operation?: unknown; content?: unknown; timestamp?: unknown }>;
+
+function parseEntry(line: string): QueueLine | Readonly<{ unreadable: unknown }> {
+  try {
+    return JSON.parse(line) as QueueLine;
+  } catch (error: unknown) {
+    return { unreadable: error };
+  }
 }
 
 /**
@@ -23,11 +33,9 @@ export function claudeQueue(record: string): ClaudeQueue {
   const popped: PoppedEntry[] = [];
   for (const line of record.split("\n")) {
     if (!line.includes('"queue-operation"')) continue;
-    let entry: Readonly<{ type?: unknown; operation?: unknown; content?: unknown; timestamp?: unknown }>;
-    try {
-      entry = JSON.parse(line) as typeof entry;
-    } catch {
-      waiting.push({ content: "", sendId: undefined });
+    const entry = parseEntry(line);
+    if ("unreadable" in entry) {
+      waiting.push({ content: "", sendId: undefined, unreadable: entry.unreadable });
       continue;
     }
     if (entry.type !== "queue-operation") continue;

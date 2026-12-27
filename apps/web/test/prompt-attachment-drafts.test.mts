@@ -734,6 +734,7 @@ void test("Cancel puts the messages back after what stands in the box, pictures 
     await box.press("Cancel two waiting");
     await box.holds("typed since\n\nfirst waiting\n\nsecond waiting");
     await page.getByRole("img", { name: "canceled-1.png" }).waitFor({ state: "attached" });
+    assert.equal(await page.getByRole("img", { name: "canceled-1.png" }).count(), 1);
   });
 });
 

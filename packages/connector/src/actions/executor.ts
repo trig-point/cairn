@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { paidModel, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS } from "@cairn/contract";
 import { MAX_WAITING_SENDS, type CancelOutcome } from "@cairn/contract";
+import type { ClaudeQueue } from "../transcript/claude/waiting.ts";
 import { paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
@@ -753,6 +754,17 @@ async function waitingSends(reader: ReturnType<TranscriptReaderRegistry["readerF
   const queue = await reader.readQueue?.(sessionId);
   const ids = queue?.waiting.map(({ sendId }) => sendId) ?? [];
   return ids.length === 0 || ids.length > MAX_WAITING_SENDS || !ids.every((id) => id !== undefined) ? undefined : ids;
+}
+
+function cancelAnswer(cancel: CancelOutcome, rows?: readonly string[]): AcceptedActionResult {
+  return { accepted: true, cancel, ...(rows === undefined || rows.length === 0 ? {} : { inputLine: inputLineRows(rows) }) };
+}
+
+/** Why no key may be pressed: the record cannot be read, something else waits, or one already left. */
+function heldFromCancel(queue: ClaudeQueue | undefined, sendIds: readonly string[]): CancelOutcome | undefined {
+  if (queue === undefined) return "unknown";
+  if (queue.waiting.some(({ sendId }) => sendId === undefined || !sendIds.includes(sendId))) return "refused";
+  return sendIds.every((id) => queue.waiting.some(({ sendId }) => sendId === id)) ? undefined : "already-received";
 }
 
 class ActionRefusalError extends Error {
@@ -2359,13 +2371,10 @@ export class ActionExecutor {
     const registry = this.transcripts?.registry;
     const reader = registry === undefined ? undefined : this.transcriptReaderFor(registry, "claude");
     if (reader?.readQueue === undefined) throw new ActionRefusalError("unsupported-action", "Cancel unavailable");
-    const answer = (cancel: CancelOutcome, rows?: readonly string[]): AcceptedActionResult =>
-      ({ accepted: true, cancel, ...(rows === undefined || rows.length === 0 ? {} : { inputLine: inputLineRows(rows) }) });
     const target = { paneId, sessionId, terminalId };
     const before = await reader.readQueue(sessionId);
-    if (before === undefined) return answer("unknown");
-    if (before.waiting.some(({ sendId }) => sendId === undefined || !sendIds.includes(sendId))) return answer("refused");
-    if (!sendIds.every((id) => before.waiting.some(({ sendId }) => sendId === id))) return answer("already-received");
+    const held = heldFromCancel(before, sendIds);
+    if (held !== undefined) return cancelAnswer(held);
     let pressedAt = 0;
     try {
       await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["up"] }, "ok", undefined, {
@@ -2378,30 +2387,40 @@ export class ActionExecutor {
         },
       });
     } catch (error: unknown) {
-      if (error instanceof InputLineStands) return answer("refused", error.rows);
+      if (error instanceof InputLineStands) return cancelAnswer("refused", error.rows);
       throw error;
     }
-    for (;;) {
+    return await this.settleCancel(entry, { ...target, sendIds, pressedAt }, () => reader.readQueue!(sessionId));
+  }
+
+  /** Waits for the record to say what the key took, then clears the line only if it took what was asked. */
+  private async settleCancel(
+    entry: PendingAction,
+    { paneId, sessionId, terminalId, sendIds, pressedAt }: Readonly<{ paneId: string; sessionId: string; terminalId: string; sendIds: readonly string[]; pressedAt: number }>,
+    readQueue: () => Promise<ClaudeQueue | undefined>,
+  ): Promise<AcceptedActionResult> {
+    let popped: ClaudeQueue["popped"] = [];
+    let gone = false;
+    do {
       await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
-      const queue = await reader.readQueue(sessionId);
-      const popped = queue?.popped.filter(({ at }) => at >= pressedAt) ?? [];
-      const gone = queue !== undefined && !queue.waiting.some(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
-      if (popped.length === 0 && !gone && this.hasTimeToClear(entry)) continue;
-      const line = await this.inputLineOf(entry, paneId);
-      const rows = line.state === "text" ? line.rows : [];
-      if (popped.length === 0) {
-        if (!gone) return answer("unknown", rows);
-        // Up with nothing waiting opens the typed history, which Down leaves again.
-        if (line.state !== "empty") await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["down"] }, "ok");
-        return answer("already-received");
-      }
-      if (popped.length !== sendIds.length || !popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId))) {
-        return answer("partly", rows);
-      }
-      if (rows.length === 0) return answer("unknown");
-      const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } });
-      return answer("canceled", cleared.inputLine !== undefined && "rows" in cleared.inputLine ? cleared.inputLine.rows : undefined);
+      const queue = await readQueue();
+      popped = queue?.popped.filter(({ at }) => at >= pressedAt) ?? [];
+      gone = queue !== undefined && !queue.waiting.some(({ sendId }) => sendId !== undefined && sendIds.includes(sendId));
+    } while (popped.length === 0 && !gone && this.hasTimeToClear(entry));
+    const line = await this.inputLineOf(entry, paneId);
+    const rows = line.state === "text" ? line.rows : [];
+    if (popped.length === 0) {
+      if (!gone) return cancelAnswer("unknown", rows);
+      // Up with nothing waiting opens the typed history, which Down leaves again.
+      if (line.state !== "empty") await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["down"] }, "ok");
+      return cancelAnswer("already-received");
     }
+    if (popped.length !== sendIds.length || !popped.every(({ sendId }) => sendId !== undefined && sendIds.includes(sendId))) {
+      return cancelAnswer("partly", rows);
+    }
+    if (rows.length === 0) return cancelAnswer("unknown");
+    const cleared = await this.executeClearLine(entry, { paneId, expectedTerminalId: terminalId, keys: ["ctrl+u"], clearLine: { sessionId, rows } });
+    return cancelAnswer("canceled", cleared.inputLine !== undefined && "rows" in cleared.inputLine ? cleared.inputLine.rows : undefined);
   }
 
   private async requireClearTarget(entry: PendingAction, target: ClaudeOccupant & Readonly<{ terminalId: string }>): Promise<void> {
