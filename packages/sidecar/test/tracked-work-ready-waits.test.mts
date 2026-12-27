@@ -538,6 +538,20 @@ void test("a ticket without a plan row is judged from its own read: ready, block
     run.pass();
     assert.deepEqual(run.store.readyWaits(itemId), []);
   });
+  await context.test("a plan that now names it takes over its wait, also while this project's own plan cannot be read", (inner) => {
+    const run = host(inner);
+    const itemId = run.register("board", false);
+    run.register("planned");
+    run.membership("board", { "CAI-1": "unstarted" });
+    run.membership("planned", {});
+    run.keel("planned", []);
+    run.links("CAI-1");
+    seen(run, itemId);
+    run.commit(run.project("board"), { role: "project" }, { outcome: "read", snapshot: { name: "board", url: `${LINEAR}/cai/project/board`, keelLinkUnreadable: true } });
+    run.keel("planned", [{ ticket: "CAI-1" }]);
+    run.pass();
+    assert.deepEqual(run.store.readyWaits(itemId), []);
+  });
   await context.test("a plan whose newest read failed still names its ticket", (inner) => {
     const run = host(inner);
     const itemId = run.register("board");
@@ -988,7 +1002,8 @@ void test("a plan's old key stands for the project's own ticket on the page and 
       run.membership("other", { "CAI-1": "unstarted" }, { "CAI-1": "WEB-4" });
     }
     run.pass();
-    const { keel, taskMapping } = pageDetail(run, run.itemId);
+    const { keel, taskMapping, keelNotes } = pageDetail(run, run.itemId);
+    assert.deepEqual(keelNotes.notInKeel, [], "the plan notes find it too");
     assert.deepEqual([keel?.tasks.map(({ ticket, state }) => [ticket?.where, state]), taskMapping.length, run.answer(run.itemId)], [[["here", "ready"]], 1, WAITS_SINCE_NOW]);
   });
 });

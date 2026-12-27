@@ -1548,7 +1548,9 @@ void test("a project's failed reads name another project's plan that was never r
 
 void test("a plan's names are still asked of Linear after its link broke", () => {
   const rows = evidence([member("CAI-1", "todo")]);
-  const broken = { ...rows, keel: planOf(["1.1", "PER-9"]), project: rows.project.map((read) => !("latest" in read) ? read
-    : { ...read, latest: { ...read.latest, outcome: "failed" as const, failure: "source-error" } }) };
-  assert.deepEqual([...plannedTickets([{ item: keeled, evidence: broken }]).outside], ["PER-9"]);
+  const [read] = rows.project;
+  assert.ok(read !== undefined && "latest" in read);
+  const broken = { ...rows, keel: planOf(["1.1", "PER-9"]), project: [{ ...read, confirmed: { ...read.confirmed!, snapshot: { ...read.confirmed!.snapshot!, keelLinkUnreadable: true as const } } }] };
+  // The project's link named the plan, so no source is stored on the item.
+  assert.deepEqual([...plannedTickets([{ item: item("a"), evidence: broken }]).outside], ["PER-9"]);
 });
