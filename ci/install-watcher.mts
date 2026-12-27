@@ -11,7 +11,7 @@ import { writeInstallJson, type InstallPlatform, type InstallStage } from "../pa
 import { publishNtfy } from "../packages/notify/src/delivery.ts";
 import type { NotificationPublish } from "../packages/notify/src/event.ts";
 import { RELEASE_DOWNLOADS, bootstrapKeys, buildPlace, publicKeys } from "../scripts/archive-names.mts";
-import { downloadInstallJson, findInstallRun, findPassedUpdateRun, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
+import { downloadInstallJson, findInstallRun, findGreenUpdateRuns, findSlotBuild, findSlotBuilds, installResult, listInstallArtifacts, readInstallEvidence, readPublisherListing, buildRepository, runRepository, sha, stageName, startAndUpdate, workflow, type Evidence, type Result, type Run } from "./install-watch-evidence.mts";
 import { confirmedAbsent, outside, record, unknownRead } from "./outside-read.mts";
 
 const platforms: readonly InstallPlatform[] = ["macos", "windows"];
@@ -19,7 +19,7 @@ const eastern = { timeZone: "America/New_York" };
 const easternDate = new Intl.DateTimeFormat("en-CA", eastern);
 const easternHour = new Intl.DateTimeFormat("en-US", { ...eastern, hour: "numeric", hourCycle: "h23" });
 const minute = 60_000;
-const timeouts = { publication: 30, dispatch: 40, run: 45, proof: 360, resultHour: 5 };
+const timeouts = { publication: 30, dispatch: 40, run: 45, resultHour: 5, proofAfterResult: 180 };
 /** How many of main's newest commits, the newest included, a night may look through for a published build. */
 export const newestBuildsLimit = 20;
 
@@ -155,23 +155,27 @@ export async function watchInstallSlot(directory: string, io: Watcher, clock = D
 
 /** GitHub's own timer starts the proof hours late, so the watcher starts it once when everything the night tests has passed. */
 async function startNightProof(directory: string, { date, build, results }: Slot, io: Watcher, clock: () => number): Promise<void> {
-  if (!build || platforms.some(platform => results[platform]?.outcome !== "passed")
-    || clock() >= easternInstant(date, 2) + timeouts.proof * minute) return;
-  const started = join(directory, `${date}.proof`);
-  const earlier = await outside(() => lstat(started), missingFile);
+  if (!build || platforms.some(platform => results[platform]?.outcome !== "passed")) return;
+  const late = clock() >= easternInstant(date, timeouts.resultHour) + timeouts.proofAfterResult * minute;
+  // The night is settled: its proof was started, or the time for it ran out.
+  const settled = join(directory, `${date}.proof`);
+  const earlier = await outside(() => lstat(settled), missingFile);
   if (earlier.kind === "found") return;
   io.step?.("Read update run");
   const passed = await outside(() => io.updatePassed(date, build));
   if (passed.kind !== "found") io.note?.("PROOF_EVIDENCE_UNAVAILABLE");
-  if (passed.kind !== "found" || !passed.value) return;
-  if (!await writeFile(started, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists)) return;
+  const start = passed.kind === "found" && passed.value && !late;
+  if (!start && !late) return;
+  if (!await writeFile(settled, "", { flag: "wx", mode: 0o600, flush: true }).then(() => true, alreadyExists)) return;
+  if (passed.kind === "found" && !passed.value) io.note?.("PROOF_UPDATE_NOT_PASSED");
+  if (!start) return;
   io.step?.("Start build proof");
   try {
     const status = await io.startProof(build);
     if (status !== undefined) throw new Error(`HTTP ${status}`);
   } catch (error) {
     // Without the file the next tick tries again; a second proof of the same build writes nothing.
-    await rm(started);
+    await rm(settled);
     throw new Error("PROOF_NOT_STARTED", { cause: error });
   }
 }
@@ -511,11 +515,15 @@ const githubWatcher = (downloads: string, step: Watcher["step"], command: typeof
   findRun: (date, deadline) => findInstallRun(command, date, deadline),
   readRun: run => readRunResults(command, run),
   updatePassed: async (date, build) => {
-    const run = await findPassedUpdateRun(command, date);
-    if (!run) return false;
-    const result = await (await readRunResults(command, run))("windows", build, Infinity, false);
-    if (result.kind !== "found") throw new Error("UPDATE_RESULT_UNAVAILABLE");
-    return result.value.outcome === "passed";
+    let unread = false;
+    for (const run of await findGreenUpdateRuns(command, date)) {
+      const read = await readRunResults(command, run);
+      const results = await Promise.all(startAndUpdate.platforms.map(platform => read(platform, build, Infinity, false)));
+      if (results.every(result => result.kind === "found" && result.value.outcome === "passed")) return true;
+      unread ||= results.some(result => result.kind === "unknown");
+    }
+    if (unread) throw new Error("UPDATE_RESULT_UNAVAILABLE");
+    return false;
   },
   startProof: build => startWorkflow(command, buildRepository, proofWorkflow, { commit: build }, 30_000),
   note: line => { console.error(line); },

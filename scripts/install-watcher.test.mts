@@ -361,19 +361,21 @@ void test("a night whose installs and update try passed starts the proof of its 
 
 void test("no proof starts for a night that did not pass, cannot be read, or is past 8 AM Eastern time", async () => {
   const passed = { updatePassed: () => Promise.resolve(true) };
-  for (const [name, time, io, notes] of [
+  for (const [name, time, io, notes, date] of [
     ["macOS failed", "07:50", { ...installs({ macos: "failed" }), ...passed }, []],
     ["Windows failed", "07:50", { ...installs({ windows: "failed" }), ...passed }, []],
     ["no install run", "07:50", passed, []],
     ["the update try has not passed", "07:50", installs(), []],
     ["the update try cannot be read", "07:50", { ...installs(), updatePassed: unavailable }, ["PROOF_EVIDENCE_UNAVAILABLE"]],
     ["too late", "13:00", { ...installs(), ...passed }, []],
+    ["the time ran out and the update try has not passed", "13:00", installs(), ["PROOF_UPDATE_NOT_PASSED"]],
+    ["too late on the day the clocks go forward", "12:00", { ...installs(), ...passed }, [], "2026-03-08"],
   ] as const) await slot(async tick => {
     const noted: string[] = [];
     await tick("07:00", peer(name === "no install run" ? {} : { findRun: () => Promise.resolve(run) }));
-    await tick(time, peer({ ...io, note: line => { noted.push(line); } }));
+    for (const repeat of time === "13:00" ? [time, "13:05"] : [time]) await tick(repeat, peer({ ...io, note: line => { noted.push(line); } }));
     assert.deepEqual(noted, notes, name);
-  });
+  }, date);
 });
 
 void test("a proof that did not start is reported and tried again on the next tick", async () => {
@@ -400,7 +402,7 @@ void test("the watcher reads the night's own update run and starts the proof in 
       calls.push(args);
       if (args[0] === "run") await writeFile(join(args.at(-1)!, "install-result.json"), JSON.stringify(tested));
       if (args.includes("POST")) return "HTTP/2.0 204 No Content";
-      const [field, listed] = args.at(-1)!.includes("/artifacts?") ? ["artifacts", [{ id: 1, name: "install-check-result-81-1-windows", created_at: "2026-11-26T07:45:00Z" }]] : ["workflow_runs", rows];
+      const [field, listed] = args.at(-1)!.includes("/82/artifacts?") ? ["artifacts", []] : args.at(-1)!.includes("/artifacts?") ? ["artifacts", [{ id: 1, name: "install-check-result-81-1-windows", created_at: "2026-11-26T07:45:00Z" }]] : ["workflow_runs", rows];
       return JSON.stringify([{ total_count: listed.length, [field]: listed }]);
     };
     let answer: boolean | undefined;
@@ -418,7 +420,7 @@ void test("the watcher reads the night's own update run and starts the proof in 
   assert.equal(await passes([row], { ...result, outcome: "not tested", updatedFrom: undefined }), false);
   await assert.rejects(passes([row], { ...result, build: run.harness }), { message: "UPDATE_RESULT_UNAVAILABLE" });
   assert.ok(!calls.some(args => args.includes("POST")));
-  assert.equal(await passes([{ ...row, id: 80, conclusion: "failure" }, row]), true);
+  assert.equal(await passes([{ ...row, id: 82 }, row]), true, "a newer green run without a result");
   assert.deepEqual(calls.at(-1), ["api", "--include", "--method", "POST", "repos/trig-point/cairn/actions/workflows/build-proof.yml/dispatches", "-f", "ref=main", "-f", `inputs[commit]=${build}`]);
   assert.match(await readFile(new URL("../.github/workflows/build-proof.yml", import.meta.url), "utf8"), /\n {2}workflow_dispatch:\n {4}inputs:\n {6}commit:/u);
 });

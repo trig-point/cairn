@@ -13,8 +13,9 @@ export const buildRepository = REPOSITORY;
 /** Where Install runs are dispatched, found and downloaded. */
 export const runRepository = installRepository();
 export const workflow = "install-runs.yml";
-/** Starts and updates the installed build after the night's install run, in the same repository. */
-export const updateWorkflow = "nightly-proof.yml";
+export type PrivateWorkflow = Readonly<{ file: string; platforms: readonly InstallPlatform[] }>;
+/** Starts and updates an installed build, after the night's install run too. Its result file looks like the install run's. */
+export const startAndUpdate: PrivateWorkflow = { file: "nightly-proof.yml", platforms: ["windows"] };
 const installTitle = (date: string) => `Install runs ${date}`;
 export const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 export const stageName = (value: unknown): value is InstallStage => installStages.some(stage => stage === value);
@@ -80,15 +81,16 @@ export async function findInstallRun(command: Command, date: string, deadline: n
   return earliest?.run ?? confirmedAbsent;
 }
 
-/** The night's passed start and update run. Its workflow puts the install run's title behind "Nightly proof for". */
-export async function findPassedUpdateRun(command: Command, date: string): Promise<Run | undefined> {
+/** The night's green start and update runs; a green run can have skipped its test. The title is the install run's behind "Nightly proof for". */
+export async function findGreenUpdateRuns(command: Command, date: string): Promise<Run[]> {
   const query = new URLSearchParams({ branch: "main", event: "workflow_run", created: `>=${date}`, per_page: "100" });
-  const rows = await completeList(command, `repos/${runRepository}/actions/workflows/${updateWorkflow}/runs?${query}`, "workflow_runs");
-  const passed = rows.find(row => row.display_title === `Nightly proof for ${installTitle(date)}`
+  const rows = await completeList(command, `repos/${runRepository}/actions/workflows/${startAndUpdate.file}/runs?${query}`, "workflow_runs");
+  const green = rows.filter(row => row.display_title === `Nightly proof for ${installTitle(date)}`
     && row.run_attempt === 1 && row.status === "completed" && row.conclusion === "success");
-  if (!passed) return undefined;
-  if (!sha(passed.head_sha)) throw new Error("GITHUB_RUN_INVALID");
-  return { id: String(passed.id), harness: passed.head_sha };
+  return green.map(({ id, head_sha: harness }) => {
+    if (!sha(harness)) throw new Error("GITHUB_RUN_INVALID");
+    return { id: String(id), harness };
+  });
 }
 
 export async function listInstallArtifacts(command: Command, run: Run): Promise<Artifact[]> {
