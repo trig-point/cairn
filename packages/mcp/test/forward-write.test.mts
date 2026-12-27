@@ -87,7 +87,7 @@ function lastRequest(): CorpusRelayLocalRequest {
 }
 
 function relayed(payload: Record<string, unknown>): CorpusRelayLocalRequest {
-	return {relay: 1, operationId: "caller:operation-001", canonicalNodeId: "mac", payload, ...(payload.kind === "write" ? {directWriteReceipts: true} : {})} as CorpusRelayLocalRequest;
+	return {relay: 1, operationId: "caller:operation-001", canonicalNodeId: "mac", payload, ...(payload.kind === "write" || payload.kind === "update" ? {directWriteReceipts: true} : {})} as CorpusRelayLocalRequest;
 }
 
 void test("knowledge_record returns a typed receipt and keeps the operation ID outside the statement", async () => {
@@ -161,6 +161,8 @@ void test("aidb_update relays with its mode in kebab case", async () => {
 		section: "Summary",
 		source: "mcp:unknown",
 		clear_status: true,
+		expected_sha256: "a".repeat(64),
+		allow_wipe: true,
 	});
 	assert.deepEqual(lastRequest(), relayed({
 		kind: "update",
@@ -169,6 +171,8 @@ void test("aidb_update relays with its mode in kebab case", async () => {
 		content: "new body",
 		section: "Summary",
 		clearStatus: true,
+		expectedSha256: "a".repeat(64),
+		allowWipe: true,
 	}));
 	assert.ok(outcome.outcome === "written");
 	assert.equal(outcome.written.baseSha256, "b".repeat(64));
