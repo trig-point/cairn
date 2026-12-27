@@ -320,6 +320,7 @@ function smallHost(context: TestContext, stores: readonly string[]) {
 /** A restore whose changes can stop: `when` counts them, and nothing works after the stop. */
 function stopping({ host: saved, off }: ReturnType<typeof host>, when: number, after: boolean) {
   let count = 0, stopped = false;
+  const done: string[] = [];
   const change = async (work: () => Promise<unknown>): Promise<void> => {
     count += 1;
     if (!stopped && (count < when || count === when && after)) await work();
@@ -328,10 +329,10 @@ function stopping({ host: saved, off }: ReturnType<typeof host>, when: number, a
   };
   const { system } = saved;
   const whileOff = (work: () => Promise<unknown>) => change(() => { assert.deepEqual([...off], ["cairn.sidecar"], "Cairn cannot start by itself"); return work(); });
-  return { done: () => count, host: { ...saved,
-    renamer: { renameTemporaryDocument: (from: string, to: string) => from === to ? Promise.resolve() : whileOff(() => nodeRevocationStateFilesystem.renameTemporaryDocument(from, to)) },
+  return { done: () => count, order: done, host: { ...saved,
+    renamer: { renameTemporaryDocument: (from: string, to: string) => from === to ? Promise.resolve() : whileOff(() => { done.push(to); return nodeRevocationStateFilesystem.renameTemporaryDocument(from, to); }) },
     system: { ...system, putTasks: (...each: Parameters<HostSystem["putTasks"]>) => change(() => system.putTasks(...each)),
-      switchRelease: (release: string) => whileOff(() => system.switchRelease(release)),
+      switchRelease: (release: string) => whileOff(() => { done.push("release"); return system.switchRelease(release); }),
       variable: async (...each: Parameters<HostSystem["variable"]>) => { if (each[1].action !== "read") await whileOff(() => system.variable(...each)); return system.variable(each[0], { action: "read" }); } } } };
 }
 
@@ -359,6 +360,7 @@ cases.push(suite.test("a restore stopped before or after any of its changes ends
   const said = [...lines];
   assert.deepEqual(state(), before);
   assert.equal(said.at(-1), HERDR_WENT_BACK);
+  assert.deepEqual(whole.order.slice(-3), ["release", `${live("command")}.original`, live("command")], "the command goes back last");
   assert.ok(whole.done() > 10, `only ${String(whole.done())} changes`);
   const changes = Array.from({ length: whole.done() }, (_, index) => index + 1);
   // The plan is saved again after the first change and around the last one; elsewhere "after" is "before the next".
@@ -415,6 +417,22 @@ cases.push(suite.test("a restore whose files are back only switches the tasks on
     assert.equal(await restoreHostState(saved, folder), 0);
   } finally { running.close(); }
   assert.deepEqual([readFileSync(live("config"), "utf8"), query(live("tracked-work"), "SELECT next FROM refresh_counter"), tasks.get("cairn.sidecar"), [...off]], ["a person's config", [{ next: 7 }], "<Task>old</Task>", []]);
+}));
+
+cases.push(suite.test("Herdr's task is not touched, and its restart is asked for only when its launcher or its definition went back", async (context) => {
+  const each = smallHost(context, []), { live, tasks, lines, folder, host: saved } = each;
+  const launcher = join(dirname(live("service-launchers")), "cairn.herdr.ps1"), touched: string[] = [];
+  const system: HostSystem = { ...saved.system, putTasks: (put, gone, disable) => { touched.push(...Object.keys(put), ...gone, ...disable); return saved.system.putTasks(put, gone, disable); } };
+  writeFileSync(launcher, "old");
+  assert.equal(await saveHostState(saved, folder), 0);
+  for (const [text, said] of [["old", false], ["new", true]] as const) {
+    tasks.set("cairn.sidecar", "<Task>new</Task>");
+    writeFileSync(launcher, text);
+    lines.length = 0;
+    assert.equal(await restoreHostState({ ...saved, system }, folder), 0);
+    assert.equal(lines.includes(HERDR_WENT_BACK), said, text);
+  }
+  assert.deepEqual([...new Set(touched)], ["cairn.sidecar"]);
 }));
 
 cases.push(suite.test("the way back refuses before it touches anything when a person's or an agent's words arrived after the save", async (context) => {

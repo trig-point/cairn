@@ -322,7 +322,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "restoreHostState: a parameter reaches a PowerShell launch"
+      "reason": "restoreHostState: a parameter reaches putBack"
     },
     "packages/cli/src/host-state.ts#saveHostState": {
       "value": [
@@ -3063,8 +3063,8 @@
       "reason": "putTaskXml in putTasks; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
     },
     "packages/cli/src/host-state.ts": {
-      "count": 3,
-      "reason": "createWindowsConfigWriteOperations in stage; securePrivateDirectory in saveHostState; stage in restoreHostState"
+      "count": 4,
+      "reason": "createWindowsConfigWriteOperations in stage; putBack in restoreHostState; securePrivateDirectory in saveHostState; stage in putBack"
     },
     "packages/cli/src/install-host.ts": {
       "count": 115,
