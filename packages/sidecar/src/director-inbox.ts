@@ -292,7 +292,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     openEntries(director) {
       if (closed) return [];
       const database = store();
-      return database.prepare(`SELECT record FROM entries WHERE ${inKeys} AND open = 1 ORDER BY sequence`)
+      return database.prepare(`SELECT record FROM entries WHERE ${inKeys} AND unread = 1 AND open = 1 ORDER BY sequence`)
         .all(JSON.stringify(keysOf(database, director))).map(row => entrySchema.parse(JSON.parse(String(row.record))));
     },
     setWakeProblem(ids, problem) {

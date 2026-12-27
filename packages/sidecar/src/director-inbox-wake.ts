@@ -41,7 +41,8 @@ export type DirectorInboxWakeOptions = Readonly<{
 
 type Director = Target & Readonly<{ key: string; claude: boolean }>;
 /** `skipped` covers a wake that is no longer needed and a host that stops; neither is a problem. */
-type Outcome = Readonly<{ kind: "written" | "skipped" }> | Readonly<{ kind: "refused"; reason: string }>;
+type Outcome = Readonly<{ kind: "skipped" }> | Readonly<{ kind: "written"; readsAtWrite: number }> | Readonly<{ kind: "refused"; reason: string }>;
+type State = { promptedAt: number; unread: number; marked: boolean; retryAt: number; problem?: string | undefined };
 
 /** When the earliest of these entries asks for a prompt. */
 function dueAt(entries: readonly DirectorInboxEntry[]): number {
@@ -57,7 +58,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     return () => clearTimeout(handle);
   });
   // Memory only: a host restart can bring one prompt early.
-  let last: { key: string; promptedAt: number; unread: number; marked: boolean; retryAt: number; problem?: string | undefined } | undefined;
+  const states = new Map<string, State>();
   let reads = 0;
   // The director's machine while a due prompt cannot be typed: the only time a feed frame matters.
   let blockedOn: string | undefined;
@@ -87,25 +88,34 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     return { ...target, key: named.key, claude: row.agentKind === "claude" };
   }
 
-  function waiting(): Readonly<{ key: string; entries: readonly DirectorInboxEntry[] }> | undefined {
-    const named = designated();
-    if (named === undefined) return undefined;
-    if (last?.key !== named.key) last = { key: named.key, promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity };
-    const entries = options.inbox.openEntries(named.ref);
-    return entries.length === 0 ? undefined : { key: named.key, entries };
+  function stateOf(key: string): State {
+    const state = states.get(key) ?? { promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity };
+    states.set(key, state);
+    return state;
   }
 
-  function sendAt(entries: readonly DirectorInboxEntry[]): number {
-    const { promptedAt, unread, retryAt } = last!;
+  function waiting(): Readonly<{ key: string; state: State; entries: readonly DirectorInboxEntry[] }> | undefined {
+    const named = designated();
+    if (named === undefined) return undefined;
+    const state = stateOf(named.key);
+    const entries = options.inbox.openEntries(named.ref);
+    if (entries.length > 0) return { key: named.key, state, entries };
+    // A later entry starts over, not on the hourly rhythm of the ones that are gone.
+    state.unread = 0;
+    state.marked = false;
+    return undefined;
+  }
+
+  function sendAt(entries: readonly DirectorInboxEntry[], { promptedAt, unread, retryAt }: State): number {
     // A prompt that was never read is repeated once, then only as often as a reminder.
     return Math.max(dueAt(entries), promptedAt + (unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS), retryAt);
   }
 
-  function setProblem(entries: readonly DirectorInboxEntry[], problem: string | undefined): void {
+  function setProblem(entries: readonly DirectorInboxEntry[], problem: string | undefined, state: State): void {
     try { options.inbox.setWakeProblem(entries.map(entry => entry.id), problem); }
     catch (error: unknown) { options.diagnostics(new Error("Director wake problem not saved", { cause: error })); }
-    if (problem !== undefined && problem !== last!.problem) options.diagnostics(new Error(`Director not woken: ${problem}`));
-    last!.problem = problem;
+    if (problem !== undefined && problem !== state.problem) options.diagnostics(new Error(`Director not woken: ${problem}`));
+    state.problem = problem;
   }
 
   function look(): void {
@@ -115,15 +125,16 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const found = waiting();
     if (found === undefined) return;
     const at = now();
-    const notReadAt = last!.unread > 0 && !last!.marked ? last!.promptedAt + WAKE_INTERVAL_MS : Infinity;
+    const { key, state, entries } = found;
+    const notReadAt = state.unread > 0 && !state.marked ? state.promptedAt + WAKE_INTERVAL_MS : Infinity;
     if (at >= notReadAt) {
-      last!.marked = true;
-      setProblem(found.entries, NOT_READ);
+      state.marked = true;
+      setProblem(entries, NOT_READ, state);
     }
-    const due = sendAt(found.entries);
+    const due = sendAt(entries, state);
     if (at >= due) {
       if (idleDirector() !== undefined) {
-        void send();
+        void send(key, state);
         return;
       }
       blockedOn = designated()?.ref.node;
@@ -139,14 +150,17 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     queueMicrotask(() => {
       pending = false;
       try { look(); }
-      catch (error: unknown) { options.diagnostics(new Error("Director wake failed", { cause: error })); }
+      catch (error: unknown) {
+        options.diagnostics(new Error("Director wake failed", { cause: error }));
+        cancel = timer(request, RETRY_MS);
+      }
     });
   }
 
-  async function type(): Promise<Outcome> {
+  async function type(key: string): Promise<Outcome> {
     const director = idleDirector();
-    if (director === undefined) return { kind: "skipped" };
-    const { nodeId, sessionId, occurrenceId, key } = director;
+    if (director?.key !== key) return { kind: "skipped" };
+    const { nodeId, sessionId, occurrenceId } = director;
     const limit = new AbortController();
     const expired = new Promise<"expired">(resolve => { limit.signal.addEventListener("abort", () => resolve("expired"), { once: true }); });
     const stopLimit = timer(() => limit.abort(), options.sendLimitMs);
@@ -156,9 +170,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     // Kept apart from the answer, whose text for a failed check speaks of a sign-in.
     let unneeded = false;
     const stillWanted = () => {
+      if (closed) return false;
       const found = waiting();
       const idle = idleDirector();
-      const wanted = !closed && found !== undefined && found.key === key && idle?.occurrenceId === occurrenceId && now() >= sendAt(found.entries);
+      const wanted = found !== undefined && found.key === key && idle?.occurrenceId === occurrenceId && now() >= sendAt(found.entries, found.state);
       if (!wanted) unneeded = true;
       return wanted && !limit.signal.aborted;
     };
@@ -179,15 +194,17 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       let sent = false;
       let notTyped = false;
       let delivered = false;
+      // A read before the text went out answers nothing.
+      let readsAtWrite = reads;
       try {
         const answer = await Promise.race([options.input.handleClientMessage(
           { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt: WAKE_TEXT },
           ownerId, () => { delivered = true; }, () => { delivered = true; }, limit.signal, "automation", undefined,
-          () => { sent = true; }, () => { notTyped = true; },
+          () => { sent = true; readsAtWrite = reads; }, () => { notTyped = true; },
           { receiptOnly: true, observeWireSend: true, sender: { kind: "automation" }, current: stillWanted, canDispatch: stillWanted,
             ...(director.claude ? { idleEmpty: { claudeSessionId: sessionId } } : {}) },
         ), expired]);
-        if (delivered || (answer !== "expired" && answer.type !== "error") || (sent && !notTyped)) return { kind: "written" };
+        if (delivered || (answer !== "expired" && answer.type !== "error") || (sent && !notTyped)) return { kind: "written", readsAtWrite };
         if (unneeded) return { kind: "skipped" };
         return answer === "expired" || answer.type !== "error" || closed ? late() : { kind: "refused", reason: answer.message };
       } finally {
@@ -199,12 +216,11 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }
   }
 
-  async function send(): Promise<void> {
+  async function send(key: string, state: State): Promise<void> {
     sending = true;
     const readsBefore = reads;
-    const state = last!;
     let outcome: Outcome;
-    try { outcome = await type(); }
+    try { outcome = await type(key); }
     catch (error: unknown) {
       options.diagnostics(new Error("Director wake failed", { cause: error }));
       outcome = { kind: "refused", reason: "the host failed while sending" };
@@ -212,16 +228,18 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     sending = false;
     if (closed) return;
     try {
-      const entries = waiting()?.entries ?? [];
+      const found = waiting();
+      // The designation can move during a try, and its result belongs to the director it was made for.
+      const entries = found?.key === key ? found.entries : [];
       if (outcome.kind === "written") {
         state.promptedAt = now();
-        state.unread = reads === readsBefore ? state.unread + 1 : 0;
+        state.unread = reads === outcome.readsAtWrite ? state.unread + 1 : 0;
         state.marked = false;
         state.retryAt = -Infinity;
-        setProblem(entries, undefined);
+        setProblem(entries, undefined, state);
       } else if (outcome.kind === "refused") {
         state.retryAt = now() + RETRY_MS;
-        setProblem(entries, outcome.reason);
+        if (reads === readsBefore) setProblem(entries, outcome.reason, state);
       }
     } catch (error: unknown) {
       options.diagnostics(new Error("Director wake failed", { cause: error }));
@@ -234,7 +252,8 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     options.inbox.onChange(change => {
       if (change === "read") {
         reads += 1;
-        if (last !== undefined) { last.unread = 0; last.marked = false; }
+        const key = designated()?.key;
+        if (key !== undefined) Object.assign(stateOf(key), { unread: 0, marked: false, problem: undefined });
       }
       request();
     }),
