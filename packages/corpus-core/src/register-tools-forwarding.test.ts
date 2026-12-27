@@ -252,6 +252,37 @@ describe("write tools and the host's forwarder", () => {
 		expect(getResponseText(result).startsWith(opening)).toBe(true);
 	});
 
+	it.each([
+		["live", "_topics/macro.md", "A proposal for this topic still waits.\n\nPublished topic to _topics/macro.md"],
+		["staged", "_inbox/_topics/macro.md", "Staged new-topic proposal to _inbox/_topics/macro.md"],
+	])("a member words a topic answer from the host's reply alone: %s", async (_name, stagedRelativePath, opening) => {
+		const written = {stagedRelativePath, promotesTo: "_topics/macro.md", bytesWritten: 42, contentSha256: "c".repeat(64), topicWarning: "A proposal for this topic still waits."};
+		const connected = await connect({outcome: "written", reply: {...WRITTEN_REPLY, kind: "topic-proposal"}, written});
+		const result = await connected.callTool({name: "aidb_propose_topic", arguments: {slug: "macro", title: "Macro"}});
+		expect(getResponseText(result).startsWith(opening)).toBe(true);
+	});
+
+	it("publishes a proposed topic through the tool when the policy admits it", async () => {
+		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
+		await authorizeRoot(aidbRoot);
+		vi.stubEnv("CAIRN_CORPUS_WRITE_LOCK_DB", join(aidbRoot, "corpus-write-lock.db"));
+		const root = realpathSync.native(aidbRoot);
+		mkdirSync(join(root, "_global/personal/cairn"), {recursive: true});
+		writeFileSync(join(root, "_global/personal/cairn/notes.md"), "# Notes\n");
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		const {dev, ino} = statSync(root);
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}),
+			admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		const host = new Client({name: "forwarding-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), host.connect(clientTransport)]);
+
+		const result = await host.callTool({name: "aidb_propose_topic", arguments: {slug: "macro", title: "Macro", seed_docs: ["_global/personal/cairn/notes.md"]}});
+
+		expect(getResponseText(result)).toContain("Published topic to _topics/macro.md");
+		await host.close();
+	});
+
 	it.each([["formatted", false], ["typed", true]])("accepts a sha256 from a %s read through a member in the host's update", async (_name, typed) => {
 		vi.stubEnv("AIDB_CORPUS_CONFIG", join(aidbRoot, "publisher.json"));
 		await authorizeRoot(aidbRoot);

@@ -479,3 +479,16 @@ void test("a live receipt requires direct audit evidence for the same file, size
     assert.equal(read(fields).outcome, "unreadable");
   }
 });
+
+void test("a topic published live reads as written only when its audit line records that publication", () => {
+  const path = "_topics/macro.md";
+  const sha256 = "a".repeat(64);
+  const audit = {tool: "aidb_propose_topic", requested: path, resolved: `/corpus/${path}`, sha256, outcome: "published",
+    publicationMode: "direct", bytesWritten: 42};
+  const parse = (entry: unknown) => interpretPublisherReply("topic-proposal", {isError: false,
+    text: `Left out, not found: a.md.\n\nPublished topic to ${path} (42 bytes). sha256=${sha256}.`,
+    stderr: `[cairn-mcp audit] ${JSON.stringify(entry)}`});
+  assert.deepEqual(parse(audit), {outcome: "written", written: {kind: "topic-proposal", stagedRelativePath: path, promotesTo: path,
+    bytesWritten: 42, contentSha256: sha256, writeResult: {topicWarning: "Left out, not found: a.md."}, updateResult: null, handoffResult: null}});
+  for (const wrong of [{...audit, outcome: "created"}, {...audit, bytesWritten: 41}]) assert.equal(parse(wrong).outcome, "unreadable");
+});

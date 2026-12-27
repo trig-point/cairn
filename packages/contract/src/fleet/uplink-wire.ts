@@ -830,6 +830,7 @@ export type CorpusWriteActionPayload = (
     }>
   | Readonly<{
       kind: "topic-proposal";
+      directWriteReceipts?: true;
       slug: string;
       title: string;
       description?: string;
@@ -4658,6 +4659,7 @@ function parseCorpusWritePayload(value: unknown): CorpusWriteActionPayload {
         title: requiredString(payload, "title"),
         source,
         ...operationFields,
+        ...(payload.directWriteReceipts === true ? { directWriteReceipts: true as const } : {}),
         ...presentFields({
           description: optionalText(payload, "description"),
           seedDocs: optionalStringArray(payload, "seedDocs"),
@@ -4911,7 +4913,10 @@ function kindResult(
 function parseCorpusWrittenFacts(value: unknown): CorpusWrittenFacts {
   const written = asRecord(value, "Uplink corpus.write written facts");
   const kind = requiredMember(written, "kind", CORPUS_DOCUMENT_WRITE_KINDS, "Uplink corpus.write result");
-  const writeResult = kindResult(written, "writeResult", "write", kind);
+  // A topic published live carries its warnings here; a staged proposal carries none.
+  const writeResult = kind === "topic-proposal" && written.writeResult !== null
+    ? asRecord(written.writeResult, "Uplink corpus.write result field writeResult")
+    : kindResult(written, "writeResult", "write", kind);
   const updateResult = kindResult(written, "updateResult", "update", kind);
   const handoffResult = kindResult(written, "handoffResult", "handoff-create", kind);
   const supersedes = handoffResult?.supersedes;

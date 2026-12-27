@@ -2858,7 +2858,7 @@ export class ActionExecutor {
       entry.sent = true;
       const replay = this.corpusSettlementResult(await begun.record.result);
       if (request.payload.directWriteReceipts !== true && replay.outcome === "written"
-        && replay.written.kind === "write" && replay.written.stagedRelativePath === replay.written.promotesTo) {
+        && (replay.written.kind === "write" || replay.written.kind === "topic-proposal") && replay.written.stagedRelativePath === replay.written.promotesTo) {
         return ambiguousCorpusWrite(operationId, "This route cannot confirm a live publication receipt");
       }
       return replay;

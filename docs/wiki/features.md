@@ -407,7 +407,7 @@ with the `agents_not_back_read` tool and drops an entry with `agents_not_back_di
 discard`. Open one and choose **Promote** to publish it or **Discard** to drop it. When
 **Require my approval before agent docs are published** is on in Settings, new agent documents and
 agents' changes to live documents wait here. When it is off, both are live as soon as the agent's
-write answers, from any machine. A change that proposes a new topic still waits. An agent's change is refused if the document changed since the agent
+write answers, from any machine. A new topic goes live together with its document. An agent's change is refused if the document changed since the agent
 read it, or if it would remove more than half of a longer document without saying so. An older copy
 that was already waiting stays in the inbox and can no longer be promoted. The inbox is open only to
 an operator signed in through Cloudflare Access.

@@ -396,6 +396,21 @@ async function promotedContent(
  * never carries a dangling `docs:` path. Atomic create-only: never clobbers a
  * topic that was created since the proposal was staged.
  */
+/** A new live topic: no inbox fields, no provenance, and only documents that are live. */
+export async function liveTopicManifest(
+	topic: {title: string; docs: readonly string[]; tickets: string[]; body: string},
+	isLive: (docRel: string) => Promise<boolean>,
+): Promise<{content: string; liveDocs: string[]}> {
+	const liveDocs: string[] = [];
+	for (const docRel of topic.docs) {
+		if (await isLive(docRel)) liveDocs.push(docRel);
+	}
+	return {content: serializeTopicFile({title: topic.title, docs: liveDocs, tickets: topic.tickets}, topic.body), liveDocs};
+}
+
+/**
+ * The staged proposal is rebuilt, never copied. Atomic create-only.
+ */
 async function promoteNewTopic(
 	storage: StorageAdapter,
 	entry: InboxEntry,
@@ -406,11 +421,7 @@ async function promoteNewTopic(
 ): Promise<PromoteResult> {
 	const parsed = parseTopic(dest, staged, entry.mtimeMs);
 	if (parsed === null) throw new Error(`staged topic manifest is malformed: ${entry.path}`);
-	const liveDocs: string[] = [];
-	for (const docRel of parsed.docs) {
-		if (await storage.exists(joinRoot(aidbRoot, docRel))) liveDocs.push(docRel);
-	}
-	const clean = serializeTopicFile({title: parsed.title, docs: liveDocs, tickets: parsed.tickets}, parsed.body);
+	const {content: clean, liveDocs} = await liveTopicManifest(parsed, (docRel) => storage.exists(joinRoot(aidbRoot, docRel)));
 	assertPromotionCandidateClean(opts.secretScan, clean, entry.promotesTo, true);
 	if (await storage.exists(dest)) throw new PromoteCollisionError(dest);
 	const commit = opts.stagedWrite?.commit ?? ((write) => write());

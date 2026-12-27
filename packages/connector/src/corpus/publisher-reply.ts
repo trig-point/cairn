@@ -331,6 +331,7 @@ const UPDATE_LIVE_STATUS =
   /^Updated live at (\S+) \((\d+) bytes\)\. sha256=([0-9a-f]{64})\. base_sha256=([0-9a-f]{64})\.$/u;
 const TOPIC_STATUS =
   /^Staged new-topic proposal to (\S+) \((\d+) bytes\)\. Promote it in the Inbox to mint (\S+) \(or discard\)\.$/u;
+const LIVE_TOPIC_STATUS = /^Published topic to (\S+) \((\d+) bytes\)\. sha256=([0-9a-f]{64})\.$/u;
 const HANDOFF_STATUS =
   /^Published handoff LIVE to (\S+) \((\d+) bytes, (?:first in its chain|superseding (\S+))\)\. Repointed (\S+) head for scope "[^"\n]*"\. sha256=([0-9a-f]{64})\.$/u;
 
@@ -343,7 +344,7 @@ function stagingFactsOf(kind: CorpusWrittenFacts["kind"], text: string): Staging
     case "handoff-create":
       return handoffFacts(text);
     case "topic-proposal":
-      return topicFacts(text);
+      return liveTopicFacts(text) ?? topicFacts(text);
   }
 }
 
@@ -492,6 +493,29 @@ function handoffFacts(text: string): StagingFacts | undefined {
       writeResult: null,
       updateResult: null,
       handoffResult: { indexPath, supersedes: supersedes ?? null },
+    }),
+  };
+}
+
+/** A live topic's audit line records a publication, so it is held to the published bytes. */
+function liveTopicFacts(text: string): StagingFacts | undefined {
+  const status = statusLine(text, LIVE_TOPIC_STATUS);
+  const [, path, bytes, sha256] = status?.match ?? [];
+  const bytesWritten = byteCount(bytes);
+  if (status === undefined || path === undefined || sha256 === undefined || bytesWritten === undefined) return undefined;
+  return {
+    auditedPath: path,
+    statedSha256: sha256,
+    publishedBytes: bytesWritten,
+    written: (contentSha256) => ({
+      kind: "topic-proposal",
+      stagedRelativePath: path,
+      promotesTo: path,
+      bytesWritten,
+      contentSha256,
+      writeResult: status.topicWarning === undefined ? null : { topicWarning: status.topicWarning },
+      updateResult: null,
+      handoffResult: null,
     }),
   };
 }

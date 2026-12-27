@@ -1,4 +1,5 @@
-import {chmod, mkdtemp, mkdir, readFile, rm, writeFile} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile} from "node:fs/promises";
 import filesystem from "node:fs/promises";
 import {syncBuiltinESMExports} from "node:module";
 import {tmpdir} from "node:os";
@@ -8,8 +9,11 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {clearCorpusCache} from "./corpus.ts";
 import {WriteError} from "./errors.ts";
+import {promoteInbox} from "./inbox-publisher.ts";
 import {aidbProposeTopic, titleFromSlug} from "./propose-topic.ts";
-import {aidbWrite} from "./write.ts";
+import {aidbUpdate} from "./update.ts";
+import {aidbWrite, type WriteRequest} from "./write.ts";
+import {topicProposalSuccessText} from "./write-forwarding.ts";
 
 let root: string;
 const NOW = () => new Date("2026-05-23T12:00:00.000Z");
@@ -337,5 +341,152 @@ describe("aidbWrite create:true (mint unknown topic)", () => {
 				aidbWrite({relativePath: REL, content: "# X", source: "mcp:x", topics: ["Macro Econ"], create: true, aidbRoot: root, now: NOW}),
 			),
 		).toBe("INVALID_TOPIC_SLUG");
+	});
+});
+
+describe("new topics with the approval switched off", () => {
+	const DOC = "_global/personal/finance/2026-07-05-macro-note.md";
+	const OTHER = "_global/personal/finance/2026-07-05-other-note.md";
+	const SECRET = "gh" + "p_" + "a".repeat(36);
+	const EXPIRED = {remainingMs: () => 0};
+	const topicPath = (slug: string) => join(root, "_topics", `${slug}.md`);
+	const read = (rel: string) => readFile(join(root, ...rel.split("/")), "utf8").catch(() => null);
+
+	beforeEach(() => {
+		process.env.CAIRN_CORPUS_WRITE_LOCK_DB = join(root, "corpus-write-lock.db");
+	});
+	afterEach(() => {
+		delete process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+	});
+
+	async function admission(): Promise<NonNullable<WriteRequest["directPublish"]>> {
+		const real = await realpath(root);
+		const {dev, ino} = await stat(real);
+		return {root: real, identity: {dev, ino}};
+	}
+
+	async function write(relativePath: string, topics: string[], overrides: Partial<WriteRequest> = {}) {
+		return aidbWrite({relativePath, content: "# Macro note", source: "mcp:x", topics, create: true, aidbRoot: root, now: NOW,
+			directPublish: await admission(), ...overrides});
+	}
+
+	async function propose(seedDocs: string[], overrides: {title?: string; description?: string} = {}) {
+		return aidbProposeTopic({slug: "macro", title: "Macro", seedDocs, source: "mcp:x", aidbRoot: root, now: NOW,
+			directPublish: await admission(), ...overrides});
+	}
+
+	const table = [false, true].flatMap((off) => ([["new", ["macro"]], ["existing", ["home"]], ["both", ["macro", "home"]]] as const)
+		.map(([kind, topics]) => ({off, kind, topics: [...topics]})));
+
+	it.each(table)("writes a document with topics ($kind), approval switched off: $off", async ({off, topics}) => {
+		await seedTopic("home", "Home");
+		await write(DOC, topics, off ? {} : {directPublish: undefined});
+		expect(await read(DOC) !== null).toBe(off);
+		if (topics.includes("macro")) {
+			expect(await read("_topics/macro.md") !== null).toBe(off);
+			expect(await read("_inbox/_topics/macro.md") !== null).toBe(!off);
+		}
+		if (topics.includes("home")) expect((await read("_topics/home.md"))?.includes(DOC)).toBe(off);
+		if (off) expect(await read("_topics/macro.md") ?? "").not.toMatch(/inbox_|trust:/u);
+	});
+
+	it("publishes a new topic from an update too", async () => {
+		await write(DOC, []);
+		await aidbUpdate({relativePath: DOC, mode: "append_section", section: "Macro note", content: "x", source: "mcp:x", topics: ["macro"],
+			create: true, aidbRoot: root, now: NOW, directPublish: await admission()});
+		expect(await read("_topics/macro.md")).toContain(DOC);
+	});
+
+	it("says what is live when a new topic fails, and the named proposal repeats it", async () => {
+		const result = await write(DOC, ["macro"], {deadline: EXPIRED});
+		expect(await read(DOC)).not.toBeNull();
+		expect(await read("_topics/macro.md")).toBeNull();
+		expect(result.topicWarning).toContain(`The document is live at ${DOC}. It is not in topic "macro"`);
+		expect(result.topicWarning).toContain(`Repeat with aidb_propose_topic: slug "macro", seed_docs ["${DOC}"].`);
+		await propose([DOC]);
+		expect(await read("_topics/macro.md")).toContain(DOC);
+	});
+
+	it("names an update as the repeat for an existing topic, and it adds the document", async () => {
+		await seedTopic("home", "Home");
+		const result = await write(DOC, ["home"], {deadline: EXPIRED, content: "# Macro note\n\n## Notes\nkept\n"});
+		expect(result.topicWarning).toContain("Repeat with aidb_update");
+		expect(await read("_topics/home.md")).not.toContain(DOC);
+		const live = await read(DOC) ?? "";
+		await aidbUpdate({relativePath: DOC, mode: "replace_section", section: "Notes", content: "kept", source: "mcp:x", topics: ["home"],
+			expectedSha256: createHash("sha256").update(live, "utf8").digest("hex"), aidbRoot: root, now: NOW, directPublish: await admission()});
+		expect(await read("_topics/home.md")).toContain(DOC);
+	});
+
+	it("refuses a proposal with no live document and names the ones it leaves out", async () => {
+		await expect(propose([OTHER])).rejects.toThrow("Name at least one live document in seed_docs, or write the document with create:true.");
+		expect(await read("_topics/macro.md")).toBeNull();
+		await write(DOC, []);
+		const result = await propose([DOC, OTHER]);
+		expect(topicProposalSuccessText(result)).toContain(`Left out, not found: ${OTHER}.`);
+		expect(await read("_topics/macro.md")).not.toContain(OTHER);
+	});
+
+	it("publishes over a waiting proposal, keeps it and refuses to promote it", async () => {
+		await aidbProposeTopic({slug: "macro", title: "Macro", source: "mcp:q", aidbRoot: root, now: NOW});
+		const waiting = await read("_inbox/_topics/macro.md");
+		await write(DOC, []);
+		expect((await propose([DOC])).topicWarning).toContain("A proposal for this topic still waits at _inbox/_topics/macro.md.");
+		const live = await read("_topics/macro.md");
+		const real = await realpath(root);
+		await expect(promoteInbox(real, join(real, "_inbox", "_topics", "macro.md"))).rejects.toThrow();
+		expect(await read("_topics/macro.md")).toBe(live);
+		expect(await read("_inbox/_topics/macro.md")).toBe(waiting);
+	});
+
+	it("keeps both documents when two writers create the same topic at once", async () => {
+		await Promise.all([write(DOC, ["macro"]), write(OTHER, ["macro"])]);
+		const topic = await read("_topics/macro.md");
+		expect(topic).toContain(DOC);
+		expect(topic).toContain(OTHER);
+	});
+
+	it("writes nothing to a topic file it cannot read and says so", async () => {
+		await mkdir(join(root, "_topics"), {recursive: true});
+		await writeFile(topicPath("macro"), "# not a manifest\n", "utf8");
+		await expect(write(DOC, ["macro"])).rejects.toMatchObject({code: "CORPUS_INCOMPLETE"});
+		expect(await read("_topics/macro.md")).toBe("# not a manifest\n");
+	});
+
+	it.each([["title", {title: SECRET}], ["text", {description: SECRET}]])("refuses a proposal with a secret in its %s", async (_name, overrides) => {
+		await write(DOC, []);
+		await expect(propose([DOC], overrides)).rejects.toMatchObject({code: "SECRET_DETECTED"});
+		expect(await read("_topics/macro.md")).toBeNull();
+	});
+
+	it.each([false, true])("adds nothing to a topic whose text holds a secret, approval switched off: %s", async (off) => {
+		await seedTopic("home", "Home");
+		const held = `${await read("_topics/home.md")}${SECRET}\n`;
+		await writeFile(topicPath("home"), held, "utf8");
+		if (off) {
+			await expect(write(DOC, ["home"])).rejects.toMatchObject({code: "SECRET_DETECTED"});
+			expect(await read(DOC)).toBeNull();
+		} else {
+			const staged = await write(DOC, ["home"], {directPublish: undefined});
+			const real = await realpath(root);
+			const promoted = await promoteInbox(real, join(real, ...staged.stagedRelativePath.split("/")));
+			expect(promoted.topics.failed).toEqual(["home"]);
+		}
+		expect(await read("_topics/home.md")).toBe(held);
+	});
+
+	it.each([false, true])("handles a handoff's name by the switch, approval switched off: %s", async (off) => {
+		const rel = "_global/personal/cairn/handoffs/2026-07-05-note-handoff.md";
+		const attempt = write(rel, [], off ? {} : {directPublish: undefined});
+		if (off) await expect(attempt).rejects.toThrow("create_handoff");
+		else await expect(attempt).rejects.toThrow(/violates the AIDB conventions/u);
+	});
+
+	it("records an audit line for the topic it publishes", async () => {
+		const stderr = vi.spyOn(process.stderr, "write");
+		await write(DOC, ["macro"]);
+		const lines = stderr.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"requested":"_topics/macro.md"'));
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain('"outcome":"published"');
 	});
 });

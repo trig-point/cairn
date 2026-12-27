@@ -15,6 +15,9 @@ import nodePath from "node:path";
 import {dirname, join, relative} from "node:path";
 import {isAgentProfilePath} from "./inbox/agent-profile-path.ts";
 import {isKnowledgePath} from "./inbox/knowledge-path.ts";
+import {liveTopicManifest} from "./inbox/inbox-actions.ts";
+import {assertPromotionCandidateClean, PromoteSecretDetectedError} from "./inbox/promotion-secret-scan.ts";
+import {assertTimeLeft, publishToLive, type DirectPublishAdmission, type WriteDeadline} from "./stage-live.ts";
 import {
 	addDocPath,
 	canonicalCorpusResource,
@@ -335,37 +338,103 @@ async function liveTopicSlugs(realRoot: string): Promise<ReadonlySet<string> | n
 	}
 }
 
-/** The desktop's add-doc-to-topic, as a read, add and atomic rewrite of the manifest under its write lock. */
-async function addDocToTopicManifest(
+export interface TopicSeed {
+	title: string;
+	body: string;
+}
+
+interface TopicWrite {
+	kind: "create" | "add" | "unchanged";
+	content: string;
+}
+
+export interface PublishedTopic {
+	absolutePath: string;
+	bytesWritten: number;
+	contentSha256: string;
+}
+
+function assertTopicClean(slug: string, content: string): void {
+	try {
+		assertPromotionCandidateClean(scanForSecrets, content, `${TOPICS_DIR}/${slug}.md`, true);
+	} catch (error) {
+		if (error instanceof PromoteSecretDetectedError) {
+			throw new WriteError("SECRET_DETECTED", `Topic "${slug}" contains secret-like text, so it was not written.`);
+		}
+		throw new WriteError("SECRET_SCAN_FAILED", `Topic "${slug}" could not be checked for secrets, so it was not written.`);
+	}
+}
+
+/** What a topic file would become, scanned whole. Writes nothing. A seed allows a new topic. */
+export async function planTopicWrite(
 	realRoot: string,
 	slug: string,
-	docPath: string,
-	reportReleaseFailure: (detail: string) => void,
-): Promise<void> {
+	docPaths: readonly string[],
+	seed: TopicSeed | undefined,
+	isLive: (docRel: string) => Promise<boolean>,
+): Promise<TopicWrite> {
 	const resource = `${TOPICS_DIR}/${slug}.md`;
-	await withCorpusWriteLock(
+	const unreadable = new WriteError("IO_ERROR", `${resource} could not be read. Nothing was written to it.`);
+	const manifestPath = await assertDestinationAuthorized(join(realRoot, TOPICS_DIR, `${slug}.md`));
+	const current = await readTextOrNull(manifestPath).catch(() => { throw unreadable; });
+	if (current === null) {
+		if (seed === undefined) throw new WriteError("NOT_FOUND", `Topic "${slug}" has no manifest.`);
+		const {content, liveDocs} = await liveTopicManifest({title: seed.title, docs: docPaths, tickets: [], body: seed.body}, isLive);
+		if (liveDocs.length === 0) throw new WriteError("NOT_FOUND", `Topic "${slug}" would be empty.`);
+		if (parseTopic(resource, content, 0)?.title !== seed.title) {
+			throw new WriteError("INVALID_FRONTMATTER", "proposed topic manifest failed to round-trip through the parser.");
+		}
+		assertTopicClean(slug, content);
+		return {kind: "create", content};
+	}
+	const topic = parseTopic(resource, current, 0);
+	if (topic === null) throw unreadable;
+	const updated = docPaths.reduce(addDocPath, topic);
+	if (updated === topic) return {kind: "unchanged", content: current};
+	const {title, docs, tickets, order, color, archived, body} = updated;
+	const content = serializeTopicFile({
+		title,
+		docs,
+		tickets,
+		...(order === undefined ? {} : {order}),
+		...(color === undefined ? {} : {color}),
+		...(archived === undefined ? {} : {archived}),
+	}, body);
+	assertTopicClean(slug, content);
+	return {kind: "add", content};
+}
+
+/** The one write of a live topic: create it, or add documents to it, under the topic's lock. */
+export async function publishTopic(
+	realRoot: string,
+	slug: string,
+	docPaths: readonly string[],
+	options: {
+		seed?: TopicSeed;
+		admission?: DirectPublishAdmission;
+		deadline?: WriteDeadline | undefined;
+		reportReleaseFailure: (detail: string) => void;
+	},
+): Promise<PublishedTopic> {
+	const resource = `${TOPICS_DIR}/${slug}.md`;
+	const {seed, admission, deadline} = options;
+	return withCorpusWriteLock(
 		new NodeCorpusWriteLock(),
 		resource,
 		async () => {
+			const isLive = async (docRel: string) => await readTextOrNull(join(realRoot, docRel)) !== null;
 			const manifestPath = await assertDestinationAuthorized(join(realRoot, TOPICS_DIR, `${slug}.md`));
-			const current = await readTextOrNull(manifestPath);
-			if (current === null) throw new Error(`topic ${slug} has no manifest`);
-			const topic = parseTopic(resource, current, 0);
-			if (topic === null) throw new Error(`topic ${slug} has a malformed manifest`);
-			const updated = addDocPath(topic, docPath);
-			if (updated === topic) return;
-			const {title, docs, tickets, order, color, archived, body} = updated;
-			const manifest = {
-				title,
-				docs,
-				tickets,
-				...(order === undefined ? {} : {order}),
-				...(color === undefined ? {} : {color}),
-				...(archived === undefined ? {} : {archived}),
-			};
-			await writeReplacing(realRoot, manifestPath, serializeTopicFile(manifest, body));
+			const {kind, content} = await planTopicWrite(realRoot, slug, docPaths, seed, isLive);
+			if (kind === "create") {
+				return publishToLive(resource, content, realRoot, {deadline, ...(admission === undefined ? {} : {admission})});
+			}
+			if (kind === "add") {
+				assertTimeLeft(deadline, `replacing ${resource}`);
+				await writeReplacing(realRoot, manifestPath, content);
+			}
+			return {absolutePath: manifestPath, bytesWritten: Buffer.byteLength(content, "utf8"), contentSha256: corpusContentSha256(content)};
 		},
-		(error) => reportReleaseFailure(error instanceof Error ? error.message : String(error)),
+		(error) => options.reportReleaseFailure(error instanceof Error ? error.message : String(error)),
 	);
 }
 
@@ -384,7 +453,7 @@ export async function applyTopicMemberships(
 	const failed: string[] = [];
 	const outcome = await applyProposedTopics(proposed, live, async (slug) => {
 		try {
-			await addDocToTopicManifest(realRoot, slug, entry.promotesTo, reportReleaseFailure);
+			await publishTopic(realRoot, slug, [entry.promotesTo], {reportReleaseFailure});
 		} catch (error) {
 			failed.push(slug);
 			reportFailure(slug, error instanceof Error ? error.message : String(error));

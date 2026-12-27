@@ -348,7 +348,7 @@ registerTool(
 			"its required fields. Direct publication always scans for secrets. " +
 			"Pass `topics` to request topic memberships (call aidb_topics for valid slugs). " +
 				"If no existing topic fits, set `create:true` to MINT an unknown slug as a new proposed " +
-				"topic (staged for review, seeded with this doc); for a titled/described new topic use aidb_propose_topic.",
+				"topic seeded with this doc (live when the document is published directly, else staged for review); for a titled/described new topic use aidb_propose_topic.",
 		inputSchema: {
 			operation_id: z.string().optional().describe("Optional; a routed write without one gets a fresh ID. Reuse this caller-chosen ID with identical arguments after a lost reply; the connector replays retained results, including after restart."),
 			relative_path: z
@@ -371,7 +371,7 @@ registerTool(
 				.optional(),
 			create: z
 				.boolean()
-				.describe("Mint an unknown proposed topic slug as a new (review-gated) topic seeded with this doc, instead of rejecting it.")
+				.describe("Mint an unknown proposed topic slug as a new topic seeded with this doc (reviewed where the document is), instead of rejecting it.")
 				.optional(),
 			status: z
 				.string()
@@ -386,6 +386,7 @@ registerTool(
 			const directPublish = await deps.admitDirectPublish?.();
 			const result = await aidbWrite({
 				...(directPublish === undefined ? {} : {directPublish}),
+				deadline: publisherDeadline,
 				relativePath: relative_path,
 				content,
 				source,
@@ -411,7 +412,7 @@ registerTool(
 				"a LIVE-tree path (no prefix) is published directly or reviewed first; the reply reports which happened. " +
 				"Published directly: the live file changes at once, replace and replace_section need expected_sha256 " +
 				"(the sha256 aidb_get gives), an update that removes more than half of a longer document needs allow_wipe, " +
-				"a document that contains secret-like text can't be updated directly, and a write that mints a topic is still reviewed. " +
+				"a document that contains secret-like text can't be updated directly, and a topic the write mints goes live with it. " +
 				"Reviewed: this does NOT change the live file: it stages the complete proposed revision into " +
 			"_inbox/, where the user reviews a diff vs the live doc and promotes it (which " +
 			"overwrites the live file) or discards it. A live handoff (a *-handoff.md under handoffs/) is the " +
@@ -455,7 +456,7 @@ registerTool(
 				.optional(),
 			create: z
 				.boolean()
-				.describe("Mint an unknown proposed topic slug as a new (review-gated) topic seeded with this doc, instead of rejecting it.")
+				.describe("Mint an unknown proposed topic slug as a new topic seeded with this doc (reviewed where the document is), instead of rejecting it.")
 				.optional(),
 			status: z
 				.string()
@@ -488,6 +489,7 @@ registerTool(
 			const directPublish = await deps.admitDirectPublish?.();
 			const result = await aidbUpdate({
 				...(directPublish === undefined ? {} : {directPublish}),
+				deadline: publisherDeadline,
 				...(expected_sha256 === undefined ? {} : {expectedSha256: expected_sha256}),
 				...(allow_wipe === undefined ? {} : {allowWipe: allow_wipe}),
 				relativePath: relative_path,
@@ -511,10 +513,12 @@ registerTool(
 registerTool(
 	"aidb_propose_topic",
 	{
-		title: "Propose a new AIDB topic (staged for review)",
+		title: "Propose a new AIDB topic",
 		description:
 			"Propose a BRAND-NEW topic when no existing one fits (call aidb_topics first to be " +
-			"sure). This does NOT create the topic live: it stages a _topics/<slug>.md manifest " +
+			"sure). The corpus policy decides whether the topic is published at once or reviewed; the reply reports which. " +
+			"Published directly: seed_docs must name at least one live document. " +
+			"Reviewed: this does NOT create the topic live: it stages a _topics/<slug>.md manifest " +
 			"into _inbox/ marked as a new-topic proposal, and the human mints it by promoting it " +
 			"in the Inbox review (or discards it). Pass a canonical `slug` (lowercase kebab), a " +
 			"human `title`, an optional `description` (the manifest body), and optional `seed_docs` " +
@@ -545,7 +549,10 @@ registerTool(
 		const forwarded = await forwardWriteSafely(deps.forwardWrite, "aidb_propose_topic", {slug, title, description, seed_docs, source, operation_id});
 		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedToolResult(forwarded, topicProposalSuccessText);
 		try {
+			const directPublish = await deps.admitDirectPublish?.();
 			const result = await aidbProposeTopic({
+				...(directPublish === undefined ? {} : {directPublish}),
+				deadline: publisherDeadline,
 				slug,
 				title,
 				source,

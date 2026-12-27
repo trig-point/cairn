@@ -53,6 +53,7 @@ import {MAX_CONTENT_BYTES} from "./sanitize.ts";
 import {scanForSecrets} from "./secret-scan.ts";
 import {assertNoSymlinkAncestors, auditLog, stageToInbox, type StageResult} from "./stage.ts";
 import {publishToLive} from "./stage-live.ts";
+import type {WriteDeadline} from "./stage-live.ts";
 import {assertFileVersion, bindStagedLocation, rawDigest, stagedWriteConflict, withCheckedStagedWrite} from "./staged-write.ts";
 import {topicWarningForStage} from "./topic-warning.ts";
 import {mintProposedTopics, resolveProposedTopicSlugs} from "./propose-topic.ts";
@@ -100,6 +101,7 @@ export interface UpdateRequest {
 	/** sha256 of the live text the writer read; a direct replace needs it. */
 	expectedSha256?: string;
 	/** A direct update may remove more than half of a longer document. */
+	deadline?: WriteDeadline | undefined;
 	allowWipe?: boolean;
 	aidbRoot?: string;
 	now?: () => Date;
@@ -428,6 +430,7 @@ interface DirectTarget {
 	cleanRel: string;
 	admission: DirectPublishAdmission;
 	topics: string[] | undefined;
+	toMint: string[];
 }
 
 /** Undefined when this update takes a reviewed or handoff path. */
@@ -438,8 +441,8 @@ async function directTarget(req: UpdateRequest): Promise<DirectTarget | undefine
 	const kind = matchDocKind(cleanRel)?.id;
 	if (inPlace || kind === "handoff") return undefined;
 	const {inboxTopics, toMint} = await resolveUpdateTopics({...req, aidbRoot: root}, false, null);
-	const admission = directAdmission(cleanRel, kind, toMint, req.directPublish);
-	return admission === undefined ? undefined : {cleanRel, admission, topics: inboxTopics};
+	const admission = directAdmission(cleanRel, kind, req.directPublish);
+	return admission === undefined ? undefined : {cleanRel, admission, topics: inboxTopics, toMint};
 }
 
 function assertExpectedBase(req: UpdateRequest, liveSha256: string): void {
@@ -463,15 +466,15 @@ async function assertLiveUnchanged(path: string, sha256: string): Promise<void> 
 	}
 }
 
-async function directUpdate(req: UpdateRequest, {cleanRel, admission, topics}: DirectTarget, now: Date): Promise<UpdateResult> {
+async function directUpdate(req: UpdateRequest, {cleanRel, admission, topics, toMint}: DirectTarget, now: Date): Promise<UpdateResult> {
 	const {root} = admission;
 	let live = "";
 	let baseSha256 = "";
-	const turn = {tool: "aidb_update" as const, source: req.source, requested: cleanRel, now, directAdmitted: true};
+	const turn = {tool: "aidb_update" as const, source: req.source, requested: cleanRel, now, directAdmitted: true, deadline: req.deadline};
 	const result = await documentWriteTurn(turn, () => {
 		const {inboxStatus, inboxStatusClear} = resolveStatusProposal(req, false, null);
 		return {
-			cleanRel, root, admission, topics, existingDocument: true,
+			cleanRel, root, admission, topics, toMint, existingDocument: true,
 			status: inboxStatusClear ? null : inboxStatus,
 			compose: async () => {
 				const original = await readTargetDoc(root, cleanRel, false);
