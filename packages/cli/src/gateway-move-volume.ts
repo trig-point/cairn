@@ -115,9 +115,9 @@ const CERTIFICATE_SCRIPT = String.raw`
 process.env.TEAMCLAUDE_CONFIG = "/v/teamclaude.json";
 const fs = require("node:fs");
 (async () => {
-  const { chainShortfall, mitmHosts } = await import("/app/src/mitm.js");
+  const { chainShortfall, mitmHosts, TEST_HOST } = await import("/app/src/mitm.js");
   const read = (name) => fs.readFileSync("/v/" + name, "utf8");
-  const hosts = [...new Set([...mitmHosts(JSON.parse(read("teamclaude.json"))), "www.example.org"])];
+  const hosts = [...new Set([...mitmHosts(JSON.parse(read("teamclaude.json"))), TEST_HOST])];
   const { signed, shortfall } = chainShortfall(read("teamclaude-ca.pem"), read("teamclaude-leaf.pem"), hosts);
   read("teamclaude-leaf.key");
   process.stdout.write(signed && !shortfall ? "kept" : "renewed");
