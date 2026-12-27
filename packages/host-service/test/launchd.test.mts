@@ -594,15 +594,22 @@ void test("an old daemon changes over once with sudo and refuses first without i
   assert.equal((await update.replace(connector, undefined, { expectedDefinitions: after.definitions })).outcome, "replaced");
 });
 
-void test("a daemon launchd would run as another account is unloaded", { skip: process.platform === "win32" }, async context => {
+void test("a daemon launchd would run as another account is unloaded, also when launchd still lists it for a moment", { skip: process.platform === "win32" }, async context => {
   const { bootOptions, job, jobs } = await bootServices(context);
   const options = bootOptions(true);
+  let listed: Awaited<ReturnType<typeof options.runTool>> | undefined;
+  let stillListed = 0;
   const manager = createLaunchdServiceManager({ ...options, async runTool(program, args, signal, input) {
+    if (args.includes("bootout")) stillListed = 3;
+    if (args[0] === "print" && stillListed > 0 && listed !== undefined) { stillListed -= 1; return listed; }
     const result = await options.runTool(program, args, signal, input);
-    return { ...result, stdout: result.stdout.replace("\tusername = operator\n", "") };
+    const reading = { ...result, stdout: result.stdout.replace("\tusername = operator\n", "") };
+    if (args[0] === "print" && result.exitCode === 0) listed = reading;
+    return reading;
   } });
   const result = await manager.register(job("cairn.connector"));
   assert.ok(result.outcome === "failed" && /would run cairn\.connector as root, so it was unloaded/u.test(result.message), JSON.stringify(result));
+  assert.equal(stillListed, 0);
   assert.equal(jobs.size, 0);
 });
 
@@ -616,7 +623,7 @@ void test("a daemon that runs as another account and stays loaded is named with 
   } });
   const result = await manager.register(job("cairn.connector"));
   assert.ok(result.outcome === "failed", JSON.stringify(result));
-  assert.match(result.message, /runs cairn\.connector as root and did not unload it \(Boot-out failed: 5: Input\/output error\)\. Run sudo launchctl bootout system\/cairn\.connector/u);
+  assert.match(result.message, /runs cairn\.connector as root and did not unload it \(launchctl bootout exited 5: Boot-out failed: 5: Input\/output error\)\. Run sudo launchctl bootout system\/cairn\.connector/u);
   assert.equal(jobs.size, 1);
 });
 
