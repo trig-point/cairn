@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, WAITING_REASON } from "@cairn/contract";
+import { isResumeSessionId, isValidAgentName, RESTARTING_REASON, supportedAgentKindFor, SWITCH_OPEN_REASON, WAITING_REASON } from "@cairn/contract";
 import type { AgentNotBack, AgentRestartsResult, UplinkRefusalCode } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 import { shellCommandLine, type RunLock } from "@cairn/host-service";
 
@@ -184,7 +185,7 @@ export class RestartSweep {
       if (saved === undefined || saved.state === "closed" || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
       const pane = this.switchHome(record, saved, lists)?.pane;
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
-        ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: "switch open", working: false, switch: shownSwitch(saved) }];
+        ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: SWITCH_OPEN_REASON, working: false, switch: shownSwitch(saved) }];
     });
     const { since } = this.options.run;
     if (this.options.gate !== undefined) return { state: "listed", since, entries: [...entries, ...rows] };
@@ -308,7 +309,8 @@ export class RestartSweep {
     // Whether a start in flight worked is no longer watched.
     const { missing } = this.options.run;
     for (const [cairnAgentId, entry] of missing ?? []) {
-      if (entry.reason === RESTARTING_REASON) missing?.set(cairnAgentId, { ...entry, reason: "started but not seen" });
+      // An open switch starts it itself; calling it unseen would offer a resume with the old mode.
+      if (entry.reason === RESTARTING_REASON && entry.switchOpen !== true) missing?.set(cairnAgentId, { ...entry, reason: "started but not seen" });
     }
     this.epoch += 1;
     this.lists = undefined;
@@ -392,7 +394,7 @@ export class RestartSweep {
       }
       if (record.switch !== undefined && record.switch.state !== "closed") {
         this.report({ cairnAgentId: record.cairnAgentId, paneId: this.options.run.pane(record.cairnAgentId, lists.panes)?.paneId,
-          reason: "switch open" });
+          reason: record.switch.state === "stopped" ? "switch stopped" : RESTARTING_REASON, switchOpen: true });
         continue;
       }
       if (!restoreOff) {
@@ -458,11 +460,11 @@ export class RestartSweep {
     return refusal === undefined;
   }
 
-  private report({ cairnAgentId, paneId, reason }: RestartEntry): void {
+  private report({ cairnAgentId, paneId, reason, switchOpen }: RestartEntry & MissingAgent): void {
     const before = this.options.run.missing?.get(cairnAgentId);
     // Dismissed, or a newer Herdr run replaced the list, while this pass was reading.
     if (before === undefined) return;
-    this.options.run.missing?.set(cairnAgentId, { reason });
+    this.options.run.missing?.set(cairnAgentId, { reason, ...(switchOpen === true ? { switchOpen } : {}) });
     if (before.reason !== reason) this.options.log(`restart sweep: pane ${paneId ?? "none"}: ${reason}`);
   }
 
@@ -572,6 +574,8 @@ export class RestartSweep {
         // Asked again: the session-live answer can be about the process that is just ending.
         && (PASSING_REFUSALS.has(error.code) || error.code === "session-live"),
       refusalWords: (error) => error.asks ? "waiting for you" : error.paid ? "paid key" : error.routeMissing ? "no login route"
+        // The words Save refuses the same route with.
+        : error.refusalCause === AGENT_SWITCH_REFUSALS.routeChanged ? error.refusalCause
         : FINAL_REASONS.get(error.code) ?? "start refused",
     });
   }
