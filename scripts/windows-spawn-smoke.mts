@@ -65,16 +65,28 @@ $output=(& $cli lane start ${literal(name)} ${flags} --cwd $cwd --standalone --b
 Emit ([pscustomobject]@{exitCode=$LASTEXITCODE;output=$output})`;
 }
 
-/** Closes the pane through the Herdr the product's launcher names, then lists agents until this lane is gone or 20 s pass. */
+/**
+ * Closes the pane through the Herdr the product's launcher names, then waits up to 20 s each until neither the agent list nor
+ * Herdr's saved session has this agent. Herdr saves 5 s after a change, and a restart before that brings the agent back.
+ * It removes the file with its last workspace; one look can also miss a file that is just being replaced, so "gone" takes two.
+ */
 function stopScript(name: string, pane: string): string {
   return String.raw`$launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)
 function Pick($patterns){ foreach($pattern in $patterns){ $found=[regex]::Match($launcher,$pattern,'Multiline'); if($found.Success){ return $found.Groups[1].Value.Replace("''","'") } }; '' }
 $env:HERDR_SOCKET_PATH=Pick @(${LAUNCHER_SOCKET.map(literal).join(",")})
 $herdr=Pick @(${LAUNCHER_HERDR.map(literal).join(",")})
 $ErrorActionPreference='Continue'
+$file=Join-Path (Split-Path $env:HERDR_SOCKET_PATH) 'session.json'; $before=Test-Path -LiteralPath $file
 $closed=(& $herdr pane close ${literal(pane)} 2>&1 | Out-String); $closeExit=$LASTEXITCODE
 for($round=0;$round -lt 20;$round++){ $agents=(& $herdr agent list | Out-String); if(-not $agents.Contains(${literal(name)})){ break }; Start-Sleep -Seconds 1 }
-Emit ([pscustomobject]@{closeExit=$closeExit;closed=$closed;agents=$agents})`;
+$missing=0
+for($round=0;$round -lt 20;$round++){
+  if(Test-Path -LiteralPath $file){ $missing=0 } else { $missing++; $saved='unreadable'; if($missing -eq 2){ $saved='gone'; break }; Start-Sleep -Seconds 1; continue }
+  try { $spaces=([IO.File]::ReadAllText($file) | ConvertFrom-Json).workspaces; if($null -eq $spaces){ throw 'no workspaces' }
+    $names=@($spaces | % { $_.tabs } | % { $_.panes.PSObject.Properties } | % { $_.Value.agent_name })
+    if($names -ccontains ${literal(name)}){ $saved='yes' } else { $saved='no'; break } } catch { $saved='unreadable' }
+  Start-Sleep -Seconds 1 }
+Emit ([pscustomobject]@{closeExit=$closeExit;closed=$closed;agents=$agents;savedBefore=$before;saved=$saved})`;
 }
 
 type Selected = { node: string; endpoint: string; archiveSha256: string } | { problem: string };
@@ -100,7 +112,10 @@ function stop(io: SmokeIo, name: string, pane: string, record: (entry: unknown) 
     const stopped = io.host("spawn-smoke-stop", stopScript(name, pane));
     record({ stop: stopped });
     const left = parseAgents(String(stopped.agents)).filter((agent) => agent.name === name || agent.pane === pane);
-    return left.length === 0 ? undefined : `${name} is still listed in pane ${pane} after the stop`;
+    if (left.length > 0) return `${name} is still listed in pane ${pane} after the stop`;
+    if (stopped.saved === "yes") return `Herdr's saved session still names ${name}`;
+    const removed = stopped.saved === "gone" && stopped.savedBefore === true;
+    return stopped.saved === "no" || removed ? undefined : "Herdr's saved session can't be read";
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }

@@ -98,6 +98,7 @@ function fakeHost(answers: Answers): { host: SmokeHost; calls: string[] } {
 }
 
 const facts = { computer: "WIN-TEST-1", served: target, endpoint: pipeEndpoint, node: "win-test-node" };
+const closed = { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }), savedBefore: true, saved: "no" };
 const startedOutput = (name: string) => `started ${name} on win-test-node in w1:p3 standalone\nCairn agent ID agent-7\nbrief submitted\n`;
 const runOptions = (directory: string) => ({
   target, machine: "win-test", expectComputerName: "win-test-1", kind: "claude", model: "claude-haiku-4-5", effort: "low", evidenceDirectory: directory,
@@ -124,7 +125,7 @@ function run(directory: string, answers: (name: string) => Answers) {
 void test("a smoke that starts and stops one agent writes a passed receipt and its log", () => {
   const folder = scratch();
   const { result, calls } = run(folder.directory, (name) => ({
-    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [{ pane_id: "w1:p9", status: "idle" }] } }) },
+    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { ...closed, agents: JSON.stringify({ result: { agents: [{ pane_id: "w1:p9", status: "idle" }] } }) },
   }));
   assert.deepEqual(calls, ["spawn-smoke-facts", "spawn-smoke-start", "spawn-smoke-stop"]);
   assert.equal(result.outcome, "passed");
@@ -137,7 +138,7 @@ void test("a smoke that starts and stops one agent writes a passed receipt and i
 void test("the start script writes the brief to a file in the lane folder and passes that path as --brief", () => {
   const folder = scratch();
   const { scripts } = run(folder.directory, (name) => ({
-    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }) },
+    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: closed,
   }));
   const start = scripts.get("spawn-smoke-start") ?? "";
   assert.match(start, /\$brief=Join-Path \$cwd 'brief\.md'/u);
@@ -150,7 +151,7 @@ void test("a receipt the writer refuses leaves a failed log that never says pass
   const folder = scratch();
   mkdirSync(join(folder.directory, `${target}.json`));
   const { result } = run(folder.directory, (name) => ({
-    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }) },
+    facts, start: { exitCode: 0, output: startedOutput(name) }, stop: closed,
   }));
   assert.equal(result.outcome, "failed");
   assert.equal(result.stage, "receipt");
@@ -175,7 +176,7 @@ void test("a start that names a pane but fails still closes the pane and writes 
   const folder = scratch();
   const { result, calls } = run(folder.directory, (name) => ({
     facts, start: { exitCode: 1, output: `agent may be starting on win-test-node in w1:p3\ncairn: internal: ${name}\n` },
-    stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [] } }) },
+    stop: closed,
   }));
   assert.deepEqual(calls, ["spawn-smoke-facts", "spawn-smoke-start", "spawn-smoke-stop"]);
   assert.equal(result.stage, "agent.start");
@@ -187,13 +188,34 @@ void test("an agent still listed after the stop writes no receipt", () => {
     const folder = scratch();
     const { result } = run(folder.directory, (name) => ({
       facts, start: { exitCode: 0, output: startedOutput(name) },
-      stop: { closeExit: 0, closed: "", agents: JSON.stringify({ result: { agents: [{ ...row(name), pane_id: "w1:p3", status: "idle" }] } }) },
+      stop: { ...closed, agents: JSON.stringify({ result: { agents: [{ ...row(name), pane_id: "w1:p3", status: "idle" }] } }) },
     }));
     assert.equal(result.stage, "agent.stop");
     assert.match(result.detail, /is still listed in pane w1:p3/u);
     assert.equal(existsSync(join(folder.directory, `${target}.json`)), false);
   }
 });
+
+void test("a saved session that Herdr removed after the close counts as a stop", () => {
+  const { result } = run(scratch().directory, (name) => ({ facts, start: { exitCode: 0, output: startedOutput(name) }, stop: { ...closed, saved: "gone" } }));
+  assert.equal(result.outcome, "passed", result.detail);
+});
+
+const savedRows: [string, Record<string, unknown>, (name: string) => string][] = [
+  ["still names the agent", { saved: "yes" }, (name) => `Herdr's saved session still names ${name}`],
+  ["is unreadable", { saved: "unreadable" }, () => "Herdr's saved session can't be read"],
+  ["was missing before the close too", { savedBefore: false, saved: "gone" }, () => "Herdr's saved session can't be read"],
+  ["got no answer", { savedBefore: undefined, saved: undefined }, () => "Herdr's saved session can't be read"],
+];
+for (const [title, answer, detail] of savedRows) {
+  void test(`a stop whose saved session ${title} writes no receipt`, () => {
+    const folder = scratch();
+    const { result, name } = run(folder.directory, (agent) => ({ facts, start: { exitCode: 0, output: startedOutput(agent) }, stop: { ...closed, ...answer } }));
+    assert.equal(result.stage, "agent.stop");
+    assert.equal(result.detail, detail(name));
+    assert.equal(existsSync(join(folder.directory, `${target}.json`)), false);
+  });
+}
 
 const refusedFacts: [string, Record<string, unknown>, RegExp][] = [
   ["the machine reports another computer name", { ...facts, computer: "LIVE-HOST" }, /reports computer LIVE-HOST, not win-test-1/u],
