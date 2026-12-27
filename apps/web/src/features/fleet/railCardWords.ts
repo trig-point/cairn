@@ -1,0 +1,125 @@
+import { waitingOnRun } from "@cairn/contract";
+
+import { isInReview, statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
+import type { AgentRow } from "./types.ts";
+import { needsHumanInputUnknown } from "../../shared/fleet/model.ts";
+
+/** The word for an agent in the rail: its row, its card and the card's counts all read it here. */
+export function railWord(row: StatusWordRow): StatusWord {
+  if (row.feed !== "live") {
+    return { word: "stale", tone: "caution", title: "stale: the feed stopped" };
+  }
+  if (isInReview(row)) {
+    return { word: "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
+  }
+  const read = statusWord(row);
+  return waitingOnRun(read.word === "idle", row.activeRun) === undefined
+    ? read
+    : { word: "waiting on run", tone: read.tone, title: "waiting on run" };
+}
+
+/** An orchestrator's card speaks only of itself: a turn or a shell of its own is "working". */
+export function ownWord(row: StatusWordRow): StatusWord {
+  const read = railWord(row);
+  if (read.word === "working") return { word: "working", tone: "ok", title: "working: a turn is running" };
+  if (read.word === "background") return { word: "working", tone: "ok", title: "working: its own shell is running" };
+  // A pull request is a lane's work; the orchestrator itself is at rest.
+  if (read.word === "in PR") return { word: "idle", tone: "ink-2", title: "idle" };
+  return read;
+}
+
+/** One part of a card's second line. A part with no drop rank never leaves. */
+export interface LinePart {
+  readonly key: string;
+  readonly text: string;
+  readonly title?: string;
+  readonly tone?: StatusTone;
+  readonly drop?: number;
+}
+
+const countOrder = ["question", "blocked", "stale", "live", "idle", "in PR", "starting"];
+
+function countedWord(lane: AgentRow): string {
+  const word = railWord(lane).word;
+  // A run goes on by itself, so a lane waiting on one is live.
+  return word === "working" || word === "background" || word === "waiting on run" ? "live" : word;
+}
+
+/** A state whose count never leaves a line: a lost feed, a question, a block, or a screen that may hide one. */
+function stays(row: AgentRow): boolean {
+  return row.feed !== "live" || row.assignment === "question" || row.assignment === "blocked" || row.assignment === "unknown";
+}
+
+/** True for a row a closed director has to show: its count stays, and it is not an unknown that can wait. */
+export function asksAbove(row: AgentRow): boolean {
+  return stays(row) && (row.feed !== "live" || row.assignment !== "unknown" || needsHumanInputUnknown(row));
+}
+
+/** One count for each word among the rows, in the line's order. A count that stays takes its row's colour. */
+function counted(rows: readonly AgentRow[], keyPrefix = ""): Array<LinePart & { readonly stays: boolean }> {
+  const place = (word: string): number => (countOrder.includes(word) ? countOrder.indexOf(word) : countOrder.length);
+  return [...new Set(rows.map(countedWord))].sort((left, right) => place(left) - place(right)).map((word) => {
+    const same = rows.filter((row) => countedWord(row) === word);
+    const held = same.filter(stays);
+    const tone = (held.find(needsHumanInputUnknown) ?? held[0]);
+    return {
+      key: `${keyPrefix}${word}`, text: `${String(same.length)} ${word}`, stays: held.length > 0,
+      ...(tone === undefined ? {} : { tone: railWord(tone).tone }),
+    };
+  });
+}
+
+/**
+ * The second line of a card with lanes. Each lane counts once, by the word its own row shows.
+ * Ahead of "N lanes:" stands what does not speak of the lanes: `marks`, the orchestrators below
+ * that ask, and `stuck`. Cut order: "N lanes:" first, then the counts from the end.
+ */
+export function laneLineParts(
+  below: readonly AgentRow[],
+  marks: readonly LinePart[] = [],
+  stuck: LinePart | undefined = undefined,
+  orchestratorsBelow: readonly AgentRow[] = [],
+): readonly LinePart[] {
+  const lanes = below.filter((lane) => lane.isParentStub !== true && lane.role !== "director");
+  const counts = counted(lanes);
+  // The operator's two come ahead of the rest, before the lost feeds too.
+  const lead = counts.filter((part) => part.key === "question" || part.key === "blocked");
+  const rest = counts.filter((part) => !lead.includes(part));
+  const prefix: LinePart[] = lanes.length === 0 ? []
+    : [{
+      key: "lanes", text: `${String(lanes.length)} ${lanes.length === 1 ? "lane" : "lanes"}:`,
+      // It tells an orchestrator's count from the lanes' own, so it stays while one stands.
+      ...(orchestratorsBelow.length === 0 ? { drop: 0 } : {}),
+    }];
+  const ranked = [...lead, ...rest].map(({ stays: held, ...part }, index, all): LinePart =>
+    held ? part : { ...part, drop: all.length - index });
+  const above: readonly LinePart[] = counted(orchestratorsBelow, "orchestrator-");
+  return [...marks, ...above, ...(stuck === undefined ? [] : [stuck]), ...prefix, ...ranked];
+}
+
+interface Droppable {
+  readonly classList: { add(name: string): void; remove(name: string): void };
+  readonly dataset: { drop?: string | undefined; fitHidden?: string | undefined };
+}
+
+/** What the fitting hides leaves the screen only: a screen reader still has it. */
+const HIDDEN_CLASS = "fleet-rail__hidden-text";
+
+/**
+ * Hides ranked parts, lowest rank first, until the line no longer overflows. It first gives back
+ * what an earlier fit hid, so a part that has since lost its rank shows again.
+ */
+export function fitParts(parts: readonly Droppable[], overflows: () => boolean): void {
+  for (const part of parts) {
+    if (part.dataset.fitHidden === undefined) continue;
+    delete part.dataset.fitHidden;
+    part.classList.remove(HIDDEN_CLASS);
+  }
+  const ranked = parts.filter((part) => part.dataset.drop !== undefined)
+    .sort((left, right) => Number(left.dataset.drop) - Number(right.dataset.drop));
+  for (const part of ranked) {
+    if (!overflows()) return;
+    part.dataset.fitHidden = "";
+    part.classList.add(HIDDEN_CLASS);
+  }
+}

@@ -3,9 +3,9 @@ import test from "node:test";
 
 import {
   groupAgents,
-  rollupGroup,
   workingLanesStatus,
 } from "../src/features/fleet/rollup.ts";
+import { asksAbove, fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
 import { lineageLabel } from "../src/features/agent/identityText.ts";
 import type { AgentRow } from "../src/features/fleet/types.ts";
 
@@ -42,78 +42,86 @@ function createRow(
   };
 }
 
-// Test contract corrected because: the rollup gains a named input-unknown count (CAI-2040).
-void test("rollupGroup counts states and ignores stale quiet age", () => {
-  const lanes = [
-    createRow("question-one", "question-one", {
-      liveness: "unknown",
-      assignment: "question",
-      quietSeconds: 90,
-    }),
-    createRow("question-two", "question-two", {
-      liveness: "unknown",
-      assignment: "question",
-      quietSeconds: 3600,
-    }),
-    createRow("blocked-one", "blocked-one", {
-      liveness: "unknown",
-      assignment: "blocked",
-      quietSeconds: 7200,
-    }),
-    createRow("stale-one", "stale-one", {
-      feed: "dropped",
-      quietSeconds: null,
-      asOf: "14:02",
-    }),
-    createRow("pending-one", "pending-one", {
-      liveness: "pending",
-      assignment: "waiting",
-      quietSeconds: null,
-    }),
-  ];
+/** What the fitting needs of an element: its rank, and the class that takes it off the screen. */
+function fakeElement(part: LinePart) {
+  const element = {
+    gone: false,
+    text: part.text,
+    dataset: { drop: part.drop === undefined ? undefined : String(part.drop) } as { drop?: string | undefined; fitHidden?: string },
+    classList: { add: () => { element.gone = true; }, remove: () => { element.gone = false; } },
+  };
+  return element;
+}
 
-  assert.deepEqual(rollupGroup(lanes), {
-    laneCount: 5,
-    liveCount: 0,
-    idleCount: 0,
-    questionCount: 2,
-    blockedCount: 1,
-    pendingCount: 1,
-    startingCount: 0,
-    quietMaxSeconds: 7200,
-    quietMaxCount: 1,
-    staleCount: 1,
-  });
+/** The line as a rail `width` characters wide shows it. */
+function shown(parts: readonly LinePart[], width: number): string {
+  const elements = parts.map(fakeElement);
+  const read = (): string => elements.filter((element) => !element.gone).map((element) => element.text).join(" ");
+  fitParts(elements, () => read().length > width);
+  return read();
+}
+
+// Test contract corrected because: CAI-7167 replaces the rail's collapsed rollup with one line that counts each lane once, by its row's word.
+void test("a card's second line counts each lane once and sheds words from the end", () => {
+  const lane = (id: string, overrides: Partial<AgentRow> = {}): AgentRow => createRow(id, id, { assignment: "working", ...overrides });
+  const resting = { assignment: "waiting", liveness: "idle" } as const;
+  const plain = [lane("a"), lane("b", { background: true }), lane("c", resting), lane("d", { ...resting, reviewPullRequest: 12 })];
+  const urgent = [
+    ...plain,
+    lane("e", { assignment: "question" }),
+    lane("f", { assignment: "blocked" }),
+    lane("g", { feed: "dropped" }),
+    lane("h", { assignment: "waiting", liveness: "pending" }),
+  ];
+  const uncounted = [
+    lane("stub", { isParentStub: true, feed: "unreachable" }),
+    lane("director", { role: "director" }),
+  ];
+  // Of these, the idle one and the one whose screen is still being checked can wait.
+  const above = [
+    lane("o", { role: "orchestrator", assignment: "question" }),
+    lane("p", { role: "orchestrator", ...resting }),
+    lane("q", { role: "orchestrator", feed: "dropped" }),
+    lane("r", { role: "orchestrator", assignment: "unknown", inputUnknownReason: "screen-pending" }),
+    lane("s", { role: "orchestrator", assignment: "unknown" }),
+  ];
+  const mark: LinePart = { key: "paid", text: "paid" };
+  const stuck: LinePart = { key: "stuck", text: "Stuck starting" };
+  const table: ReadonlyArray<readonly [string, readonly LinePart[], number, string]> = [
+    ["whole", laneLineParts(plain), 99, "4 lanes: 2 live 1 idle 1 in PR"],
+    ["the lane total leaves first", laneLineParts(plain), 25, "2 live 1 idle 1 in PR"],
+    ["then words from the end", laneLineParts(plain), 14, "2 live 1 idle"],
+    ["question, blocked and stale lead", laneLineParts(urgent), 99, "8 lanes: 1 question 1 blocked 1 stale 2 live 1 idle 1 in PR 1 starting"],
+    ["and are never cut", laneLineParts(urgent), 1, "1 question 1 blocked 1 stale"],
+    ["what is not about the lanes leads", laneLineParts(urgent, [mark], stuck), 1, "paid Stuck starting 1 question 1 blocked 1 stale"],
+    ["orchestrators below that ask stand before the lane total", laneLineParts([plain[0]!], [], undefined, above.filter(asksAbove)), 99, "1 question 1 stale 1 input unknown 1 lane: 1 live"],
+    ["a run goes on by itself, and an unconfirmed lane counts by its word", laneLineParts([lane("r", { ...resting, activeRun: { label: "build", elapsedSeconds: null } }), lane("s", { rosterPending: true })]), 99, "2 lanes: 2 live"],
+    ["no unread screen leaves, whatever it is called", laneLineParts([plain[0]!, ...(["screen-pending", "not-observed", "background-unread"] as const).map((inputUnknownReason) => lane(inputUnknownReason, { assignment: "unknown", inputUnknownReason }))]), 1, "1 checking the screen 1 input unknown, screen not read 1 activity unknown"],
+    ["the lane total stays between an orchestrator's count and the lanes' own", laneLineParts([lane("t", { assignment: "question" })], [], undefined, [above[0]!]), 1, "1 question 1 lane: 1 question"],
+    ["one lane", laneLineParts([plain[0]!]), 99, "1 lane: 1 live"],
+    ["stubs and directors are no lanes", laneLineParts([...uncounted, plain[0]!]), 99, "1 lane: 1 live"],
+    ["no lanes", laneLineParts([]), 99, ""],
+    // A lane's own line beside "paid": the permission leaves first, then the time, each whole.
+    ["a marked row sheds its time", [mark, { key: "word", text: "working" }, { key: "time", text: "· 20s", drop: 1 }, { key: "permission", text: "Bypass", drop: 0 }], 14, "paid working"],
+    // The deepest lane on a narrow rail has no mark: its time still leaves whole.
+    ["an unmarked deep lane sheds its time whole", [{ key: "word", text: "working" }, { key: "time", text: "· 20s", drop: 1 }], 10, "working"],
+  ];
+  for (const [name, parts, width, expected] of table) assert.equal(shown(parts, width), expected, name);
+  // An unknown that needs the person has its row's colour.
+  assert.equal(laneLineParts([lane("v", { assignment: "unknown", inputUnknownReason: "background-unread" })])[1]?.tone, "needs-human");
 });
 
-void test("rollupGroup excludes an unreachable parent stub from counts", () => {
-  const parentStub = createRow("parent-agent", "parent-agent", {
-    feed: "unreachable",
-    quietSeconds: null,
-    asOf: "2026-09-06T12:01:00.000Z",
-    isParentStub: true,
-  });
-  const pendingChild = createRow("child-agent", "child-agent", {
-    ...under("parent-agent"),
-    liveness: "pending",
-    assignment: "waiting",
-    feed: "unreachable",
-    quietSeconds: null,
-    asOf: "2026-09-06T12:01:00.000Z",
-  });
-
-  assert.deepEqual(rollupGroup([parentStub, pendingChild]), {
-    laneCount: 1,
-    liveCount: 0,
-    idleCount: 0,
-    questionCount: 0,
-    blockedCount: 0,
-    pendingCount: 1,
-    startingCount: 0,
-    quietMaxSeconds: null,
-    quietMaxCount: 0,
-    staleCount: 1,
-  });
+void test("a card's own word speaks of the orchestrator, and a row's word is the short one", () => {
+  const word = (overrides: Partial<AgentRow>): readonly [string, string] => {
+    const row = createRow("orch", "orch", overrides);
+    return [ownWord(row).word, railWord(row).word];
+  };
+  assert.deepEqual(word({ assignment: "working" }), ["working", "working"]);
+  assert.deepEqual(word({ assignment: "working", background: true }), ["working", "background"]);
+  assert.deepEqual(word({ liveness: "idle" }), ["idle", "idle"]);
+  assert.deepEqual(word({ liveness: "idle", reviewPullRequest: 7 }), ["idle", "in PR"]);
+  assert.deepEqual(word({ assignment: "question" }), ["question", "question"]);
+  assert.deepEqual(word({ assignment: "working", feed: "dropped" }), ["stale", "stale"]);
 });
 
 void test("groupAgents preserves orchestrator order and creates missing parent groups", () => {
@@ -162,7 +170,7 @@ void test("a parented director leads a group without adding to lane counts", () 
   const lane = createRow("lane", "lane", { role: "lane", ...under("director") });
   assert.deepEqual(groupAgents([orchestrator, director, lane]).map(group =>
     [group.orchestrator?.id, group.lanes.map(row => row.id)]), [["orch", []], ["director", ["lane"]]]);
-  assert.equal(rollupGroup([director, lane]).laneCount, 1);
+  assert.equal(laneLineParts([director, lane])[0]?.text, "1 lane:");
   assert.equal(lineageLabel(director), "director");
 });
 
@@ -249,4 +257,18 @@ void test("the director role keeps orchestrators and their lanes in separate lev
   assert.deepEqual(summarize({ ...director, role: "lane" }), [{
     head: "cairn-director", lanes: ["v1-fleet-orch", "first-lane", "second-lane"], children: undefined,
   }]);
+});
+
+void test("a fit gives back what an earlier one hid, after the part lost its rank", () => {
+  const element = fakeElement({ key: "time", text: "· 20s", drop: 1 });
+  fitParts([element], () => true);
+  assert.equal(element.gone, true);
+  element.dataset.drop = undefined;
+  fitParts([element], () => false);
+  assert.equal(element.gone, false);
+});
+
+void test("a run is the word of the row and of its orchestrator's card", () => {
+  const waiting = createRow("orch", "orch", { assignment: "waiting", liveness: "idle", activeRun: { label: "build", elapsedSeconds: null } });
+  assert.deepEqual([railWord(waiting).word, ownWord(waiting).word], ["waiting on run", "waiting on run"]);
 });
