@@ -432,6 +432,11 @@ export type ActionExecutorOptions = Readonly<{
   onDiagnostic?: (message: string, error?: unknown) => void;
   supportsStartRefusalCause?: (link: ActionControlLink) => boolean;
   rosterMutation?: ActionRosterMutation;
+  /** Present on macOS: what Muse processes show, since Herdr lists no Muse conversation. */
+  museProof?: Readonly<{
+    held(conversation: string): Promise<boolean | undefined>;
+    paneRuns(processInfo: unknown): Promise<boolean | undefined>;
+  }>;
   parentAssignment?: (event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>) => Promise<void>;
   laneIdentity?: LaneIdentityPort | undefined;
   /**
@@ -1107,6 +1112,7 @@ export class ActionExecutor {
   private readonly onDiagnostic: (message: string, error?: unknown) => void;
   private readonly supportsStartRefusalCause: ActionExecutorOptions["supportsStartRefusalCause"];
   private readonly rosterMutation: ActionRosterMutation | undefined;
+  private readonly museProof: ActionExecutorOptions["museProof"];
   private readonly parentAssignment: ActionExecutorOptions["parentAssignment"];
   private readonly laneIdentity: LaneIdentityPort | undefined;
   private readonly seedTrust: ActionExecutorOptions["seedTrust"];
@@ -1243,6 +1249,7 @@ export class ActionExecutor {
     this.unroutedGemini = options.unroutedGemini;
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
     this.rosterMutation = options.rosterMutation;
+    this.museProof = options.museProof;
     this.parentAssignment = options.parentAssignment;
     this.laneIdentity = options.laneIdentity;
     this.seedTrust = options.seedTrust;
@@ -3650,7 +3657,7 @@ export class ActionExecutor {
     if (!herdrNameMatchesForgetTarget(listed.name, agentName)) {
       return { kind: "unknown_agent" };
     }
-    if (hasUsableSession(listed)) {
+    if (hasUsableSession(listed) || await this.museLives(entry, listed, paneId)) {
       return { kind: "live_agent" };
     }
     try {
@@ -3679,6 +3686,22 @@ export class ActionExecutor {
   }
 
   /** The daemon no longer holds the pane, so only the roster entry is left to drop. */
+  /** Herdr lists no session for a Muse pane, so its processes say whether closing the pane would end one. */
+  private async museLives(entry: PendingAction, listed: Readonly<Record<string, unknown>>, paneId: string): Promise<boolean> {
+    if (this.museProof === undefined || this.platform !== "darwin" || listed.agent !== herdrAgentKindFor("muse")) return false;
+    let runs: boolean | undefined;
+    try {
+      const reply = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", undefined, { readOnly: true });
+      runs = await this.museProof.paneRuns(reply.process_info);
+    } catch (error: unknown) {
+      // A pane that has gone holds nothing, and the close that follows finds it gone too.
+      if (isDaemonNotFound(error, "pane_not_found")) return false;
+      this.onDiagnostic("Muse pane processes not read", error);
+    }
+    if (runs === undefined) throw new ActionRefusalError("internal", "Could not check whether Muse is still running");
+    return runs;
+  }
+
   private async forgetUnlistedRecord(
     entry: PendingAction,
     rosterMutation: ActionRosterMutation,
@@ -7240,6 +7263,7 @@ export class ActionExecutor {
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
+      ...(this.museProof === undefined || this.platform !== "darwin" ? {} : { museHeld: this.museProof.held }),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
       refuse: (code, message) => new ActionRefusalError(code, message),

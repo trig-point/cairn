@@ -278,6 +278,7 @@ async function world(t: test.TestContext, options: Readonly<{
   forget?: typeof deleteAgentIdentity;
   allowBypass?: boolean;
   platform?: NodeJS.Platform;
+  museProof?: ConstructorParameters<typeof ActionExecutor>[0]["museProof"];
   staleLeg?: true;
   newCodexThread?: string;
   trustWorkspace?: true | TrustSeedOutcome;
@@ -418,6 +419,7 @@ async function world(t: test.TestContext, options: Readonly<{
       }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...(options.museProof === undefined ? {} : { museProof: options.museProof }),
     githubLaneReady: options.githubLaneReady,
     readGithubWithoutRepository: options.readGithubWithoutRepository,
     ...options.windowsLane?.(laneBin),
@@ -1952,6 +1954,25 @@ void test("muse resumes with resume <id> first and records the minted ID under t
     [record?.cairnAgentId, record?.tuple, record?.launchPaneId, record?.launchTerminalId],
     [MINTED_ID, { agent: "muse", source: "herdr:muse", kind: "id", value: SESSION }, "w1:p1", "term-w1:p1"],
   );
+});
+
+void test("a muse resume is refused on macOS while its conversation is held or cannot be checked", async (t) => {
+  for (const [held, platform, refused] of [[true, "darwin", true], [undefined, "darwin", true], [false, "darwin", false],
+    [true, "linux", false], [true, "win32", false]] as const) {
+    const harness = await world(t, { platform, museProof: { held: async () => held, paneRuns: async () => false } });
+    harness.receive(resumePayload("muse"));
+    await harness.replied();
+    const reply = harness.reply();
+    const what = `held ${String(held)} on ${platform}`;
+    if (!refused) {
+      assert.equal(JSON.stringify(reply).includes("session-live"), false, what);
+      continue;
+    }
+    assert.equal(reply.outcome, "refused", what);
+    assert.match(JSON.stringify(reply), /session-live/u, what);
+    assert.equal(harness.daemon.starts.length, 0, what);
+    assert.deepEqual(await harness.records(), [], what);
+  }
 });
 
 void test("a fresh muse launch at the executor resumes the created session and records no pane terminal", async (t) => {

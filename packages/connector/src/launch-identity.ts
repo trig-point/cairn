@@ -355,6 +355,8 @@ export type ResumeIdentityRequest = Readonly<{
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
   listLaunches(): Promise<readonly ListedLaunch[]>;
+  /** Present on macOS, where Herdr lists no Muse conversation; undefined is a reading that failed. */
+  museHeld?(conversation: string): Promise<boolean | undefined>;
   paneTerminalId(): Promise<string>;
   assertRunnable(): void;
   refuse(code: LaunchIdentityRefusalCode, message: string): Error;
@@ -416,6 +418,11 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   const launches = await request.listLaunches();
   if (launches.some((launch) => launch.tuple !== undefined && sameTuple(launch.tuple, tuple))) {
     throw live();
+  }
+  if (request.kind === "muse" && request.museHeld !== undefined) {
+    const held = await request.museHeld(request.sessionId);
+    if (held === true) throw live();
+    if (held === undefined) throw request.refuse("session-live", "Could not check whether that Muse conversation is running");
   }
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     assertPriorLaunch(request.priorLaunch, undefined, live);

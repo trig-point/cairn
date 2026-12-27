@@ -138,6 +138,7 @@ async function forgetWorld(
   scripted: Readonly<Record<string, readonly CapturedStep[]>>,
   onWrite: (method: string, world: Readonly<{ replaceLink(): void }>) => void = () => undefined,
   roster: Readonly<{ beforeForget?: () => Promise<void>; failures?: number; expireAfterReplyTo?: string }> = {},
+  muse: Pick<ConstructorParameters<typeof ActionExecutor>[0], "museProof" | "platform"> = {},
 ): Promise<ForgetWorld & Readonly<{ cleanup(): Promise<void> }>> {
   const directory = await mkdtemp(join(tmpdir(), "cf-"));
   const rosterPath = join(directory, "dispatch-roster.json");
@@ -182,6 +183,7 @@ async function forgetWorld(
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
     client: daemonClient,
+    ...muse,
     maxBudgetMilliseconds: 60_000,
     maxOutstandingActions: 8,
     clock,
@@ -536,4 +538,36 @@ void test("a roster write that fails after the pane closed is record_kept, and a
   world.executor.receive(forgetRequest("forget-2", captured.terminalId, captured.agentName), world.link);
   assert.equal(forgetKind(await settledReply(world, "forget-2")), "record_dropped");
   assert.deepEqual(await rosterNames(world.rosterPath), []);
+});
+
+const processInfoStep: CapturedStep = { reply: { id: "process-info", result: { type: "pane_process_info", process_info: { shell_pid: 100 } } } };
+
+async function forgetMuse(context: test.TestContext, agent: string, platform: NodeJS.Platform, runs: boolean | undefined) {
+  const world = await forgetWorld({
+    "agent.list": [listStepWithAgentPatch({ name: null, agent })],
+    "pane.process_info": [processInfoStep],
+    "pane.close": [captured.closePane],
+  }, undefined, {}, { platform, museProof: { held: async () => false, paneRuns: async () => runs } });
+  context.after(world.cleanup);
+  world.executor.receive(unnamedForgetRequest("forget-muse"), world.link);
+  return { world, reply: await settledReply(world, "forget-muse") };
+}
+
+void test("forget refuses a pane where Muse lives, and in its own words when that cannot be read", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const live = await forgetMuse(context, "muse", "darwin", true);
+  assert.equal(forgetKind(live.reply), "live_agent");
+  assert.equal(live.world.writes.includes("pane.close"), false);
+  const unread = await forgetMuse(context, "muse", "darwin", undefined);
+  assert.equal(unread.reply.outcome, "refused", JSON.stringify(unread.reply));
+  assert.match(JSON.stringify(unread.reply), /Could not check whether Muse is still running/u);
+  assert.equal(unread.world.writes.includes("pane.close"), false);
+});
+
+void test("forget closes a pane whose Muse has ended, and reads no processes for other kinds or platforms", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  assert.equal(forgetKind((await forgetMuse(context, "muse", "darwin", false)).reply), "pane_closed");
+  for (const [agent, platform] of [["muse", "linux"], ["muse", "win32"], ["claude", "darwin"]] as const) {
+    const { world, reply } = await forgetMuse(context, agent, platform, true);
+    assert.equal(forgetKind(reply), "pane_closed", `${agent} on ${platform}`);
+    assert.equal(world.writes.includes("pane.process_info"), false);
+  }
 });
