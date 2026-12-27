@@ -1017,7 +1017,6 @@ function PromptInput({
     // A question takes no images even while its box is shut.
     refusesImages: questionWaiting || (!attachmentsAvailable && machineTakesNoImages),
     occupant,
-    onClaim: onDraftEdit,
     onRouteChosen: () => {
       onDraftEdit();
       settleLostPhoto(draft);

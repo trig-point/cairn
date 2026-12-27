@@ -68,8 +68,9 @@ function occupantGone(snapshot: FleetSnapshot, paneKey: string, isOccupant: (age
 }
 
 /** A replacement's row arrives after the departure that names it, so it is waited for until reported missing. */
-function successorExpected(snapshot: FleetSnapshot, owner: DraftOwner): boolean {
-  return snapshot.departures.some((departure) => departure.replacedBy !== undefined
+function successorExpected(snapshot: FleetSnapshot, machine: string, owner: DraftOwner): boolean {
+  // Listed in another pane, the terminal has left this one.
+  return !snapshot.agents.some((agent) => agent.machine === machine && agent.id === owner.terminalId) && snapshot.departures.some((departure) => departure.replacedBy !== undefined
     && departure.successorMissing !== true
     && owner.occurrenceIds.has(departure.replacedBy.occurrenceId)
     && !snapshot.departures.some((later) => later.occurrenceId === departure.replacedBy?.occurrenceId));
@@ -134,6 +135,14 @@ class ComposerDrafts {
     this.#noteLaunch(paneKey, occupant);
   }
 
+  /** A picker takes only a draft without an owner, so a look at another agent's changes nothing. */
+  public claimFree(occupant: PaneOccupant): void {
+    const owner = this.#owners.get(composerPaneKey(occupant));
+    if (owner === undefined || owner.terminalId === occupant.id) {
+      this.claim(occupant);
+    }
+  }
+
   /**
    * Follows each owner through the feed, then releases a pane's draft when its owner is
    * gone with no successor. A departure of any other occupant of the pane releases nothing, and
@@ -162,7 +171,7 @@ class ComposerDrafts {
       }
     }
     for (const [paneKey, owner] of this.#owners) {
-      if (occupantGone(snapshot, paneKey, (agent) => agent.id === owner.terminalId) && !successorExpected(snapshot, owner)) {
+      if (occupantGone(snapshot, paneKey, (agent) => agent.id === owner.terminalId) && !successorExpected(snapshot, paneKey.slice(0, paneKey.indexOf("\u0000")), owner)) {
         released = this.#release(paneKey) || released;
       }
     }
@@ -193,9 +202,8 @@ class ComposerDrafts {
       return false;
     }
     this.#drafts.delete(paneKey);
-    clearPhotoNote(paneKey);
     // A photo already on the draft goes with it, so say so.
-    if (draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading) {
+    if (draft.photoLost || draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading) {
       refusePhoto();
     }
     draft.images.dispose();
@@ -233,6 +241,10 @@ export function settleLostPhoto(draft: ComposerDraft): void {
 /** Called on every edit of a pane's draft, so the agent it was edited under owns it. */
 export function claimComposerDraft(occupant: PaneOccupant): void {
   pageComposerDrafts.claim(occupant);
+}
+
+export function claimFreeComposerDraft(occupant: PaneOccupant): void {
+  pageComposerDrafts.claimFree(occupant);
 }
 
 /** Mounted once for the signed-in app, so an owner's exit releases its draft whatever page is open. */

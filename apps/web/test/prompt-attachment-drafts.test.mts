@@ -608,3 +608,90 @@ void test("over the live source, a draft keeps its photo through the moment /cle
     assert.equal(await photo.count(), 1);
   });
 });
+
+/** The picker's photo is refused aloud, and the box of the agent then opened holds nothing of it. */
+async function refused(page: Page, picker: FileChooser, opened: Listed): Promise<void> {
+  await picker.setFiles(PHOTO);
+  const words = page.getByText("Photo not added");
+  await words.or(page.getByRole("img", { name: "photo.png" })).first().waitFor();
+  assert.equal(await words.count(), 1);
+  await page.evaluate((name) => (window as unknown as LiveWindow).live.open(name), opened);
+  await page.getByRole("combobox", { name: "Message to the agent" }).waitFor();
+  assert.equal(await page.getByRole("img", { name: "photo.png" }).count(), 0);
+}
+
+void test("a terminal that moves to another pane after /clear leaves its draft to nobody", async () => {
+  await withLive(async (page, picker) => {
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.clearA("pane-2");
+      live.list(["B"]);
+      live.open("B");
+    });
+    await refused(page, picker, "B");
+    assert.equal(await page.getByRole("combobox", { name: "Message to the agent" }).inputValue(), "");
+  });
+});
+
+void test("a successor reported missing releases the draft", async () => {
+  await withLive(async (page, picker) => {
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.clearA(null);
+      live.list([]);
+      live.list(["B"]);
+      live.open("B");
+    });
+    await refused(page, picker, "B");
+  });
+});
+
+void test("opening the picker under a second occupant leaves the owner's draft alone", async () => {
+  await withLive(async (page) => {
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.list(["A", "B"]);
+      live.open("B");
+    });
+    await page.getByRole("combobox", { name: "Message to the agent" }).waitFor();
+    await refused(page, await openPicker(page), "A");
+  });
+});
+
+void test("an agent that goes during the camera is still reported after a reload", async () => {
+  await withLive(async (page) => {
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.cut();
+      live.reconnect([]);
+    });
+    await page.getByRole("combobox", { name: "Message to the agent" }).waitFor({ state: "detached" });
+    await page.reload({ waitUntil: "load" });
+    await mountLive(page);
+    await page.evaluate(() => (window as unknown as LiveWindow).live.list(["B"]));
+    const words = page.getByText("Photo not added");
+    await words.waitFor();
+    assert.equal(await words.count(), 1);
+  });
+});
+
+void test("a restored Photo not added is said again when its agent leaves", async () => {
+  await withLive(async (page) => {
+    await page.reload({ waitUntil: "load" });
+    await mountLive(page);
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.list(["A"]);
+      live.open("A");
+    });
+    await page.locator("[data-composer-status]").filter({ hasText: "Photo not added" }).waitFor();
+    await page.evaluate(() => {
+      const { live } = window as unknown as LiveWindow;
+      live.cut();
+      live.reconnect([]);
+    });
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Photo not added" });
+    await toast.waitFor();
+    assert.equal(await toast.count(), 1);
+  });
+});

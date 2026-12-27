@@ -5,7 +5,7 @@ import { isSlashPrompt, type InputLineRows } from "@cairn/contract";
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome, type HeldSendOutcome } from "../surfaceState.ts";
-import { composerDraftHolds, type ComposerDraft, type HeldDraft, type PaneOccupant } from "../composerDrafts.ts";
+import { claimFreeComposerDraft, composerDraftHolds, type ComposerDraft, type HeldDraft, type PaneOccupant } from "../composerDrafts.ts";
 import { clearPhotoNote, refusePhoto, writePhotoNote } from "../photoNote.ts";
 import type { SendStateStore } from "../../send/index.ts";
 import {
@@ -210,7 +210,6 @@ export function useComposerImages(options: Readonly<{
   /** True only when it is known that no image can go; a lost connection does not say. */
   refusesImages: boolean;
   occupant: PaneOccupant;
-  onClaim: () => void;
   onRouteChosen: () => void;
   onNotice: (notice: string | null) => void;
   sendStore: HeldSendStore | undefined;
@@ -239,9 +238,9 @@ export function useComposerImages(options: Readonly<{
     };
   });
   const openPicker = (): ((files: readonly File[]) => void) => {
-    const { draft, occupant, onClaim, onRouteChosen, onNotice } = options;
+    const { draft, occupant, onRouteChosen, onNotice } = options;
     // Claimed now, so an agent that leaves while the picker is open takes even an untouched draft.
-    onClaim();
+    claimFreeComposerDraft(occupant);
     writePhotoNote({ pane: draft.paneKey, terminalId: occupant.id, occurrenceId: occupant.occurrenceId, text: draft.text, route: draft.route });
     return (files) => {
       if (!composerDraftHolds(draft, occupant.id) || refusing.current) {

@@ -68,11 +68,11 @@ export function mountLiveComposer(container: HTMLElement) {
     ready,
     list,
     open: (agent: Listed): void => open(agent),
-    /** /clear in A: the old launch leaves before its successor's row arrives. */
-    clearA: (): void => {
+    /** /clear in A: the old launch leaves before its successor's row arrives, if one does, in the named pane. */
+    clearA: (successorPane: string | null = "pane-1"): void => {
       source.receive({ type: "agent.gone", nodeId: "orbit", agentId: "terminal-A", sessionId: "session-A", paneId: "pane-1",
         occurrenceId: "launch-A", reason: "snapshot-absent", replacedBy: { occurrenceId: "launch-A-cleared" } });
-      source.receive({ ...agentState("A"), occurrenceId: "launch-A-cleared" });
+      if (successorPane !== null) source.receive({ ...agentState("A"), paneId: successorPane, occurrenceId: "launch-A-cleared" });
     },
     cut: (): void => source.setTransportState("down", "socket closed"),
     reconnect: (agents: readonly Listed[], rosterComplete = true): void => {
