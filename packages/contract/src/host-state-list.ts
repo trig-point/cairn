@@ -83,8 +83,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "notifications", root: "notify", path: "notifications.db", kind: "sqlite", after: "stays" },
   { name: "review-places", root: "account", path: "review-admission/admission.sqlite", kind: "sqlite", after: tables, inPlace: true },
   { name: "review-history", root: "history", path: "", kind: "sqlite", after: tables, inPlace: true },
-  // A pair with the config's restartResume. The config goes back, so an update that changed Herdr's setting takes this back too.
-  // The next install makes the two agree again (settleRestartPair).
+  // `resume_agents_on_restore`, all that Cairn writes here, is this file's form: a pair with the config's restartResume, which
+  // goes back. So the file goes back when the update changed that setting, and else keeps what a person changed in it.
   { name: "herdr-config", root: "herdr", path: "config.toml", also: ["config.toml.cairn-member-restore.json"], kind: "file", after: "stays" },
   { name: "config", root: "config", path: "config.json", kind: "file", after: admission, keys: true },
   { name: "config-before-upgrade", root: "config", path: "config.json.pre-upgrade", kind: "file", after: installer, keys: true },

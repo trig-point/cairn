@@ -32,6 +32,8 @@ type SavedSet = Readonly<{
   variables: Readonly<Record<string, string | null>>;
   release: string | null;
   /** What Cairn's folders hold that is on no list. For a folder: all its files together. */
+  /** Listed names that had no file at the save. */
+  absent: readonly string[];
   unlisted: readonly Readonly<{ path: string; bytes: number; modifiedAt: number }>[];
 }>;
 
@@ -114,12 +116,13 @@ async function saveDatabase(file: StateFile, target: string): Promise<void> {
 
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-function recordedTasks(paths: HostStatePaths): string[] {
+/** Every task the install record names. `made` is false for one that an install planned and never registered. */
+function recordedTasks(paths: HostStatePaths): { name: string; made: boolean }[] {
   const path = paths.roots.state === undefined ? undefined : join(paths.roots.state, "install-record.json");
   if (path === undefined || !present(path, "install-record")) return [];
   try {
-    const { services } = JSON.parse(readFileSync(path, "utf8")) as { services: Record<string, { target: { kind: string; taskName?: string } }> };
-    return Object.values(services).flatMap(({ target }) => target.kind === "windows-task" && target.taskName !== undefined ? [target.taskName] : []);
+    const { services } = JSON.parse(readFileSync(path, "utf8")) as { services: Record<string, { target: { kind: string; taskName?: string }; recorded: unknown }> };
+    return Object.values(services).flatMap(({ target, recorded }) => target.kind === "windows-task" && target.taskName !== undefined ? [{ name: target.taskName, made: recorded !== null }] : []);
   } catch (error) {
     // eslint-disable-next-line preserve-caught-error -- a parse error quotes the text it read, and the record can hold keys.
     throw new Error(`The install record cannot be read (${(error as Error).name}).`);
@@ -130,10 +133,16 @@ const readVariables = async (system: HostSystem): Promise<Record<string, string 
   Object.fromEntries(await Promise.all(VARIABLES.map(async (name) => [name, (await system.variable(name, { action: "read" })).value ?? null] as const)));
 
 async function readRecordedTasks(system: HostSystem, paths: HostStatePaths): Promise<Readonly<Record<string, string>>> {
-  const recorded = recordedTasks(paths), tasks = await system.readTasks(recorded);
-  const gone = recorded.filter((name) => tasks[name] === undefined);
-  if (gone.length > 0) throw new Error(`The install record names tasks that are not there: ${gone.join(", ")}.`);
+  const recorded = recordedTasks(paths), tasks = await system.readTasks(recorded.map(({ name }) => name));
+  const gone = recorded.filter(({ name, made }) => made && tasks[name] === undefined);
+  if (gone.length > 0) throw new Error(`The install record names tasks that are not there: ${gone.map(({ name }) => name).join(", ")}.`);
   return tasks;
+}
+
+/** A set in there would be named as unlisted by the next save. The roster can be moved into any folder, so its own does not count. */
+function insideCairn({ roots }: HostStatePaths, folder: string): boolean {
+  const { state, account, connector, config, publisher, notify, launcher, commands } = roots;
+  return [state, account, connector, config, publisher, notify, launcher, commands].some((own) => own !== undefined && !/^\.\.(?:[\\/]|$)/u.test(relative(own, folder)) && !isAbsolute(relative(own, folder)));
 }
 
 export async function saveHostState(host: SaveHost, folder: string): Promise<number> {
@@ -142,10 +151,16 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
     output.warn("The folder must be a new absolute path on the drive that holds Cairn's state.");
     return 1;
   }
+  if (insideCairn(paths, folder)) {
+    output.warn("The folder must be outside Cairn's own folders.");
+    return 1;
+  }
   return whileSidecarStopped(paths.fleetStatePath, output, async () => {
     try {
       await securePrivateDirectory(folder);
-      const files = hostStateFiles(paths).filter(({ entry, live }) =>
+      const listed = hostStateFiles(paths);
+      const absent = HOST_STATE.filter((entry) => (entry.root === "fleet" || paths.roots[entry.root] !== undefined) && !listed.some((file) => file.entry === entry));
+      const files = listed.filter(({ entry, live }) =>
         entry.name !== "review-history" || historyChangedFrom.length > 0 && historyChangedFrom.includes(historyRevision(live)));
       for (const file of files) {
         const target = join(folder, file.saved);
@@ -157,15 +172,18 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
       const set: SavedSet = {
         version: 1, paths, machine, files: files.map(({ entry, live, saved }) => ({ live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)) })),
         tasks: system === undefined ? {} : await readRecordedTasks(system, paths), variables: system === undefined ? {} : await readVariables(system),
-        release: system?.readRelease() ?? null, unlisted: unlistedNow(paths),
+        release: system?.readRelease() ?? null, absent: absent.map(({ name }) => name), unlisted: unlistedNow(paths),
       };
       writeFileSync(join(folder, SET_FILE), JSON.stringify(set), { flag: "wx", mode: 0o600 });
       const megabytes = files.reduce((sum, { saved }) => sum + statSync(join(folder, saved)).size, 0) / 1e6;
       output.print(`Saved ${files.length} files, ${megabytes.toFixed(1)} MB.`);
+      const stores = absent.filter(({ kind }) => kind === "sqlite").map(({ name }) => name);
+      if (stores.length > 0) output.print(`Not there, not saved: ${stores.join(", ")}`);
       if (set.unlisted.length > 0) output.print(`Not on Cairn's list, not saved: ${set.unlisted.map(({ path }) => path).join(", ")}`);
       return 0;
     } catch (error) {
-      rmSync(folder, { recursive: true, force: true });
+      try { rmSync(folder, { recursive: true, force: true }); }
+      catch (left) { throw new Error(`${(error as Error).message} The unfinished set is still there: ${(left as Error).message}`, { cause: left }); }
       throw error;
     }
   });

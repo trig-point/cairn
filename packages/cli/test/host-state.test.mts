@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,7 +8,7 @@ import { after, test, type TestContext } from "node:test";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { withSharedPowerShell } from "@cairn/host-service";
+import { runScript, withSharedPowerShell } from "@cairn/host-service";
 import { runHostStateCommand } from "../src/host-state-command.ts";
 import { saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
 
@@ -54,7 +54,7 @@ function makeFiles(root: string): string {
     else for (const path of [live(name), ...also.map((each) => live(name, each))]) writeFileSync(path, `old ${basename(path)}`);
   }
   writeFileSync(live("fleet-registry"), JSON.stringify({ version: 1, generation: 1, revokedHashes: [], admitted: [] }));
-  writeFileSync(live("install-record"), JSON.stringify({ services: Object.fromEntries(["cairn.herdr", "cairn.sidecar"].map((taskName) => [taskName, { target: { kind: "windows-task", taskName } }])) }));
+  writeFileSync(live("install-record"), JSON.stringify({ services: Object.fromEntries(["cairn.herdr", "cairn.sidecar"].map((taskName) => [taskName, { target: { kind: "windows-task", taskName }, recorded: [] }])) }));
   return root;
 }
 const template = makeFiles(mkdtempSync(join(tmpdir(), "host-state-template-")));
@@ -97,6 +97,40 @@ cases.push(suite.test("a saved set holds every file on the list, and the tasks, 
       else assert.deepEqual(readFileSync(path), readFileSync(place), place);
       assert.equal(file.sha256, linked === true ? null : digest, place);
     }
+  }
+}));
+
+cases.push(suite.test("a listed file that is not there is in the set by name, and a missing store is printed", async (context) => {
+  const { live, lines, folder, host: saved } = host(context);
+  for (const name of ["tracked-work", "webhooks", "config-before-upgrade", "images"]) {
+    for (const side of ["", "-wal", "-shm"]) rmSync(live(name) + side, { force: true });
+  }
+  const paths = { ...saved.paths, roots: { ...saved.paths.roots, notify: undefined } } as unknown as HostStatePaths;
+  assert.equal(await saveHostState({ ...saved, paths }, folder), 0, lines.join("\n"));
+  assert.deepEqual((JSON.parse(readFileSync(join(folder, "set.json"), "utf8")) as { absent: string[] }).absent, ["tracked-work", "webhooks", "images", "config-before-upgrade"]);
+  assert.equal(lines[1], "Not there, not saved: tracked-work, webhooks", "a place that this host does not have is not a missing one");
+}));
+
+cases.push(suite.test("a set inside Cairn's own folders is refused", async (context) => {
+  const { root, lines, host: saved } = host(context);
+  for (const inside of [join(root, "state"), join(root, "connector", "deep", "set")]) assert.equal(await saveHostState(saved, join(inside, "set")), 1);
+  assert.deepEqual(lines, Array(2).fill("The folder must be outside Cairn's own folders."));
+  assert.equal(await saveHostState(saved, join(root, "state-sets")), 0, "a name that only starts like one is fine");
+}));
+
+cases.push(suite.test("a failed save whose folder cannot be removed says both", async (context) => {
+  const { root, folder, host: saved } = host(context);
+  let held: DatabaseSync | undefined;
+  const readTasks = (): Promise<never> => {
+    // Windows keeps an open file; elsewhere the parent folder refuses.
+    if (process.platform === "win32") (held = new DatabaseSync(join(folder, "held"))).exec("CREATE TABLE held (one)");
+    else chmodSync(root, 0o500);
+    return Promise.reject(new Error("the task reader failed."));
+  };
+  try { await assert.rejects(saveHostState({ ...saved, system: { ...saved.system, readTasks } }, folder), /^Error: the task reader failed\. The unfinished set is still there: E/u); }
+  finally {
+    held?.close();
+    chmodSync(root, 0o700);
   }
 }));
 
@@ -181,17 +215,31 @@ cases.push(suite.test("the command follows the config's own places and the relea
     const code = await runHostStateCommand(["save", join(root, name)], { environment, platform: process.platform, repositoryRoot: root, print, warn: print });
     return { code, said: lines.join("\n") };
   };
+  // The second task was planned by an install that stopped before it registered it.
+  const [made, planned] = [`cairn-test-${randomUUID()}`, `cairn-test-${randomUUID()}`];
+  const service = (taskName: string, recorded: unknown) => ({ target: { kind: "windows-task", taskName }, recorded });
+  writeFileSync(join(root, "state", "cairn", "install-record.json"), JSON.stringify({ services: { made: service(made, []), planned: service(planned, null) } }));
+  if (process.platform === "win32") {
+    const task = async (script: string) => { assert.ok("answer" in await runScript(undefined, "test-task", `${script} | Out-Null; Emit @{ done = $true }`)); };
+    await task(`Register-ScheduledTask -TaskPath '\\' -TaskName '${made}' -Description 'saved by a test' -Action (New-ScheduledTaskAction -Execute 'cmd.exe')`);
+    context.after(() => task(`Unregister-ScheduledTask -TaskPath '\\' -TaskName '${made}' -Confirm:$false`));
+  }
   const first = await save("first");
   assert.equal(first.code, 0, first.said);
-  const set = JSON.parse(readFileSync(join(root, "first", "set.json"), "utf8")) as { files: { live: string }[]; release: string | null };
+  const set = JSON.parse(readFileSync(join(root, "first", "set.json"), "utf8")) as { files: { live: string }[]; release: string | null; tasks: Record<string, string> };
   assert.deepEqual(moved.filter((path) => !set.files.some(({ live }) => live === path)), []);
   assert.equal(set.release, process.platform === "win32" ? release : null);
   if (process.platform !== "win32") return;
-  renameSync(link, `${link}.aside`);
-  const second = await save("second");
-  assert.equal(second.code, 1);
-  assert.match(second.said, /A switch to another release stopped halfway/u);
-  assert.equal(existsSync(join(root, "second")), false);
+  assert.deepEqual(Object.keys(set.tasks), [made]);
+  assert.match(set.tasks[made]!, /<Task [\s\S]*saved by a test[\s\S]*cmd\.exe/u);
+  // An earlier link that was moved aside, and a first one that never got into place.
+  for (const left of ["aside", "next"]) {
+    renameSync(existsSync(link) ? link : `${link}.aside`, `${link}.${left}`);
+    const stopped = await save(left);
+    assert.equal(stopped.code, 1);
+    assert.match(stopped.said, /A switch to another release stopped halfway/u);
+    assert.equal(existsSync(join(root, left)), false);
+  }
 }));
 
 await Promise.all(cases);
