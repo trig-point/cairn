@@ -9,6 +9,7 @@ import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import type { CodexProfileOptions, manageCodexProfile } from "./codex-profile.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably } from "./durable-write.ts";
 import { isRecord, type CodexAppServerClient } from "./transcript/codex/app-server.ts";
+import { CODEX_CONFIG_MAX_BYTES } from "./trust/codex-trust.ts";
 
 type Readiness = Pick<Awaited<ReturnType<typeof manageCodexProfile>>, "identity" | "snapshot">;
 const DIRECTORIES = ["sessions", "archived_sessions", "thread-writer-locks"];
@@ -39,9 +40,17 @@ function stat(path: string) {
   catch (error) { if (isRecord(error) && error.code === "ENOENT") return undefined; throw error; }
 }
 
+/** The one read failure whose message is safe to log: it holds a path and two sizes, nothing from the file. */
+export class CodexProfileFileTooLargeError extends Error {
+  public constructor(path: string, size: number, limit: number) {
+    super(`Codex profile file ${JSON.stringify(path)} is ${size} bytes, over the limit of ${limit}.`);
+  }
+}
+
 function read(path: string, limit: number): Buffer {
   const info = stat(path);
-  if (info === undefined || !info.isFile() || info.size > limit) throw new Error("Codex profile file is unavailable.");
+  if (info === undefined || !info.isFile()) throw new Error("Codex profile file is unavailable.");
+  if (info.size > limit) throw new CodexProfileFileTooLargeError(path, info.size, limit);
   const bytes = readFileSync(path);
   if (bytes.length > limit || realpathSync(path) !== path) throw new Error("Codex profile file changed.");
   return bytes;
@@ -86,19 +95,30 @@ function journalRoot(stateRoot: string, nodeId: string): string {
   return join(stateRoot, "codex-profile-sessions", profileDigest(nodeId));
 }
 
+/** Codex appends these UI counters through the shared config link on first use. */
+function isUiCounters(tui: unknown): boolean {
+  if (!isRecord(tui)) return false;
+  const { screen_reader_detection_done, model_availability_nux, ...settings } = tui;
+  return Object.keys(settings).length === 0
+    && (screen_reader_detection_done === undefined || typeof screen_reader_detection_done === "boolean")
+    && (model_availability_nux === undefined || (isRecord(model_availability_nux)
+      && Object.values(model_availability_nux).every(count => Number.isSafeInteger(count) && Number(count) >= 0)));
+}
+
+// Only pins saved before the digest was taken from the parsed document still depend on these bytes.
 function launchConfigBytes(config: Buffer): Buffer {
   const text = config.toString("utf8");
   const offset = text.lastIndexOf("\n[tui]\n");
   if (offset < 0) return config;
   const { tui, ...other } = parse(text.slice(offset));
-  if (Object.keys(other).length !== 0 || !isRecord(tui)) return config;
-  const { screen_reader_detection_done, model_availability_nux, ...settings } = tui;
-  if (Object.keys(settings).length !== 0
-    || (screen_reader_detection_done !== undefined && typeof screen_reader_detection_done !== "boolean")
-    || (model_availability_nux !== undefined && (!isRecord(model_availability_nux)
-      || Object.values(model_availability_nux).some(count => !Number.isSafeInteger(count) || Number(count) < 0)))) return config;
-  // Codex appends these UI counters through the shared config link on first use.
+  if (Object.keys(other).length !== 0 || !isUiCounters(tui)) return config;
   return Buffer.from(text.slice(0, offset));
+}
+
+// Codex adds a trust table for every folder it is used in, so only the start's own table is hashed.
+function launchDigest(document: Record<string, unknown>, cwd: string, project: unknown): string {
+  return hash(Buffer.from(JSON.stringify({ ...document, projects: { [cwd]: project } },
+    (_key, value: unknown) => isRecord(value) ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : 1)) : value)));
 }
 
 function tomlString(value: string): string {
@@ -167,10 +187,10 @@ function assertHomeOffProjectChain(cwd: string, userHome: string): void {
 }
 
 function captureConfig(home: string, cwd: string, flags: readonly string[], userHome: string) {
-  const config = read(join(home, "config.toml"), 65_536);
-  const parsed = parse(config.toString("utf8"));
-  const launchConfig = launchConfigBytes(config);
-  const document = launchConfig === config ? parsed : parse(launchConfig.toString("utf8"));
+  const config = read(join(home, "config.toml"), CODEX_CONFIG_MAX_BYTES);
+  const parsed: Record<string, unknown> = parse(config.toString("utf8"));
+  const { tui, ...withoutTui } = parsed;
+  const document = isUiCounters(tui) ? withoutTui : parsed;
   const project = isRecord(document.projects) ? document.projects[cwd] : undefined;
   if (Object.keys(document).some(key => !CONFIG_KEYS.has(key))
     || (document.cli_auth_credentials_store !== undefined && document.cli_auth_credentials_store !== "file")
@@ -194,7 +214,8 @@ function captureConfig(home: string, cwd: string, flags: readonly string[], user
     codexHomeServers([layer]);
   }
   codexHomeServers([document, ...overrides(flags)]);
-  return { configuration: { digest: hash(launchConfig), trust: "trusted" }, document };
+  return { configuration: { digest: launchDigest(document, cwd, project), trust: "trusted" }, document,
+    wholeFileDigest: hash(launchConfigBytes(config)) };
 }
 
 export function assertCodexLaunchConfig(options: CodexProfileOptions): void {
@@ -219,12 +240,14 @@ export function prepareCodexProfileLaunch(options: CodexProfileOptions, ready: R
   const providedHome = options.environment.HOME;
   if (providedHome === undefined || providedHome.length === 0) throw new Error("Codex user home is unavailable.");
   const userHome: string = providedHome;
-  const { configuration, document } = captureConfig(ordinary, cwd, flags, userHome);
+  const { configuration, document, wholeFileDigest } = captureConfig(ordinary, cwd, flags, userHome);
   const processHome = join(owner, "user-home");
   const descriptor = { identity: ready.identity, key, executable, executableDigest, cwd, flags, configuration, files };
   if (saved !== undefined) {
     const { sessionId, attempt, invocationFlags } = saved;
-    if (profileDigest(JSON.stringify({ sessionId, attempt, descriptor: { ...descriptor, invocationFlags } })) !== saved.digest) {
+    // A pin saved by an earlier release holds the digest of the whole file.
+    if (![configuration.digest, wholeFileDigest].some(digest => saved.digest === profileDigest(JSON.stringify({ sessionId, attempt,
+      descriptor: { ...descriptor, configuration: { ...configuration, digest }, invocationFlags } })))) {
       throw new Error("Codex resume configuration changed.");
     }
   }
