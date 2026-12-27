@@ -271,7 +271,7 @@ async function assertSwitchGovernsWrites(context: TestContext, fixtureUnderTest:
   assert.ok(admission !== undefined);
   const updated = await aidbUpdate({ relativePath: "notes/direct.md", mode: "replace", content: "# Note\n\nsecond\n", expectedSha256: written.contentSha256,
     source: "mcp:test", aidbRoot: root, directPublish: admission });
-  assert.equal(updated.publicationMode, "direct");
+  assert.equal("publicationMode" in updated && updated.publicationMode, "direct");
   assert.match(await readFile(join(root, "notes/direct.md"), "utf8"), /second/u);
   await assert.rejects(readdir(join(root, "_inbox")), { code: "ENOENT" });
 
