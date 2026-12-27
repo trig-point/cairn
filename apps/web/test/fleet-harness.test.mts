@@ -148,6 +148,9 @@ void test("the badge says behind master or agent config sync failed, not softwar
   assert.match(badge({ agentConfig: { state: "failed" } }), />member: agent config sync failed/u);
   assert.match(badge({ cairn: { state: "behind" } }), />member: software out of date/u);
   assert.doesNotMatch(badge({ agentConfig: { state: "unknown", reason: "head-unknown" } }), /member:/u);
+  for (const [state, words] of [["behind", "Behind master"], ["failed", "Agent config sync failed"]] as const) {
+    assert.match(renderHarness({ ...allCurrent, drift: { ...allCurrent.drift, agentConfig: { state } } }), new RegExp(`data-drift-marker=""[^>]*>${words}<`, "u"));
+  }
 });
 
 void test("the machine's line and its settings offer the host's command, and nothing without one", () => {

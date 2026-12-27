@@ -56,7 +56,6 @@ interface HarnessRow {
   /** Null for routing, which is shown but not compared. */
   readonly state: DriftState | null;
   readonly stateLabel: string | null;
-  readonly note?: string;
   readonly cli?: CliDetails;
 }
 

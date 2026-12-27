@@ -19,7 +19,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { SupportedAgentKind } from "@cairn/contract";
 import { BUILD_CAPABILITIES_FILE } from "@cairn/contract/config";
-import { redactSecrets } from "@cairn/corpus-core";
+import { redactSecrets } from "@cairn/corpus-core/redact";
 
 import { generationOf, systemRunGit, type RunGit } from "./harness-git.ts";
 import { parseClaudeRoute, parseCodexRoute } from "./harness-routing.ts";

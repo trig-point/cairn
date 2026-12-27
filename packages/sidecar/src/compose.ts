@@ -875,6 +875,8 @@ function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader 
 }
 
 const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
+// Without an uplink no machine reports a sync, so there is no master to read.
+const agentConfigHeadSource = (uplink: unknown, github: GitHubMergeReader | undefined) => (uplink === undefined ? undefined : mapSourceFor(github));
 
 function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | undefined, uplink: ConnectorUplinkServer | undefined,
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
@@ -2159,10 +2161,8 @@ async function composeStartedSidecar(
     sessionTickets.record(readLanes(), Date.now());
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
-  if (uplink !== undefined) {
-    agentConfigPoll.head = startAgentConfigHeadPoll({ source: mapSourceFor(github), stopping: lookupsStopping.signal,
-      onPoll: () => harnessStatus.inputsChanged(), diagnostics }).head;
-  }
+  agentConfigPoll.head = startAgentConfigHeadPoll({ source: agentConfigHeadSource(uplink, github), stopping: lookupsStopping.signal,
+    onPoll: () => harnessStatus.inputsChanged(), diagnostics }).head;
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
     statePath: `${statePath}.review-line.json`,
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),

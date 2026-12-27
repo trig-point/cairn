@@ -41,7 +41,8 @@ export function startAgentConfigHeadPoll(options: Readonly<{
     }
     if (stopping.aborted) return;
     failures = failure === undefined ? 0 : failures + 1;
-    if (failure !== undefined) options.diagnostics(`agent-config master could not be read: ${failure}`);
+    // Once per run of failures: it repeats every two minutes.
+    if (failures === 1) options.diagnostics(`agent-config master could not be read: ${failure}`);
     if (failures >= 2) head = undefined;
     options.onPoll();
   };

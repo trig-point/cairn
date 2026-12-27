@@ -81,6 +81,7 @@ void test("the Agent config row takes the first state that matches", () => {
     ["a failed run of any age, before the head was read", judgeRun({ ...failed, commit: null }, { head: null, now: SYNCED + 100 * HOUR }), { state: "failed" }],
     ["no head", judgeRun({}, { head: null }), { state: "unknown", reason: "head-unknown" }],
     ["another commit, however old the run", judgeRun({ skipped: ["a"] }, { head: commitB, now: SYNCED + 100 * HOUR }), { state: "behind" }],
+    ["the same commit, installed after the head was asked for", judgeRun({}, { requestedAt: SYNCED - 1 }), { state: "current" }],
     ["installed after the head was asked for", judgeRun({}, { head: commitB, requestedAt: SYNCED - 1 }), { state: "unknown", reason: "head-older" }],
     ["paths left as they were", judgeRun({ skipped: ["codex/AGENTS.md"] }, { now: SYNCED + 100 * HOUR }), { state: "differs", reason: "local-changes" }],
     ["a run older than two hours", judgeRun({}, { now: SYNCED + 2 * HOUR + 1 }), { state: "unknown", reason: "sync-old" }],

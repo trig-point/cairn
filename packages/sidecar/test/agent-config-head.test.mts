@@ -16,16 +16,18 @@ function poll(context: TestContext) {
   const reads: Array<{ repository: string; signal: AbortSignal; answer: (reply: Reply) => void }> = [];
   const stopping = new AbortController();
   const onPoll = mock.fn();
-  const running = startAgentConfigHeadPoll({ stopping: stopping.signal, onPoll, diagnostics: () => undefined,
+  const logged = mock.fn();
+  const running = startAgentConfigHeadPoll({ stopping: stopping.signal, onPoll, diagnostics: logged,
     source: { head: (repository, signal) => new Promise((answer) => { reads.push({ repository, signal, answer }); }) } });
   const answer = async (reply: Reply): Promise<void> => { reads.at(-1)?.answer(reply); await settled(); };
   const tick = (milliseconds = AGENT_CONFIG_HEAD_POLL_MS): void => context.mock.timers.tick(milliseconds);
-  return { ...running, reads, stopping, onPoll, answer, tick };
+  return { ...running, reads, stopping, onPoll, logged, answer, tick };
 }
 
 void test("the second failed poll in a row drops the head, and one failure between successes does not", async (context) => {
-  const { head, reads, onPoll, answer, tick } = poll(context);
+  const { head, reads, onPoll, logged, answer, tick } = poll(context);
   assert.equal(reads[0]?.repository, "trig-point/agent-config");
+  tick(500);
   await answer(found);
   assert.deepEqual(head(), { commit: commitA, requestedAt: 1_000 });
   for (const reply of [refused, found, refused]) {
@@ -37,6 +39,9 @@ void test("the second failed poll in a row drops the head, and one failure betwe
   await answer(refused);
   assert.equal(head(), undefined);
   assert.equal(onPoll.mock.callCount(), 5);
+  tick();
+  await answer(refused);
+  assert.equal(logged.mock.callCount(), 2, "one line per run of failures");
 });
 
 void test("one read runs at a time, and each is aborted before the next is due", async (context) => {

@@ -2,7 +2,7 @@
  * What a machine reports about the harnesses its agents run on (CAI-2440), and how the host judges
  * it. Versions, revisions, host:port and CLI install paths travel: the primary's executable path and
  * each alternate's path, origin and version. A cwd, CLI home, PATH, raw output, query, environment
- * value or credential never does. The one free text, the agent-config sync's reason, is one line of at
+ * value or credential never does. The paths the agent-config sync left alone (`skipped`) travel. The one free text, the agent-config sync's reason, is one line of at
  * most 200 characters with keys removed by the connector before it is sent.
  *
  * The Claude, Codex, Muse and agy readings come from the default pane in the spawn root (the hourly

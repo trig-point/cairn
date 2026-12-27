@@ -23,7 +23,7 @@ with it, the architecture map wins.
 | `N asks waiting`, `N new answers` | [Features: Operator asks and answers](features.md#operator-asks-and-answers) |
 | `Needs you`, `Working`, `In review`, `Completed, not merged` | [Tracked work states](tracked-work-states.md) |
 | `Done`, `In flight`, `Ready`, `Waiting` on the Map tab | [Features: Keel wave map](features.md#keel-wave-map) |
-| `Software out of date` | [Troubleshooting](install/troubleshooting.md#known-issues-and-workarounds) |
+| `Software out of date`, `behind master`, `agent config sync failed` | [Troubleshooting](install/troubleshooting.md#known-issues-and-workarounds) |
 
 ## Pages
 

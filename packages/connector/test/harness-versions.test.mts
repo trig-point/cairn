@@ -84,15 +84,15 @@ void test("the sync's outcome is read again on the file tick, with its reason ma
   probe.start();
   assert.deepEqual(intervals.map((interval) => interval.delayMs), [HARNESS_FILE_REFRESH_MS, HARNESS_VERSION_REFRESH_MS]);
   assert.deepEqual(probe.sample()?.agentConfig, { status: "read", value: run });
-  writeFileSync(file, JSON.stringify({ ...run, commit: null, result: "failed", reason: `fetch refused\nfor ${key} ${"x ".repeat(200)}`, skipped: ["codex/AGENTS.md"] }));
+  writeFileSync(file, JSON.stringify({ ...run, commit: null, result: "failed", reason: `fetch refused\nfor ${"x ".repeat(76)}${key} ${"x ".repeat(20)}`, skipped: ["codex/AGENTS.md"] }));
   intervals[0]?.callback();
-  await probe.refreshFiles();
+  await probe.stop();
   const read = probe.sample()?.agentConfig;
   assert.ok(read?.status === "read");
   assert.deepEqual([read.value.commit, read.value.result, read.value.skipped], [null, "failed", ["codex/AGENTS.md"]]);
-  assert.match(read.value.reason, /^fetch refused for ‹redacted:[^›]+› x/u);
+  assert.match(read.value.reason, /^fetch refused for (x )+‹redacted:[^›]+› x/u);
   assert.equal(read.value.reason.length, 200);
-  assert.equal(JSON.stringify(read).includes(key), false);
+  assert.equal(JSON.stringify(read).includes(key.slice(0, 8)), false);
 });
 
 void test("a malformed outcome file reads unparsed", async () => {
