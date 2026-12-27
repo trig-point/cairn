@@ -33,6 +33,7 @@ import { reviewTokensList } from "./tracked-work-review-tokens.ts";
 import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
+import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -60,7 +61,8 @@ export type TrackedWorkAccess = Readonly<{
   /** The ready tickets whose pull requests are read. Absent where nothing refreshes. */
   readyTickets?: () => ReadonlySet<string>;
   /** Absent on a host that never watches lanes. */
-  readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence) => ReadyWaitsAnswer }> | undefined;
+  readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence,
+    outside?: (connectionId: string) => OutsideEntries) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
 }>;
 
@@ -454,16 +456,17 @@ export function createTrackedWorkDispositions(
     const fleet = reading ?? NO_FLEET;
     const issueOf = ticketIndex(items);
     const asks = readAsks(context, issueOf);
+    const outsideTickets = readOncePerConnection((connectionId) => store.outsideTickets(connectionId));
     return {
       request, evaluatedAt: now(), items, fleet: reading, policyFor: access!.policyFor, neglectWindowMs, freeLanes: readFreeLanes(),
       claims: claimsFromRoster(fleet.roster, fleet.stamping, issueOf), fleetReporting: fleet.stamping.size > 0, notReporting: [...fleet.notReporting.values()], mergeReader: access!.mergeReader === true,
       linearUpdatesPaused: access!.linearUpdatesPaused?.() ?? [],
       lostAttempts: store.lostAttempts(),
       initiatives: store.listInitiatives(),
-      outsideTickets: (connectionId: string) => store.outsideTickets(connectionId),
+      outsideTickets,
       ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
-        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf)])),
+        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf, outsideTickets)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
       ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),
       reviewTokens: store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }),

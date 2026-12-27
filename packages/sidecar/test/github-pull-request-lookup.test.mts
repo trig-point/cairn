@@ -5,7 +5,8 @@ import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, type GitHubP
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import type { OwnerAccess } from "../src/github-access.ts";
-import { CHECK_VERDICTS, createPullRequestLookUp } from "../src/github-pull-request-lookup.ts";
+import { CHECK_VERDICTS, headChecksOf } from "../src/github-check-runs.ts";
+import { createPullRequestLookUp } from "../src/github-pull-request-lookup.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { allowsRepository } from "../src/tracked-work-read.ts";
@@ -24,6 +25,9 @@ const MERGED = { repository: "trig-point/cairn", number: 251 };
 const pullOf = (reply: Reply) => (reply.data.repository as { pullRequest: Fields }).pullRequest;
 const commitOf = (reply: Reply) => (pullOf(reply).commits as { nodes: { commit: Fields }[] }).nodes[0]!.commit;
 const rollupOf = (reply: Reply) => commitOf(reply).statusCheckRollup as { state: string; contexts: Fields };
+/** The combined result GitHub gave for #1110 at 71a94eba: three guardrails runs failed there before a newer one passed. */
+const replaced = JSON.parse(readFileSync(new URL("./fixtures/github-checks-replaced-captured.json", import.meta.url), "utf8")) as Fields;
+const nodesOf = (reply: Reply) => rollupOf(reply).contexts.nodes as Fields[];
 const changed = (change: (reply: Reply) => void, from: Reply = captured.merged): Reply => {
   const reply = structuredClone(from);
   change(reply);
@@ -73,10 +77,15 @@ void test("an open, a draft, a merged and a closed pull request answer with thei
   const mergedDraft = changed((reply) => { pullOf(reply).isDraft = true; });
   assert.deepEqual((await setup().answer()), { outcome: "read", readAt: READ_AT, pullRequest: {
     title: "CAI-6545: an operator ask stores the command it offers to run", state: "merged", reviewDecision: "none",
-    checks: { state: "passed", counts: { passed: 22, failed: 0, skipped: 5, running: 0 } },
+    // Test contract corrected because: the recorded commit holds two guardrails runs, and only the newer one counts.
+    checks: { state: "passed", counts: { passed: 21, failed: 0, skipped: 5, running: 0 } },
   } });
-  const open = await factsOf(captured.open, 264);
-  assert.deepEqual(typeof open === "string" ? open : [open.state, open.checks], ["open", { state: "running", counts: { passed: 11, failed: 0, skipped: 5, running: 7 } }]);
+  // Test contract corrected because: the recorded commit's checks have finished since, so seven are set running again here; one of them is a replaced run.
+  const running = changed((reply) => {
+    for (const node of nodesOf(reply).filter((each) => each.conclusion === "SUCCESS").slice(0, 7)) Object.assign(node, { status: "IN_PROGRESS", conclusion: null });
+  }, captured.open);
+  const open = await factsOf(running, 264);
+  assert.deepEqual(typeof open === "string" ? open : [open.state, open.checks], ["open", { state: "running", counts: { passed: 14, failed: 0, skipped: 5, running: 6 } }]);
   const states = [];
   for (const [reply, number] of [[draft, 264], [closed, 251], [mergedDraft, 251]] as const) {
     const facts = await factsOf(reply, number);
@@ -98,22 +107,23 @@ void test("the check table holds every check run and status value GitHub has", (
   assert.deepEqual({ ...CHECK_VERDICTS }, {
     SUCCESS: "passed", FAILURE: "failed", ERROR: "failed", TIMED_OUT: "failed", CANCELLED: "failed", ACTION_REQUIRED: "failed",
     STARTUP_FAILURE: "failed", STALE: "failed", NEUTRAL: "skipped", SKIPPED: "skipped", PENDING: "running", EXPECTED: "running",
-    QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", COMPLETED: "running",
+    QUEUED: "running", IN_PROGRESS: "running", WAITING: "running", REQUESTED: "running", COMPLETED: "running",
   });
 });
 
-void test("checks that cannot be read are unknown, partial counts are left out, and the rest of the reply stands", async () => {
+// Test contract corrected because: CAI-7366 reads the checks themselves, not GitHub's counts and combined state.
+void test("checks that cannot be read are unknown, a cut-off list has no counts, and the rest of the reply stands", async () => {
   const rows: readonly (readonly [string, Reply, unknown])[] = [
     ["no rollup", changed((reply) => { commitOf(reply).statusCheckRollup = null; }), { state: "none" }],
     ["another head commit", changed((reply) => { commitOf(reply).oid = "a".repeat(40); }), { state: "unknown" }],
-    ["an unknown rollup state", changed((reply) => { rollupOf(reply).state = "SOMETHING_NEW"; }), { state: "unknown" }],
-    ["an unknown count state", changed((reply) => { rollupOf(reply).contexts.statusContextCountsByState = [{ state: "SOMETHING_NEW", count: 0 }]; }), { state: "unknown" }],
+    ["an unknown check state", changed((reply) => { nodesOf(reply)[0]!.conclusion = "SOMETHING_NEW"; }), { state: "unknown" }],
     ["a rollup the key cannot read", changed((reply) => {
       commitOf(reply).statusCheckRollup = null;
       reply.errors = [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"] }];
     }), { state: "unknown" }],
-    ["counts short of the total", changed((reply) => { rollupOf(reply).contexts.totalCount = 28; }), { state: "passed" }],
-    ["no counts", changed((reply) => { delete rollupOf(reply).contexts.checkRunCountsByState; }), { state: "passed" }],
+    ["a cut-off list of successes", changed((reply) => { rollupOf(reply).contexts.totalCount = 101; }), { state: "passed" }],
+    ["a cut-off list with a failure", changed((reply) => { rollupOf(reply).contexts.totalCount = 101; rollupOf(reply).state = "FAILURE"; }), { state: "unknown" }],
+    ["no list", changed((reply) => { delete rollupOf(reply).contexts.nodes; }), { state: "unknown" }],
   ];
   const got = [];
   for (const [name, reply] of rows) {
@@ -121,6 +131,64 @@ void test("checks that cannot be read are unknown, partial counts are left out, 
     got.push([name, typeof facts === "string" ? facts : facts.checks, typeof facts === "string" ? facts : facts.state]);
   }
   assert.deepEqual(got, rows.map(([name, , checks]) => [name, checks, "merged"]));
+});
+
+void test("only the newest run of each check decides the state and the counts", () => {
+  const run = (conclusion: string | null, id: number, over: { name?: string; workflow?: string; attempt?: number; app?: string; event?: string; bare?: boolean } = {}) => ({
+    __typename: "CheckRun", name: over.name ?? "guardrails", status: conclusion === null ? "IN_PROGRESS" : "COMPLETED", conclusion,
+    checkSuite: { app: { slug: over.app ?? "github-actions" },
+      workflowRun: over.bare === true ? null : { databaseId: id, runAttempt: over.attempt ?? 1, event: over.event ?? "pull_request", workflow: { id: over.workflow ?? "W1" } } },
+  });
+  const read = (nodes: unknown[]) => {
+    const checks = headChecksOf({ state: "FAILURE", contexts: { totalCount: nodes.length, nodes } });
+    return "counts" in checks && checks.counts !== undefined ? [checks.state, checks.counts.passed, checks.counts.failed, checks.counts.running] : [checks.state];
+  };
+  const rows: readonly (readonly [string, unknown[], unknown])[] = [
+    ["red then green", [run("FAILURE", 1), run("SUCCESS", 2)], ["passed", 1, 0, 0]],
+    ["green then red", [run("SUCCESS", 1), run("FAILURE", 2)], ["failed", 0, 1, 0]],
+    ["a later attempt of one run", [run("FAILURE", 1), run("SUCCESS", 1, { attempt: 2 })], ["passed", 1, 0, 0]],
+    ["red in another workflow of the same name", [run("FAILURE", 1, { workflow: "W2" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["only the event differs", [run("FAILURE", 1, { event: "push" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["only the name differs", [run("FAILURE", 1, { name: "lint" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["only the app differs", [run("FAILURE", 1, { app: "other" }), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["two jobs of one name in one attempt", [run("FAILURE", 2), run("SUCCESS", 2)], ["failed", 1, 1, 0]],
+    ["the newest still running", [run("FAILURE", 1), run(null, 2)], ["running", 0, 0, 1]],
+    ["another app and no workflow run", [run("FAILURE", 1, { bare: true }), run("SUCCESS", 2, { bare: true }), run("SUCCESS", 3, { app: "other" })], ["failed", 2, 1, 0]],
+    ["a commit status", [{ __typename: "StatusContext", context: "proof", state: "ERROR" }, run("SUCCESS", 1)], ["failed", 1, 1, 0]],
+    ["no contexts", [], ["none"]],
+  ];
+  assert.deepEqual(rows.map(([name, nodes]) => [name, read(nodes)]), rows.map(([name, , expected]) => [name, expected]));
+});
+
+void test("the hover card of a pull request whose red check was repaired shows no failed check", async () => {
+  const facts = await factsOf(changed((reply) => { commitOf(reply).statusCheckRollup = replaced.statusCheckRollup; }));
+  assert.deepEqual(typeof facts === "string" ? facts : facts.checks, { state: "passed", counts: { passed: 16, failed: 0, skipped: 7, running: 0 } });
+});
+
+void test("the hover card shows the combined state and counts where GitHub refuses the key each check", async () => {
+  // Built from GitHub's words for a private repository: every node null, each with its own refusal.
+  const refusal = { type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+    path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] };
+  const counted = { state: "passed", counts: { passed: 22, failed: 0, skipped: 5, running: 0 } };
+  const rows: readonly (readonly [string, readonly Fields[], unknown, ((contexts: Fields) => void)?])[] = [
+    ["only refusals", [refusal], counted],
+    ["another error beside them", [refusal, { type: "INTERNAL", path: refusal.path.slice(0, 7) }], { state: "unknown" }],
+    ["another error type at the same path", [{ ...refusal, type: "INTERNAL" }], { state: "unknown" }],
+    ["a refusal of the whole combined result", [{ ...refusal, path: refusal.path.slice(0, 7) }], { state: "unknown" }],
+    ["counts that do not add up", [refusal], { state: "passed" }, (contexts) => { contexts.totalCount = 28; }],
+    ["no counts", [refusal], { state: "passed" }, (contexts) => { delete contexts.checkRunCountsByState; }],
+    ["an unknown count state", [refusal], { state: "unknown" }, (contexts) => { contexts.statusContextCountsByState = [{ state: "SOMETHING_NEW", count: 0 }]; }],
+  ];
+  const got = [];
+  for (const [name, errors, , change] of rows) {
+    const facts = await factsOf(changed((reply) => {
+      rollupOf(reply).contexts.nodes = nodesOf(reply).map(() => null);
+      change?.(rollupOf(reply).contexts);
+      reply.errors = [...errors];
+    }));
+    got.push([name, typeof facts === "string" ? facts : facts.checks]);
+  }
+  assert.deepEqual(got, rows.map(([name, , checks]) => [name, checks]));
 });
 
 void test("each way GitHub or the vault can refuse has its own reason", async () => {
