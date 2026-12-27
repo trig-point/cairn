@@ -3,7 +3,7 @@ import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { compareRoleNumber, recordedRolesOf, reportedOs, type MachineOs, type RecordedRole, type RoleReport } from "@cairn/contract/fleet";
 
 /** What a machine's newest hello said about itself. Without `os`, the machine never reported its system. */
-export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string }>;
+export type MachineReport = Readonly<{ os?: MachineOs | undefined; build: string; connectorProtocol?: number | undefined }>;
 export type MachineReportsOptions = Readonly<{
   path: string;
   /** The generation of the credential a machine is admitted under now; undefined for one that is not admitted. */
@@ -16,10 +16,16 @@ type Row = MachineReport & Readonly<{ nodeId: string; credentialGeneration: numb
   roles?: readonly RecordedRole[] }>;
 
 function rowOf(value: unknown): Row {
-  const { nodeId, credentialGeneration, os, build, roles } = value as Record<string, unknown>;
+  const { nodeId, credentialGeneration, os, build, connectorProtocol, roles } = value as Record<string, unknown>;
   const known = recordedRolesOf(roles);
   if (typeof nodeId !== "string" || typeof credentialGeneration !== "number" || typeof build !== "string" || (roles !== undefined && known === undefined)) throw new Error("unknown format");
-  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(known === undefined ? {} : { roles: known }) };
+  return { nodeId, credentialGeneration, ...reportedOs(os), build, ...(typeof connectorProtocol === "number" ? { connectorProtocol } : {}), ...(known === undefined ? {} : { roles: known }) };
+}
+
+/** The higher number for each role, with its machine. */
+function highestRoles(known: readonly RecordedRole[] = [], reported: readonly RecordedRole[] = []): readonly RecordedRole[] {
+  const newer = reported.filter((one) => compareRoleNumber(known.find(({ role }) => role === one.role), one) === "newer");
+  return newer.length === 0 ? known : [...known.filter((one) => !newer.some(({ role }) => role === one.role)), ...newer];
 }
 
 /**
@@ -31,8 +37,10 @@ export class MachineReports {
   readonly #options: MachineReportsOptions;
   readonly #rows = new Map<string, Row>();
   #unsaved = false;
-  /** The file exists and could not be read, so its rows are unknown and nothing may be written over it. */
+  /** The file exists and could not be read or is not valid, so its rows are unknown and nothing may be written over it. */
   #unread = false;
+  /** Heartbeats repeat a failed save, so the same failure is said once. */
+  #saidFailure: string | undefined;
   #writes: Promise<void> = Promise.resolve();
 
   public constructor(options: MachineReportsOptions) {
@@ -49,8 +57,8 @@ export class MachineReports {
   public read(nodeId: string): MachineReport | undefined {
     const row = this.#admitted(nodeId);
     if (row === undefined) return undefined;
-    const { os, build } = row;
-    return { ...(os === undefined ? {} : { os }), build };
+    const { os, build, connectorProtocol } = row;
+    return { ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }) };
   }
 
   #admitted(nodeId: string): Row | undefined {
@@ -59,28 +67,29 @@ export class MachineReports {
   }
 
   /** A report without a system keeps the known one, which cannot change; the build always follows the newest hello. */
-  public record(nodeId: string, credentialGeneration: number, report: MachineReport): void {
-    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return;
+  public record(nodeId: string, credentialGeneration: number, report: MachineReport): boolean {
+    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return false;
     const known = this.#admitted(nodeId);
     const os = report.os ?? known?.os;
     const { build } = report;
-    if (!this.#unsaved && known !== undefined && known.os === os && known.build === build) return;
-    this.#rows.set(nodeId, { ...known, nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build });
+    const connectorProtocol = report.connectorProtocol ?? known?.connectorProtocol;
+    const changed = known === undefined || known.os !== os || known.build !== build || known.connectorProtocol !== connectorProtocol;
+    if (!changed && !this.#unsaved) return false;
+    this.#rows.set(nodeId, { ...known, nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }) });
     this.#save();
+    return changed;
   }
 
-  /** Keeps a higher number only. Whether a save was asked for. */
+  /** Whether the machine reported a higher number for a role than before; only that is kept. */
   public recordRoles(nodeId: string, reports: readonly RoleReport[]): boolean {
     const row = this.#admitted(nodeId);
     if (row === undefined) return false;
     const known = row.roles ?? [];
-    const newer = reports.flatMap(({ role, number, machine }) => number === undefined
-      || compareRoleNumber(known.find((one) => one.role === role), { number, machine }) !== "newer" ? [] : [{ role, number, machine }]);
-    if (newer.length === 0 && !this.#unsaved) return false;
-    const roles = [...known.filter((one) => !newer.some(({ role }) => role === one.role)), ...newer];
-    if (newer.length > 0) this.#rows.set(nodeId, { ...row, roles });
-    this.#save();
-    return true;
+    const roles = highestRoles(known, reports.flatMap(({ role, number, machine }) => number === undefined ? [] : [{ role, number, machine }]));
+    const higher = roles !== known;
+    if (higher) this.#rows.set(nodeId, { ...row, roles });
+    if (higher || this.#unsaved) this.#save();
+    return higher;
   }
 
   /** Deletes what a removed or rejoined machine reported under its earlier credential. */
@@ -99,26 +108,22 @@ export class MachineReports {
     return stale.length > 0;
   }
 
-  /** Adds the file's rows below what was reported since. Throws only for a file that exists and cannot be read. */
+  /** Adds the file's rows below what was reported since. Throws for a file that exists and cannot be read or is not valid. */
   #load(): void {
-    const { path, onDiagnostic } = this.#options;
     let text: string;
     try {
-      text = readFileSync(path, "utf8");
+      text = readFileSync(this.#options.path, "utf8");
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
-    try {
-      const { machines } = JSON.parse(text) as { machines?: unknown };
-      if (!Array.isArray(machines)) throw new Error("unknown format");
-      for (const saved of machines.map(rowOf)) {
-        const reported = this.#rows.get(saved.nodeId);
-        const sameCredential = reported?.credentialGeneration === saved.credentialGeneration;
-        this.#rows.set(saved.nodeId, reported === undefined || sameCredential ? { ...saved, ...reported } : reported);
-      }
-    } catch (error: unknown) {
-      onDiagnostic(`Machine systems and builds in ${path} are not valid; each machine's next connection saves them again: ${String(error)}`);
+    const { machines } = JSON.parse(text) as { machines?: unknown };
+    if (!Array.isArray(machines)) throw new Error("unknown format");
+    for (const saved of machines.map(rowOf)) {
+      const reported = this.#rows.get(saved.nodeId);
+      if (reported !== undefined && reported.credentialGeneration !== saved.credentialGeneration) continue;
+      const roles = highestRoles(saved.roles, reported?.roles);
+      this.#rows.set(saved.nodeId, { ...saved, ...reported, ...(roles.length === 0 ? {} : { roles }) });
     }
   }
 
@@ -136,9 +141,12 @@ export class MachineReports {
       }
       await writeConfigFileAtomically(path, `${JSON.stringify({ machines: [...this.#rows.values()] })}\n`, { replaceExisting: true });
       this.#unsaved = false;
+      this.#saidFailure = undefined;
     } catch (error: unknown) {
       this.#unsaved = true;
-      onDiagnostic(`Machine systems and builds could not be saved to ${path}: ${String(error)}`);
+      const failure = `Machine systems and builds could not be saved to ${path}: ${String(error)}`;
+      if (failure !== this.#saidFailure) onDiagnostic(failure);
+      this.#saidFailure = failure;
     }
   }
 }

@@ -34,7 +34,8 @@ import { LANE_STOP_USAGE, runLaneStopCommand } from "./lane-stop.ts";
 import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
-export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--one-shot] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>]\n"
+export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--one-shot] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>] [--orchestrator]\n"
+  + "  --orchestrator is the named director's: the new agent gets the role Orchestrator. Not with --resume, --one-shot or Muse.\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
   + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
@@ -52,6 +53,8 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  cairn lane templates\n"
   + `${LANE_SET_PARENT_USAGE}\n${LANE_PARENT_USAGE}\n${LANE_SET_TICKET_USAGE}\n${LANE_DIRECT_USAGE}\n`
   + `${LANE_STOP_USAGE}\n${LANE_NOT_BACK_USAGE}`;
+/** Every start a lane start sends. A start-only request, the operator's on a paid key, names no pane. */
+type LaneSpawnRequest = Exclude<SpawnRelayRequest, { startOnly: true }>;
 type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: string }>, { startOnly: true }>, "relay" | "firstPrompt" | "profile" | "nodeId">
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
@@ -388,13 +391,18 @@ function checkOneShot(kind: string | undefined, name: string, { "one-shot": oneS
   if (refusal !== undefined) throw new LaneStartRefusal(refusal);
 }
 
+function checkOrchestrator(kind: string | undefined, values: Readonly<{ orchestrator?: boolean | undefined; resume?: string | undefined; "one-shot"?: boolean | undefined }>): void {
+  if (values.orchestrator !== true || (kind !== "muse" && values.resume === undefined && values["one-shot"] !== true)) return;
+  throw new LaneStartRefusal("--orchestrator does not work with --resume, --one-shot or Muse");
+}
+
 export function parseLaneStartArguments(args: readonly string[], environment: NodeJS.ProcessEnv = process.env): LaneStartArguments {
   const { values, positionals, tokens } = parseArgs({
     args: [...args], strict: true, allowPositionals: true, tokens: true,
     options: { template: { type: "string" }, machine: { type: "string" }, kind: { type: "string" }, cwd: { type: "string" },
       brief: { type: "string" }, parent: { type: "string" }, "parent-machine": { type: "string" }, model: { type: "string" },
       effort: { type: "string" }, bypass: { type: "boolean" }, managed: { type: "boolean" }, standalone: { type: "boolean" }, ticket: { type: "string" }, resume: { type: "string" },
-      "one-shot": { type: "boolean" } },
+      "one-shot": { type: "boolean" }, orchestrator: { type: "boolean" } },
   });
   const options = tokens.filter(token => token.kind === "option");
   if (new Set(options.map(token => token.name)).size !== options.length
@@ -413,6 +421,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   checkLaneTicket(values.ticket, values.managed === true, values.parent, values.standalone === true);
   checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
+  checkOrchestrator(normalizedKind, values);
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
   }
@@ -427,6 +436,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     ...(values.resume === undefined ? {} : { resumeSessionId: values.resume }),
     ...(values.bypass === true ? { permissionMode: "bypass" } : {}),
     oneShot: values["one-shot"] === true,
+    orchestrator: values.orchestrator,
   }));
   const { relay, firstPrompt, profile, placement, ticket, ...launch } = { placement: undefined, ticket: undefined, ...request };
   void relay; void firstPrompt; void profile; void placement; void ticket;
@@ -508,7 +518,7 @@ async function rereadManagedGrouping(read: (signal: AbortSignal) => Promise<Spaw
 }
 
 async function reportManagedStart(result: SpawnRelayReply, read: ((signal: AbortSignal) => Promise<SpawnRelayReply>) | undefined,
-  grouping: Awaited<ReturnType<typeof observeManagedGrouping>> | undefined, lane: { name: string; parentName: string | undefined },
+  grouping: Awaited<ReturnType<typeof observeManagedGrouping>> | undefined, lane: PrintedLane,
   options: StartOptions, endLine: () => void,
 ): Promise<{ exitCode: number; ungrouped?: true }> {
   const reply = replayedLane(result);
@@ -530,6 +540,7 @@ async function reportManagedStart(result: SpawnRelayReply, read: ((signal: Abort
     endLine();
     options.laneMayRun();
     printNotGrouped(name, reply, receipt.groupingReason, "", options.print, options.warn);
+    printRole(reply, lane, options.print, options.warn);
     return { exitCode: 1, ungrouped: true };
   }
   const observedParent = matched
@@ -592,7 +603,21 @@ function retryAdvice(warn: (line: string) => void) {
 type ReplyOutput = Readonly<Pick<LaneStartOptions, "print" | "warn"> & { laneMayRun: () => void }>;
 type StartOptions = LaneStartOptions & ReplyOutput;
 
-function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; parentName: string | undefined }>, grouping: string, { print, warn, laneMayRun }: ReplyOutput,
+type PrintedLane = Readonly<{ name: string; parentName: string | undefined; orchestrator?: true | undefined }>;
+
+/** Says what became of the role for any reply that may have started an agent. */
+function printRole(reply: SpawnRelayReply, { name, orchestrator }: PrintedLane, print: ReplyOutput["print"], warn: ReplyOutput["warn"]): void {
+  if (reply.outcome === "refused" || reply.outcome === "placement") return;
+  const role = "orchestratorRole" in reply ? reply.orchestratorRole : undefined;
+  if (role === "set") print("Role set: Orchestrator");
+  else if (role === "not-set") warn("cairn: started, role not set");
+  else if (orchestrator === true) {
+    const machine = "nodeId" in reply && reply.nodeId !== undefined ? ` --machine ${reply.nodeId}` : "";
+    warn(`cairn: role not confirmed; run cairn director role set ${name}${machine}`);
+  }
+}
+
+function printReply(reply: SpawnRelayReply, lane: PrintedLane, grouping: string, { print, warn, laneMayRun }: ReplyOutput,
   guarded: boolean): number {
   if (reply.outcome === "placement") return printPlacementReply(reply, warn);
   if (reply.outcome === "refused") return warnRefusedStart(reply, warn);
@@ -606,6 +631,7 @@ function printReply(reply: SpawnRelayReply, lane: Readonly<{ name: string; paren
     print(`agent may be starting${reply.nodeId === undefined ? "" : ` on ${reply.nodeId}`}${reply.paneId === undefined ? "" : ` in ${reply.paneId}`}`);
     if (reply.code !== undefined) warn(reasonLine(reply.code, reply.message));
   }
+  printRole(reply, lane, print, warn);
   if (reply.outcome === "started") {
     print("brief submitted");
     if (grouping === " standalone") print("No parent orchestrator");
@@ -684,10 +710,27 @@ function senderPaneReader(options: LaneStartOptions, endLine: () => void): () =>
     if (!warned) {
       endLine();
       options.warn(`cairn: the brief will show no sender: ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
+      options.warn("cairn: if you are the director, the operator has to tick this crew");
     }
     warned = true;
     return {};
   };
+}
+
+/** With --orchestrator the send itself proves and names the pane. */
+const startPaneReader = (command: LaneStartArguments, options: LaneStartOptions, endLine: () => void) =>
+  command.orchestrator === true ? () => Promise.resolve({}) : senderPaneReader(options, endLine);
+
+/** An --orchestrator start cannot send from a pane it cannot prove. */
+class OrchestratorPaneError extends Error {}
+
+async function provenPane(options: LaneStartOptions): Promise<string> {
+  const caller = callerPane(options.environment);
+  if ("refusal" in caller) throw new OrchestratorPaneError(CALLER_PANE_REFUSALS[caller.refusal]);
+  if (!("paneId" in caller)) throw new OrchestratorPaneError("run it in a Herdr pane");
+  const refused = await (options.checkPane ?? createPaneCheck(options.environment))(caller.paneId);
+  if (refused !== undefined) throw new OrchestratorPaneError(CALLER_PANE_REFUSALS[refused.refusal]);
+  return caller.paneId;
 }
 
 /** Prints the lane checker's note on its own line, below any open progress line. */
@@ -699,7 +742,7 @@ const checkNote = (options: LaneStartOptions, endLine: () => void) => (line: str
 async function runGuardedLaneStart(
   command: LaneStartArguments, ticket: string, firstPrompt: string, invokedAt: number,
   connector: NonNullable<CairnConfig["connector"]>, credential: MachineCredential,
-  sendOnce: (request: SpawnRelayRequest, signal?: AbortSignal) => Promise<SpawnRelayReply>,
+  sendOnce: (request: LaneSpawnRequest, signal?: AbortSignal) => Promise<SpawnRelayReply>,
   retryStaleFence: (attempt: () => Promise<SpawnRelayReply>) => Promise<SpawnRelayReply>, options: StartOptions,
   endLine: () => void, setStage: (stage: string) => void,
 ): Promise<number> {
@@ -709,7 +752,7 @@ async function runGuardedLaneStart(
   } };
   // The connector and the sidecar's spawn path both answer machine-not-connected before creating a pane,
   // and the start ID makes a resend idempotent.
-  const send = (request: SpawnRelayRequest) => retryConnect(() => sendOnce(request),
+  const send = (request: LaneSpawnRequest) => retryConnect(() => sendOnce(request),
     reply => reply.outcome === "refused" && reply.code === "machine-not-connected" ? reply.code : undefined,
     { clock: planeRetry.clock, signal: options.signal, onRetry: (cause, elapsed) => {
       const line = planeWaitLine(cause, elapsed);
@@ -743,7 +786,7 @@ async function runGuardedLaneStart(
       const reply = replayedLane(result);
       if (reply !== result) {
         endLine();
-        return printReply(reply, { name, parentName: parsed.parentName }, describeGrouping(undefined, parsed.parentName !== undefined), options, true);
+        return printReply(reply, { name, parentName: parsed.parentName, orchestrator: parsed.orchestrator }, describeGrouping(undefined, parsed.parentName !== undefined), options, true);
       }
       if (result.outcome === "placement" && result.status === "replay") {
         endLine();
@@ -774,7 +817,7 @@ async function runGuardedLaneStart(
       let committedStart: PlacementRequest | undefined;
       setStage("spawn-relay-unavailable");
       let attempts = 0;
-      const readSenderPane = senderPaneReader(options, endLine);
+      const readSenderPane = startPaneReader(command, options, endLine);
       // The sidecar spends a start ID as soon as it creates a pane; a stale-fence retry takes a new ID and a fresh offer.
       const result = await retryStaleFence(() => {
         const attempt = attempts++ === 0 ? request : { ...request, placement: lanePlacement(nodeId) };
@@ -789,7 +832,12 @@ async function runGuardedLaneStart(
           endLine();
           options.print(`Launch route on ${offer.nodeId}: ${offer.route.label}`);
           setStage("spawn-relay-unavailable");
-          const reply = await confirmLanePlacement({ ...committed, ...await readSenderPane() }, offer, send, resumeOfferProof);
+          const reply = await confirmLanePlacement({ ...committed, ...await readSenderPane() }, offer, send, resumeOfferProof)
+            .catch((error: unknown) => {
+              // Refused before it left, so the same start may be run again.
+              if (error instanceof OrchestratorPaneError) journal.clear(marked.startId);
+              throw error;
+            });
           setStage("lane-start-state-unavailable");
           if ("agentId" in reply) committedStart = committed;
           else if (confirmedLaneReusable(committed, offer, reply)) journal.clear(marked.startId);
@@ -803,7 +851,7 @@ async function runGuardedLaneStart(
       const committed = committedStart;
       const { exitCode, ungrouped } = await reportManagedStart(result,
         committed === undefined ? undefined : signal => readLanePlacement(committed, payload => sendOnce(payload, signal)),
-        grouping, { name, parentName }, options, endLine);
+        grouping, { name, parentName, orchestrator: command.orchestrator }, options, endLine);
       if (committed !== undefined && (ungrouped || result.outcome === "started" || result.outcome === "started-not-delivered")) {
         setStage("lane-start-state-unavailable");
         journal.settle(committed.placement.startId, Math.floor(performance.timeOrigin + performance.now()));
@@ -952,8 +1000,11 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           : command.parentName ?? await callerParent(config, options.environment, readAgents);
         stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
-        const send = (payload: SpawnRelayRequest, signal?: AbortSignal) =>
-          requestSpawnRelay(socket, key, payload, signal === undefined ? undefined : () => signal);
+        // The host takes --orchestrator only from the director's proven pane, on every message of the start.
+        const send = async (payload: LaneSpawnRequest, signal?: AbortSignal) => {
+          const director = command.orchestrator === true ? { senderPane: await provenPane(options) } : {};
+          return await requestSpawnRelay(socket, key, { ...payload, ...director }, signal === undefined ? undefined : () => signal);
+        };
         if (command.oneShot && parentName === undefined) { options.warn(`cairn: ${ONE_SHOT_NEEDS_PARENT}`); return exitCode = 2; }
         if (managed && ticket !== undefined) {
           exitCode = await runGuardedLaneStart(command, ticket, firstPrompt, invokedAt, connector, credential, send,
@@ -972,14 +1023,14 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
           : await observeManagedGrouping(connector.uplink, credential, { name: parentName, node: launch.parentNode }, targetNode, options.signal);
         try {
           stage = "spawn-relay-unavailable";
-          const readSenderPane = senderPaneReader(options, endLine);
+          const readSenderPane = startPaneReader(command, options, endLine);
           const result = await sendAfterStaleFence(socket, key, options, async () => send({ ...request, ...await readSenderPane() }));
           const reply = replayedLane(result);
           const observedParent = grouping === undefined || !("agentId" in reply) ? parentName
             : await grouping.confirm(reply, result !== reply).catch(() => undefined);
           endLine();
           const groupingUnconfirmed = grouping !== undefined && "agentId" in reply && observedParent === undefined;
-          exitCode = printReply(reply, { name: request.name, parentName }, describeGrouping(observedParent, groupingUnconfirmed), start, false);
+          exitCode = printReply(reply, { name: request.name, parentName, orchestrator: command.orchestrator }, describeGrouping(observedParent, groupingUnconfirmed), start, false);
           if (groupingUnconfirmed) {
             options.warn("cairn: grouping unconfirmed");
             exitCode = 1;
@@ -989,7 +1040,8 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
       } finally { key.fill(0); }
     }, code => code === 0);
   } catch (error: unknown) {
-    if (error instanceof LaneParentNotFound) options.warn(reasonLine("parent-not-found", error.message));
+    if (error instanceof OrchestratorPaneError) options.warn(`cairn: --orchestrator needs the director's own pane: ${error.message}`);
+    else if (error instanceof LaneParentNotFound) options.warn(reasonLine("parent-not-found", error.message));
     else if (error instanceof LaneParentFeedUnavailable) options.warn(`cairn: ${error.message}`);
     else {
       const detail = failureDetail(error);

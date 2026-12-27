@@ -219,6 +219,8 @@ void test("no move of a role starts while an admitted machine knows a newer yes 
       refusal: "one knows gw-b for gateways (number 4); this host's record has gw-a (number 3)." },
     { name: "a record without the role", entries: [entry(1, "this")], machines: [known("one", 1, "gw-a")],
       refusal: "one knows gw-a for gateways (number 1); this host's record has no entry." },
+    { name: "the operator's entry from the guide, one number higher, for the machine that runs the gateways", entries: [...own, gateways(6, "gw-a", { how: "terminal" })],
+      machines: [known("one", 5, "gw-b"), known("two", 4, "gw-c")] },
     { name: "the record has caught up", entries: [...own, gateways(5, "gw-c")], machines: [known("one", 5, "gw-c")] },
   ];
   for (const row of rows) {

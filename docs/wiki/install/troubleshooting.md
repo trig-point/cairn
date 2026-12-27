@@ -310,13 +310,37 @@ machine's tunnel your connector address uses. This is your decision, so make the
 
 ## No move can start
 
-If the sidecar log says `no move can start: <machine> knows <gateway machine> for gateways`, that machine has
-followed a newer move than this host has in `host-record.json`. This usually means the host was restored from an
-old copy. The host refuses to move the gateways until its record has the same or a higher number. If that
-machine no longer belongs to the fleet, [revoke it](day-two.md#revoke-a-member) and it stops counting.
+The sidecar log has a line such as:
 
-If the message names a `machine-reports.json` file it can't read, delete that file and restart Cairn on
-the host. Each machine reports its number again when it connects.
+```text
+model gateway: no move can start: laptop knows mini for gateways (number 5); this host's record has studio (number 3).
+```
+
+`laptop` followed a newer move than this host has in `host-record.json`. This usually means that the host was
+restored from an old copy. The host refuses to move the gateways until you tell it which machine runs them.
+
+1. Find out which machine runs the gateways now.
+2. On the host, add an entry at the end of `entries` in `host-record.json`, as in
+   [This machine stopped as host](#this-machine-stopped-as-host). Use a `number` one higher than the first number in
+   the message. `machine` is the node ID of the machine that runs the gateways now, and `previousMachine` the one the
+   message names first for them.
+
+   ```json
+   { "role": "gateways", "number": 6, "machine": "studio", "previousMachine": "mini",
+     "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
+   ```
+
+3. Restart Cairn on the host.
+
+If the machine that knows the newer number has left the fleet for good, [revoke it](day-two.md#revoke-a-member)
+instead.
+
+If the message says `Can't read` and names a `machine-reports.json` file, other accounts can open the file or its
+content is damaged:
+
+- **Other accounts can open it.** Repair its permissions.
+- **Its content is damaged.** Move the file away and restart Cairn on the host. Then wait until every machine has
+  connected once before you move anything, because each machine reports its number when it connects.
 
 ## Revoke recovery
 

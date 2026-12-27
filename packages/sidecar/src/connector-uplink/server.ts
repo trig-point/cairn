@@ -395,6 +395,8 @@ type AdmittedLeg = {
   protocolVersion: number;
   /** From the accepted hello. */
   report?: MachineReport;
+  /** From the hello; passed on once the machine's report is saved. */
+  roles?: readonly RoleReport[] | undefined;
   geminiKind?: true | undefined;
   directorRole?: true | undefined;
   startLaunchProof?: true | undefined;
@@ -1625,7 +1627,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       return false;
     }
     leg.protocolVersion = frame.protocolVersion;
-    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED };
+    leg.report = { os: frame.os, build: frame.build ?? RELEASE_BUILD_NOT_REPORTED, connectorProtocol: frame.protocolVersion };
     leg.geminiKind = frame.geminiKind;
     leg.directorRole = frame.directorRole;
     leg.startLaunchProof = frame.startLaunchProof;
@@ -1679,7 +1681,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.slashCommands = agentKindReportForPeer(frame.slashCommands, leg.geminiKind === true);
     acceptHello();
     this.onGatewayKeyState?.(leg.nodeId, frame.gatewayKey);
-    if (frame.roles !== undefined) this.onRoleReports?.(leg.nodeId, frame.roles);
+    leg.roles = frame.roles;
     const gatewayChanged = this.storeGatewayCa(leg.nodeId, frame.gatewayCa);
     this.sendHelloAck(leg);
     this.recordMachineName(leg, frame.machineName, frame.machineNameIsDefault === true);
@@ -2270,7 +2272,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
-    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build });
+    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });
@@ -2655,6 +2657,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       },
     });
     if (leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
+    if (leg.roles !== undefined) this.onRoleReports?.(nodeId, leg.roles);
     this.providerUsage?.controlOpened(leg);
     this.onDiagnostic(JSON.stringify({ action: "control-admit", nodeId, legId: leg.id.slice(0, 8) }));
     this.actionDispatcher.controlAdmitted(leg, [...leg.capabilities]);
