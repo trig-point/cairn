@@ -1407,7 +1407,7 @@ type TranscriptDividerItem = TranscriptItemBase & Readonly<{
 
 export type TranscriptItem = TranscriptMessageItem | TranscriptToolItem | TranscriptDividerItem;
 
-const BULK_MOVE_INVENTORY_REASONS = ["coverage-unproven", "start-in-flight", "start-unconfirmed"] as const;
+const BULK_MOVE_INVENTORY_REASONS = ["coverage-unproven", "start-in-flight", "start-unconfirmed", "switch-open"] as const;
 
 export type BulkMoveHoldResult = Readonly<{
   operationId: string;

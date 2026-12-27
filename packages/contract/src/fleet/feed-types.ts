@@ -139,6 +139,8 @@ export type RawFeedEvent =
       event: "agent.list";
       agents: readonly RawAgentSnapshot[];
       fresh?: boolean;
+      /** Saved permission switches still open: their agents may be away without having left. */
+      open_switches?: readonly Readonly<{ id: string; pane_id: string; terminal_id: string }>[];
     }>
   | Readonly<{
       event: "subscription.started";
