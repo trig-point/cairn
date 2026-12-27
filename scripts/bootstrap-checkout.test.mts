@@ -15,6 +15,7 @@ import { bootstrapOutput, nativeRun } from "./bootstrap-tools.mts";
 import { loginShellAgent } from "../test-support/agent-cli.mts";
 
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
+const TAR = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "tar.exe") : "tar";
 const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 import { installRecordPath, pruneAfterUpgrade, releaseProcessQuery } from "../packages/cli/src/release-link.ts";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
@@ -54,7 +55,7 @@ async function packArchive(checkout: string, head: string, stage: string, source
   const name = `cairn-${head}.tar.gz`, root = `cairn-${head}`;
   cpSync(checkout, join(stage, root), { recursive: true, filter: path => !path.includes(`${sep}.git`) });
   writeFileSync(join(stage, root, "SOURCE_SHA.txt"), `${sourceSha}\n`);
-  assert.equal((await nativeRun(new AbortController().signal)("tar", ["-czf", join(stage, name), "-C", stage, root])).code, 0);
+  assert.equal((await nativeRun(new AbortController().signal)(TAR, ["-czf", join(stage, name), "-C", stage, root])).code, 0);
   rmSync(join(stage, root), { recursive: true });
   writeFileSync(join(stage, `${name}.sha256`), `${createHash("sha256").update(readFileSync(join(stage, name))).digest("hex")}  ${name}\n`);
 }
@@ -436,7 +437,7 @@ void test("archive stages announce their start in order and log each duration", 
       },
       run: async (...argumentsList: Parameters<typeof runtime.run>) => {
         const [program, commandArguments] = argumentsList;
-        if (program === "tar") assert.equal(lines.at(-1), "Unpacking.");
+        if (program === TAR) assert.equal(lines.at(-1), "Unpacking.");
         if (commandArguments.includes("--help")) assert.equal(lines.at(-1), "Checking the build.");
         return runtime.run(...argumentsList);
       } },
@@ -536,13 +537,13 @@ void test("matching installed archive skips download while a mismatch downloads 
   assert.equal(await prepareCheckout(runtime, { setupArguments: [] }), 0);
   calls.length = 0;
   const installed = await selectCheckout(runtime, { setupArguments: [] });
-  assert.equal(calls.some(call => call.includes("download") || call.includes("tar")), false);
+  assert.equal(calls.some(call => call.includes("download") || call.includes(TAR)), false);
   const binary = join(installed.checkout, "packages/cli/dist/bin.js"), expected = readFileSync(binary, "utf8");
   writeFileSync(binary, "changed install");
   calls.length = 0;
   await selectCheckout(runtime, { setupArguments: [] });
   assert.equal(calls.some(call => call.includes("download")), true);
-  assert.equal(calls.some(call => call.includes("tar")), true);
+  assert.equal(calls.some(call => call.includes(TAR)), true);
   assert.equal(calls.some(call => call.includes("--help")), true);
   assert.equal(readFileSync(binary, "utf8"), expected);
 });
@@ -679,7 +680,7 @@ void test("CAI-3925: a public download reaches setup without the GitHub CLI, and
     assert.match(timings.at(-1)!, new RegExp(`exit=error ms=\\d+ bootstrap ${failedStage}$`, "u"));
     assert.equal(readFileSync(join(runtime.tools, "checkout.json"), "utf8"), selected, scenario);
     assert.equal(existsSync(join(runtime.tools, "releases", `cairn-${next}`)), false, scenario);
-    assert.equal(calls.some(call => call[0] === "tar"), scenario === "wrong commit", scenario);
+    assert.equal(calls.some(call => call[0] === TAR), scenario === "wrong commit", scenario);
   }
 });
 
@@ -700,7 +701,7 @@ void test("public downloads follow HTTPS redirects and check the redirected arch
   await assert.rejects(selectCheckout({ ...runtime, fetch: read }, { ref, setupArguments: [], downloads }), /Cairn archive checksum mismatch/u);
   const path = `/build-${ref}/${name}`;
   assert.deepEqual(requests, [downloads + path + ".sha256", assetBase + path + ".sha256", downloads + path, assetBase + path]);
-  assert.equal(calls.some(call => call[0] === "tar"), false);
+  assert.equal(calls.some(call => call[0] === TAR), false);
 });
 
 void test("a build is read from the shared pre-release, and one that is not there fails after one request", async () => {
