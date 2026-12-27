@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { folderBefore, markInstallReceipt, recordInstallWrite, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { configSchema, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, RETIRED_AGENT_CREDENTIALS_KEY, releaseReadsRegistryV2, resolveFleetStatePath, resolveSpawnRelaySocketPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { HOST_RECORD_FILE_NAME, readHostRefusal, recordFirstHost } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
@@ -123,6 +124,11 @@ export async function runHostInstall(parsed: ParsedHostInstallRequest | "finaliz
   const resolver = preliminary.resolveCli ?? (preliminary.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
   const paths = resolveHostInstallPaths(preliminary.environment, request.nodeId);
   const writeOperations = hostWriteOperations(preliminary);
+  // An unsafe state folder makes the record unreadable too; planning names its mode and the fix.
+  const unsafeFolders: string[] = [];
+  if (preliminary.platform !== "win32") await checkSecretDirectories(paths, unsafeFolders);
+  const recordRefusal = unsafeFolders.length > 0 ? undefined : await readHostRefusal(preliminary.environment, request.nodeId);
+  if (recordRefusal !== undefined) return { status: "refused", reason: `${recordRefusal}; nothing was written` };
   const existing = await inspectExistingConfigFile(paths.configPath, writeOperations).catch(catchHostConfigFailure);
   if (existing.status === "refused") return existing;
   if (existing.status === "present" && existing.namesRetiredAgentCredentials) return { status: "refused", reason: `config ${paths.configPath} names ${RETIRED_AGENT_CREDENTIALS_KEY}` };
@@ -619,6 +625,8 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       saveRestartMarks();
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }, nextStep => { step = nextStep; });
+    step = "host record write";
+    await recordFirstHost(request.nodeId, context.environment, context.writeOperations);
     await finishWindowsHostPublication(paths, configPlan, currentTunnel, context, record, saveRestartMarks, nextStep => { step = nextStep; });
     linked.setReleaseRoot(configPlan.releaseRoot);
     configPlan.movedLines.forEach(context.print ?? (() => undefined));
@@ -1075,7 +1083,7 @@ async function saveVerifiedHostRecord(paths: HostPaths, plan: ConfigPlan, tunnel
 }
 
 async function sweepPosixHostStages(paths: HostPaths, backupPath: string, platform: NodeJS.Platform): Promise<void> {
-  if (platform !== "win32") await sweepWriterTemps([paths.configPath, backupPath, paths.publisherConfigPath, paths.credentialPath, paths.tunnelConfigPath, paths.recordPath]);
+  if (platform !== "win32") await sweepWriterTemps([paths.configPath, backupPath, paths.publisherConfigPath, paths.credentialPath, paths.tunnelConfigPath, paths.recordPath, join(paths.cairnState, HOST_RECORD_FILE_NAME)]);
 }
 
 async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext): Promise<void> {
@@ -1083,7 +1091,7 @@ async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallCont
   const clock = context.clock ?? admissionClock;
   await installWait(context, "checking staged configuration", clock, () => sweepWindowsPublicationTemps([
     paths.configPath, `${paths.configPath}.pre-upgrade`, paths.publisherConfigPath, paths.recordPath,
-    paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath,
+    paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath, join(paths.cairnState, HOST_RECORD_FILE_NAME),
   ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) }));
 }
 

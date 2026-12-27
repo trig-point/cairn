@@ -1,0 +1,146 @@
+import { lstat, readFile } from "node:fs/promises";
+import { userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import { resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
+import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
+import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
+
+/** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
+export const HOST_RECORD_FILE_NAME = "host-record.json";
+export const HOST_FAULT_FILE_NAME = "host-fault.json";
+const STOPPED_HOST_GUIDE = "https://github.com/trig-point/cairn/blob/main/docs/wiki/install/troubleshooting.md#this-machine-stopped-as-host";
+
+const machineSchema = z.string().min(1);
+const numberSchema = z.int().positive();
+const entrySchema = z.strictObject({
+  role: z.enum(["host", "gateways"]),
+  number: numberSchema,
+  machine: machineSchema,
+  previousMachine: machineSchema.nullable(),
+  at: z.iso.datetime(),
+  by: z.string().min(1),
+  how: z.enum(["button", "terminal", "setup"]),
+  /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
+  outcome: z.enum(["open", "started", "done", "went-back"]),
+}).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
+const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
+  .refine(({ entries }) => entries.every((entry, index) => {
+    const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
+    return later.every(({ number }) => number > entry.number) && (entry.outcome !== "open" || later.length === 0);
+  }), "each role's numbers rise, and only its last entry may be open");
+const faultSchema = z.strictObject({ version: z.literal(1), machine: machineSchema, number: numberSchema, at: z.iso.datetime() });
+
+export type HostRecordEntry = z.infer<typeof entrySchema>;
+type HostRecord = z.infer<typeof recordSchema>;
+
+export type HostStanding =
+  | Readonly<{ kind: "host"; number: number }>
+  | Readonly<{ kind: "no-entry" }>
+  | Readonly<{ kind: "went-back" }>
+  | Readonly<{ kind: "moving" | "other-machine"; machine: string; number: number }>
+  | Readonly<{ kind: "fault"; machine: string; number: number; path: string }>
+  | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
+
+export function resolveHostRecordPaths(environment: ConfigEnvironment = process.env): Readonly<{ recordPath: string; faultPath: string }> {
+  const folder = dirname(resolveFleetStatePath(undefined, environment));
+  return { recordPath: join(folder, HOST_RECORD_FILE_NAME), faultPath: join(folder, HOST_FAULT_FILE_NAME) };
+}
+
+class UnreadableHostFile extends Error {
+  public readonly path: string;
+  public constructor(path: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.path = path;
+  }
+}
+
+async function absent(path: string): Promise<boolean> {
+  try { await lstat(path); return false; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw new UnreadableHostFile(path, error);
+  }
+}
+
+async function readHostFile<Value>(path: string, schema: z.ZodType<Value>): Promise<Value | undefined> {
+  if (await absent(path)) return undefined;
+  let cause: unknown = "not a private file";
+  const read = await readOwnerOnlyText(path, process.platform, (error) => { cause = error; });
+  if (read.kind !== "present") throw new UnreadableHostFile(path, cause);
+  try {
+    const parsed = schema.safeParse(JSON.parse(read.text));
+    if (parsed.success) return parsed.data;
+    cause = parsed.error.issues[0]?.message;
+  } catch (error) { cause = error; }
+  throw new UnreadableHostFile(path, cause);
+}
+
+async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
+  const path = resolveConfigFilePath(environment);
+  try {
+    return z.object({ daemon: z.object({ nodeId: machineSchema }) }).parse(JSON.parse(await readFile(path, "utf8"))).daemon.nodeId;
+  } catch (error) { throw new UnreadableHostFile(path, error); }
+}
+
+/** Whether this machine may act as host. Without `nodeId`, the Cairn config names this machine. */
+export async function readHostStanding(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<HostStanding> {
+  const { recordPath, faultPath } = resolveHostRecordPaths(environment);
+  try {
+    const entries = (await readHostFile(recordPath, recordSchema))?.entries.filter(({ role }) => role === "host") ?? [];
+    const fault = await readHostFile(faultPath, faultSchema);
+    if (fault === undefined && entries.length === 0) return { kind: "no-entry" };
+    const deciding = entries.findLast(({ outcome }) => outcome !== "went-back");
+    const own = deciding?.machine === (nodeId ?? await configuredNodeId(environment));
+    // Only a newer yes for this machine ends a fault.
+    if (fault !== undefined && !(own && deciding.outcome !== "open" && deciding.number > fault.number)) {
+      return { kind: "fault", machine: fault.machine, number: fault.number, path: faultPath };
+    }
+    if (deciding === undefined) return { kind: "went-back" };
+    const { machine, number } = deciding;
+    if (deciding.outcome === "open") return { kind: "moving", machine, number };
+    return own ? { kind: "host", number } : { kind: "other-machine", machine, number };
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return { kind: "unreadable", path: error.path, cause: error.message };
+  }
+}
+
+/** Why this machine may not act as host, in one sentence. */
+export function hostStandingProblem(standing: Exclude<HostStanding, { kind: "host" }>): string {
+  switch (standing.kind) {
+    case "no-entry": return "No record names this machine as host; run cairn setup install.";
+    case "went-back": return "The move to this machine was undone.";
+    case "moving": return `Moving host to ${standing.machine} (number ${standing.number}).`;
+    case "other-machine": return `${standing.machine} is host (number ${standing.number}).`;
+    case "fault": return `Stopped: ${standing.machine} answers as host (number ${standing.number}). Fault file: ${standing.path}. See ${STOPPED_HOST_GUIDE}`;
+    case "unreadable": return `Can't read ${standing.path}: ${standing.cause}`;
+  }
+}
+
+/** Why a write or install must not proceed here, or undefined. No entry means no refusal: setup and an update write the first one. */
+export async function readHostRefusal(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<string | undefined> {
+  const standing = await readHostStanding(environment, nodeId);
+  return standing.kind === "host" || standing.kind === "no-entry" ? undefined : hostStandingProblem(standing);
+}
+
+/** The first yes of a host, given by running setup or an update. A machine with any host entry keeps its record. */
+export async function recordFirstHost(nodeId: string, environment: ConfigEnvironment, operations?: ConfigWriteOperations): Promise<void> {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  if (record?.entries.some(({ role }) => role === "host") !== true) {
+    const entry: HostRecordEntry = { role: "host", number: 1, machine: nodeId, previousMachine: null, at: new Date().toISOString(),
+      by: userInfo().username, how: "setup", outcome: "done" };
+    const next: HostRecord = { version: 1, entries: [...record?.entries ?? [], entry] };
+    await writeConfigFileAtomically(recordPath, `${JSON.stringify(next, null, 2)}\n`, { replaceExisting: record !== undefined }, operations);
+  }
+  // Read back as the host will read it, so a record it would refuse stops the install, not the host.
+  const standing = await readHostStanding(environment, nodeId);
+  if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
+}
+
+export async function writeHostFault(machine: string, number: number, environment: ConfigEnvironment = process.env): Promise<HostStanding & { kind: "fault" }> {
+  const { faultPath } = resolveHostRecordPaths(environment);
+  const fault: z.infer<typeof faultSchema> = { version: 1, machine, number, at: new Date().toISOString() };
+  await writeConfigFileAtomically(faultPath, `${JSON.stringify(fault, null, 2)}\n`, { replaceExisting: true });
+  return { kind: "fault", machine, number, path: faultPath };
+}

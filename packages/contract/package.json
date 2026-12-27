@@ -56,6 +56,10 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
+    "./host-record": {
+      "types": "./dist/host-record.d.ts",
+      "import": "./dist/host-record.js"
+    },
     "./connect-retry": {
       "types": "./dist/connect-retry.d.ts",
       "import": "./dist/connect-retry.js"

@@ -272,6 +272,36 @@ The gateway member still needs `--model-gateway`. See [Install flags](reference.
 On Windows, stay logged on and keep the [WSL holder](reference.md#windows-wsl-gateway) running
 if Docker uses WSL.
 
+## This machine stopped as host
+
+Each machine records the host you chose in `host-record.json` in Cairn's state folder
+(`~/.local/state/cairn` unless you set `XDG_STATE_HOME`). The newest entry decides. A machine starts as host
+only if that entry names it.
+
+If the sidecar log says `Stopped: <machine> answers as host`, your public address reached another machine
+whose record is at least as new as this one's. This machine now writes nothing, and a restart doesn't clear that.
+
+First find out which machine should be host. Look at both machines' records, and check in Cloudflare which
+machine's tunnel your connector address uses. This is your decision, so make the change yourself.
+
+- **The other machine is right.** Leave this one stopped. To keep using it, [uninstall](day-two.md#uninstall)
+  Cairn and add it again as a member.
+- **This machine is right.**
+  1. Stop Cairn on the other machine and point the address back at this machine's tunnel.
+  2. On this machine, add an entry at the end of `entries` in `host-record.json`. Use a `number` one higher
+     than the number in `host-fault.json`, your own names and the current UTC time:
+
+     ```json
+     { "role": "host", "number": 5, "machine": "this-machine", "previousMachine": "other-machine",
+       "at": "2027-01-15T18:30:00Z", "by": "you", "how": "terminal", "outcome": "done" }
+     ```
+
+  The sidecar starts at its next retry: within about 10 seconds on macOS and a minute on Windows. If a Windows
+  machine has been stopped for more than 16 hours, sign out and back in. The old `host-fault.json` no longer
+  counts, so you can leave it.
+
+`Can't read <file>` means that file is damaged or other accounts can open it. Fix the file; don't delete it.
+
 ## Revoke recovery
 
 A revoke from the member only counts once it prints `Registry revoked`. If it doesn't,

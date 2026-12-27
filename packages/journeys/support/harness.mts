@@ -268,6 +268,11 @@ export class JourneyHarness {
     const setup = await prepareJourneyStart(options, { root: this.root, hostEnvironment: sidecarEnvironment, hostConfig: sidecarConfig, members: MEMBERS });
     await installStandIn(this.root, options.gatewayKind ?? "claude", this.signal);
     await this.config(sidecarEnvironment, sidecarConfig);
+    const hostState = join(sidecarEnvironment.XDG_STATE_HOME!, "cairn");
+    await mkdir(hostState, { recursive: true, mode: 0o700 });
+    // Setup writes this on a real host; without it the sidecar refuses to start.
+    await writeFile(join(hostState, "host-record.json"), JSON.stringify({ version: 1, entries: [{ role: "host", number: 1, machine: base.daemon.nodeId,
+      previousMachine: null, at: new Date().toISOString(), by: "journey", how: "setup", outcome: "done" }] }), { mode: 0o600 });
     console.log(`ISOLATION ${JSON.stringify({ root: this.root, sidecarConfig: join(sidecarEnvironment.XDG_CONFIG_HOME!, "cairn", "config.json"), members: MEMBERS, environments: this.environments })}`);
     if (useAccess) sidecarEnvironment.JOURNEY_ACCESS = "1";
     sidecarEnvironment.JOURNEY_STEP_LEASE_CLOCK = String(options.leaseTtlMilliseconds !== undefined);

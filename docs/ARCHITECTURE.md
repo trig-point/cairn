@@ -47,7 +47,10 @@ process helpers), `notify` (optional webhook-to-ntfy worker, run as a host servi
 hand), `agent-environment`, `fleet-settings`, `readiness`, `review-store`, `critic-harness` and
 `journeys` (black-box end-to-end tests).
 
-Two rules hold everywhere. The corpus lives only in a folder on the host; members read and write
+Three rules hold everywhere. The operator's record decides which machine is host: the newest `host` entry in
+`host-record.json` in each machine's state folder (`packages/contract/src/host-record.ts`). A machine the record
+doesn't name starts no host, and one whose public address answers with another machine's equal or newer number
+stops and stays stopped (`packages/sidecar/src/host-start.ts`). The corpus lives only in a folder on the host; members read and write
 it over the Cairn connection (`openspec/changes/host-local-corpus-and-split-setup/`). Upgrade the
 host first, then the members. Hello refuses a member whose protocol version is outside the
 host's supported range.
