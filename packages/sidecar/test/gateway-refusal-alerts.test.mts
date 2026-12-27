@@ -23,7 +23,7 @@ const refusing = (reason: NonNullable<RoleReport["refused"]>["reason"], known: R
 async function host(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "gateway-refusal-"));
   const file = join(directory, "asks.sqlite");
-  const clock = { now: 0, broken: false };
+  const clock = { now: 0, broken: false, storeCalls: 0 };
   const errors: Error[] = [];
   const owners = new Map([["member", "credential"], ["other", "other-credential"]]);
   const names = new Map<string, string>();
@@ -35,7 +35,8 @@ async function host(context: TestContext) {
       if (clock.broken) throw new Error("disk full");
       asks.endRoleFaults(role, machine);
     };
-    const alerts = new GatewayRefusalAlerts({ ...fleet, asks: { ...asks, endRoleFaults }, announced: () => announced, now: () => clock.now });
+    const store = new Proxy({ ...asks, endRoleFaults }, { get: (target, name) => { clock.storeCalls += 1; return target[name as keyof typeof target]; } });
+    const alerts = new GatewayRefusalAlerts({ ...fleet, asks: store, announced: () => announced, now: () => clock.now });
     return { asks, alerts };
   }
   let current = start();
@@ -70,7 +71,15 @@ async function host(context: TestContext) {
 }
 
 void test("a machine that did not follow the gateways raises one ask that says why, until it names what is announced", async (context) => {
-  const { hear, open, restart, errors } = await host(context);
+  const { hear, open, restart, errors, clock } = await host(context);
+  /** An hour later, so a repeat that is only put off would show. */
+  const hearAgain = (report: RoleReport) => {
+    const { storeCalls } = clock;
+    assert.ok(storeCalls > 0);
+    clock.now += 60 * MINUTE;
+    hear("member", report);
+    assert.equal(clock.storeCalls, storeCalls, "nothing new to save");
+  };
   for (const [reason, known, body] of [
     ["older", { machine: "newer", number: 4 }, "It already follows newer Mac (number 4), newer than new Mac (number 3)."],
     ["same-number", { machine: "old", number: 3 }, "It follows old Mac (number 3), which has the same number."],
@@ -81,7 +90,7 @@ void test("a machine that did not follow the gateways raises one ask that says w
     hear("member", said);
     const [ask] = open();
     assert.partialDeepStrictEqual(ask, { title: "member Mac didn't follow the gateways to new Mac", machine: "member", body });
-    hear("member", said);
+    hearAgain(said);
     hear("member", { role: "gateways", ...known });
     restart();
     hear("member", { role: "gateways", ...known });
@@ -89,6 +98,8 @@ void test("a machine that did not follow the gateways raises one ask that says w
     assert.deepEqual(open(), [ask], reason);
     hear("member", followed);
     assert.deepEqual(open(), [], reason);
+    hearAgain(followed);
+    hearAgain({ ...followed, refused: { ...announced, reason: "not-saved" } });
   }
   hear("stranger", refusing("older"));
   assert.deepEqual(open(), []);
