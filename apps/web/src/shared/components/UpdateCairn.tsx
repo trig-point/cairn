@@ -85,22 +85,50 @@ function UpdateOutput({ run }: Readonly<{ run: MachineUpdateRun }>): React.JSX.E
   );
 }
 
+/** The run this browser last saw going on the machine. */
+function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined): string | undefined {
+  const see = useSeenUpdates((state) => state.see);
+  const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
+  const going = run !== undefined && ["unfinished", "waiting"].includes(machineUpdateOutcome(run));
+  const goingRunId = going ? run.id : undefined;
+  // Never on the mark itself: where storage cannot be written, two updates would rewrite each other's for good.
+  useEffect(() => {
+    if (goingRunId !== undefined && nodeId !== undefined) see(nodeId, goingRunId);
+  }, [goingRunId, nodeId, see]);
+  return seen;
+}
+
+/** Why the last update failed, and Update or the command to copy. */
+function UpdateOffer({ machine, offer, failure }: Readonly<{
+  machine: UpdatableMachine;
+  offer: ReturnType<typeof updateOffer>;
+  failure: MachineUpdateRun | undefined;
+}>): React.JSX.Element {
+  const client = useMachineUpdateClient();
+  const canRun = offer === "run" && client !== undefined && machine.updateBuild !== undefined;
+  const reason = failure === undefined ? undefined : updateReason(failure, machine.updateCommand !== undefined);
+  return (
+    <div className="inline-flex flex-wrap items-center gap-2">
+      {failure === undefined ? null : <span role="status" className="text-caution">{updateLine(failure)}</span>}
+      {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
+      {machine.updateBlocked === "mac-password" ? <span>Needs the Mac password</span> : null}
+      {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
+        ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
+      {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failure !== undefined)
+        ? <CopyUpdateCommand command={machine.updateCommand} /> : null}
+      {failure?.state === "exited" ? <UpdateOutput run={failure} /> : null}
+    </div>
+  );
+}
+
 /**
  * How a machine's update stands, or what it offers: Update, the command to copy, or why there is neither.
  */
 export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>): React.JSX.Element | null {
-  const client = useMachineUpdateClient();
   const view = useMachineUpdateView();
   const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
-  const see = useSeenUpdates((state) => state.see);
-  const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
+  const seen = useSeenRun(machine.machine, run);
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
-  const going = outcome === "unfinished" || outcome === "waiting";
-  const goingRunId = going ? run?.id : undefined;
-  // Never on the mark itself: where storage cannot be written, two updates would rewrite each other's for good.
-  useEffect(() => {
-    if (goingRunId !== undefined && machine.machine !== undefined) see(machine.machine, goingRunId);
-  }, [goingRunId, machine.machine, see]);
   // Only the host has this, and the host has no command, so it never meets a member's block.
   if (machine.hostUpdate !== undefined) return <HostUpdate update={machine.hostUpdate} />;
   // A refused machine sends no report, so its waiting run gives way to the command.
@@ -119,20 +147,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   const updated = run !== undefined && outcome === "updated" && offer === undefined && isUpdateShown(run, seen);
   if (updated) return <span role="status">Updated</span>;
   if (!failed && (offer === undefined || machine.machine === undefined)) return null;
-  const canRun = offer === "run" && client !== undefined && machine.updateBuild !== undefined;
-  const reason = failed ? updateReason(run, machine.updateCommand !== undefined) : undefined;
-  return (
-    <div className="inline-flex flex-wrap items-center gap-2">
-      {failed ? <span role="status" className="text-caution">{updateLine(run)}</span> : null}
-      {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
-      {machine.updateBlocked === "mac-password" ? <span>Needs the Mac password</span> : null}
-      {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
-        ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
-      {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failed)
-        ? <CopyUpdateCommand command={machine.updateCommand} /> : null}
-      {failed && run.state === "exited" ? <UpdateOutput run={run} /> : null}
-    </div>
-  );
+  return <UpdateOffer machine={machine} offer={offer} failure={failed ? run : undefined} />;
 }
 
 /** One line for each machine with an update to tell about, for a list of agents that has no machine lines. */

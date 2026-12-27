@@ -2160,6 +2160,10 @@ export class FleetConnector {
       ? { googleSignIn: true } : {};
   }
 
+  private updateNeedsPasswordHello(): Readonly<{ updateNeedsPassword?: true }> {
+    return this.options.updateNeedsPassword === true ? { updateNeedsPassword: true } : {};
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
@@ -2172,7 +2176,7 @@ export class FleetConnector {
       daemonProtocolVersion: this.options.daemon.protocolVersion,
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
-      ...(this.options.updateNeedsPassword === true ? { updateNeedsPassword: true as const } : {}),
+      ...this.updateNeedsPasswordHello(),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
