@@ -5,7 +5,7 @@ import type { MovePlan, MoveProgress, MoveView } from "@cairn/contract/host-move
 import { formatEastern } from "../../shared/easternTime.ts";
 import { Button } from "../../shared/ui/button.tsx";
 import { Lever } from "./Lever.tsx";
-import { giveMoveYes, moveKeys, MoveSignInError, readMove } from "./moveRequests.ts";
+import { giveMoveYes, moveKeys, MoveProblem, MoveSignInError, readMove } from "./moveRequests.ts";
 
 const WHILE_READY_MILLISECONDS = 5_000;
 const WHILE_MOVING_MILLISECONDS = 2_000;
@@ -57,6 +57,8 @@ function Plan({ plan }: Readonly<{ plan: MovePlan }>): React.JSX.Element {
   const ends = plan.agents.filter(agent => agent.ends);
   const busy = plan.agents.filter(agent => agent.busy);
   const unsaved = plan.agents.filter(({ unsavedFiles }) => unsavedFiles !== 0);
+  const unknown = unsaved.filter(({ unsavedFiles }) => unsavedFiles === null).length;
+  const counted = countAgents(unsaved.filter(({ unsavedFiles }) => unsavedFiles !== null));
   const place = ({ name, machine }: Agent) => `${name}, ${machine}`;
   return (
     <div className="border-t border-border">
@@ -68,7 +70,7 @@ function Plan({ plan }: Readonly<{ plan: MovePlan }>): React.JSX.Element {
       </dl>
       <Group name="Ends" summary={countAgents(ends)} entries={ends.map(place)} />
       <Group name="Busy" summary={countAgents(busy)} entries={busy.map(place)} />
-      <Group name="Unsaved work" summary={countAgents(unsaved)} entries={unsaved.map(agent => `${place(agent)}, ${describeFiles(agent)}`)} />
+      <Group name="Unsaved work" summary={unknown === 0 ? counted : `${counted === "none" ? "" : `${counted}, `}${String(unknown)} not known`} entries={unsaved.map(agent => `${place(agent)}, ${describeFiles(agent)}`)} />
       <Group name="Deletes" summary={plan.leftovers.length === 0 ? "nothing" : count(plan.leftovers.length, "leftover")} entries={plan.leftovers} />
       <dl className="m-0">
         <Row name="Model calls">{plan.modelCalls === "go-on" ? "go on" : "stop"}</Row>
@@ -107,35 +109,46 @@ const refusals = {
   "program-silent": "Waiting for the move program", "time-over": "Checking the plan again",
 };
 
+function describeOutage(view: MoveView | undefined, error: Error): string {
+  if (error instanceof MoveSignInError) return error.message;
+  if (view?.kind === "given" && view.plan.role === "host" && view.progress?.switchBegun === true) return "Waiting for the new machine";
+  return error instanceof MoveProblem ? error.message : "Can't reach the host";
+}
+
 /** One line on what the screen waits for, or undefined while nothing is wrong. */
-function statusLine(view: MoveView | undefined, lost: boolean): string | undefined {
-  if (view === undefined) return lost ? "Can't load the move" : "Loading";
+function statusLine(view: MoveView | undefined, error: Error | null): string | undefined {
+  if (error !== null) return describeOutage(view, error);
+  if (view === undefined) return "Loading";
   if (view.kind === "none") return "No move is ready";
-  if (view.kind === "given") {
-    if (view.progress?.end != null) return undefined;
-    if (lost) return "Waiting for the new machine";
-    return view.programSilent || view.progress === undefined ? refusals["program-silent"] : undefined;
-  }
-  if (lost) return "Can't reach the host";
-  return view.kind === "waiting" ? refusals[view.reason] : undefined;
+  if (view.kind === "waiting") return refusals[view.reason];
+  if (view.kind === "ready" || view.progress?.end != null) return undefined;
+  return view.programSilent || view.progress === undefined ? refusals["program-silent"] : undefined;
+}
+
+/** What one yes led to is about the view that came with it, and says nothing about a later one. */
+const viewKey = (view: MoveView | undefined): string =>
+  view?.kind === "ready" ? view.digest : view?.kind === "waiting" ? view.reason : view?.kind ?? "";
+
+function describeResult({ refused, failure }: Readonly<{ refused?: keyof typeof refusals; failure?: unknown }>): string | undefined {
+  if (failure !== undefined) return failure instanceof MoveSignInError ? "Yes not saved" : "Yes not confirmed";
+  return refused === undefined ? undefined : refusals[refused];
 }
 
 /** Sends the yes. `attempt` changes after each one, so the lever starts again at rest. */
-function useMoveYes() {
+function useMoveYes(view: MoveView | undefined) {
   const queryClient = useQueryClient();
-  const [state, setState] = useState<Readonly<{ sending: boolean; attempt: number; refused?: keyof typeof refusals; failure?: unknown }>>({ sending: false, attempt: 0 });
+  const [state, setState] = useState<Readonly<{ sending: boolean; attempt: number; result?: string | undefined; about?: string }>>({ sending: false, attempt: 0 });
   async function give(digest: string): Promise<void> {
     if (state.sending) return;
-    const attempt = state.attempt + 1;
     setState({ sending: true, attempt: state.attempt });
-    const { view, ...outcome } = await giveMoveYes(digest);
+    const { view: next, ...outcome } = await giveMoveYes(digest);
     // A read that began before the yes was saved must not put the lever back.
     await queryClient.cancelQueries({ queryKey: moveKeys.view() });
-    if (view === undefined) await queryClient.invalidateQueries({ queryKey: moveKeys.view() });
-    else queryClient.setQueryData(moveKeys.view(), view);
-    setState({ sending: false, attempt, ...outcome });
+    if (next === undefined) await queryClient.invalidateQueries({ queryKey: moveKeys.view() });
+    else queryClient.setQueryData(moveKeys.view(), next);
+    setState({ sending: false, attempt: state.attempt + 1, result: describeResult(outcome), about: viewKey(queryClient.getQueryData<MoveView>(moveKeys.view())) });
   }
-  return { ...state, give };
+  return { sending: state.sending, attempt: state.attempt, result: state.about === viewKey(view) ? state.result : undefined, give };
 }
 
 /** Whether the plan was replaced while the screen was open. */
@@ -149,19 +162,11 @@ function usePlanReplaced(digest: string | undefined): boolean {
   return replaced;
 }
 
-function Status({ lines, refusal }: Readonly<{ lines: readonly (string | undefined)[]; refusal: string | undefined }>): React.JSX.Element {
-  const shown = [...new Set(lines)].filter(line => line !== undefined);
-  return (
-    <div role="status" className="grid gap-1 empty:hidden">
-      {shown.map(line => <p key={line} className="m-0">{line}</p>)}
-      {refusal === undefined ? null : <p className="m-0 break-words text-needs-human">Not moved: {refusal}</p>}
-    </div>
-  );
-}
-
 function screenTitle(view: MoveView | undefined): string {
   if (view === undefined || view.kind === "none") return "Move";
-  return words[view.plan.role][view.kind === "given" ? view.progress?.end ?? "moving" : "ready"];
+  if (view.kind !== "given") return words[view.plan.role].ready;
+  const begun = view.progress?.steps.some(({ state }) => state !== "waiting") === true;
+  return view.progress?.end == null && !begun ? "Yes given" : words[view.plan.role][view.progress?.end ?? "moving"];
 }
 
 export function MoveScreen(): React.JSX.Element {
@@ -171,18 +176,17 @@ export function MoveScreen(): React.JSX.Element {
     queryFn: async ({ signal }) => {
       const next = await readMove(signal);
       // The new machine doesn't know the move at first; the screen keeps what it saw.
-      if (next.kind === "none" && queryClient.getQueryData<MoveView>(moveKeys.view())?.kind === "given") throw new Error("The host doesn't know the move yet");
+      if (next.kind === "none" && queryClient.getQueryData<MoveView>(moveKeys.view())?.kind === "given") throw new MoveProblem(refusals["program-silent"]);
       return next;
     },
     // Asked again also while the connection is down: during the move the page finds the new machine this way.
     networkMode: "always", retry: false, staleTime: 0, refetchOnWindowFocus: "always",
     refetchInterval: ({ state: { data } }) => data?.kind !== "given" ? WHILE_READY_MILLISECONDS : data.progress?.end != null ? false : WHILE_MOVING_MILLISECONDS,
   });
-  const { sending, attempt, refused, failure, give } = useMoveYes();
+  const { sending, attempt, result, give } = useMoveYes(view);
   const replaced = usePlanReplaced(view?.kind === "ready" ? view.digest : undefined);
-  const signIn = [error, failure].some(problem => problem instanceof MoveSignInError);
-  const notice = failure !== undefined ? "Yes not confirmed" : refused !== undefined ? refusals[refused] : replaced ? refusals.changed : undefined;
   const plan = view === undefined || view.kind === "none" ? undefined : view.plan;
+  const lines = new Set([statusLine(view, error), view?.kind === "given" ? undefined : result, replaced && view?.kind === "ready" && error === null ? refusals.changed : undefined]);
   return (
     <main className="mx-auto grid w-full max-w-[26rem] content-start gap-4 px-4 py-6 text-step-1">
       <h1>{screenTitle(view)}</h1>
@@ -191,12 +195,14 @@ export function MoveScreen(): React.JSX.Element {
           <span className="min-w-0">{plan.from.name}</span><span aria-hidden className="text-ink-2">→</span><span className="sr-only">to</span><span className="min-w-0">{plan.to.name}</span>
         </p>
       )}
-      {signIn ? null : (
-        <Status lines={[statusLine(view, error !== null), view?.kind === "given" ? undefined : notice]} refusal={view?.kind === "ready" ? view.lastRefusal : undefined} />
-      )}
-      {signIn ? <Button type="button" className="min-h-11" onClick={() => window.location.reload()}>Sign in again</Button> : null}
+      {/* Always in the page: a live region that comes with its first line may not be read out. */}
+      <div role="status" className="grid gap-1 empty:absolute">
+        {[...lines].map(line => line === undefined ? null : <p key={line} className="m-0">{line}</p>)}
+        {view?.kind !== "ready" || view.lastRefusal === undefined ? null : <p className="m-0 break-words text-needs-human">Not moved: {view.lastRefusal}</p>}
+      </div>
+      {error instanceof MoveSignInError ? <Button type="button" className="min-h-11" onClick={() => window.location.reload()}>Sign in again</Button> : null}
       {view?.kind === "given" ? <Progress view={view} /> : plan === undefined ? null : <Plan plan={plan} />}
-      {view?.kind !== "ready" || signIn || error !== null ? null : (
+      {view?.kind !== "ready" || error !== null ? null : (
         <div className="grid gap-3 pt-2">
           <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending} onPulled={() => { void give(view.digest); }} />
           <a href="/" className="grid min-h-11 place-items-center text-ink-2">Not now</a>

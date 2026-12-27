@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
-import type { Page } from "playwright";
+import type { Page, Route } from "playwright";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -22,40 +22,52 @@ const plan: MovePlan = {
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
 
-type Answer = MoveView | "no-answer" | "bad-gateway" | "sign-in";
+const moving = (switchBegun: boolean, end: "moved" | null = null): MoveView => ({ ...given, progress: { switchBegun, end,
+  steps: [{ label: "Last copy", state: "done", detail: "38 MB" }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Check", state: end === null ? "waiting" : "done" }] } });
+
+type Outage = "no-answer" | "bad-gateway" | "unreadable" | "sign-in" | "redirect";
+
+function answer(route: Route, reply: MoveView | MoveYesRefusal | Outage): Promise<void> {
+  switch (reply) {
+    case "no-answer": return route.abort("connectionrefused");
+    case "bad-gateway": return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
+    case "unreadable": return route.fulfill({ status: 503, json: { error: "The move plan can't be read" } });
+    case "sign-in": return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
+    case "redirect": return route.fulfill({ status: 302, headers: { location: "/sign-in-page" } });
+    default: return route.fulfill({ status: "refused" in reply ? 409 : 200, json: reply });
+  }
+}
 
 /** The screen on a phone-sized page, with the host played by `host.view`, `host.yes` and the digests it was sent. */
-async function open(context: TestContext, view: Answer) {
+async function open(context: TestContext, view: MoveView | Outage, accessSession = true) {
   const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true });
   context.after(() => page.close());
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.clock.install();
-  const host = { view, yes: given as MoveView | MoveYesRefusal, digests: [] as string[] };
-  await page.route(`**${MOVE_VIEW_API_PATH}`, (route) => {
-    if (host.view === "no-answer") return route.abort("connectionrefused");
-    if (host.view === "bad-gateway") return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
-    if (host.view === "sign-in") return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
-    return route.fulfill({ json: host.view });
-  });
+  const host = { view, yes: given as MoveView | MoveYesRefusal | Outage, digests: [] as string[], reads: 0 };
+  await page.route(`**${MOVE_VIEW_API_PATH}`, (route) => { host.reads += 1; return answer(route, host.view); });
   await page.route(`**${MOVE_YES_API_PATH}`, (route) => {
     host.digests.push((route.request().postDataJSON() as { digest: string }).digest);
-    host.view = "refused" in host.yes ? host.yes.view : host.yes;
-    return route.fulfill({ status: "refused" in host.yes ? 409 : 200, json: host.yes });
+    if (typeof host.yes === "object") host.view = "refused" in host.yes ? host.yes.view : host.yes;
+    return answer(route, host.yes);
   });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async (origin) => {
-    const harness = await import(`${origin}/move-browser-harness.js`) as { mountMove(container: Element): void };
+  await page.evaluate(async ({ origin, accessSession }) => {
+    const harness = await import(`${origin}/move-browser-harness.js`) as { mountMove(container: Element, accessSession: boolean): void };
     const container = document.createElement("div");
     document.body.replaceChildren(container);
-    harness.mountMove(container);
-  }, sharedWebTestServerUrl());
-  return { page, host, lever: page.getByRole("slider", { name: "Pull to move the host" }) };
+    harness.mountMove(container, accessSession);
+  }, { origin: sharedWebTestServerUrl(), accessSession });
+  /** Changes what the host answers and lets the page ask once more. */
+  const next = async (reply: MoveView | Outage): Promise<void> => { host.view = reply; await page.clock.runFor(5_000); };
+  return { page, host, next, lever: page.getByRole("slider", { name: "Pull to move the host" }), given: page.locator("dt", { hasText: "Yes given" }) };
 }
 
 const HANDLE = "[data-lever-handle]";
 async function handleBox(page: Page) {
-  await page.locator(HANDLE).scrollIntoViewIfNeeded();
+  // A trial click waits until the handle has glided back to rest.
+  await page.locator(HANDLE).click({ trial: true });
   const box = await page.locator(HANDLE).boundingBox();
   assert.ok(box);
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -70,7 +82,7 @@ async function drag(page: Page, distance: number): Promise<void> {
 }
 
 void test("the lever gives one yes when it is pulled all the way, and none when it is let go early or tapped", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, host, lever } = await open(context, ready);
+  const { page, host, lever, given: yes } = await open(context, ready);
   await lever.waitFor();
   await drag(page, 230);
   assert.equal(await lever.inputValue(), "0", "let go just before the end, it springs back");
@@ -80,26 +92,39 @@ void test("the lever gives one yes when it is pulled all the way, and none when 
   assert.equal(await lever.inputValue(), "0", "a tap at the far end moves nothing");
   assert.deepEqual(host.digests, []);
   await drag(page, 400);
-  await page.getByText("Yes given").waitFor();
+  await yes.waitFor();
   assert.deepEqual(host.digests, ["first"]);
 });
 
-void test("a finger can pull the lever all the way", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, host, lever } = await open(context, ready);
+void test("one finger pulls the lever all the way, and a second finger or a lost touch gives nothing", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, host, lever, given: yes } = await open(context, ready);
   await lever.waitFor();
-  const { x, y } = await handleBox(page);
+  let handle = await handleBox(page);
   const touch = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd", distance?: number) =>
-    touch.send("Input.dispatchTouchEvent", { type, touchPoints: distance === undefined ? [] : [{ x: x + distance, y }] });
-  await send("touchStart", 0);
-  for (const distance of [40, 150, 300]) await send("touchMove", distance);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", fingers: Record<number, number> = {}) =>
+    touch.send("Input.dispatchTouchEvent", { type, touchPoints: Object.entries(fingers).map(([id, distance]) => ({ x: handle.x + distance, y: handle.y, id: Number(id) })) });
+  // Fingers lift in the order of their numbers, so the second one, at the far end, lifts first.
+  await send("touchStart", { 1: 0 });
+  await send("touchStart", { 0: 10, 1: 0 });
+  for (const second of [150, 300]) await send("touchMove", { 0: second, 1: 0 });
   await send("touchEnd");
-  await page.getByText("Yes given").waitFor();
+  assert.equal(await lever.inputValue(), "0", "a second finger pulls nothing");
+  handle = await handleBox(page);
+  await send("touchStart", { 0: 0 });
+  for (const distance of [40, 150, 300]) await send("touchMove", { 0: distance });
+  await send("touchCancel");
+  assert.equal(await lever.inputValue(), "0", "a touch that is taken away springs back");
+  assert.deepEqual(host.digests, []);
+  handle = await handleBox(page);
+  await send("touchStart", { 0: 0 });
+  for (const distance of [40, 150, 300]) await send("touchMove", { 0: distance });
+  await send("touchEnd");
+  await yes.waitFor();
   assert.deepEqual(host.digests, ["first"]);
 });
 
 void test("by keyboard no single key press gives a yes, and the pulled lever is confirmed with Enter", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, host, lever } = await open(context, ready);
+  const { page, host, lever, given: yes } = await open(context, ready);
   await lever.focus();
   for (const key of ["Enter", "Space", "End", "PageUp", "ArrowRight"]) {
     await lever.press(key);
@@ -110,37 +135,80 @@ void test("by keyboard no single key press gives a yes, and the pulled lever is 
   assert.equal(await lever.getAttribute("aria-valuetext"), "10% pulled");
   await lever.press("Enter");
   assert.deepEqual(host.digests, []);
+  // The second "down" of a key that is already down is a repeat.
+  await page.keyboard.down("Enter");
   await lever.press("End");
-  assert.equal(await lever.getAttribute("aria-valuetext"), "Pulled, press Enter to confirm");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.deepEqual(host.digests, [], "a held Enter doesn't confirm");
+  await lever.press("Escape");
+  const { x, y } = await handleBox(page);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 400, y);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(host.digests, [], "Enter doesn't confirm a handle that is still held");
+  await page.mouse.move(x, y);
+  await page.mouse.up();
+  await lever.press("End");
+  assert.equal(await lever.getAttribute("aria-valuetext"), "Pulled, now confirm");
   assert.deepEqual(host.digests, []);
   await lever.press("Enter");
-  await page.getByText("Yes given").waitFor();
+  await yes.waitFor();
+  assert.deepEqual(host.digests, ["first"]);
+});
+
+void test("a slider that a screen reader set to the end is confirmed with a button", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, host, lever, given: yes } = await open(context, ready);
+  const confirm = page.getByRole("button", { name: "Confirm" });
+  await lever.waitFor();
+  assert.equal(await confirm.count(), 0);
+  // Sets the value without a key press, as a screen reader does.
+  await lever.fill("100");
+  await confirm.waitFor();
+  await page.getByRole("link", { name: "Not now" }).focus();
+  await confirm.waitFor({ state: "detached" });
+  assert.equal(await lever.inputValue(), "0", "left alone, it springs back");
+  await lever.fill("100");
+  assert.deepEqual(host.digests, []);
+  await confirm.tap();
+  await yes.waitFor();
   assert.deepEqual(host.digests, ["first"]);
 });
 
 void test("a changed plan is said and asked again, and only the plan on the screen gets the yes", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, host, lever } = await open(context, ready);
+  const { page, host, next, lever, given: yes } = await open(context, ready);
   await lever.waitFor();
-  host.yes = { refused: "changed", view: { ...ready, digest: "second" } };
-  await drag(page, 400);
+  const { x, y } = await handleBox(page);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, y);
+  await next({ ...ready, digest: "second" });
   await page.getByText("New plan, look again").waitFor();
+  await page.mouse.move(x + 400, y);
+  await page.mouse.up();
+  await lever.press("End");
+  await next({ ...ready, digest: "third" });
+  await page.getByRole("button", { name: "Confirm" }).waitFor({ state: "detached" });
+  await page.keyboard.press("Enter");
   assert.equal(await lever.inputValue(), "0");
+  assert.deepEqual(host.digests, [], "a pull on one plan gives no yes to the next");
 
-  host.view = { kind: "waiting", plan, reason: "program-silent" };
-  await page.clock.runFor(5_000);
-  await page.getByText("Waiting for the move program").waitFor();
-  assert.equal(await lever.count(), 0, "no lever while no program waits");
-  host.view = { ...ready, digest: "third", lastRefusal: "Machine two is not connected." };
-  await page.clock.runFor(5_000);
+  host.yes = { refused: "time-over", view: { kind: "waiting", plan, reason: "time-over" } };
+  await drag(page, 400);
+  await page.getByText("Checking the plan again").waitFor();
+  assert.equal(await lever.count(), 0, "no lever without a valid plan");
+  await next({ ...ready, digest: "fourth", lastRefusal: "Machine two is not connected." });
   await page.getByText("Not moved: Machine two is not connected.").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "New plan, look again\n\nNot moved: Machine two is not connected.", "the refusal of an earlier plan is gone");
   host.yes = given;
   await drag(page, 400);
-  await page.getByText("Yes given").waitFor();
-  assert.deepEqual(host.digests, ["first", "third"]);
+  await yes.waitFor();
+  assert.deepEqual(host.digests, ["third", "fourth"]);
 });
 
 void test("an answer from before the yes doesn't bring the lever back", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, lever } = await open(context, ready);
+  const { page, lever, given: yes } = await open(context, ready);
   await lever.waitFor();
   const [asked, saved, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   await page.route(`**${MOVE_YES_API_PATH}`, async (route) => { await saved.promise; await route.fulfill({ json: given }); });
@@ -151,7 +219,7 @@ void test("an answer from before the yes doesn't bring the lever back", { timeou
   const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
   const readEnded = Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
   saved.resolve();
-  await page.getByText("Yes given").waitFor();
+  await yes.waitFor();
   answered.resolve();
   await readEnded;
   // Two frames, so an answer that arrived has been drawn.
@@ -160,37 +228,82 @@ void test("an answer from before the yes doesn't bring the lever back", { timeou
 });
 
 void test("the page stays through the switch and finds the new machine by itself", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const steps = [{ label: "Last copy", state: "done", detail: "38 MB" }, { label: "Switch", state: "now" }, { label: "Check", state: "waiting" }] as const;
-  const { page, host } = await open(context, { ...given, progress: { steps: [...steps], end: null } });
+  const { page, next } = await open(context, moving(true));
   await page.getByRole("listitem").filter({ hasText: "Switch, now" }).waitFor();
   // The new machine answers "none" until it knows of the move.
   for (const outage of ["no-answer", "bad-gateway", { kind: "none" }] as const) {
-    host.view = outage;
-    await page.clock.runFor(2_000);
+    await next(outage);
     await page.getByText("Waiting for the new machine").waitFor();
     assert.equal(await page.getByRole("listitem").count(), 3, `${JSON.stringify(outage)}: the steps stay`);
-    host.view = { ...given, progress: { steps: [...steps], end: null } };
-    await page.clock.runFor(2_000);
+    await next(moving(true));
     await page.getByText("Waiting for the new machine").waitFor({ state: "detached" });
   }
-  host.view = { ...given, progress: { steps: steps.map(step => ({ ...step, state: "done" as const })), end: "moved" } };
-  await page.clock.runFor(2_000);
+  await next(moving(true, "moved"));
   await page.getByText("Machine two is the host now").waitFor();
 });
 
-void test("the plan fits a phone, names what ends and what is unsaved, and asks for a sign-in that ran out", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { page, host, lever } = await open(context, ready);
+void test("during an outage the page says only what it knows", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, next } = await open(context, { kind: "none" });
+  await page.getByText("No move is ready").waitFor();
+  const gateways = { ...moving(true), plan: { ...plan, role: "gateways" } } as MoveView;
+  for (const [name, view, title, outage, line] of [
+    ["no plan", { kind: "none" }, "Move", "no-answer", "Can't reach the host"],
+    ["a plan", ready, "Ready to move the host", "bad-gateway", "Can't reach the host"],
+    ["a damaged plan", ready, "Ready to move the host", "unreadable", "The move plan can't be read"],
+    ["a yes, no step yet", given, "Yes given", "no-answer", "Can't reach the host"],
+    ["a yes, the host lost the plan", given, "Yes given", { kind: "none" }, "Waiting for the move program"],
+    ["before the switch", moving(false), "Moving the host", "no-answer", "Can't reach the host"],
+    ["the gateways' move", gateways, "Moving the gateways", "no-answer", "Can't reach the host"],
+  ] as const) {
+    await next(view);
+    await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    await next(outage);
+    await page.getByText(line).waitFor();
+    assert.equal(await page.getByRole("status").innerText(), line, name);
+    assert.equal(await page.getByRole("heading").innerText(), title, `${name}: the title stays`);
+  }
+});
+
+void test("a refused sign-in says whether the yes was saved, and is forgotten once a read works", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, host, next, lever } = await open(context, ready);
+  const signIn = page.getByRole("button", { name: "Sign in again" });
+  await lever.waitFor();
+  assert.equal(await page.getByRole("status").count(), 1, "the live region is there before its first line");
+  for (const refusal of ["sign-in", "redirect"] as const) {
+    await next(refusal);
+    await signIn.waitFor();
+    assert.equal(await page.getByRole("status").innerText(), "Your sign-in ended", refusal);
+    assert.equal(await lever.count(), 0);
+    await next(ready);
+    await signIn.waitFor({ state: "detached" });
+    host.yes = refusal;
+    host.view = refusal;
+    await drag(page, 400);
+    await page.getByText("Yes not saved").waitFor();
+    assert.equal(await page.getByRole("status").innerText(), "Your sign-in ended\n\nYes not saved", refusal);
+    await next(ready);
+    await signIn.waitFor({ state: "detached" });
+    await lever.waitFor();
+    await next({ ...ready, digest: `after ${refusal}` });
+    await page.getByText("Yes not saved").waitFor({ state: "detached" });
+  }
+});
+
+void test("only the public address shows the move", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, host, lever } = await open(context, ready, false);
+  await page.getByText("Open this page at its public address").waitFor();
+  assert.deepEqual([await lever.count(), host.reads], [0, 0]);
+});
+
+void test("the plan fits a phone, names what ends and what is unsaved, and counts what is not known apart", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, lever } = await open(context, ready);
   await lever.waitFor();
   const row = (name: string) => page.locator("dl > div, details").filter({ has: page.getByText(name, { exact: true }) });
   for (const [name, text] of [["Away", "about 12 min"], ["Measured", "Jan 14, 9:00 PM ET"], ["Ends", "2 lanes, 1 orchestrator"], ["Busy", "1 lane, 1 orchestrator"],
-    ["Unsaved work", "2 lanes"], ["Deletes", "1 leftover"], ["Way back", "The same move, the other way"], ["After a power cut", "waits for a Windows sign-in"]] as const) {
+    ["Unsaved work", "1 lane, 1 not known"], ["Deletes", "1 leftover"], ["Way back", "The same move, the other way"], ["After a power cut", "waits for a Windows sign-in"]] as const) {
     assert.ok((await row(name).innerText()).includes(text), name);
   }
-  await row("Unsaved work").getByText("2 lanes").click();
+  await row("Unsaved work").getByText("1 lane, 1 not known").click();
   assert.deepEqual(await row("Unsaved work").getByRole("listitem").allInnerTexts(), [`lane-one, Machine one, 3 files`, `${plan.agents[1]!.name}, Machine two, not known`]);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scrolling");
-  host.view = "sign-in";
-  await page.clock.runFor(5_000);
-  await page.getByRole("button", { name: "Sign in again" }).waitFor();
-  assert.equal(await lever.count(), 0);
 });

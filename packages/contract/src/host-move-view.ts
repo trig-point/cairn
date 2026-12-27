@@ -38,6 +38,8 @@ export type MovePlan = z.infer<typeof movePlanSchema>;
 /** What the move program has done since the yes, in its own order and words. */
 const moveProgressSchema = z.strictObject({
   steps: z.array(z.strictObject({ label: lineSchema, state: z.enum(["waiting", "now", "done", "undone", "failed"]), detail: lineSchema.optional() })),
+  /** From here on the new machine is the one that has to answer. */
+  switchBegun: z.boolean(),
   end: z.enum(["moved", "stayed"]).nullable(),
 });
 export type MoveProgress = z.infer<typeof moveProgressSchema>;
