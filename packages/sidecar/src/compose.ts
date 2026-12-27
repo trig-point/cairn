@@ -1122,10 +1122,10 @@ async function composeStartedSidecar(
           }
         },
         saveMachineReport: (nodeId, generation, report) => {
-          machineReports.record(nodeId, generation, report);
+          // A refused connector dials again several times a second, so only a change goes to the pages.
+          if (machineReports.record(nodeId, generation, report)) restateHost();
           reportedBuilds.set(nodeId, report.build);
           machineUpdates.current?.reported(nodeId, report.build);
-          restateHost();
         },
         joinDestination: hostJoinDestination(config),
         hostNumber: options.hostNumber,

@@ -118,7 +118,7 @@ void test("an unchanged list is not read again and a proof is downloaded once", 
 
 void test("of two newer proofs the higher count is offered", async (context) => {
   const { state, open } = world(context);
-  state.builds = [{ commit: NEWEST, count: HOST_COUNT + 2 }, { commit: NEWER, count: HOST_COUNT + 1 }];
+  state.builds = [{ commit: NEWER, count: HOST_COUNT + 1 }, { commit: NEWEST, count: HOST_COUNT + 2 }];
   const reader = open();
   await reader.check();
   assert.equal(reader.newest()?.commit, NEWEST);
@@ -131,14 +131,15 @@ void test("a proof that failed to arrive or arrived damaged is asked for again",
   ];
   for (const [label, damage, lost] of cases) {
     const { state, open, requests } = world(context);
-    Object.assign(state, { builds: [{ commit: NEWER, count: HOST_COUNT + 1, ...damage }], lostDownload: lost });
+    const good = { commit: OLDER, count: HOST_COUNT + 1 }, late = { commit: NEWER, count: HOST_COUNT + 2 };
+    Object.assign(state, { builds: [good, { ...late, ...damage }], lostDownload: lost });
     const reader = open();
     await reader.check();
-    assert.equal(reader.newest(), undefined, label);
-    Object.assign(state, { builds: [{ commit: NEWER, count: HOST_COUNT + 1 }], lostDownload: undefined });
+    assert.equal(reader.newest()?.commit, OLDER, label);
+    Object.assign(state, { builds: [good, late], lostDownload: undefined });
     await reader.check();
     assert.equal(reader.newest()?.commit, NEWER, label);
-    assert.equal(requests.filter(({ url }) => url.endsWith(".proof.json")).length, 2, label);
+    assert.equal(requests.filter(({ url }) => url.endsWith(".proof.json")).length, 3, label);
   }
 });
 

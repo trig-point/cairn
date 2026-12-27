@@ -51,15 +51,17 @@ export class MachineReports {
   }
 
   /** A report without a system keeps the known one, which cannot change; the build always follows the newest hello. */
-  public record(nodeId: string, credentialGeneration: number, report: MachineReport): void {
-    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return;
+  public record(nodeId: string, credentialGeneration: number, report: MachineReport): boolean {
+    if (credentialGeneration !== this.#options.admittedGeneration(nodeId)) return false;
     const known = this.read(nodeId);
     const os = report.os ?? known?.os;
     const { build } = report;
     const connectorProtocol = report.connectorProtocol ?? known?.connectorProtocol;
-    if (!this.#unsaved && known !== undefined && known.os === os && known.build === build && known.connectorProtocol === connectorProtocol) return;
+    const changed = known === undefined || known.os !== os || known.build !== build || known.connectorProtocol !== connectorProtocol;
+    if (!changed && !this.#unsaved) return false;
     this.#rows.set(nodeId, { nodeId, credentialGeneration, ...(os === undefined ? {} : { os }), build, ...(connectorProtocol === undefined ? {} : { connectorProtocol }) });
     this.#save();
+    return changed;
   }
 
   /** Deletes what a removed or rejoined machine reported under its earlier credential. */
